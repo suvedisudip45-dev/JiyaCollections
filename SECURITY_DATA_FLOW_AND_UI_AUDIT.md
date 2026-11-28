@@ -90,12 +90,17 @@ Admin fan-out resolves active Admin role mappings server-side. The inbox does
 not reuse outbound SMS/email notification payloads and does not expose
 notification content through the customer or Marketing Partner portals.
 
-`POST /api/auth/profile-image` authenticates first, allows only active Admin,
-Manufacturer, or Distributor workspaces, and always updates the account in
-`req.auth`; clients cannot select another account. A single JPEG, PNG, or WebP
-upload is limited to 10 MB and checked by MIME type and image signature before
-Cloudinary storage. The database retains the URL and Cloudinary asset ID; failed
-database writes trigger cleanup of the newly uploaded asset.
+Multipart uploads are restricted by endpoint: product, profile, storefront,
+category, bundle, customer-letter, and delivery/payment-evidence fields accept
+JPEG, PNG, or WebP images; manufacturer contract fields accept PDF only; and
+campaign media accepts those images plus MP4/WebM. The backend requires a
+single matching filename extension and MIME type, rejects double extensions,
+then decodes images with `sharp`, parses PDFs with `pdf-lib`, and checks video
+container structure before passing files to controllers or Cloudinary. Image
+and PDF uploads are capped at 10 MB, delivery/payment evidence at 8 MB, and
+campaign media at 50 MB. The profile-image endpoint still authenticates first,
+allows only active Admin, Manufacturer, or Distributor workspaces, and always
+updates the account in `req.auth`; clients cannot select another account.
 
 The `all:function` permission is a server-side authorization bypass and must remain excluded from ordinary Admin roles. Generic journal reversal is limited to reasoned, authenticated reversals of `MANUAL_JOURNAL` entries, with the reversal posting, original status update, and audit-outbox event in one transaction. Source-backed payment/accounting journals must be corrected by their originating business workflow so operational cash, Treasury, settlement, and subledger records are not left out of sync.
 

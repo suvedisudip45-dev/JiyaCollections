@@ -1268,7 +1268,7 @@ const MarketingCards = ({ token }) => {
                         <label className="text-[11px] font-bold uppercase text-slate-500">Promo image or video</label>
                         <input
                           type="file"
-                          accept="image/*,video/*"
+                          accept="image/jpeg,image/png,image/webp,video/mp4,video/webm"
                           disabled={adMediaUploading}
                           onChange={async (event) => {
                             const file = event.currentTarget.files?.[0];
@@ -1298,7 +1298,7 @@ const MarketingCards = ({ token }) => {
                           }}
                           className="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm file:mr-3 file:rounded file:border-0 file:bg-slate-100 file:px-3 file:py-1.5 file:text-xs file:font-bold"
                         />
-                        <p className="mt-1 text-[10px] text-slate-500">Images and videos up to 50 MB. {adMediaUploading ? "Uploading..." : campaign.adMediaType !== "NONE" ? `Uploaded ${campaign.adMediaType.toLowerCase()}.` : "Optional."}</p>
+                        <p className="mt-1 text-[10px] text-slate-500">JPG, PNG, WebP, MP4, or WebM, up to 50 MB. {adMediaUploading ? "Uploading..." : campaign.adMediaType !== "NONE" ? `Uploaded ${campaign.adMediaType.toLowerCase()}.` : "Optional."}</p>
                         {campaign.adMediaUrl && (
                           <div className="mt-3 flex items-start gap-3">
                             {campaign.adMediaType === "VIDEO" ? (

@@ -1,5 +1,4 @@
 import express from "express";
-import multer from "multer";
 import {
   loginManufacturer,
   getProfile,
@@ -34,9 +33,9 @@ import {
 import { authenticate, authorize, setManufacturerContext } from "../middleware/unifiedAuth.js";
 import { requireManufacturerTransferSourceLocation } from "../middleware/locationScope.js";
 import { loginRateLimitForPortal, publicRegistrationRateLimit, resetLoginRateLimitOnSuccess } from "../middleware/authRateLimit.js";
+import { securePdfUpload } from "../middleware/secureUpload.js";
 
 const manufacturerRouter = express.Router();
-const upload = multer({ dest: "uploads/" });
 const requireAdminRole = (req, res, next) => {
   if (req.auth?.role !== "ADMIN") {
     return res.status(403).json({
@@ -52,7 +51,7 @@ const requireAdminRole = (req, res, next) => {
 manufacturerRouter.post("/login", loginRateLimitForPortal("MANUFACTURER"), resetLoginRateLimitOnSuccess, loginManufacturer);
 manufacturerRouter.get("/branches", getAvailableNcmBranches);
 manufacturerRouter.post("/admin/branches/sync", authenticate, authorize("manufacturer:branches_sync"), syncNcmBranches);
-manufacturerRouter.post("/register", publicRegistrationRateLimit, upload.single("contractDoc"), registerManufacturerSelf);
+manufacturerRouter.post("/register", publicRegistrationRateLimit, ...securePdfUpload("contractDoc"), registerManufacturerSelf);
 manufacturerRouter.post(
   "/apply-distributor",
   authenticate,
@@ -147,8 +146,8 @@ manufacturerRouter.get("/admin/list", authenticate, authorize("manufacturer:admi
 manufacturerRouter.post("/sync-ratings", authenticate, authorize("manufacturer:admin_sync_ratings"), syncRatings);
 manufacturerRouter.post("/admin/sync-ratings", authenticate, authorize("manufacturer:admin_sync_ratings"), syncRatings);
 
-manufacturerRouter.post("/register", authenticate, authorize("manufacturer:admin_register"), upload.single("contractDoc"), registerManufacturer);
-manufacturerRouter.post("/admin/register", authenticate, authorize("manufacturer:admin_register"), upload.single("contractDoc"), registerManufacturer);
+manufacturerRouter.post("/register", authenticate, authorize("manufacturer:admin_register"), ...securePdfUpload("contractDoc"), registerManufacturer);
+manufacturerRouter.post("/admin/register", authenticate, authorize("manufacturer:admin_register"), ...securePdfUpload("contractDoc"), registerManufacturer);
 
 manufacturerRouter.post("/quality-rating", authenticate, authorize("manufacturer:admin_quality_update"), updateQualityRating);
 manufacturerRouter.put("/admin/quality/:id", authenticate, authorize("manufacturer:admin_quality_update"), updateQualityRating);
@@ -158,9 +157,9 @@ manufacturerRouter.post("/contract-status", authenticate, authorize("manufacture
 manufacturerRouter.put("/admin/contract/:id", authenticate, authorize("manufacturer:admin_contract_update"), updateContractStatus);
 manufacturerRouter.put("/contract/:id", authenticate, authorize("manufacturer:admin_contract_update"), updateContractStatus);
 
-manufacturerRouter.post("/upload-contract", authenticate, authorize("manufacturer:admin_contract_upload"), upload.single("contractDoc"), uploadContractDoc);
-manufacturerRouter.post("/admin/contract-upload/:id", authenticate, authorize("manufacturer:admin_contract_upload"), upload.single("contractDoc"), uploadContractDoc);
-manufacturerRouter.post("/contract-upload/:id", authenticate, authorize("manufacturer:admin_contract_upload"), upload.single("contractDoc"), uploadContractDoc);
+manufacturerRouter.post("/upload-contract", authenticate, authorize("manufacturer:admin_contract_upload"), ...securePdfUpload("contractDoc"), uploadContractDoc);
+manufacturerRouter.post("/admin/contract-upload/:id", authenticate, authorize("manufacturer:admin_contract_upload"), ...securePdfUpload("contractDoc"), uploadContractDoc);
+manufacturerRouter.post("/contract-upload/:id", authenticate, authorize("manufacturer:admin_contract_upload"), ...securePdfUpload("contractDoc"), uploadContractDoc);
 
 manufacturerRouter.post("/update", authenticate, authorize("manufacturer:admin_update"), updateManufacturer);
 manufacturerRouter.post("/admin/update", authenticate, authorize("manufacturer:admin_update"), updateManufacturer);

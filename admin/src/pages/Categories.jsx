@@ -501,7 +501,7 @@ const Categories = ({ token }) => {
                   <span>📁</span> Choose Feature Image
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/jpeg,image/png,image/webp"
                     onChange={handleNewImageChange}
                     className="hidden"
                   />
@@ -950,7 +950,7 @@ const Categories = ({ token }) => {
                           Replace Image
                           <input
                             type="file"
-                            accept="image/*"
+                            accept="image/jpeg,image/png,image/webp"
                             onChange={handleEditImageChange}
                             className="hidden"
                           />
@@ -971,7 +971,7 @@ const Categories = ({ token }) => {
                       <span className="text-[11px] text-gray-400 mt-1">Recommended: 1600x600 px or high resolution photo</span>
                       <input
                         type="file"
-                        accept="image/*"
+                        accept="image/jpeg,image/png,image/webp"
                         onChange={handleEditImageChange}
                         className="hidden"
                       />

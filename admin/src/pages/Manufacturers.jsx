@@ -1277,7 +1277,7 @@ const Manufacturers = ({ token }) => {
                   </label>
                   <input
                     type="file"
-                    accept=".pdf,image/*"
+                    accept=".pdf,application/pdf"
                     onChange={(e) => setContractFile(e.target.files[0])}
                     className="w-full text-xs text-slate-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-slate-900 file:text-white hover:file:bg-slate-800"
                   />

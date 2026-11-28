@@ -437,7 +437,7 @@ const CustomerDetail = ({ token }) => {
               <form onSubmit={uploadLetter} className="grid gap-3 rounded-xl bg-slate-50 p-4 sm:grid-cols-2">
                 <label className="text-xs font-semibold text-slate-700">
                   Letter image
-                  <input type="file" accept="image/*" onChange={(event) => setLetterFile(event.target.files?.[0] || null)} className="mt-1 block w-full text-xs" />
+                  <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => setLetterFile(event.target.files?.[0] || null)} className="mt-1 block w-full text-xs" />
                 </label>
                 <label className="text-xs font-semibold text-slate-700">
                   Title

@@ -12,7 +12,7 @@ import {
   deleteCustomerLetter,
 } from "../controllers/customerController.js";
 import { authenticate, authorize } from "../middleware/unifiedAuth.js";
-import upload from "../middleware/multer.js";
+import { secureSingleImageUpload } from "../middleware/secureUpload.js";
 
 const customerRouter = express.Router();
 
@@ -35,7 +35,7 @@ customerRouter.get("/details/:userId/orders", authenticate, requireAdminRole, au
 customerRouter.get("/details/:userId/letters", authenticate, requireAdminRole, authorize("customer:admin_detail"), getCustomerAdminLetters);
 customerRouter.get("/details/:userId", authenticate, requireAdminRole, authorize("customer:admin_detail"), getCustomerDetails);
 customerRouter.patch("/admin/:userId/status", authenticate, requireAdminRole, authorize("customer:account_manage"), updateCustomerDisabledStatus);
-customerRouter.post("/letter/upload", authenticate, requireAdminRole, authorize("customer:letter_manage"), upload.single("image"), uploadCustomerLetter);
+customerRouter.post("/letter/upload", authenticate, requireAdminRole, authorize("customer:letter_manage"), ...secureSingleImageUpload("image"), uploadCustomerLetter);
 customerRouter.delete("/letter/:id", authenticate, requireAdminRole, authorize("customer:letter_manage"), deleteCustomerLetter);
 
 export default customerRouter;

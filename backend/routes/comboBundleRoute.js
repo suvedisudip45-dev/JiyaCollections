@@ -7,17 +7,17 @@ import {
   removeComboBundle,
 } from "../controllers/comboBundleController.js";
 import { authenticate, authorize } from "../middleware/unifiedAuth.js";
-import upload from "../middleware/multer.js";
+import { secureImageFieldsUpload } from "../middleware/secureUpload.js";
 
 const comboBundleRouter = express.Router();
 
 comboBundleRouter.get("/", listComboBundles);
 comboBundleRouter.get("/:slug", getComboBundle);
-comboBundleRouter.post("/", authenticate, authorize("combo_bundle:create"), upload.fields([
+comboBundleRouter.post("/", authenticate, authorize("combo_bundle:create"), ...secureImageFieldsUpload([
   { name: "bannerImage", maxCount: 1 },
   { name: "images", maxCount: 12 },
 ]), createComboBundle);
-comboBundleRouter.put("/:id", authenticate, authorize("combo_bundle:update"), upload.fields([
+comboBundleRouter.put("/:id", authenticate, authorize("combo_bundle:update"), ...secureImageFieldsUpload([
   { name: "bannerImage", maxCount: 1 },
   { name: "images", maxCount: 12 },
 ]), updateComboBundle);

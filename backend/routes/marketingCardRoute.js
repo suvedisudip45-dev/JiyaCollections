@@ -1,9 +1,9 @@
 import express from "express";
-import multer from "multer";
 import { authenticate, authorize, setDistributorContext, setMarketingPartnerContext } from "../middleware/unifiedAuth.js";
 import marketingCardRateLimit from "../middleware/marketingCardRateLimit.js";
 import requirePlatformFeature from "../middleware/requirePlatformFeature.js";
 import { loginRateLimitForPortal, publicRegistrationRateLimit, resetLoginRateLimitOnSuccess } from "../middleware/authRateLimit.js";
+import { secureCampaignMediaUpload } from "../middleware/secureUpload.js";
 import {
   adminAssignCards,
   adminAssignCardsToOrganization,
@@ -55,27 +55,6 @@ import {
 } from "../controllers/marketingPartnerController.js";
 
 const marketingCardRouter = express.Router();
-const campaignMediaUpload = multer({
-  dest: "uploads/marketing-card-media/",
-  limits: { fileSize: 50 * 1024 * 1024 },
-  fileFilter: (_req, file, callback) => {
-    if (file.mimetype.startsWith("image/") || file.mimetype.startsWith("video/")) {
-      return callback(null, true);
-    }
-    return callback(new Error("Only image and video files are supported."));
-  },
-});
-const handleCampaignMediaUpload = (req, res, next) => {
-  campaignMediaUpload.single("media")(req, res, (error) => {
-    if (!error) return next();
-    const statusCode = error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE" ? 413 : 400;
-    return res.status(statusCode).json({
-      success: false,
-      message: statusCode === 413 ? "Promo media must be 50 MB or smaller." : error.message,
-    });
-  });
-};
-
 // ── Shared / Public routes ──────────────────────────────────
 marketingCardRouter.get("/locations", adminGetLocations);
 
@@ -85,7 +64,7 @@ marketingCardRouter.get("/admin/partners", authenticate, authorize("marketing_ca
 marketingCardRouter.get("/admin/partners/:partnerId/analytics", authenticate, authorize("marketing_card:analytics_read"), adminGetMarketingPartnerDetail);
 marketingCardRouter.patch("/admin/partners/:partnerId/approve", authenticate, authorize("marketing_card:admin_manage"), adminApprovePartner);
 marketingCardRouter.get("/admin/campaigns", authenticate, authorize("marketing_card:admin_manage"), adminListCampaigns);
-marketingCardRouter.post("/admin/campaign-media", authenticate, authorize("marketing_card:admin_manage"), handleCampaignMediaUpload, adminUploadCampaignMedia);
+marketingCardRouter.post("/admin/campaign-media", authenticate, authorize("marketing_card:admin_manage"), ...secureCampaignMediaUpload, adminUploadCampaignMedia);
 marketingCardRouter.post("/admin/campaigns", authenticate, authorize("marketing_card:admin_manage"), adminCreateCampaign);
 marketingCardRouter.post("/admin/own-store/campaigns", authenticate, authorize("marketing_card:own_store_manage"), adminCreateOwnStoreCampaign);
 marketingCardRouter.patch("/admin/campaigns/:campaignId/deactivate", authenticate, authorize("marketing_card:admin_manage"), adminDeactivateCampaign);
