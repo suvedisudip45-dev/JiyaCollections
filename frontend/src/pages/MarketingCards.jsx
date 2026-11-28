@@ -474,7 +474,6 @@ const MarketingCards = () => {
       {sponsorAdOpen && scannedOfferResult?.ad && (
         <SponsorAdModal
           isOpen={sponsorAdOpen}
-          onClose={() => setSponsorAdOpen(false)}
           onProceed={() => setSponsorAdOpen(false)}
           proceedLabel="Continue to scratch card"
           ad={scannedOfferResult.ad}
