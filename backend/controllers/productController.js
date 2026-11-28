@@ -14,6 +14,7 @@ import {
   parseStructuredDescription,
 } from "../utils/nepaliTransliteration.js";
 import { toStorefrontProduct } from "../utils/storefrontProductResponse.js";
+import { parseProductVariants } from "../utils/productVariants.js";
 
 const STOREFRONT_PRODUCT_SELECT = {
   id: true,
@@ -159,7 +160,6 @@ const addProduct = async (req, res) => {
       price,
       category,
       subCategory,
-      sizes,
       bestseller,
       newInStore,
       showInNavigation,
@@ -168,7 +168,6 @@ const addProduct = async (req, res) => {
       costPrice,
       stockQuantity,
       lowStockThreshold,
-      colors,
       colorImages,
       variants,
       published,
@@ -188,8 +187,15 @@ const addProduct = async (req, res) => {
       });
     }
 
-    let parsedVariants = typeof variants === "string" ? JSON.parse(variants || "[]") : variants || [];
-    if (!Array.isArray(parsedVariants)) parsedVariants = [];
+    const variantsResult = parseProductVariants(variants);
+    if (!variantsResult.valid) {
+      return res.status(400).json({
+        success: false,
+        message: variantsResult.message,
+        code: variantsResult.code,
+      });
+    }
+    const parsedVariants = variantsResult.variants;
     let parsedColorImages = normalizeColorImages(colorImages);
     const uploadImage = createRequestImageUploader();
 
@@ -306,7 +312,7 @@ const addProduct = async (req, res) => {
       price: numPrice,
       category: JSON.stringify(categoriesArray),
       subCategory: cleanSubCategory,
-      sizes: typeof sizes === "string" ? JSON.parse(sizes) : sizes,
+      sizes: [...new Set(parsedVariants.map((variant) => variant.size))],
       image: allImages,
       bestseller: bestseller === "true" || bestseller === true ? true : false,
       newInStore: isNewInStore,
@@ -316,7 +322,7 @@ const addProduct = async (req, res) => {
       costPrice: numCostPrice,
       stockQuantity: Math.max(0, qty),
       lowStockThreshold: numLowStockThreshold,
-      colors: typeof colors === "string" ? JSON.parse(colors) : colors || [],
+      colors: [...new Set(parsedVariants.map((variant) => variant.color))],
       colorImages: parsedColorImages.map(({ color, image }) => ({ color, image })),
       variants: parsedVariants,
       published: published === "false" || published === false ? false : true,
@@ -360,7 +366,6 @@ const updateProduct = async (req, res) => {
       price,
       category,
       subCategory,
-      sizes,
       bestseller,
       newInStore,
       showInNavigation,
@@ -369,7 +374,6 @@ const updateProduct = async (req, res) => {
       costPrice,
       stockQuantity,
       lowStockThreshold,
-      colors,
       colorImages,
       variants,
       published,
@@ -400,8 +404,15 @@ const updateProduct = async (req, res) => {
       return res.json({ success: false, message: "Product not found" });
     }
 
-    let parsedVariants = typeof variants === "string" ? JSON.parse(variants || "[]") : variants || [];
-    if (!Array.isArray(parsedVariants)) parsedVariants = [];
+    const variantsResult = parseProductVariants(variants);
+    if (!variantsResult.valid) {
+      return res.status(400).json({
+        success: false,
+        message: variantsResult.message,
+        code: variantsResult.code,
+      });
+    }
+    const parsedVariants = variantsResult.variants;
     let parsedColorImages = colorImages !== undefined
       ? normalizeColorImages(colorImages)
       : normalizeColorImages(existingProduct.colorImages);
@@ -547,7 +558,7 @@ const updateProduct = async (req, res) => {
       ...(validatedPrice !== undefined && { price: validatedPrice }),
       ...(categoryStorage !== undefined && { category: categoryStorage }),
       ...(cleanSubCategory && { subCategory: cleanSubCategory }),
-      ...(sizes && { sizes: typeof sizes === "string" ? JSON.parse(sizes) : sizes }),
+      sizes: [...new Set(parsedVariants.map((variant) => variant.size))],
       image: allImages,
       ...(bestseller !== undefined && { bestseller: bestseller === "true" || bestseller === true }),
       ...(isNewInStore !== undefined && { newInStore: isNewInStore }),
@@ -557,7 +568,7 @@ const updateProduct = async (req, res) => {
       ...(validatedCostPrice !== undefined && { costPrice: validatedCostPrice }),
       stockQuantity: Math.max(0, newQty),
       ...(lowStockThreshold !== undefined && { lowStockThreshold: Math.max(0, parseInt(lowStockThreshold, 10)) }),
-      ...(colors !== undefined && { colors: typeof colors === "string" ? JSON.parse(colors) : colors }),
+      colors: [...new Set(parsedVariants.map((variant) => variant.color))],
       ...(colorImages !== undefined && { colorImages: parsedColorImages.map(({ color, image }) => ({ color, image })) }),
       variants: parsedVariants,
       ...(existingProduct.collaborationLink

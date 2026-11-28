@@ -58,7 +58,7 @@ const List = ({ token }) => {
   // Varieties in edit modal
   const [editVariants, setEditVariants] = useState([]);
   const [editColorImages, setEditColorImages] = useState({});
-  const [newVarSize, setNewVarSize] = useState("S");
+  const [newVarSize, setNewVarSize] = useState("");
   const [newVarColor, setNewVarColor] = useState("");
   const [newVarImageFile, setNewVarImageFile] = useState(null);
 
@@ -239,10 +239,10 @@ const List = ({ token }) => {
     }
 
     const formattedVars = existingVars.map((v) => ({
-      size: v.size || "S",
-      color: v.color || "Standard",
-      quantity: Number(v.quantity) || 0,
-      image: v.image || null,
+      size: typeof v?.size === "string" ? v.size.trim() : "",
+      color: typeof v?.color === "string" ? v.color.trim() : "",
+      quantity: Number(v?.quantity) || 0,
+      image: v?.image || null,
       isFeatured: false,
     }));
 
@@ -272,21 +272,27 @@ const List = ({ token }) => {
     });
     setEditColorImages(colorImageMap);
 
-    setNewVarSize("S");
-    setNewVarColor(colorsList.length > 0 ? colorsList[0].name : "");
+    setNewVarSize("");
+    setNewVarColor("");
     setNewVarImageFile(null);
     setEditImage1(null);
     setEditImage2(null);
   };
 
   const handleAddNewEditVariety = () => {
-    if (!newVarColor) {
+    const size = newVarSize.trim();
+    const color = newVarColor.trim();
+    if (!size) {
+      toast.error("Please select a size for the variety.");
+      return;
+    }
+    if (!color) {
       toast.error("Please select or enter a color for the variety.");
       return;
     }
 
     const exists = editVariants.some(
-      (v) => v.size === newVarSize && v.color.toLowerCase() === newVarColor.toLowerCase()
+      (v) => v.size.toLowerCase() === size.toLowerCase() && v.color.toLowerCase() === color.toLowerCase()
     );
     if (exists) {
       toast.warning("This size and color variety already exists.");
@@ -294,18 +300,18 @@ const List = ({ token }) => {
     }
 
     const newV = {
-      size: newVarSize,
-      color: newVarColor,
+      size,
+      color,
       quantity: 0,
       isFeatured: false,
     };
 
     if (newVarImageFile) {
-      const key = newVarColor.trim().toLowerCase();
+      const key = color.toLowerCase();
       setEditColorImages((prev) => ({
         ...prev,
         [key]: {
-          color: newVarColor.trim(),
+          color,
           image: prev[key]?.image || null,
           newImageFile: newVarImageFile,
           newImagePreview: URL.createObjectURL(newVarImageFile),
@@ -315,7 +321,7 @@ const List = ({ token }) => {
 
     setEditVariants([...editVariants, newV]);
     setNewVarImageFile(null);
-    toast.success(`Added variety: ${newVarSize} / ${newVarColor}`);
+    toast.success(`Added variety: ${size} / ${color}`);
   };
 
   const handleRemoveEditVariety = (idx) => {
@@ -335,6 +341,20 @@ const List = ({ token }) => {
 
   const saveEditHandler = async (e) => {
     e.preventDefault();
+    if (editVariants.length === 0) {
+      toast.error("Add at least one size and color variety before saving the product.");
+      return;
+    }
+    if (editVariants.some((variant) =>
+      typeof variant.size !== "string" ||
+      typeof variant.color !== "string" ||
+      !variant.size.trim() ||
+      !variant.color.trim()
+    )) {
+      toast.error("Every product variety must include both a size and a color.");
+      return;
+    }
+
     if (editCategories.length === 0) {
       toast.error("Please select at least 1 category");
       return;
@@ -417,7 +437,7 @@ const List = ({ token }) => {
       }
     } catch (error) {
       console.log(error);
-      toast.error(error.message);
+      toast.error(error.response?.data?.message || error.message);
     }
   };
 
@@ -923,6 +943,7 @@ const List = ({ token }) => {
                     onChange={(e) => setNewVarSize(e.target.value)}
                     className="bg-slate-50 border border-slate-200 px-2 py-1 rounded-lg text-xs font-bold"
                   >
+                    <option value="">-- Size --</option>
                     {["XS", "S", "M", "L", "XL", "XXL", "3XL", "Free Size"].map((sz) => (
                       <option key={sz} value={sz}>{sz}</option>
                     ))}

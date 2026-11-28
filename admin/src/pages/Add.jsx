@@ -59,7 +59,7 @@ const Add = ({ token }) => {
   // Variety builder state
   const [variants, setVariants] = useState([]); // [{ size, color, quantity: 0 }]
   const [colorImageFiles, setColorImageFiles] = useState({}); // { normalizedColor: { color, file, preview } }
-  const [variantSize, setVariantSize] = useState("S");
+  const [variantSize, setVariantSize] = useState("");
   const [variantColor, setVariantColor] = useState("");
   const [variantImageFile, setVariantImageFile] = useState(null);
   const [published, setPublished] = useState(true);
@@ -94,7 +94,6 @@ const Add = ({ token }) => {
       }
       if (colRes.data.success && colRes.data.colors.length > 0) {
         setColorsList(colRes.data.colors);
-        setVariantColor(colRes.data.colors[0].name);
       }
     } catch (err) {
       console.log(err);
@@ -168,25 +167,31 @@ const Add = ({ token }) => {
 
   // Add a size/color stock variant and optionally set its shared color image
   const handleAddVariety = () => {
-    if (!variantColor) {
+    const size = variantSize.trim();
+    const color = variantColor.trim();
+    if (!size) {
+      toast.error("Please select a size for the variety.");
+      return;
+    }
+    if (!color) {
       toast.error("Please select or type a color for the variety.");
       return;
     }
 
     const exists = variants.some(
-      (v) => v.size === variantSize && v.color.toLowerCase() === variantColor.toLowerCase()
+      (v) => v.size.toLowerCase() === size.toLowerCase() && v.color.toLowerCase() === color.toLowerCase()
     );
     if (exists) {
       toast.warning("This size and color variety already exists.");
       return;
     }
 
-    const colorKey = variantColor.trim().toLowerCase();
+    const colorKey = color.toLowerCase();
     if (variantImageFile) {
       setColorImageFiles((prev) => ({
         ...prev,
         [colorKey]: {
-          color: variantColor.trim(),
+          color,
           file: variantImageFile,
           preview: URL.createObjectURL(variantImageFile),
         },
@@ -194,15 +199,15 @@ const Add = ({ token }) => {
     }
 
     const newVariant = {
-      size: variantSize,
-      color: variantColor,
+      size,
+      color,
       quantity: 0,
       isFeatured: false,
     };
 
     setVariants([...variants, newVariant]);
     setVariantImageFile(null);
-    toast.success(`Added variety: ${variantSize} / ${variantColor}`);
+    toast.success(`Added variety: ${size} / ${color}`);
   };
 
   const handleRemoveVariety = (index) => {
@@ -234,6 +239,20 @@ const Add = ({ token }) => {
 
     if (!name.trim()) {
       toast.error("Please enter a product title.");
+      return;
+    }
+
+    if (variants.length === 0) {
+      toast.error("Add at least one size and color variety before saving the product.");
+      return;
+    }
+    if (variants.some((variant) =>
+      typeof variant.size !== "string" ||
+      typeof variant.color !== "string" ||
+      !variant.size.trim() ||
+      !variant.color.trim()
+    )) {
+      toast.error("Every product variety must include both a size and a color.");
       return;
     }
 
@@ -370,8 +389,8 @@ const Add = ({ token }) => {
         setIsUnisex(false);
         setVariants([]);
         setColorImageFiles({});
-        setVariantSize("S");
-        setVariantColor(colorsList.length > 0 ? colorsList[0].name : "");
+        setVariantSize("");
+        setVariantColor("");
         setVariantImageFile(null);
         setFeaturedGalleryIndex(0);
         setSelectedCategories(categoriesList.length > 0 ? [categoriesList[0].name] : ["Men"]);
@@ -385,7 +404,7 @@ const Add = ({ token }) => {
       }
     } catch (error) {
       console.log(error);
-      toast.error(error.message);
+      toast.error(error.response?.data?.message || error.message);
     } finally {
       isSubmittingRef.current = false;
       setIsSubmitting(false);
@@ -802,6 +821,7 @@ const Add = ({ token }) => {
                 onChange={(e) => setVariantSize(e.target.value)}
                 className="w-full bg-white border border-slate-300 px-3 py-2 rounded-xl text-xs font-bold focus:outline-none"
               >
+                <option value="">-- Choose Size --</option>
                 {["XS", "S", "M", "L", "XL", "XXL", "3XL", "Free Size"].map((sz) => (
                   <option key={sz} value={sz}>{sz}</option>
                 ))}
