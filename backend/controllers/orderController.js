@@ -1715,13 +1715,13 @@ const adminCreateOrder = async (req, res) => {
     const suppliedSocialCode = String(client.socialCode || "").trim();
     const customerDecision = await getAdminOrderCustomerForCreation(client.phone, suppliedSocialCode);
 
-    const customerData = suppliedSocialCode ? customerDecision.customer : null;
+    const customerData = customerDecision.customer?.hasAccount ? customerDecision.customer : null;
     let resolvedClient = customerData
       ? {
           ...client,
           firstName: client.firstName || customerData.firstName,
           lastName: client.lastName || customerData.lastName,
-          email: client.email || customerData.email,
+          email: customerData.email ?? customerData.address?.email ?? "",
           gender: client.gender || customerData.gender,
           phone: customerData.phone || client.phone,
           province: client.province || customerData.address.province,

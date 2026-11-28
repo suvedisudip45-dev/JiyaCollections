@@ -1,6 +1,6 @@
 /* eslint-disable react/prop-types */
 /* eslint-disable no-unused-vars */
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import axios from "axios";
 import { backendUrl, currency } from "../App";
 import { toast } from "react-toastify";
@@ -92,6 +92,11 @@ const CreateOrder = ({ token }) => {
   const [customerLookupLoading, setCustomerLookupLoading] = useState(false);
   const [customerLookupMessage, setCustomerLookupMessage] = useState("");
   const [customerLookupError, setCustomerLookupError] = useState(false);
+  const [matchedCustomer, setMatchedCustomer] = useState(null);
+  const customerLookupRequestId = useRef(0);
+  const isExistingAccountEmailLocked = Boolean(
+    matchedCustomer?.phone === client.phone && matchedCustomer.customer?.hasAccount
+  );
 
   // Load Shipping Config, Products & Categories
   useEffect(() => {
@@ -173,12 +178,36 @@ const CreateOrder = ({ token }) => {
       : name === "street"
         ? sanitizeInput(e.target.value, { stripAllHtml: true }).slice(0, 255)
       : e.target.value;
+
+    if (name === "phone") {
+      customerLookupRequestId.current += 1;
+      setCustomerLookupLoading(false);
+      setCustomerLookupMessage("");
+      setCustomerLookupError(false);
+      if (matchedCustomer?.phone !== value) {
+        setMatchedCustomer(null);
+      }
+    }
+
     setClient((prev) => {
       const updated = { ...prev, [name]: value };
 
-      if (name === "phone") {
-        setCustomerLookupMessage("");
-        setCustomerLookupError(false);
+      if (name === "phone" && matchedCustomer?.phone && matchedCustomer.phone !== value) {
+        Object.assign(updated, {
+          firstName: "",
+          lastName: "",
+          email: "",
+          gender: "PREFER_NOT_TO_SAY",
+          province: "Bagmati Province",
+          district: "Kathmandu",
+          city: "Kathmandu",
+          ncmBranch: "Kathmandu",
+          state: "Bagmati Province",
+          zipcode: "44600",
+          country: "Nepal",
+          landmark: "",
+          street: "",
+        });
       }
 
       if (name === "province") {
@@ -219,28 +248,60 @@ const CreateOrder = ({ token }) => {
   };
 
   const lookupCustomerByPhone = async (phoneValue = client.phone) => {
-    if (!phoneValue.trim()) return;
+    const normalizedPhone = phoneValue.replace(/\D/g, "");
+    if (!normalizedPhone) return;
+    const requestId = ++customerLookupRequestId.current;
     setCustomerLookupLoading(true);
     setCustomerLookupMessage("");
     setCustomerLookupError(false);
     try {
       const response = await axios.get(`${backendUrl}/api/order/admin-customer`, {
-        params: { phone: phoneValue.trim() },
+        params: { phone: normalizedPhone },
         headers: { token },
       });
+      if (requestId !== customerLookupRequestId.current) return;
+
       if (!response.data.success) {
         setCustomerLookupError(true);
         setCustomerLookupMessage(response.data.message || "Unable to check this contact number.");
-      } else if (response.data.found) {
-        setCustomerLookupMessage("Existing customer found. Enter the details for this order below.");
+      } else if (response.data.found && response.data.customer) {
+        const customer = response.data.customer;
+        const address = customer.address || {};
+        setMatchedCustomer({ phone: normalizedPhone, customer });
+        setCustomerLookupMessage("Existing customer found; saved details loaded.");
+        setClient((prev) => {
+          if (prev.phone.replace(/\D/g, "") !== normalizedPhone) return prev;
+          return {
+            ...prev,
+            firstName: customer.firstName || address.firstName || "",
+            lastName: customer.lastName || address.lastName || "",
+            phone: normalizedPhone,
+            email: customer.email ?? address.email ?? "",
+            gender: customer.gender || address.gender || "PREFER_NOT_TO_SAY",
+            province: address.province || address.state || "Bagmati Province",
+            district: address.district || address.city || "Kathmandu",
+            city: address.city || address.ncmBranch || address.district || "Kathmandu",
+            ncmBranch: address.ncmBranch || address.city || address.district || "Kathmandu",
+            state: address.state || address.province || "Bagmati Province",
+            zipcode: address.zipcode || "44600",
+            country: address.country || "Nepal",
+            street: address.street || "",
+            landmark: address.landmark || "",
+          };
+        });
       } else {
+        setMatchedCustomer(null);
         setCustomerLookupMessage("New contact number. Continue entering the customer details.");
       }
     } catch (error) {
-      setCustomerLookupError(true);
-      setCustomerLookupMessage(error.response?.data?.message || "Unable to check this contact number.");
+      if (requestId === customerLookupRequestId.current) {
+        setCustomerLookupError(true);
+        setCustomerLookupMessage(error.response?.data?.message || "Unable to check this contact number.");
+      }
     } finally {
-      setCustomerLookupLoading(false);
+      if (requestId === customerLookupRequestId.current) {
+        setCustomerLookupLoading(false);
+      }
     }
   };
 
@@ -797,6 +858,8 @@ const CreateOrder = ({ token }) => {
     setCustomerLookupLoading(false);
     setCustomerLookupMessage("");
     setCustomerLookupError(false);
+    customerLookupRequestId.current += 1;
+    setMatchedCustomer(null);
   };
 
   return (
@@ -995,9 +1058,17 @@ const CreateOrder = ({ token }) => {
                     placeholder="customer@email.com"
                     value={client.email}
                     onChange={handleClientChange}
-                    className="w-full pl-8 pr-3 py-2 text-xs bg-gray-50/50 border border-gray-200 rounded-lg focus:bg-white focus:border-indigo-500 focus:outline-none"
+                    readOnly={isExistingAccountEmailLocked}
+                    className={`w-full pl-8 pr-3 py-2 text-xs border border-gray-200 rounded-lg focus:bg-white focus:border-indigo-500 focus:outline-none ${
+                      isExistingAccountEmailLocked ? "bg-gray-100 text-gray-500 cursor-not-allowed" : "bg-gray-50/50"
+                    }`}
                   />
                 </div>
+                {isExistingAccountEmailLocked && (
+                  <p className="mt-1 text-[10px] text-gray-500">
+                    This email is linked to the existing customer account and cannot be changed here.
+                  </p>
+                )}
             </div>
           </div>
 
