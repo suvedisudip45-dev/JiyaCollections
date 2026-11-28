@@ -1,12 +1,24 @@
-/* eslint-disable no-unused-vars */
-import React from "react";
-import Title from "../components/Title";
+import { useContext } from "react";
 import { assets } from "../assets/assets";
+import { ShopContext } from "../context/ShopContext";
+import SeoHead from "../components/SeoHead";
+
 const Contact = () => {
+  const { storefrontContent } = useContext(ShopContext);
+  const contactPhone = storefrontContent?.contactPhone?.trim() || "";
+  const contactEmail = storefrontContent?.contactEmail?.trim() || "";
+
   return (
     <div>
+      <SeoHead
+        title="Contact Aashrit Corner | Clothing Store in Nepal"
+        description="Contact Aashrit Corner for help with clothing, product availability and orders in Nepal."
+        path="/contact"
+      />
       <div className="text-center text-2xl pt-10 border-t">
-        <Title text1={"CONTACT"} text2={"US"} />
+        <h1 className="font-display text-3xl font-bold tracking-tight text-[var(--ink)]">
+          Contact Aashrit Corner
+        </h1>
       </div>
 
       <div className="my-10 flex flex-col justify-center md:flex-row gap-10 mb-28">
@@ -16,14 +28,15 @@ const Contact = () => {
           alt=""
         />
         <div className="flex flex-col justify-center items-start gap-6">
-          <p className="font-semibold text-xl text-gray-600">Our Store</p>
-          <p className="text-gray-500">
-            54709 Willms Station <br /> Suite 350, Washington, USA
+          <p className="font-semibold text-xl text-gray-600">Customer enquiries</p>
+          <p className="max-w-md text-gray-500">
+            For questions about clothing, product availability or an order, contact Aashrit Corner using the details below.
           </p>
-          <p className="text-gray-500">
-            Tel: (415) 555-0132 <br />
-            Email: admin@aamacollections.com
-          </p>
+          {contactPhone && <a className="text-gray-600 underline underline-offset-4" href={`tel:${contactPhone}`}>{contactPhone}</a>}
+          {contactEmail && <a className="text-gray-600 underline underline-offset-4" href={`mailto:${contactEmail}`}>{contactEmail}</a>}
+          {!contactPhone && !contactEmail && (
+            <p className="text-sm text-gray-500">Contact details will be published here soon.</p>
+          )}
         </div>
       </div>
     </div>

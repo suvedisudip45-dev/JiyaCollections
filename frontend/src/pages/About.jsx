@@ -2,6 +2,8 @@ import { useContext } from "react";
 import Title from "../components/Title";
 import { assets } from "../assets/assets";
 import { ShopContext } from "../context/ShopContext";
+import SeoHead from "../components/SeoHead";
+import { cleanSeoText } from "../utils/seo";
 
 const renderParagraphs = (text, className = "") => String(text || "")
   .split(/\r?\n\s*\r?\n/)
@@ -16,11 +18,22 @@ const About = () => {
   const description = String(aboutPage.description || "").trim();
   const missionDescription = String(aboutPage.missionDescription || "").trim();
   const whyCards = (aboutPage.whyCards || []).filter((card) => String(card.description || "").trim());
+  const aboutDescription = cleanSeoText(
+    [description, missionDescription].filter(Boolean).join(" ") ||
+      "Learn about Aashrit Corner, a clothing and attire store serving customers in Nepal."
+  );
 
   return (
     <div>
+      <SeoHead
+        title={`${aboutPage.title || "About Aashrit Corner"} | Aashrit Corner`}
+        description={aboutDescription}
+        path="/about"
+      />
       <div className="border-t pt-8 text-center text-2xl">
-        <Title text1={aboutPage.title || "About Us"} />
+        <h1 className="font-display text-3xl font-bold tracking-tight text-[var(--ink)]">
+          {aboutPage.title || "About Aashrit Corner"}
+        </h1>
       </div>
 
       {(description || missionDescription) && (

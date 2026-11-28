@@ -3,8 +3,8 @@ export const DEFAULT_STOREFRONT_CONTENT = {
   announcementSecondary: "Made for everyday movement",
   logoImage: "",
   footerDescription: "",
-  contactPhone: "+1-8515-56789",
-  contactEmail: "contact@aamacollections.com",
+  contactPhone: "",
+  contactEmail: "",
   aboutPage: {
     image: "",
     title: "About Us",

@@ -824,8 +824,8 @@ model StorefrontContentConfig {
   announcementSecondary String   @default("Made for everyday movement") @db.VarChar(180)
   logoImage             String?  @db.Text
   footerDescription     String   @db.Text
-  contactPhone          String   @default("+1-8515-56789") @db.VarChar(80)
-  contactEmail          String   @default("contact@aamacollections.com") @db.VarChar(254)
+  contactPhone          String   @default("") @db.VarChar(80)
+  contactEmail          String   @default("") @db.VarChar(254)
   benefits              Json
   aboutPage             Json?
   termsAndConditions    Json?

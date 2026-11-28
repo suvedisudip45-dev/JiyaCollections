@@ -1,5 +1,6 @@
 /* eslint-disable no-unused-vars */
 import React, { useContext } from "react";
+import { Link } from "react-router-dom";
 import { assets } from "../assets/assets";
 import { ShopContext } from "../context/ShopContext";
 
@@ -19,10 +20,10 @@ const Footer = () => {
         <div>
           <p className="eyebrow mb-5">Company</p>
           <ul className="flex flex-col gap-3 text-[#77776e]">
-            <li>Home</li>
-            <li>About us</li>
-            <li>Delivery</li>
-            <li>Privacy policy</li>
+            <li><Link to="/" className="transition-colors hover:text-[var(--ink)]">Home</Link></li>
+            <li><Link to="/shop" className="transition-colors hover:text-[var(--ink)]">Shop clothing</Link></li>
+            <li><Link to="/about" className="transition-colors hover:text-[var(--ink)]">About Aashrit Corner</Link></li>
+            <li><Link to="/contact" className="transition-colors hover:text-[var(--ink)]">Contact</Link></li>
           </ul>
         </div>
         <div>

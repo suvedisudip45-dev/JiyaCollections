@@ -6,8 +6,8 @@ export const DEFAULT_STOREFRONT_CONTENT = Object.freeze({
   announcementSecondary: "Made for everyday movement",
   logoImage: "",
   footerDescription: "",
-  contactPhone: "+1-8515-56789",
-  contactEmail: "contact@aamacollections.com",
+  contactPhone: "",
+  contactEmail: "",
   aboutPage: {
     image: "",
     title: "About Us",
@@ -85,8 +85,14 @@ const normalizeContent = (config) => ({
   announcementSecondary: config?.announcementSecondary ?? DEFAULT_STOREFRONT_CONTENT.announcementSecondary,
   logoImage: config?.logoImage ?? DEFAULT_STOREFRONT_CONTENT.logoImage,
   footerDescription: config?.footerDescription ?? DEFAULT_STOREFRONT_CONTENT.footerDescription,
-  contactPhone: config?.contactPhone ?? DEFAULT_STOREFRONT_CONTENT.contactPhone,
-  contactEmail: config?.contactEmail ?? DEFAULT_STOREFRONT_CONTENT.contactEmail,
+  contactPhone:
+    config?.contactPhone && config.contactPhone !== "+1-8515-56789"
+      ? config.contactPhone
+      : DEFAULT_STOREFRONT_CONTENT.contactPhone,
+  contactEmail:
+    config?.contactEmail && config.contactEmail !== "contact@aamacollections.com"
+      ? config.contactEmail
+      : DEFAULT_STOREFRONT_CONTENT.contactEmail,
   aboutPage: config?.aboutPage && typeof config.aboutPage === "object"
     ? { ...DEFAULT_STOREFRONT_CONTENT.aboutPage, ...config.aboutPage }
     : DEFAULT_STOREFRONT_CONTENT.aboutPage,

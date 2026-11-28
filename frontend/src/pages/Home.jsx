@@ -10,10 +10,42 @@ import { ArrowUpRight } from "lucide-react";
 import { ShopContext } from "../context/ShopContext";
 import { assets } from "../assets/assets";
 import axios from "axios";
+import SeoHead from "../components/SeoHead";
+import { getAbsoluteSiteUrl } from "../utils/seo";
 
 const Home = () => {
   const { products, backendUrl } = useContext(ShopContext);
   const [subcategories, setSubcategories] = useState([]);
+  const featuredProduct =
+    products.find((product) => product.newInStore) || products[0] || null;
+  const featuredImage = Array.isArray(featuredProduct?.image)
+    ? featuredProduct.image[0] || ""
+    : featuredProduct?.image || "";
+  const homeDescription =
+    "Discover contemporary men's and women's clothing in Nepal. Shop everyday essentials and streetwear-inspired styles at Aashrit Corner.";
+  const siteUrl = getAbsoluteSiteUrl("/");
+  const homeStructuredData = [
+    {
+      "@context": "https://schema.org",
+      "@type": "OnlineStore",
+      "@id": `${siteUrl}#store`,
+      name: "Aashrit Corner",
+      url: siteUrl,
+      logo: getAbsoluteSiteUrl(assets.logo),
+      description: homeDescription,
+      areaServed: { "@type": "Country", name: "Nepal" },
+      currenciesAccepted: "NPR",
+    },
+    {
+      "@context": "https://schema.org",
+      "@type": "WebSite",
+      "@id": `${siteUrl}#website`,
+      name: "Aashrit Corner",
+      url: siteUrl,
+      inLanguage: "en-NP",
+      publisher: { "@id": `${siteUrl}#store` },
+    },
+  ];
 
   useEffect(() => {
     axios
@@ -71,7 +103,23 @@ const Home = () => {
 
   return (
     <div className="overflow-hidden">
+      <SeoHead
+        title="Aashrit Corner | Contemporary Clothing in Nepal"
+        description={homeDescription}
+        path="/"
+        image={featuredImage}
+        structuredData={homeStructuredData}
+      />
       <Hero />
+
+      <section className="storefront-section py-8 text-center sm:py-10">
+        <h1 className="font-display text-2xl font-bold tracking-tight text-[var(--ink)] sm:text-3xl">
+          Contemporary clothing for Nepal
+        </h1>
+        <p className="mx-auto mt-3 max-w-2xl text-sm leading-relaxed text-[var(--muted)]">
+          Explore thoughtfully selected everyday essentials and streetwear-inspired styles for men and women at Aashrit Corner.
+        </p>
+      </section>
 
       {/* --- ATTRACTIVE CATEGORY SHOWCASE TILES (STREETWEAR EDITORIAL) --- */}
       <section className="storefront-section py-6 sm:py-8 lg:py-12">

@@ -21,6 +21,20 @@ test("storefront content uses defaults when no configuration exists", async () =
   assert.equal(termsVersion, getTermsAndConditionsVersion(DEFAULT_STOREFRONT_CONTENT.termsAndConditions));
 });
 
+test("legacy placeholder contact details are not exposed as storefront contact information", async () => {
+  const content = await getStorefrontContent({
+    storefrontContentConfig: {
+      findUnique: async () => ({
+        contactPhone: "+1-8515-56789",
+        contactEmail: "contact@aamacollections.com",
+      }),
+    },
+  });
+
+  assert.equal(content.contactPhone, "");
+  assert.equal(content.contactEmail, "");
+});
+
 test("storefront content update saves announcements and benefit cards", async () => {
   const content = {
     ...DEFAULT_STOREFRONT_CONTENT,
@@ -80,6 +94,8 @@ test("storefront content accepts blank optional promotional and About copy", asy
   const content = await updateStorefrontContent(DEFAULT_STOREFRONT_CONTENT, client);
 
   assert.equal(content.footerDescription, "");
+  assert.equal(content.contactPhone, "");
+  assert.equal(content.contactEmail, "");
   assert.equal(content.aboutPage.description, "");
   assert.equal(content.aboutPage.missionDescription, "");
   assert.ok(content.aboutPage.whyCards.every((card) => card.description === ""));

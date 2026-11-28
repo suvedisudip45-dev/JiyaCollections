@@ -4,6 +4,8 @@ import { ArrowLeft, Loader2, Minus, Plus, ShoppingBag } from "lucide-react";
 import axios from "axios";
 import { ShopContext } from "../context/ShopContext";
 import { getSharedComboBundleVariants } from "../utils/comboBundleVariants";
+import SeoHead from "../components/SeoHead";
+import { cleanSeoText, getAbsoluteSiteUrl } from "../utils/seo";
 
 const ComboBundle = () => {
   const { slug } = useParams();
@@ -67,6 +69,44 @@ const ComboBundle = () => {
   const gallery = Array.isArray(comboBundle?.image) ? comboBundle.image : [];
   const heroImage = comboBundle?.bannerImage || gallery[0] || "";
   const categoryLabel = comboBundle?.category?.name || categoryName;
+  const bundleCanonicalPath = `/combo-bundles/${encodeURIComponent(slug)}`;
+  const bundleCanonicalUrl = getAbsoluteSiteUrl(bundleCanonicalPath);
+  const bundleSeoDescription = cleanSeoText(
+    comboBundle.description ||
+      `Explore the ${comboBundle.name} clothing bundle at Aashrit Corner in Nepal.`
+  );
+  const bundleStructuredData = [
+    {
+      "@context": "https://schema.org",
+      "@type": "Product",
+      name: comboBundle.name,
+      description: bundleSeoDescription,
+      ...(heroImage ? { image: [heroImage] } : {}),
+      ...(categoryLabel ? { category: categoryLabel } : {}),
+      brand: { "@type": "Brand", name: "Aashrit Corner" },
+      offers: {
+        "@type": "Offer",
+        url: bundleCanonicalUrl,
+        priceCurrency: "NPR",
+        price: unitPrice,
+        availability:
+          variants.some((variant) => Number(variant.availableQuantity) > 0)
+            ? "https://schema.org/InStock"
+            : "https://schema.org/OutOfStock",
+        itemCondition: "https://schema.org/NewCondition",
+        seller: { "@type": "Organization", name: "Aashrit Corner" },
+      },
+    },
+    {
+      "@context": "https://schema.org",
+      "@type": "BreadcrumbList",
+      itemListElement: [
+        { "@type": "ListItem", position: 1, name: "Home", item: getAbsoluteSiteUrl("/") },
+        { "@type": "ListItem", position: 2, name: "Shop", item: getAbsoluteSiteUrl("/shop") },
+        { "@type": "ListItem", position: 3, name: comboBundle.name, item: bundleCanonicalUrl },
+      ],
+    },
+  ];
 
   const handleCheckout = () => {
     if (!comboBundle || !selectedVariant || quantity > maxQuantity) return;
@@ -85,14 +125,42 @@ const ComboBundle = () => {
   };
 
   if (loading) {
-    return <div className="flex min-h-[55vh] items-center justify-center text-xs font-bold uppercase tracking-[0.14em] text-[var(--muted)]"><Loader2 size={18} className="mr-2 animate-spin" />Loading combo bundle</div>;
+    return (
+      <>
+        <SeoHead
+          title="Clothing bundle | Aashrit Corner"
+          description="Explore curated clothing bundles at Aashrit Corner in Nepal."
+          path={`/combo-bundles/${encodeURIComponent(slug)}`}
+        />
+        <div className="flex min-h-[55vh] items-center justify-center text-xs font-bold uppercase tracking-[0.14em] text-[var(--muted)]"><Loader2 size={18} className="mr-2 animate-spin" />Loading combo bundle</div>
+      </>
+    );
   }
 
   if (!comboBundle) {
-    return <main className="mx-auto max-w-3xl px-5 py-24 text-center"><h1 className="text-2xl font-black uppercase">Combo bundle unavailable</h1><p className="mt-3 text-sm text-[var(--muted)]">{error}</p><Link to={`/combo-bundles?category=${encodeURIComponent(categoryName)}&categoryId=${encodeURIComponent(categoryId)}`} className="mt-6 inline-flex items-center gap-2 text-xs font-bold uppercase underline underline-offset-4"><ArrowLeft size={15} />Browse combo bundles</Link></main>;
+    return (
+      <>
+        <SeoHead
+          title="Clothing bundle unavailable | Aashrit Corner"
+          description="This Aashrit Corner clothing bundle is no longer available."
+          path={`/combo-bundles/${encodeURIComponent(slug)}`}
+          noindex
+        />
+        <main className="mx-auto max-w-3xl px-5 py-24 text-center"><h1 className="text-2xl font-black uppercase">Combo bundle unavailable</h1><p className="mt-3 text-sm text-[var(--muted)]">{error}</p><Link to={`/combo-bundles?category=${encodeURIComponent(categoryName)}&categoryId=${encodeURIComponent(categoryId)}`} className="mt-6 inline-flex items-center gap-2 text-xs font-bold uppercase underline underline-offset-4"><ArrowLeft size={15} />Browse combo bundles</Link></main>
+      </>
+    );
   }
 
   return (
+    <>
+    <SeoHead
+      title={`${comboBundle.name} | Clothing Bundle in Nepal | Aashrit Corner`}
+      description={bundleSeoDescription}
+      path={bundleCanonicalPath}
+      image={heroImage}
+      pageType="product"
+      structuredData={bundleStructuredData}
+    />
     <main className="mx-auto w-full max-w-[1440px] pb-16">
       <div className="px-4 pt-4 sm:px-8">
         <nav aria-label="Breadcrumb" className="flex items-center gap-2 overflow-x-auto whitespace-nowrap border-b border-[var(--line)] pb-3 text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--muted)]">
@@ -173,6 +241,7 @@ const ComboBundle = () => {
         </div>
       </section>
     </main>
+    </>
   );
 };
 

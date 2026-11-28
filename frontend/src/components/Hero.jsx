@@ -49,9 +49,9 @@ const Hero = () => {
         {/* Content Anchored at Bottom */}
         <div className="absolute bottom-0 left-0 right-0 z-20 p-6 sm:p-8 space-y-4">
           <div>
-            <h1 className="text-3xl sm:text-4xl font-black uppercase tracking-tight text-white leading-tight drop-shadow-md">
+            <h2 className="text-3xl sm:text-4xl font-black uppercase tracking-tight text-white leading-tight drop-shadow-md">
               {featuredProduct?.name || "THE NEW STREET EDIT"}
-            </h1>
+            </h2>
           </div>
 
           {/* Price Tag Bar */}
@@ -110,10 +110,10 @@ const Hero = () => {
 
           {/* Headline */}
           <div>
-            <h1 className="text-6xl xl:text-7xl font-black uppercase tracking-tight text-white leading-[0.95]">
+            <h2 className="text-6xl xl:text-7xl font-black uppercase tracking-tight text-white leading-[0.95]">
               New in <br />
               <span className="text-amber-400">Store</span>
-            </h1>
+            </h2>
             <p className="mt-4 text-lg font-semibold text-white/90 capitalize max-w-md">
               {featuredProduct?.name || "Signature Garments & Streetwear Essentials"}
             </p>

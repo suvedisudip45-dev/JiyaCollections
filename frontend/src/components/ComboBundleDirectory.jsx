@@ -4,6 +4,8 @@ import { ArrowRight } from "lucide-react";
 import axios from "axios";
 import { ShopContext } from "../context/ShopContext";
 import Pagination from "./Pagination";
+import SeoHead from "./SeoHead";
+import { cleanSeoText, getAbsoluteSiteUrl } from "../utils/seo";
 
 const BUNDLE_PAGE_SIZE = 12;
 
@@ -30,6 +32,30 @@ const ComboBundleDirectory = () => {
 
   const requestedCategoryId = searchParams.get("categoryId");
   const requestedCategoryName = searchParams.get("category") || "";
+  const displayedCategoryName = category?.name || requestedCategoryName;
+  const directoryPath = displayedCategoryName
+    ? `/combo-bundles?category=${encodeURIComponent(displayedCategoryName)}`
+    : "/combo-bundles";
+  const directoryDescription = cleanSeoText(
+    displayedCategoryName
+      ? `Explore curated ${displayedCategoryName} clothing bundles at Aashrit Corner in Nepal.`
+      : "Explore clothing and attire at Aashrit Corner. Browse curated styles and everyday essentials for Nepal."
+  );
+  const bundleStructuredData = comboBundles.length
+    ? {
+        "@context": "https://schema.org",
+        "@type": "ItemList",
+        name: `${displayedCategoryName} combo bundles`,
+        itemListElement: comboBundles.map((bundle, index) => ({
+          "@type": "ListItem",
+          position: index + 1,
+          name: bundle.name,
+          url: getAbsoluteSiteUrl(
+            `/combo-bundles/${encodeURIComponent(bundle.slug || bundle.id)}`
+          ),
+        })),
+      }
+    : null;
 
   useEffect(() => {
     let cancelled = false;
@@ -96,6 +122,13 @@ const ComboBundleDirectory = () => {
 
   return (
     <main className="mx-auto w-full max-w-[1440px] pb-16">
+      <SeoHead
+        title={`${displayedCategoryName ? `${displayedCategoryName} ` : ""}Clothing Bundles in Nepal | Aashrit Corner`}
+        description={directoryDescription}
+        path={directoryPath}
+        noindex={!loading && (!displayedCategoryName || comboBundles.length === 0)}
+        structuredData={bundleStructuredData}
+      />
       <section className="border-b border-[var(--line)] bg-[var(--paper)] px-5 py-12 text-center sm:px-8 sm:py-16">
         <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[var(--accent)]">
           {category?.name || requestedCategoryName || "Shop"}

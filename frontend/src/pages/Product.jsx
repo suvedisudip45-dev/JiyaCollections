@@ -6,6 +6,8 @@ import { assets } from "../assets/assets";
 import RelatedProducts from "../components/RelatedProducts";
 import ReviewSection from "../components/ReviewSection";
 import StructuredDescriptionContent from "../components/StructuredDescriptionContent";
+import SeoHead from "../components/SeoHead";
+import { cleanSeoText, getAbsoluteSiteUrl } from "../utils/seo";
 import { toast } from "react-toastify";
 import {
   Heart,
@@ -448,23 +450,31 @@ const Product = () => {
 
   if (!productData) {
     return (
-      <div className="min-h-[60vh] flex flex-col justify-center items-center gap-3">
-        {productLoadError ? (
-          <>
-            <p className="text-sm font-semibold text-gray-700">{productLoadError}</p>
-            <Link to="/shop" className="text-xs font-bold uppercase tracking-widest text-gray-500 underline">
-              Return to shop
-            </Link>
-          </>
-        ) : (
-          <>
-            <div className="w-10 h-10 border-3 border-black border-t-transparent rounded-full animate-spin"></div>
-            <p className="text-xs font-semibold uppercase tracking-widest text-gray-500">
-              Loading garment details...
-            </p>
-          </>
-        )}
-      </div>
+      <>
+        <SeoHead
+          title="Clothing product | Aashrit Corner"
+          description="Explore contemporary clothing at Aashrit Corner in Nepal."
+          path={`/product/${encodeURIComponent(productId)}`}
+          noindex={Boolean(productLoadError)}
+        />
+        <div className="min-h-[60vh] flex flex-col justify-center items-center gap-3">
+          {productLoadError ? (
+            <>
+              <p className="text-sm font-semibold text-gray-700">{productLoadError}</p>
+              <Link to="/shop" className="text-xs font-bold uppercase tracking-widest text-gray-500 underline">
+                Return to shop
+              </Link>
+            </>
+          ) : (
+            <>
+              <div className="w-10 h-10 border-3 border-black border-t-transparent rounded-full animate-spin"></div>
+              <p className="text-xs font-semibold uppercase tracking-widest text-gray-500">
+                Loading garment details...
+              </p>
+            </>
+          )}
+        </div>
+      </>
     );
   }
 
@@ -529,8 +539,69 @@ const Product = () => {
       : Number(productData.price || 0);
   const savings = displayDiscount > 0 ? Number(productData.price) - finalPrice : 0;
   const isWishlisted = wishlist.includes(productData._id || productData.id);
+  const productCanonicalPath = `/product/${encodeURIComponent(productData._id || productData.id || productId)}`;
+  const productCanonicalUrl = getAbsoluteSiteUrl(productCanonicalPath);
+  const productSeoDescription = cleanSeoText(
+    productBio ||
+      `${productData.name} from Aashrit Corner. Explore contemporary clothing online in Nepal.`,
+    160
+  );
+  const productStructuredData = [
+    {
+      "@context": "https://schema.org",
+      "@type": "Product",
+      name: productData.name,
+      description: productSeoDescription,
+      ...(imageList.length ? { image: imageList } : {}),
+      ...(productData.sku ? { sku: productData.sku } : {}),
+      ...(productData.category
+        ? { category: productData.category }
+        : {}),
+      brand: { "@type": "Brand", name: "Aashrit Corner" },
+      offers: {
+        "@type": "Offer",
+        url: productCanonicalUrl,
+        priceCurrency: "NPR",
+        price: Number(finalPrice),
+        availability: isOutOfStock
+          ? "https://schema.org/OutOfStock"
+          : "https://schema.org/InStock",
+        itemCondition: "https://schema.org/NewCondition",
+        seller: { "@type": "Organization", name: "Aashrit Corner" },
+      },
+      ...(reviewStats.totalReviews > 0 && reviewStats.averageRating > 0
+        ? {
+            aggregateRating: {
+              "@type": "AggregateRating",
+              ratingValue: reviewStats.averageRating,
+              reviewCount: reviewStats.totalReviews,
+              bestRating: 5,
+              worstRating: 1,
+            },
+          }
+        : {}),
+    },
+    {
+      "@context": "https://schema.org",
+      "@type": "BreadcrumbList",
+      itemListElement: [
+        { "@type": "ListItem", position: 1, name: "Home", item: getAbsoluteSiteUrl("/") },
+        { "@type": "ListItem", position: 2, name: "Shop", item: getAbsoluteSiteUrl("/shop") },
+        { "@type": "ListItem", position: 3, name: productData.name, item: productCanonicalUrl },
+      ],
+    },
+  ];
 
   return (
+    <>
+    <SeoHead
+      title={`${productData.name}${productData.category ? ` | ${productData.category}` : ""} | Aashrit Corner`}
+      description={productSeoDescription}
+      path={productCanonicalPath}
+      image={imageList[0] || ""}
+      pageType="product"
+      structuredData={productStructuredData}
+    />
     <div className="min-w-0 pt-4 pb-20 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 animate-fade-in">
       {/* --- Breadcrumbs --- */}
       <nav
@@ -1495,6 +1566,7 @@ const Product = () => {
         </div>
       )}
     </div>
+    </>
   );
 };
 

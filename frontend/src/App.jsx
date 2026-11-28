@@ -1,6 +1,7 @@
 /* eslint-disable no-unused-vars */
+/* eslint-disable react/prop-types */
 import React, { useContext } from "react";
-import { Routes, Route, Navigate, Outlet } from "react-router-dom";
+import { Routes, Route, Navigate, Outlet, useLocation } from "react-router-dom";
 import Home from "./pages/Home";
 import Collection from "./pages/Collection";
 import ComboBundle from "./pages/ComboBundle";
@@ -23,6 +24,7 @@ import Wishlist from "./pages/Wishlist";
 import MarketingCards from "./pages/MarketingCards";
 import { ShopContext } from "./context/ShopContext";
 import { installAuthInterceptor } from "./api/authInterceptor";
+import SeoHead from "./components/SeoHead";
 
 installAuthInterceptor();
 
@@ -38,8 +40,28 @@ const FeatureRoute = ({ enabled, children }) => {
 
 const App = () => {
   const { platformFeatures } = useContext(ShopContext);
+  const { pathname } = useLocation();
+  const privatePageNames = {
+    "/cart": "Shopping cart",
+    "/login": "Customer account",
+    "/place-order": "Checkout",
+    "/orders": "Your orders",
+    "/profile": "Your profile",
+    "/wishlist": "Your wishlist",
+    "/marketing-cards": "Marketing cards",
+  };
+  const privatePageName = privatePageNames[pathname];
+
   return (
     <div className="fashion-shell min-h-screen">
+      {privatePageName && (
+        <SeoHead
+          title={`${privatePageName} | Aashrit Corner`}
+          description="Customer account page for Aashrit Corner."
+          path={pathname}
+          noindex
+        />
+      )}
       <ToastContainer />
       <Navbar />
       <SearchBar />

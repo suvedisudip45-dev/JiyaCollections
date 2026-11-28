@@ -2,6 +2,8 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ShopContext } from "../context/ShopContext";
 import ProductItem from "../components/ProductItem";
+import SeoHead from "../components/SeoHead";
+import { cleanSeoText, getAbsoluteSiteUrl } from "../utils/seo";
 import axios from "axios";
 import { Loader2, ArrowUpDown } from "lucide-react";
 
@@ -171,6 +173,57 @@ const Collection = () => {
   };
 
   const displayedProducts = getProcessedProducts();
+  const activeCategory = subCategory[0] || category[0] || "";
+  const formatCategoryName = (value) => {
+    if (value.toLowerCase() === "men") return "Men's";
+    if (value.toLowerCase() === "women") return "Women's";
+    return value;
+  };
+  const seoCategoryName = [category[0], subCategory[0]]
+    .filter(Boolean)
+    .map(formatCategoryName)
+    .join(" ");
+  const canonicalParams = new URLSearchParams();
+  if (category[0]) canonicalParams.set("category", category[0]);
+  if (subCategory[0]) canonicalParams.set("subcategory", subCategory[0]);
+  if (featuredFilter) canonicalParams.set("featured", featuredFilter);
+  const canonicalQuery = canonicalParams.toString();
+  const canonicalPath = `/shop${canonicalQuery ? `?${canonicalQuery}` : ""}`;
+  const collectionTitle = subCategory[0] || category[0]
+    ? `${seoCategoryName}${subCategory[0] ? "" : " Clothing"} in Nepal | Aashrit Corner`
+    : featuredFilter === "new"
+      ? "New Clothing Arrivals in Nepal | Aashrit Corner"
+      : featuredFilter === "bestseller"
+        ? "Best-Selling Clothing in Nepal | Aashrit Corner"
+        : "Shop Contemporary Clothing in Nepal | Aashrit Corner";
+  const collectionDescription = cleanSeoText(
+    subCategory[0]
+      ? `Shop ${seoCategoryName.toLowerCase()} at Aashrit Corner. Explore contemporary clothing and everyday essentials online in Nepal.`
+      : category[0]
+        ? `Explore ${seoCategoryName.toLowerCase()} clothing at Aashrit Corner. Shop contemporary styles and everyday essentials online in Nepal.`
+      : featuredFilter === "new"
+        ? "Discover the latest clothing arrivals at Aashrit Corner. Explore contemporary everyday styles for men and women in Nepal."
+        : featuredFilter === "bestseller"
+          ? "Shop popular clothing and everyday essentials at Aashrit Corner, a contemporary clothing store serving Nepal."
+          : "Shop contemporary clothing, everyday essentials and streetwear-inspired styles for men and women at Aashrit Corner in Nepal."
+  );
+  const collectionStructuredData = displayedProducts.length
+    ? {
+        "@context": "https://schema.org",
+        "@type": "ItemList",
+        name: activeCategory || "Clothing collection",
+        itemListElement: displayedProducts.slice(0, 20).map((product, index) => {
+          const productId = product._id || product.id;
+          return {
+            "@type": "ListItem",
+            position: index + 1,
+            url: getAbsoluteSiteUrl(`/product/${encodeURIComponent(productId)}`),
+            name: product.name,
+          };
+        }),
+      }
+    : null;
+
   // Subcategory or Category Banner Title
   const bannerTitle = subCategory[0]
     ? subCategory[0].toUpperCase()
@@ -190,6 +243,13 @@ const Collection = () => {
 
   return (
     <div className="mx-auto w-full max-w-[1440px] pb-16">
+      <SeoHead
+        title={collectionTitle}
+        description={collectionDescription}
+        path={canonicalPath}
+        image={heroImage || ""}
+        structuredData={collectionStructuredData}
+      />
       {/* --- HERO BANNER & BREADCRUMBS SECTION (BONKERS CORNER STYLE) --- */}
       <section className="relative w-full overflow-hidden bg-stone-200">
         {heroImage ? (
