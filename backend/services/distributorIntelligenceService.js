@@ -56,7 +56,7 @@ export const getSalesVelocity = async ({
     where: {
       date: { gte: BigInt(range.start.getTime()), lt: BigInt(range.end.getTime()) },
       ...(assignmentOrderIds.length ? {
-        OR: [{ distributorId }, { id: { in: assignmentOrderIds } }, { directNotes: { contains: "B2B wholesale" } }],
+        OR: [{ distributorId }, { id: { in: assignmentOrderIds } }],
       } : { distributorId }),
     },
     select: { id: true, status: true, items: true, amount: true, distributorId: true, paymentMethod: true, date: true },
@@ -388,7 +388,7 @@ export const getProfitability = async ({
     orderRows.push({
       orderId: order.id,
       orderReference: order.orderReference,
-      channel: order.directOrderType === "HUB_VISIT" ? "RETAIL" : order.directOrderType === "PHONE_ORDER" ? "PHONE_RETAIL" : "WHOLESALE",
+      channel: order.directOrderType === "HUB_VISIT" ? "RETAIL" : order.directOrderType === "PHONE_ORDER" ? "PHONE_RETAIL" : "CUSTOMER_ORDER",
       grossSales: orderSales.toFixed(2),
       grossProfit: orderCostKnown ? orderProfit.toFixed(2) : null,
       costAvailable: orderCostKnown,

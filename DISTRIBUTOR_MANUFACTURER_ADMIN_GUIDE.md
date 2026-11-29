@@ -1100,8 +1100,8 @@ story/template delivery records.
     `distributor:operations_run`, and `distributor:operations_acknowledge`
     permissions protect the dashboard, manual run, and acknowledgement paths.
     Acknowledging records lifecycle metadata and an audit event; it does not
-    resolve findings or alter inventory, delivery, COD, wholesale, or accounting
-    source records.
+    resolve findings or alter inventory, delivery, COD, or accounting source
+    records.
 
 ## 8. Important distinctions and implementation gaps
 

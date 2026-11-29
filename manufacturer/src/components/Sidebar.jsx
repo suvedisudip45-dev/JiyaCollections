@@ -183,13 +183,6 @@ const Sidebar = ({ isOpen = false, onClose }) => {
                 </div>
               </NavLink>
 
-              <NavLink to="/wholesale/dealers" className={navLinkStyle}>
-                <div className="flex items-center gap-3">
-                  <Building className="w-4 h-4 text-indigo-600" />
-                  <span>Dealer Accounts</span>
-                </div>
-              </NavLink>
-
               <NavLink to="/inventory" className={navLinkStyle}>
                 <div className="flex items-center gap-3">
                   <Boxes className="w-4 h-4 text-emerald-600" />

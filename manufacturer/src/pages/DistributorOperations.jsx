@@ -297,7 +297,7 @@ const DistributorOperations = () => {
           })}
         </div>
         <p className="mt-3 text-[11px] leading-5 text-[#777]">
-          This phase does not infer inventory-vs-ledger totals, wholesale receivables, COD settlement, or general-ledger
+          This phase does not infer inventory-vs-ledger totals, COD settlement, or general-ledger
           mismatches. Those require separate authoritative source-link checks. Each listed source is bounded; capped or
           unavailable sources are labeled incomplete instead of being treated as clean.
         </p>

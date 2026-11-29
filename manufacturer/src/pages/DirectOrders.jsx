@@ -56,26 +56,16 @@ const DirectOrders = () => {
   const [selectedVariantIdx, setSelectedVariantIdx] = useState(0);
   const [itemQty, setItemQty] = useState(1);
   const [barcodeCode, setBarcodeCode] = useState("");
-  const [billingMode, setBillingMode] = useState("RETAIL");
-  const [wholesaleDealers, setWholesaleDealers] = useState([]);
-  const [selectedDealerId, setSelectedDealerId] = useState("");
-  const [wholesaleQuotations, setWholesaleQuotations] = useState([]);
 
   const fetchDirectOrders = useCallback(async () => {
     if (!token) return;
     setLoading(true);
     try {
-      const [ordersRes, invRes, dealersRes, quotationsRes] = await Promise.all([
+      const [ordersRes, invRes] = await Promise.all([
         axios.get(`${backendUrl}/api/distributor/orders/direct?page=${page}&limit=10`, {
           headers: { token },
         }),
         axios.get(`${backendUrl}/api/distributor/inventory?page=1&limit=100`, {
-          headers: { token },
-        }),
-        axios.get(`${backendUrl}/api/distributor/wholesale/dealers`, {
-          headers: { token },
-        }),
-        axios.get(`${backendUrl}/api/distributor/wholesale/quotations`, {
           headers: { token },
         }),
       ]);
@@ -115,8 +105,6 @@ const DirectOrders = () => {
         });
         setInventory([...productsById.values()]);
       }
-      if (dealersRes.data.success) setWholesaleDealers(dealersRes.data.dealers || []);
-      if (quotationsRes.data.success) setWholesaleQuotations(quotationsRes.data.quotations || []);
     } catch (err) {
       toast.error("Failed to load direct orders");
     } finally {
@@ -278,10 +266,6 @@ const DirectOrders = () => {
       toast.error("Please add at least 1 garment to the order.");
       return;
     }
-    if (billingMode === "WHOLESALE" && !selectedDealerId) {
-      toast.error("Select a dealer or boutique for a wholesale quotation.");
-      return;
-    }
     if (!customerName.trim() || !customerPhone.trim()) {
       toast.error("Customer Name and Phone number are required.");
       return;
@@ -293,26 +277,6 @@ const DirectOrders = () => {
 
     setSubmitting(true);
     try {
-      if (billingMode === "WHOLESALE") {
-        const response = await axios.post(
-          `${backendUrl}/api/distributor/wholesale/quotations`,
-          {
-            dealerId: selectedDealerId,
-            idempotencyKey: `ui:${Date.now()}:${Math.random().toString(36).slice(2)}`,
-            lines: cartItems.map((item) => ({
-              inventorySkuId: item.inventorySkuId,
-              quantity: item.quantity,
-            })),
-          },
-          { headers: { token } },
-        );
-        toast.success("Wholesale quotation created at server-calculated pricing.");
-        setWholesaleQuotations((current) => [response.data.quotation, ...current]);
-        setCreateModalOpen(false);
-        setCartItems([]);
-        fetchDirectOrders();
-        return;
-      }
       const payload = {
         directOrderType: orderType,
         customerName: customerName.trim(),
@@ -321,7 +285,6 @@ const DirectOrders = () => {
         street: streetAddress.trim() || undefined,
         city: city.trim() || distributor?.city || "Kathmandu",
         paymentMethod,
-        billingMode,
         notes: orderNotes.trim(),
         items: cartItems.map((c) => ({
           productId: c.productId,
@@ -430,60 +393,6 @@ const DirectOrders = () => {
           </button>
         </div>
       </div>
-
-      {wholesaleQuotations.length > 0 && (
-        <div className="rounded-2xl border border-indigo-200 bg-white p-4">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-indigo-900">Wholesale quotations</h2>
-          <div className="mt-3 grid gap-2 lg:grid-cols-2">
-            {wholesaleQuotations.slice(0, 6).map((quotation) => (
-              <div key={quotation.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 p-3">
-                <div>
-                  <p className="text-xs font-bold text-slate-900">{quotation.quotationNumber}</p>
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    {quotation.dealer?.businessName || "Dealer"} - {quotation.status} - {currency}{Number(quotation.totalAmount || 0).toLocaleString()}
-                  </p>
-                </div>
-                <div className="flex gap-2">
-                  {quotation.status === "DRAFT" && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          await axios.post(`${backendUrl}/api/distributor/wholesale/quotations/${quotation.id}/approve`, {}, { headers: { token } });
-                          toast.success("Quotation approved.");
-                          fetchDirectOrders();
-                        } catch (error) {
-                          toast.error(error.response?.data?.message || "Could not approve quotation.");
-                        }
-                      }}
-                      className="rounded-lg border border-indigo-300 px-2.5 py-1.5 text-[11px] font-bold text-indigo-700"
-                    >
-                      Approve
-                    </button>
-                  )}
-                  {quotation.status === "APPROVED" && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          await axios.post(`${backendUrl}/api/distributor/wholesale/quotations/${quotation.id}/convert`, { paymentMethod: "CREDIT" }, { headers: { token } });
-                          toast.success("Quotation converted into a wholesale order.");
-                          fetchDirectOrders();
-                        } catch (error) {
-                          toast.error(error.response?.data?.message || "Could not convert quotation.");
-                        }
-                      }}
-                      className="rounded-lg bg-indigo-700 px-2.5 py-1.5 text-[11px] font-bold text-white"
-                    >
-                      Convert
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
       {/* KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -798,39 +707,7 @@ const DirectOrders = () => {
                     Match
                   </button>
                 </form>
-                <div className="flex items-center rounded-xl border border-slate-200 bg-white p-1">
-                  {["RETAIL", "WHOLESALE"].map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => setBillingMode(mode)}
-                      className={`flex-1 rounded-lg px-3 py-2 text-[11px] font-bold ${
-                        billingMode === mode ? "bg-emerald-600 text-white" : "text-slate-600"
-                      }`}
-                    >
-                      {mode === "RETAIL" ? "Retail billing" : "Wholesale billing"}
-                    </button>
-                  ))}
-                </div>
               </div>
-
-              {billingMode === "WHOLESALE" && (
-                <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-3">
-                  <label className="mb-1 block text-[11px] font-semibold text-indigo-900">Dealer / boutique account</label>
-                  <select
-                    value={selectedDealerId}
-                    onChange={(event) => setSelectedDealerId(event.target.value)}
-                    className="w-full rounded-xl border border-indigo-200 bg-white px-3 py-2 text-xs text-slate-900"
-                  >
-                    <option value="">Select active dealer</option>
-                    {wholesaleDealers.filter((dealer) => dealer.status === "ACTIVE").map((dealer) => (
-                      <option key={dealer.id} value={dealer.id}>
-                        {dealer.dealerCode} - {dealer.businessName} (Credit: {currency}{Number(dealer.creditLimit || 0).toLocaleString()})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
 
               {inventory.length > 0 && (
                 <ApparelMatrixGrid
@@ -1036,11 +913,7 @@ const DirectOrders = () => {
                   disabled={submitting || cartItems.length === 0}
                   className="px-5 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs cursor-pointer disabled:opacity-50 transition-colors"
                 >
-                  {submitting
-                    ? "Processing..."
-                    : billingMode === "WHOLESALE"
-                      ? "Create Wholesale Quotation"
-                      : "Complete Sale & Print Receipt"}
+                  {submitting ? "Processing..." : "Complete Sale & Print Receipt"}
                 </button>
               </div>
             </form>

@@ -112,14 +112,13 @@ export const createDistributorDirectOrder = async (req, res) => {
       billingMode = "RETAIL",
       applyLoyaltyDiscount = false,
     } = req.body || {};
-    if (!["RETAIL", "WHOLESALE"].includes(String(billingMode).toUpperCase())) {
+    if (String(billingMode).toUpperCase() !== "RETAIL") {
       return res.status(400).json({
         success: false,
-        message: "billingMode must be RETAIL or WHOLESALE.",
+        message: "Only retail billing is supported for direct hub orders.",
         code: "INVALID_BILLING_MODE",
       });
     }
-    const serverBillingMode = String(billingMode).toUpperCase();
     const receiptDeclarationError = directOrderReceiptRequiredError(isPaid);
     if (receiptDeclarationError) {
       return res.status(receiptDeclarationError.statusCode).json({
@@ -336,10 +335,7 @@ export const createDistributorDirectOrder = async (req, res) => {
           distributorId,
           loyaltyDiscount: toLegacyFloatMirror(loyaltyDiscount, "Legacy loyalty discount mirror"),
           rewardApplied: loyaltyRewardApplied,
-          directNotes: [
-            `Billing mode: ${serverBillingMode}`,
-            String(notes || "").trim(),
-          ].filter(Boolean).join("\n") || (
+          directNotes: String(notes || "").trim() || (
             isWalkIn
               ? "In-person distributor hub counter sale."
               : "Direct phone order for distributor hub fulfillment."

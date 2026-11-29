@@ -51,7 +51,6 @@ const permissionDefinitions = [
   ["distributor:inventory_decrease", "Report a distributor inventory decrease for damaged or lost stock."],
   ["distributor:inventory_read", "Read inventory at the active distributor hub."],
   ["distributor:direct_order_create", "Create direct distributor hub orders."], ["distributor:direct_order_read", "Read direct distributor hub orders."], ["distributor:direct_order_status_update", "Update direct distributor hub order status."],
-  ["distributor:dealer_manage", "Create and update distributor-owned B2B dealer accounts."], ["distributor:wholesale_manage", "Manage wholesale tiers, contract prices, quotations, orders, and invoices."], ["distributor:credit_approve", "Record dealer credit payments and credit approvals."], ["distributor:statement_read", "Read distributor-owned dealer statements."],
   ["distributor:logistics_manage", "Manage distributor routes, drivers, manifests, proof of delivery, and logistics analytics."],
   ["distributor:operations_read", "Read tenant-scoped distributor reconciliation findings and run history."],
   ["distributor:operations_run", "Run bounded, read-only distributor operational reconciliation."],

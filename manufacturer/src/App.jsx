@@ -32,7 +32,6 @@ const DistributorDemandReceipt = lazy(() => import("./pages/DistributorDemandRec
 const DistributorFinanceDashboard = lazy(() => import("./pages/DistributorFinanceDashboard"));
 const DistributorOperations = lazy(() => import("./pages/DistributorOperations"));
 const DistributorPaperBills = lazy(() => import("./pages/DistributorPaperBills"));
-const WholesaleDealers = lazy(() => import("./pages/WholesaleDealers"));
 const DriverDeliveries = lazy(() => import("./pages/DriverDeliveries"));
 
 installAuthInterceptor();
@@ -97,7 +96,6 @@ const MainLayout = () => {
                 <Route path="/orders" element={activeWorkspace === "DISTRIBUTOR" ? <Orders /> : <Navigate to="/" replace />} />
                 <Route path="/orders/:id" element={activeWorkspace === "DISTRIBUTOR" ? <OrderDetail /> : <Navigate to="/" replace />} />
                 <Route path="/direct-orders" element={activeWorkspace === "DISTRIBUTOR" ? <DirectOrders /> : <Navigate to="/" replace />} />
-                <Route path="/wholesale/dealers" element={activeWorkspace === "DISTRIBUTOR" ? <WholesaleDealers /> : <Navigate to="/" replace />} />
                 <Route path="/inventory" element={activeWorkspace === "DISTRIBUTOR" ? <DistributorInventory /> : <Navigate to="/" replace />} />
                 <Route path="/distributor/deliveries" element={activeWorkspace === "DISTRIBUTOR" ? <DistributorSelfDelivery /> : <Navigate to="/" replace />} />
                 <Route path="/distributor/logistics" element={activeWorkspace === "DISTRIBUTOR" ? <DistributorLogistics /> : <Navigate to="/" replace />} />

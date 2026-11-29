@@ -609,7 +609,6 @@ model Product {
   manufacturerProductionCostLayers ManufacturerInventoryCostLayer[]
   inventorySkus                    InventorySku[]
   deliveryChargeNegotiations       DistributorDeliveryChargeNegotiation[]
-  b2bContractPrices                B2BDealerContractPrice[]
 
   @@index([published])
   @@index([category])
@@ -716,7 +715,6 @@ model Order {
   giftRewardEntitlement              GiftRewardEntitlement?
   distributor                        Distributor?                          @relation("DistributorDirectOrders", fields: [distributorId], references: [id], onDelete: SetNull)
   salesInvoice                       SalesInvoice?
-  wholesaleOrder                     B2BWholesaleOrder?
 
   @@index([fulfillmentStatus])
   @@index([userId])
@@ -2304,11 +2302,6 @@ model Distributor {
   prePacks                   DistributorPrePack[]
   warehouseScanEvents        WarehouseScanEvent[]
   warehouseCycleCounts       WarehouseCycleCount[]
-  b2bDealerAccounts          B2BDealerAccount[]
-  b2bWholesalePriceTiers     B2BWholesalePriceTier[]
-  b2bContractPrices          B2BDealerContractPrice[]
-  b2bQuotations              B2BQuotation[]
-  b2bWholesaleOrders         B2BWholesaleOrder[]
   deliveryDrivers            DeliveryDriver[]
   deliveryRouteManifests     DeliveryRouteManifest[]
   deliveryCashHandovers      DeliveryCashHandover[]
@@ -2904,250 +2897,9 @@ model InventorySku {
   warehouseCycleCountLines WarehouseCycleCountLine[]
   replenishmentPolicies    DistributorInventoryPolicy[]
   replenishmentSuggestions DistributorReplenishmentSuggestion[]
-  b2bContractPrices        B2BDealerContractPrice[]
-  b2bQuotationLines        B2BQuotationLine[]
-  b2bWholesaleOrderLines   B2BWholesaleOrderLine[]
 
   @@unique([productId, sizeKey, colorKey])
   @@index([productId, isActive])
-}
-
-model B2BDealerAccount {
-  id                 String                       @id @default(uuid())
-  distributorId      String
-  dealerCode         String                       @unique @db.VarChar(32)
-  businessName       String                       @db.VarChar(191)
-  panVatNumber       String                       @db.VarChar(32)
-  taxIdType          String                       @default("PAN") @db.VarChar(8)
-  contactPerson      String?                      @db.VarChar(120)
-  phone              String                       @db.VarChar(40)
-  email              String?                      @db.VarChar(191)
-  billingAddress     String                       @db.Text
-  deliveryAddress    String                       @db.Text
-  creditLimit        Decimal                      @default(0) @db.Decimal(20, 2)
-  priceTierId        String?
-  status             String                       @default("ACTIVE") // ACTIVE | SUSPENDED | INACTIVE
-  holdReason         String?                      @db.Text
-  openingBalance     Decimal                      @default(0) @db.Decimal(20, 2)
-  dueDays            Int                          @default(0)
-  createdByAccountId String?                      @db.VarChar(191)
-  updatedByAccountId String?                      @db.VarChar(191)
-  createdAt          DateTime                     @default(now())
-  updatedAt          DateTime                     @updatedAt
-  distributor        Distributor                  @relation(fields: [distributorId], references: [id], onDelete: Restrict)
-  priceTier          B2BWholesalePriceTier?       @relation(fields: [priceTierId], references: [id], onDelete: SetNull)
-  contractPrices     B2BDealerContractPrice[]
-  creditTransactions B2BDealerCreditTransaction[]
-  quotations         B2BQuotation[]
-  wholesaleOrders    B2BWholesaleOrder[]
-  wholesaleInvoices  B2BWholesaleInvoice[]
-  payments           B2BDealerPayment[]
-
-  @@unique([distributorId, panVatNumber])
-  @@index([distributorId, status])
-  @@index([distributorId, businessName])
-}
-
-model B2BWholesalePriceTier {
-  id                 String                         @id @default(uuid())
-  distributorId      String
-  name               String                         @db.VarChar(191)
-  minimumQuantity    Int                            @default(1)
-  discountPercent    Decimal                        @default(0) @db.Decimal(5, 2)
-  effectiveFrom      DateTime
-  effectiveUntil     DateTime?
-  isActive           Boolean                        @default(true)
-  createdByAccountId String?                        @db.VarChar(191)
-  createdAt          DateTime                       @default(now())
-  updatedAt          DateTime                       @updatedAt
-  distributor        Distributor                    @relation(fields: [distributorId], references: [id], onDelete: Restrict)
-  dealers            B2BDealerAccount[]
-  quantityDiscounts  B2BWholesaleQuantityDiscount[]
-
-  @@unique([distributorId, name])
-  @@index([distributorId, isActive, effectiveFrom])
-}
-
-model B2BWholesaleQuantityDiscount {
-  id              String                @id @default(uuid())
-  tierId          String
-  minimumQuantity Int
-  discountPercent Decimal               @db.Decimal(5, 2)
-  effectiveFrom   DateTime
-  effectiveUntil  DateTime?
-  createdAt       DateTime              @default(now())
-  tier            B2BWholesalePriceTier @relation(fields: [tierId], references: [id], onDelete: Cascade)
-
-  @@index([tierId, minimumQuantity, effectiveFrom])
-}
-
-model B2BDealerContractPrice {
-  id                 String           @id @default(uuid())
-  distributorId      String
-  dealerId           String
-  productId          String?
-  inventorySkuId     String?
-  fixedUnitPrice     Decimal          @db.Decimal(20, 2)
-  effectiveFrom      DateTime
-  effectiveUntil     DateTime?
-  createdByAccountId String?          @db.VarChar(191)
-  createdAt          DateTime         @default(now())
-  distributor        Distributor      @relation(fields: [distributorId], references: [id], onDelete: Restrict)
-  dealer             B2BDealerAccount @relation(fields: [dealerId], references: [id], onDelete: Cascade)
-  product            Product?         @relation(fields: [productId], references: [id], onDelete: Restrict)
-  inventorySku       InventorySku?    @relation(fields: [inventorySkuId], references: [id], onDelete: Restrict)
-
-  @@index([distributorId, dealerId, effectiveFrom])
-  @@index([productId, inventorySkuId, effectiveFrom])
-}
-
-model B2BDealerCreditTransaction {
-  id              String           @id @default(uuid())
-  dealerId        String
-  transactionType String           @db.VarChar(32) // CREDIT_LIMIT_CHANGE | HOLD | RELEASE | ORDER_EXPOSURE | PAYMENT | ADJUSTMENT
-  amount          Decimal          @db.Decimal(20, 2)
-  balanceAfter    Decimal          @db.Decimal(20, 2)
-  referenceType   String?          @db.VarChar(64)
-  referenceId     String?          @db.VarChar(191)
-  idempotencyKey  String           @unique @db.VarChar(191)
-  actorAccountId  String?          @db.VarChar(191)
-  notes           String?          @db.Text
-  createdAt       DateTime         @default(now())
-  dealer          B2BDealerAccount @relation(fields: [dealerId], references: [id], onDelete: Cascade)
-
-  @@index([dealerId, createdAt])
-  @@index([referenceType, referenceId])
-}
-
-model B2BQuotation {
-  id                  String             @id @default(uuid())
-  distributorId       String
-  dealerId            String
-  quotationNumber     String             @unique @db.VarChar(32)
-  status              String             @default("DRAFT") // DRAFT | APPROVED | CONVERTED | CANCELLED | EXPIRED
-  subtotalAmount      Decimal            @db.Decimal(20, 2)
-  discountAmount      Decimal            @default(0) @db.Decimal(20, 2)
-  vatAmount           Decimal            @default(0) @db.Decimal(20, 2)
-  totalAmount         Decimal            @db.Decimal(20, 2)
-  validUntil          DateTime?
-  idempotencyKey      String             @unique @db.VarChar(191)
-  pricingSnapshot     Json
-  createdByAccountId  String?            @db.VarChar(191)
-  approvedByAccountId String?            @db.VarChar(191)
-  approvedAt          DateTime?
-  convertedAt         DateTime?
-  createdAt           DateTime           @default(now())
-  updatedAt           DateTime           @updatedAt
-  distributor         Distributor        @relation(fields: [distributorId], references: [id], onDelete: Restrict)
-  dealer              B2BDealerAccount   @relation(fields: [dealerId], references: [id], onDelete: Restrict)
-  lines               B2BQuotationLine[]
-
-  @@index([distributorId, dealerId, status])
-  @@index([status, validUntil])
-}
-
-model B2BQuotationLine {
-  id             String       @id @default(uuid())
-  quotationId    String
-  inventorySkuId String
-  quantity       Int
-  unitPrice      Decimal      @db.Decimal(20, 2)
-  discountAmount Decimal      @default(0) @db.Decimal(20, 2)
-  lineTotal      Decimal      @db.Decimal(20, 2)
-  quotation      B2BQuotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
-  inventorySku   InventorySku @relation(fields: [inventorySkuId], references: [id], onDelete: Restrict)
-
-  @@unique([quotationId, inventorySkuId])
-  @@index([inventorySkuId])
-}
-
-model B2BWholesaleOrder {
-  id                   String                  @id @default(uuid())
-  orderId              String                  @unique
-  distributorId        String
-  dealerId             String
-  quotationId          String?
-  status               String                  @default("CONFIRMED") // CONFIRMED | APPROVED | PICKED | PACKED | DISPATCHED | DELIVERED | CANCELLED
-  idempotencyKey       String                  @unique @db.VarChar(191)
-  createdByAccountId   String?                 @db.VarChar(191)
-  cancelledByAccountId String?                 @db.VarChar(191)
-  cancellationReason   String?                 @db.Text
-  cancelledAt          DateTime?
-  createdAt            DateTime                @default(now())
-  updatedAt            DateTime                @updatedAt
-  order                Order                   @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  distributor          Distributor             @relation(fields: [distributorId], references: [id], onDelete: Restrict)
-  dealer               B2BDealerAccount        @relation(fields: [dealerId], references: [id], onDelete: Restrict)
-  lines                B2BWholesaleOrderLine[]
-  invoices             B2BWholesaleInvoice[]
-
-  @@index([distributorId, dealerId, status])
-  @@index([quotationId])
-}
-
-model B2BWholesaleOrderLine {
-  id               String            @id @default(uuid())
-  wholesaleOrderId String
-  inventorySkuId   String
-  quantity         Int
-  unitPrice        Decimal           @db.Decimal(20, 2)
-  discountAmount   Decimal           @default(0) @db.Decimal(20, 2)
-  lineTotal        Decimal           @db.Decimal(20, 2)
-  wholesaleOrder   B2BWholesaleOrder @relation(fields: [wholesaleOrderId], references: [id], onDelete: Cascade)
-  inventorySku     InventorySku      @relation(fields: [inventorySkuId], references: [id], onDelete: Restrict)
-
-  @@unique([wholesaleOrderId, inventorySkuId])
-  @@index([inventorySkuId])
-}
-
-model B2BWholesaleInvoice {
-  id                 String            @id @default(uuid())
-  distributorId      String
-  dealerId           String
-  wholesaleOrderId   String
-  orderId            String            @unique
-  invoiceNumber      String            @unique @db.VarChar(64)
-  documentType       String            @db.VarChar(32) // PAN_BILL | VAT_TAX_INVOICE | INTERNAL_SALES_RECORD
-  status             String            @default("ISSUED") // ISSUED | VOIDED
-  vatRate            Decimal           @db.Decimal(5, 2)
-  taxableAmount      Decimal           @db.Decimal(20, 2)
-  vatAmount          Decimal           @db.Decimal(20, 2)
-  discountAmount     Decimal           @default(0) @db.Decimal(20, 2)
-  totalAmount        Decimal           @db.Decimal(20, 2)
-  dueDate            DateTime?
-  idempotencyKey     String            @unique @db.VarChar(191)
-  snapshot           Json
-  createdByAccountId String?           @db.VarChar(191)
-  issuedAt           DateTime          @default(now())
-  createdAt          DateTime          @default(now())
-  updatedAt          DateTime          @updatedAt
-  dealer             B2BDealerAccount  @relation(fields: [dealerId], references: [id], onDelete: Restrict)
-  wholesaleOrder     B2BWholesaleOrder @relation(fields: [wholesaleOrderId], references: [id], onDelete: Restrict)
-
-  @@index([distributorId, dealerId, issuedAt])
-  @@index([dealerId, status, issuedAt])
-}
-
-model B2BDealerPayment {
-  id                     String           @id @default(uuid())
-  dealerId               String
-  distributorId          String
-  amount                 Decimal          @db.Decimal(20, 2)
-  paymentMethod          String           @db.VarChar(32)
-  externalReference      String?          @db.VarChar(191)
-  evidenceUrl            String?          @db.Text
-  idempotencyKey         String           @unique @db.VarChar(191)
-  status                 String           @default("POSTED") // POSTED | REJECTED | VOIDED
-  accountingAllocationId String?          @db.VarChar(191)
-  actorAccountId         String?          @db.VarChar(191)
-  notes                  String?          @db.Text
-  occurredAt             DateTime         @default(now())
-  createdAt              DateTime         @default(now())
-  dealer                 B2BDealerAccount @relation(fields: [dealerId], references: [id], onDelete: Restrict)
-
-  @@index([dealerId, occurredAt])
-  @@index([distributorId, occurredAt])
-  @@index([status, occurredAt])
 }
 
 model DistributorPrePack {

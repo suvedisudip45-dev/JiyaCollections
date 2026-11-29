@@ -49,6 +49,15 @@ test("distributor direct-order creation rejects a paid declaration before databa
   }));
 });
 
+test("distributor direct orders reject the removed wholesale billing mode before database access", async () => {
+  const result = await invoke(createDistributorDirectOrder, {
+    body: { billingMode: "WHOLESALE" },
+  });
+
+  assert.equal(result.statusCode, 400);
+  assert.equal(result.body.code, "INVALID_BILLING_MODE");
+});
+
 test("distributor direct-order status rejects payment mutation before database access", async () => {
   assertReceiptRequired(await invoke(updateDistributorDirectOrderStatus, {
     body: { orderId: "order-1", status: "Delivered", payment: true },

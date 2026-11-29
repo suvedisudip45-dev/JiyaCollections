@@ -392,7 +392,7 @@ do not show disabled workflow actions.
 | `/distributor/operations` | Distributor-scoped reconciliation history with category, severity, lifecycle, and date filters; bounded pagination; finding age and safe workflow links; manual runs with source-coverage status; acknowledgement without source-record mutation |
 | `/driver` | Mobile-first assigned manifest and stop workflow, canonical POD/COD completion, saved-address navigation, and authenticated private evidence retrieval; available only in the restricted DRIVER workspace |
 | `/ncm` | NCM booking/tracking and parcel slip printing |
-| `/direct-orders` | Distributor direct hub orders at admin catalog prices; manual distributor discounts are disabled (distributor workspace only) |
+| `/direct-orders` | Retail distributor direct hub orders at admin catalog prices; manual distributor discounts are disabled (distributor workspace only) |
 | `/inventory` | Distributor ledger-backed hub stock (distributor workspace only) |
 | `/distributor/demand` | Factory stock requests, inbound carrier/local transfer tracking, and receipt QA |
 | `/pickup-profile` | NCM pickup settings |
@@ -402,13 +402,14 @@ do not show disabled workflow actions.
 | `/gift-inventory` | Distributor gift-stock acceptance/rejection with counted received quantity and available/reserved counts |
 | `/marketing-cards` | Distributor card receipt and processing |
 
-The operations page obtains the distributor identity from authenticated backend
-context. It displays bounded stock-transfer, inventory-discrepancy,
+Dealer accounts and B2B wholesale quotations/orders are not available in the
+distributor portal. The operations page obtains the distributor identity from
+authenticated backend context. It displays bounded stock-transfer, inventory-discrepancy,
 missing-POD, and stale/conflicted-offline findings with source coverage and run
 status. Acknowledgement changes only the audit trail; it does not resolve a
 discrepancy or mutate inventory, delivery, or accounting records. The page
-explicitly excludes unsupported wholesale, COD-settlement, general-ledger, and
-inventory-wide ledger/balance comparisons.
+does not reconcile COD-settlement, general-ledger, or inventory-wide
+ledger/balance comparisons.
 
 Logistics users can preview a route-order proposal for an undispatched manifest,
 review its ordered stops and any stops without routable coordinates, then apply

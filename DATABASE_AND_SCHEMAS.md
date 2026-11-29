@@ -253,8 +253,8 @@ via the existing reconciliation loader, `InventoryDiscrepancy` rows, delivered
 `DeliveryManifestStop` records missing `DeliveryProofOfDelivery`, and
 `OfflineDeliverySyncDraft` records in conflict or pending for at least 24
 hours. No `payloadSnapshot`, evidence URL, signature, OTP, customer contact, or
-COD data is selected. This is not a reconciliation of all inventory,
-wholesale, COD, or accounting subledgers.
+COD data is selected. This is not a reconciliation of all inventory, COD, or
+accounting subledgers.
 
 The migration creates one new table with no existing-table alterations,
 backfill, or data rewrite. Apply it only after the parent `Distributor` table
@@ -281,6 +281,13 @@ precision. MySQL `DATETIME` has no timezone metadata; application timestamps
 are treated as UTC. Verify the target server/session timezone is UTC so the
 `CURRENT_TIMESTAMP(3)` defaults for record creation are consistent with
 application-supplied UTC `Date` values.
+
+Dealer accounts and B2B wholesale were retired by
+`20261129070000_remove_b2b_wholesale`. Applying it deletes the feature-owned
+dealer, quotation, tier, invoice, payment, and wholesale-order tables and their
+records, and removes their distributor permissions. It deliberately preserves
+shared `Order` and accounting history. Back up the database before applying;
+the dropped feature records cannot be recovered without restoring that backup.
 
 ### 3.6 Inventory and manufacturer operations
 
