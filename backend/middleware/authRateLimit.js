@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { normalizeIdentifier, resolveTargetPortal } from "../services/authService.js";
 import { recordSystemAudit } from "../services/auditService.js";
 import { logger } from "../utils/logger.js";
+import { TOO_MANY_REQUESTS_MESSAGE } from "../utils/rateLimitMessage.js";
 
 const parsePositiveInteger = (env, name, fallback, maximum) => {
   const value = Number(env[name] || fallback);
@@ -142,7 +143,7 @@ export const createAuthRateLimiters = (options = {}) => {
     res.set("Retry-After", String(retryAfter));
     return res.status(429).json({
       success: false,
-      message: "Too many requests. Please try again later.",
+      message: TOO_MANY_REQUESTS_MESSAGE,
       code,
       retryAfterSeconds: retryAfter,
     });

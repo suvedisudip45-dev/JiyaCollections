@@ -1,3 +1,5 @@
+import { TOO_MANY_REQUESTS_MESSAGE } from "../utils/rateLimitMessage.js";
+
 const windows = new Map();
 const WINDOW_MS = 15 * 60 * 1000;
 const LIMITS = { link: 10, scan: 20, redeem: 20 };
@@ -19,7 +21,7 @@ const marketingCardRateLimit = (operation) => (req, res, next) => {
   if (current.count >= limit) {
     const retryAfter = Math.max(1, Math.ceil((current.resetAt - now) / 1000));
     res.set("Retry-After", String(retryAfter));
-    return res.status(429).json({ success: false, message: "Too many marketing card requests. Please try again later.", code: "MARKETING_CARD_RATE_LIMITED" });
+    return res.status(429).json({ success: false, message: TOO_MANY_REQUESTS_MESSAGE, code: "MARKETING_CARD_RATE_LIMITED" });
   }
 
   current.count += 1;

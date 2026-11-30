@@ -62,6 +62,7 @@ test("login rate limit applies independent username and IP buckets", () => {
   const usernameLimited = invoke(limiter.login, request({ email: "PARTNER@example.test", ip: "ip-three" }));
   assert.equal(usernameLimited.statusCode, 429);
   assert.equal(usernameLimited.body.code, "LOGIN_RATE_LIMITED");
+  assert.equal(usernameLimited.body.message, "Too many requests. Please try again in a while.");
   assert.equal(usernameLimited.headers["Retry-After"], "60");
 
   assert.equal(invoke(limiter.login, request({ email: "another@example.test", ip: "same-ip" })).nextValue, undefined);
@@ -88,6 +89,7 @@ test("public registration rate limit uses IP only", () => {
   const blocked = invoke(limiter.publicRegistration, request({ email: "three@example.test" }));
   assert.equal(blocked.statusCode, 429);
   assert.equal(blocked.body.code, "PUBLIC_REGISTRATION_RATE_LIMITED");
+  assert.equal(blocked.body.message, "Too many requests. Please try again in a while.");
   assert.equal(invoke(limiter.publicRegistration, request({ email: "one@example.test", ip: "203.0.113.11" })).nextValue, undefined);
 });
 

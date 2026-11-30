@@ -171,7 +171,9 @@ const verifyTwoFactorResponse = async (req, res, expectedPortal = null) => {
   } catch (error) {
     return res.status(error.statusCode || 401).json({
       success: false,
-      message: error.statusCode === 503 ? error.message : "Invalid or expired verification code.",
+      message: error.statusCode === 503 || error.statusCode === 429
+        ? error.message
+        : "Invalid or expired verification code.",
       code: error.code || "PORTAL_2FA_INVALID",
     });
   }
@@ -237,7 +239,9 @@ export const resendPasswordReset = async (req, res) => {
       res,
       error,
       "PASSWORD_RESET_RESEND_FAILED",
-      () => "If the request is valid, a new code will be sent.",
+      (requestError) => requestError.statusCode === 429
+        ? requestError.message
+        : "If the request is valid, a new code will be sent.",
     );
   }
 };
@@ -557,7 +561,11 @@ export const requestOtp = async (req, res) => {
       challenge: result,
     });
   } catch (error) {
-    return res.status(400).json({ success: false, message: error.message });
+    return res.status(error.statusCode || 400).json({
+      success: false,
+      message: error.message,
+      ...(error.code ? { code: error.code } : {}),
+    });
   }
 };
 
@@ -584,6 +592,10 @@ export const verifyOtp = async (req, res) => {
       data: result,
     });
   } catch (error) {
-    return res.status(400).json({ success: false, message: error.message });
+    return res.status(error.statusCode || 400).json({
+      success: false,
+      message: error.message,
+      ...(error.code ? { code: error.code } : {}),
+    });
   }
 };

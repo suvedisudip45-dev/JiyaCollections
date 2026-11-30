@@ -415,7 +415,8 @@ test("resend invalidates the previous OTP and cancels its queued notification", 
     notificationConfig,
     env: environment,
     now: resendAt,
-  }), (error) => error.code === "PORTAL_2FA_RESEND_COOLDOWN");
+  }), (error) => error.code === "PORTAL_2FA_RESEND_COOLDOWN" &&
+    error.message === "Too many requests. Please try again in a while.");
 
   const resent = await resendPortalTwoFactorCode({ challengeId: challenge.challengeId }, {
     client: harness.client,

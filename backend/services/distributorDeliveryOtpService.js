@@ -6,6 +6,7 @@ import { encryptNotificationText } from "../utils/secureNotificationPayload.js";
 import { accountingDecimal, addDecimals, quantizeNprAmount } from "./accountingDecimal.js";
 import { readOrderPricingSnapshot } from "./checkoutPricingService.js";
 import { generateSecureOtp, loadOtpConfig } from "./otpService.js";
+import { TOO_MANY_REQUESTS_MESSAGE } from "../utils/rateLimitMessage.js";
 
 const RESEND_COOLDOWN_MS = 60_000;
 const MAX_ATTEMPTS = 5;
@@ -177,8 +178,7 @@ export const issueDistributorDeliveryOtp = async ({
         select: { id: true, status: true, lastSentAt: true, expiresAt: true },
       });
       if (active && now.getTime() - new Date(active.lastSentAt).getTime() < RESEND_COOLDOWN_MS) {
-        const remaining = Math.ceil((RESEND_COOLDOWN_MS - (now.getTime() - new Date(active.lastSentAt).getTime())) / 1000);
-        throw fail(`Wait ${remaining} second(s) before requesting another customer code.`, 429, "DELIVERY_OTP_COOLDOWN");
+        throw fail(TOO_MANY_REQUESTS_MESSAGE, 429, "DELIVERY_OTP_COOLDOWN");
       }
 
       if (active) {
@@ -272,7 +272,7 @@ export const verifyDistributorDeliveryOtp = async ({
       where: { id: challenge.id, status: "PENDING", activeOrderKey },
       data: { status: "LOCKED", activeOrderKey: null },
     });
-    return { error: fail("The customer delivery code is locked. Request support.", 429, "DELIVERY_OTP_LOCKED") };
+    return { error: fail(TOO_MANY_REQUESTS_MESSAGE, 429, "DELIVERY_OTP_LOCKED") };
   }
 
   let collectionAmount;
@@ -321,7 +321,7 @@ export const verifyDistributorDeliveryOtp = async ({
     });
     return {
       error: updated.count === 1
-        ? fail(locked ? "The customer delivery code is locked after too many failed attempts." : "The customer delivery code is invalid.", locked ? 429 : 400, locked ? "DELIVERY_OTP_LOCKED" : "INVALID_DELIVERY_OTP")
+        ? fail(locked ? TOO_MANY_REQUESTS_MESSAGE : "The customer delivery code is invalid.", locked ? 429 : 400, locked ? "DELIVERY_OTP_LOCKED" : "INVALID_DELIVERY_OTP")
         : fail("Delivery verification changed concurrently. Request a new code and retry.", 409, "DELIVERY_OTP_CONFLICT"),
     };
   }

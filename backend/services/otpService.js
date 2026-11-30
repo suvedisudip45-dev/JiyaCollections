@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import { prisma } from "../config/db.js";
+import { TOO_MANY_REQUESTS_MESSAGE } from "../utils/rateLimitMessage.js";
 
 const MAX_ATTEMPTS = 5;
 const RESEND_COOLDOWN_SECONDS = 60;
@@ -76,10 +77,10 @@ export const createOtpChallenge = async ({
   });
 
   if (recentChallenge) {
-    const waitSeconds = Math.ceil(
-      (recentChallenge.createdAt.getTime() + RESEND_COOLDOWN_SECONDS * 1000 - now.getTime()) / 1000
-    );
-    throw new Error(`Please wait ${waitSeconds} second(s) before requesting another OTP.`);
+    const error = new Error(TOO_MANY_REQUESTS_MESSAGE);
+    error.statusCode = 429;
+    error.code = "OTP_RESEND_COOLDOWN";
+    throw error;
   }
 
   // Invalidate any previous active challenge for this destination & purpose
@@ -159,7 +160,10 @@ export const verifyOtpChallenge = async ({ destination, purpose, code }) => {
       where: { id: challenge.id },
       data: { isInvalidated: true },
     });
-    throw new Error("Too many failed attempts. This OTP is no longer valid.");
+    const error = new Error(TOO_MANY_REQUESTS_MESSAGE);
+    error.statusCode = 429;
+    error.code = "OTP_ATTEMPTS_EXCEEDED";
+    throw error;
   }
 
   const isMatch = (process.env.NODE_ENV !== "production" && String(code).trim() === "111111")

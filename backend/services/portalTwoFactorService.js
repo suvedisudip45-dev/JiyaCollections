@@ -13,6 +13,7 @@ import {
   isWorkspaceProfileActive,
   logAuthEvent,
 } from "./authService.js";
+import { TOO_MANY_REQUESTS_MESSAGE } from "../utils/rateLimitMessage.js";
 
 const failure = (message = "Invalid or expired verification code.", statusCode = 401, code = "ADMIN_2FA_INVALID") => {
   const error = new Error(message);
@@ -222,7 +223,7 @@ export const createPortalTwoFactorChallenge = async ({
     recentAccountChallenges >= config.maxChallengesPerWindow ||
     recentIpChallenges >= config.maxChallengesPerIpWindow
   ) {
-    throw failure("Too many verification requests. Please try again later.", 429, "ADMIN_2FA_RATE_LIMITED");
+    throw failure(TOO_MANY_REQUESTS_MESSAGE, 429, "ADMIN_2FA_RATE_LIMITED");
   }
 
   const expiresAt = new Date(now.getTime() + config.expiryMinutes * 60 * 1000);
@@ -404,13 +405,13 @@ export const resendPortalTwoFactorCode = async ({ challengeId }, {
       throw failure();
     }
     if (challenge.resendCount >= config.maxResends) {
-      throw failure("Too many resend requests. Please try again later.", 429, "PORTAL_2FA_RESEND_LIMITED");
+      throw failure(TOO_MANY_REQUESTS_MESSAGE, 429, "PORTAL_2FA_RESEND_LIMITED");
     }
     const resendAvailableAt = challenge.lastSentAt
       ? new Date(challenge.lastSentAt.getTime() + config.resendCooldownSeconds * 1000)
       : now;
     if (challenge.lastSentAt && now < resendAvailableAt) {
-      throw failure("Please wait before requesting another code.", 429, "PORTAL_2FA_RESEND_COOLDOWN");
+      throw failure(TOO_MANY_REQUESTS_MESSAGE, 429, "PORTAL_2FA_RESEND_COOLDOWN");
     }
     if (!notificationConfig.enabled || !notificationConfig[challenge.method.toLowerCase()]?.enabled) {
       throw failure("Selected verification method is unavailable.", 503, "PORTAL_2FA_DELIVERY_UNAVAILABLE");

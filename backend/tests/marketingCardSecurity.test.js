@@ -265,6 +265,7 @@ test("Own Store scan quotas enforce weekly and per-organization thresholds", () 
   const weeklyLimit = getOwnStoreScanLimits(5, 0);
   assert.throws(() => assertOwnStoreScanQuota(weeklyLimit, "Test Organization"), (error) => {
     assert.equal(error.code, "MARKETING_CARD_SCAN_LIMIT");
+    assert.equal(error.message, "Too many requests. Please try again in a while.");
     assert.equal(error.details.limit, "WEEKLY_CAMPAIGN");
     return true;
   });
@@ -384,5 +385,6 @@ test("customer card rate limit returns 429 after the operation quota", () => {
   assert.equal(nextCalls, 10);
   assert.equal(blocked.statusCode, 429);
   assert.equal(blocked.body.code, "MARKETING_CARD_RATE_LIMITED");
+  assert.equal(blocked.body.message, "Too many requests. Please try again in a while.");
   assert.ok(Number(blocked.headers["Retry-After"]) > 0);
 });

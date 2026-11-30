@@ -227,6 +227,7 @@ test("failed delivery OTP attempts are committed and become locked at the limit"
       now: new Date("2026-01-01T00:01:00.000Z"),
     });
     assert.equal(result.error.code, "DELIVERY_OTP_LOCKED");
+    assert.equal(result.error.message, "Too many requests. Please try again in a while.");
     assert.equal(harness.state.challenge.attemptCount, 5);
     assert.equal(harness.state.challenge.status, "LOCKED");
     assert.equal(harness.state.challenge.activeOrderKey, null);

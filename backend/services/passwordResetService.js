@@ -6,6 +6,7 @@ import { loadNotificationConfig } from "../notifications/config.js";
 import { createNotificationInTransaction } from "../notifications/notificationService.js";
 import { encryptNotificationText } from "../utils/secureNotificationPayload.js";
 import { isValidMobileNumber, normalizePhoneNumber } from "../utils/socialCustomerProfile.js";
+import { TOO_MANY_REQUESTS_MESSAGE } from "../utils/rateLimitMessage.js";
 import {
   accountHasWorkspaceRole,
   hydrateDeliveryDriverProfile,
@@ -222,7 +223,7 @@ export const requestPasswordResetOtp = async ({
       now.getTime() - account.passwordResetLastRequestedAt.getTime() < 7 * 24 * 60 * 60 * 1000
     ) {
       throw fail(
-        "A password reset was already requested within the last 7 days. Please try again later.",
+        TOO_MANY_REQUESTS_MESSAGE,
         429,
         "PASSWORD_RESET_COOLDOWN",
       );
@@ -232,7 +233,7 @@ export const requestPasswordResetOtp = async ({
       : 0;
     if (monthlyCount >= 3) {
       throw fail(
-        "The password reset request limit for this month has been reached. Please try again next month.",
+        TOO_MANY_REQUESTS_MESSAGE,
         429,
         "PASSWORD_RESET_MONTHLY_LIMIT",
       );
@@ -350,6 +351,7 @@ export const resendPasswordResetOtp = async ({
   const normalizedChallengeId = String(challengeId || "");
   if (!/^[0-9a-f-]{36}$/i.test(normalizedChallengeId)) return genericResendResult(normalizedChallengeId);
 
+  let resendFailure = null;
   await client.$transaction(async (tx) => {
     const challenge = await tx.adminTwoFactorChallenge.findUnique({
       where: { id: normalizedChallengeId },
@@ -399,12 +401,15 @@ export const resendPasswordResetOtp = async ({
         where: { id: challenge.id, status: "PENDING", attemptCount: challenge.attemptCount },
         data: { status: "LOCKED", otpHash: null },
       });
+      resendFailure = fail(TOO_MANY_REQUESTS_MESSAGE, 429, "PASSWORD_RESET_OTP_ATTEMPTS_EXCEEDED");
       return;
     }
-    if (
-      challenge.resendCount >= maxResends ||
-      (challenge.lastSentAt && now.getTime() - challenge.lastSentAt.getTime() < resendCooldownSeconds * 1000)
-    ) return;
+    if (challenge.resendCount >= maxResends) {
+      throw fail(TOO_MANY_REQUESTS_MESSAGE, 429, "PASSWORD_RESET_RESEND_LIMITED");
+    }
+    if (challenge.lastSentAt && now.getTime() - challenge.lastSentAt.getTime() < resendCooldownSeconds * 1000) {
+      throw fail(TOO_MANY_REQUESTS_MESSAGE, 429, "PASSWORD_RESET_RESEND_COOLDOWN");
+    }
 
     const otp = makeOtp(otpGenerator, env);
     const otpHash = hashOtp(challenge.id, otp, secret);
@@ -501,6 +506,7 @@ export const resendPasswordResetOtp = async ({
     }, { client: tx });
   });
 
+  if (resendFailure) throw resendFailure;
   return genericResendResult(normalizedChallengeId);
 };
 

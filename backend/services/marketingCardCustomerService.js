@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { prisma } from "../config/db.js";
 import { createPendingGiftEntitlement } from "./giftService.js";
+import { TOO_MANY_REQUESTS_MESSAGE } from "../utils/rateLimitMessage.js";
 
 const hashToken = (token) => crypto.createHash("sha256").update(String(token)).digest("hex");
 
@@ -155,19 +156,19 @@ export const getOwnStoreScanLimits = (
 
 export const assertOwnStoreScanQuota = (scanLimits, assignedOrganization) => {
   if (scanLimits.weekly.used >= scanLimits.weekly.limit) {
-    const error = new Error("You have reached the limit of 5 Own Store card scans for this campaign this calendar week.");
+    const error = new Error(TOO_MANY_REQUESTS_MESSAGE);
     error.code = "MARKETING_CARD_SCAN_LIMIT";
     error.details = { limit: "WEEKLY_CAMPAIGN", scanLimits };
     throw error;
   }
   if (scanLimits.campaign && scanLimits.campaign.used >= scanLimits.campaign.limit) {
-    const error = new Error(`You have reached this campaign's limit of ${scanLimits.campaign.limit} card scan(s) per customer.`);
+    const error = new Error(TOO_MANY_REQUESTS_MESSAGE);
     error.code = "MARKETING_CARD_SCAN_LIMIT";
     error.details = { limit: "CAMPAIGN_CUSTOMER", scanLimits };
     throw error;
   }
   if (scanLimits.organization && scanLimits.organization.used >= scanLimits.organization.limit) {
-    const error = new Error(`You have reached the limit of 2 cards for ${assignedOrganization} in this campaign.`);
+    const error = new Error(TOO_MANY_REQUESTS_MESSAGE);
     error.code = "MARKETING_CARD_SCAN_LIMIT";
     error.details = { limit: "ORGANIZATION_CAMPAIGN", scanLimits };
     throw error;

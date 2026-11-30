@@ -9,6 +9,7 @@ import {
   verifyPasswordResetOtp,
 } from "../services/passwordResetService.js";
 import { decryptNotificationText } from "../utils/secureNotificationPayload.js";
+import { TOO_MANY_REQUESTS_MESSAGE } from "../utils/rateLimitMessage.js";
 
 const SECRET = "password-reset-test-secret-with-more-than-32-characters";
 const TEST_OTP = "01234567";
@@ -517,7 +518,11 @@ test("password recovery enforces one request per account every rolling seven day
   await assert.rejects(() => requestPasswordResetOtp({
     ...request,
     now: new Date("2026-10-21T10:00:00.000Z"),
-  }), { code: "PASSWORD_RESET_COOLDOWN", statusCode: 429 });
+  }), {
+    code: "PASSWORD_RESET_COOLDOWN",
+    statusCode: 429,
+    message: TOO_MANY_REQUESTS_MESSAGE,
+  });
   assert.equal(challenges.size, 1);
   assert.equal((await client.authAccount.findUnique()).passwordResetMonthlyCount, 1);
 
@@ -550,7 +555,11 @@ test("password recovery enforces three requests per account per UTC month before
     notificationConfig: NOTIFICATION_CONFIG,
     env: TEST_ENV,
     now: new Date("2026-10-22T10:00:00.000Z"),
-  }), { code: "PASSWORD_RESET_MONTHLY_LIMIT", statusCode: 429 });
+  }), {
+    code: "PASSWORD_RESET_MONTHLY_LIMIT",
+    statusCode: 429,
+    message: TOO_MANY_REQUESTS_MESSAGE,
+  });
   assert.equal(challenges.size, 3);
   assert.equal((await client.authAccount.findUnique()).passwordResetMonthlyCount, 3);
 });
@@ -682,11 +691,11 @@ test("resend respects cooldown, invalidates the old OTP, and queues a fresh code
     env: TEST_ENV,
     now: requestedAt,
   });
-  const challenge = challenges.get(request.challengeId);
+  let challenge = challenges.get(request.challengeId);
   const originalHash = challenge.otpHash;
   const originalNotificationId = challenge.notificationId;
 
-  const earlyResend = await resendPasswordResetOtp({
+  await assert.rejects(() => resendPasswordResetOtp({
     challengeId: request.challengeId,
     portal: "CUSTOMER",
     client,
@@ -694,8 +703,12 @@ test("resend respects cooldown, invalidates the old OTP, and queues a fresh code
     env: TEST_ENV,
     now: new Date(requestedAt.getTime() + 30_000),
     otpGenerator: () => "87654321",
+  }), {
+    code: "PASSWORD_RESET_RESEND_COOLDOWN",
+    statusCode: 429,
+    message: TOO_MANY_REQUESTS_MESSAGE,
   });
-  assert.equal(earlyResend.message, "If the request is valid and outside its cooldown, a new code will be sent.");
+  challenge = challenges.get(request.challengeId);
   assert.equal(challenge.otpHash, originalHash);
   assert.equal(notifications.size, 1);
 
@@ -761,7 +774,7 @@ test("password recovery enforces the configured resend limit", async () => {
   });
   const hashAfterAllowedResend = challenge.otpHash;
 
-  await resendPasswordResetOtp({
+  await assert.rejects(() => resendPasswordResetOtp({
     challengeId: request.challengeId,
     portal: "CUSTOMER",
     client,
@@ -769,6 +782,10 @@ test("password recovery enforces the configured resend limit", async () => {
     env,
     now: new Date(requestedAt.getTime() + 122_000),
     otpGenerator: () => "12345678",
+  }), {
+    code: "PASSWORD_RESET_RESEND_LIMITED",
+    statusCode: 429,
+    message: TOO_MANY_REQUESTS_MESSAGE,
   });
   assert.equal(challenge.resendCount, 1);
   assert.equal(challenge.otpHash, hashAfterAllowedResend);
