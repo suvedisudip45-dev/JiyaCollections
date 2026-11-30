@@ -6,6 +6,8 @@ import { backendUrl, currency } from "../App";
 import NepaliDatePicker from "../components/NepaliDatePicker";
 import { getNepaliDateRangeForDate } from "../utils/nepaliDate";
 
+const INITIAL_SHARE_COUNT = 100000;
+
 const getStableIdempotencyKey = (ref, prefix, request) => {
   const signature = JSON.stringify(request);
   if (ref.current?.signature !== signature) {
@@ -232,7 +234,7 @@ const PartnershipEquity = ({ token }) => {
   // Primary Share Issuance
   const handleIssueShares = async (e) => {
     e.preventDefault();
-    if (!issueForm.investorName || !issueForm.email || !issueForm.preMoneyValuation ||
+    if (!issueForm.investorName || !issueForm.email || issueForm.preMoneyValuation === "" ||
         !issueForm.investmentAmount || !issueForm.depositAccountId) {
       return toast.warn("Investor details, valuation, investment amount, and a Treasury account are required");
     }
@@ -501,14 +503,28 @@ const PartnershipEquity = ({ token }) => {
   const selectedSeller = capTable.find((p) => p.id === transferForm.sellerPartnerId);
 
   // Live simulation for Primary Share Issuance
+  const isInitialIssuance = capTable.length === 0;
   const simPreVal = Number(issueForm.preMoneyValuation || 0);
   const simInvAmt = Number(issueForm.investmentAmount || 0);
   const simPostVal = simPreVal + simInvAmt;
-  const simTotalPreShares = metrics.totalIssuedShares || 100000;
-  const simSharePrice = simPreVal > 0 && simTotalPreShares > 0 ? Number((simPreVal / simTotalPreShares).toFixed(4)) : 100;
-  const simNewShares = simSharePrice > 0 ? Number((simInvAmt / simSharePrice).toFixed(2)) : 0;
+  const simTotalPreShares = isInitialIssuance ? 0 : (metrics.totalIssuedShares || INITIAL_SHARE_COUNT);
+  const simSharePrice = isInitialIssuance
+    ? (simInvAmt > 0 ? Number((simInvAmt / INITIAL_SHARE_COUNT).toFixed(8)) : 0)
+    : (simPreVal > 0 && simTotalPreShares > 0 ? Number((simPreVal / simTotalPreShares).toFixed(4)) : 0);
+  const simNewShares = isInitialIssuance
+    ? (simInvAmt > 0 ? INITIAL_SHARE_COUNT : 0)
+    : (simSharePrice > 0 ? Number((simInvAmt / simSharePrice).toFixed(2)) : 0);
   const simTotalPostShares = simTotalPreShares + simNewShares;
-  const simInvestorPct = simPostVal > 0 ? Number(((simInvAmt / simPostVal) * 100).toFixed(2)) : 0;
+  const simInvestorPct = isInitialIssuance
+    ? (simInvAmt > 0 ? 100 : 0)
+    : (simPostVal > 0 ? Number(((simInvAmt / simPostVal) * 100).toFixed(2)) : 0);
+  const openIssueSharesModal = () => {
+    setIssueForm((current) => ({
+      ...current,
+      preMoneyValuation: isInitialIssuance ? "0" : current.preMoneyValuation,
+    }));
+    setShowIssueSharesModal(true);
+  };
 
   const getRoleBadge = (role) => {
     switch (role) {
@@ -576,7 +592,7 @@ const PartnershipEquity = ({ token }) => {
           </button>
 
           <button
-            onClick={() => setShowIssueSharesModal(true)}
+            onClick={openIssueSharesModal}
             className="flex items-center gap-2 px-3.5 py-2.5 bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold rounded-xl transition-all shadow-xs"
           >
             <span>✨ Issue New Shares</span>
@@ -802,7 +818,7 @@ const PartnershipEquity = ({ token }) => {
             </div>
             <div className="flex items-center gap-2">
               <button
-                onClick={() => setShowIssueSharesModal(true)}
+                onClick={openIssueSharesModal}
                 className="px-3.5 py-2 bg-purple-50 text-purple-700 hover:bg-purple-100 font-bold rounded-xl text-xs transition-colors"
               >
                 + Issue Primary Shares
@@ -1226,7 +1242,9 @@ const PartnershipEquity = ({ token }) => {
               <div>
                 <h3 className="text-lg font-black text-slate-900">Issue New Company Shares (Primary Issuance)</h3>
                 <p className="text-xs text-slate-400">
-                  Inject new investment capital, issue newly created shares, and dilute existing stakeholders pro-rata.
+                  {isInitialIssuance
+                    ? "Record the first investor's cash injection and issue the initial shares."
+                    : "Inject new investment capital, issue newly created shares, and dilute existing stakeholders pro-rata."}
                 </p>
               </div>
               <button
@@ -1307,13 +1325,20 @@ const PartnershipEquity = ({ token }) => {
                   </label>
                   <input
                     type="number"
-                    placeholder="10000000"
+                    min={isInitialIssuance ? "0" : "0.01"}
+                    step="0.01"
+                    placeholder={isInitialIssuance ? "0" : "10000000"}
                     value={issueForm.preMoneyValuation}
                     onChange={(e) => setIssueForm({ ...issueForm, preMoneyValuation: e.target.value })}
+                    disabled={isInitialIssuance}
                     className="w-full p-3 bg-white border border-purple-200 rounded-xl outline-hidden focus:border-purple-600 font-black text-sm"
                     required
                   />
-                  <span className="text-[10px] text-purple-700 mt-1 block">Company value prior to new investment</span>
+                  <span className="text-[10px] text-purple-700 mt-1 block">
+                    {isInitialIssuance
+                      ? "No shareholders are recorded. Rs 0 pre-money gives this investor 100% ownership; only use this if there are no existing owners or contributed assets."
+                      : "Company value prior to new investment"}
+                  </span>
                 </div>
 
                 <div>
@@ -1333,22 +1358,22 @@ const PartnershipEquity = ({ token }) => {
               </div>
 
               {/* LIVE SIMULATION PREVIEW */}
-              {simPreVal > 0 && simInvAmt > 0 && (
+              {((isInitialIssuance && simInvAmt > 0) || (simPreVal > 0 && simInvAmt > 0)) && (
                 <div className="p-4 bg-slate-900 text-white rounded-2xl space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-bold uppercase tracking-wider text-purple-300">
-                      Live VC Deal Simulation
+                      {isInitialIssuance ? "Initial investor allocation" : "Live VC Deal Simulation"}
                     </span>
                     <span className="text-xs font-black text-emerald-400">
                       Post-Money: {currency}{simPostVal.toLocaleString()}
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2 text-center text-xs">
-                    <div className="p-2 bg-slate-800 rounded-xl">
+                  <div className={`grid ${isInitialIssuance ? "grid-cols-2" : "grid-cols-3"} gap-2 text-center text-xs`}>
+                    {!isInitialIssuance && <div className="p-2 bg-slate-800 rounded-xl">
                       <p className="text-[10px] text-slate-400">Share Price (PPS)</p>
                       <p className="font-black text-slate-200">{currency}{simSharePrice}</p>
-                    </div>
+                    </div>}
                     <div className="p-2 bg-slate-800 rounded-xl">
                       <p className="text-[10px] text-slate-400">New Shares Issued</p>
                       <p className="font-black text-indigo-300">+{simNewShares.toLocaleString()}</p>

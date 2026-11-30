@@ -45,6 +45,7 @@ import { requireExternalPaymentReference } from "../utils/externalPaymentReferen
 import { allocateManufacturerPaymentToDocuments } from "../services/manufacturerSettlementService.js";
 import { recordLoanDisbursement } from "../services/loanAccountingService.js";
 import { recordPeerShareTransfer } from "../services/peerShareTransferService.js";
+import { calculatePrimaryShareIssuance } from "../services/shareIssuanceMath.js";
 import { buildProfitDistributionEstimate } from "../services/profitDistributionEstimateService.js";
 import {
   normalizeStockReturnExpenseReference,
@@ -2083,7 +2084,8 @@ export const issueNewShares = async (req, res) => {
       return res.status(400).json({ success: false, message: "A valid Idempotency-Key is required." });
     }
     if (!String(investorName || "").trim() || !String(email || "").trim() ||
-        investmentAmount === undefined || preMoneyValuation === undefined || !depositAccountId) {
+        investmentAmount === undefined || preMoneyValuation === undefined ||
+        preMoneyValuation === null || String(preMoneyValuation).trim() === "" || !depositAccountId) {
       return res.status(400).json({
         success: false,
         message: "Investor name, email, pre-money valuation, investment amount, and mapped Treasury account are required.",
@@ -2091,8 +2093,8 @@ export const issueNewShares = async (req, res) => {
     }
     const preVal = Number(preMoneyValuation);
     const invAmt = Number(investmentAmount);
-    if (!Number.isFinite(preVal) || !Number.isFinite(invAmt) || preVal <= 0 || invAmt <= 0) {
-      return res.status(400).json({ success: false, message: "Valuation and investment amount must be positive finite values." });
+    if (!Number.isFinite(preVal) || !Number.isFinite(invAmt) || preVal < 0 || invAmt <= 0) {
+      return res.status(400).json({ success: false, message: "Pre-money valuation must be non-negative and investment amount must be positive." });
     }
     if ([preVal, invAmt].some((amount) => Math.abs(amount * 100 - Math.round(amount * 100)) > 0.000001)) {
       return res.status(400).json({ success: false, message: "Valuation and investment amounts cannot have more than two decimal places." });
@@ -2164,21 +2166,31 @@ export const issueNewShares = async (req, res) => {
         }
       }
 
-      const postMoneyValuation = preVal + invAmt;
-      const sharePrice = Number((preVal / totalPreShares).toFixed(4));
+      const initialZeroValuationIssue = preVal === 0 && partners.length === 0;
+      if (initialZeroValuationIssue) totalPreShares = 0;
+      const {
+        postMoneyValuation,
+        newSharesIssued,
+        totalPostShares,
+        sharePrice,
+        investorOwnershipPct,
+      } = calculatePrimaryShareIssuance({
+        preMoneyValuation: preVal,
+        investmentAmount: invAmt,
+        totalPreShares,
+        hasExistingPartners: partners.length > 0,
+        initialShareCount: baseShares,
+      });
       if (!Number.isFinite(sharePrice) || sharePrice <= 0) {
         const error = new Error("Pre-money valuation and current shares do not produce a valid issue price.");
         error.statusCode = 400;
         throw error;
       }
-      const newSharesIssued = Number((invAmt / sharePrice).toFixed(2));
       if (!Number.isFinite(newSharesIssued) || newSharesIssued <= 0) {
         const error = new Error("Investment amount is too small to issue a positive number of shares at the calculated price.");
         error.statusCode = 400;
         throw error;
       }
-      const totalPostShares = Number((totalPreShares + newSharesIssued).toFixed(2));
-      const investorOwnershipPct = Number(((invAmt / postMoneyValuation) * 100).toFixed(2));
 
       for (const partner of partners) {
         const dilutedPct = Number(((Number(partner.shareCount) / totalPostShares) * 100).toFixed(2));
@@ -2192,6 +2204,11 @@ export const issueNewShares = async (req, res) => {
       }
 
       let investor = await tx.partnerEquity.findUnique({ where: { email: normalizedEmail } });
+      if (initialZeroValuationIssue && investor) {
+        const error = new Error("This investor already has an equity record; review the cap table before making an initial 100% issuance.");
+        error.statusCode = 409;
+        throw error;
+      }
       if (investor) {
         investor = await tx.partnerEquity.update({
           where: { id: investor.id },
