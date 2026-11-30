@@ -17,22 +17,14 @@ import { loadOtpConfig } from "./otpService.js";
 const PASSWORD_RESET_PORTALS = new Set(["CUSTOMER", "MANUFACTURER", "DISTRIBUTOR", "DRIVER"]);
 const PASSWORD_RESET_OTP_LENGTH = 8;
 const PASSWORD_RESET_OTP_LIMIT = 10 ** PASSWORD_RESET_OTP_LENGTH;
+const DEVELOPMENT_PASSWORD_RESET_OTP = "111111";
+const DEVELOPMENT_PASSWORD_RESET_OTP_LENGTH = DEVELOPMENT_PASSWORD_RESET_OTP.length;
 const PASSWORD_RESET_MAX_RESENDS = 3;
 const PASSWORD_RESET_RESEND_COOLDOWN_SECONDS = 60;
 
-const ensurePasswordResetAvailable = (env, portal) => {
-  if (String(env.PASSWORD_RESET_ENABLED || "").toLowerCase() === "false") {
-    throw fail(
-      "Password recovery is temporarily unavailable.",
-      503,
-      "PASSWORD_RESET_DISABLED",
-    );
-  }
+const ensurePasswordResetAvailable = (env) => {
   const nodeEnv = String(env.NODE_ENV || "").toLowerCase();
-  const driverRecoveryOptedIn = portal === "DRIVER" &&
-    ["staging", "production"].includes(nodeEnv) &&
-    String(env.PASSWORD_RESET_DRIVER_ENABLED || "").toLowerCase() === "true";
-  if (!["development", "test"].includes(nodeEnv) && !driverRecoveryOptedIn) {
+  if (!["development", "test", "staging", "production"].includes(nodeEnv)) {
     throw fail(
       "Password recovery is temporarily unavailable.",
       503,
@@ -79,7 +71,7 @@ const loadPasswordResetConfig = (env) => {
   };
 };
 
-const ensureDriverRecoveryConfiguration = (env, notificationConfig = null) => {
+const ensureProductionRecoveryConfiguration = (env, notificationConfig = null) => {
   const required = [
     "OTP_SERVER_SECRET",
     "OTP_EXPIRY_MINUTES",
@@ -94,7 +86,6 @@ const ensureDriverRecoveryConfiguration = (env, notificationConfig = null) => {
   ];
   if (
     required.some((name) => !String(env[name] || "").trim()) ||
-    String(env.PASSWORD_RESET_DRIVER_ENABLED || "").toLowerCase() !== "true" ||
     (notificationConfig && (!notificationConfig.enabled || !notificationConfig.sms?.enabled))
   ) {
     throw fail("Password recovery is temporarily unavailable.", 503, "PASSWORD_RESET_NOT_CONFIGURED");
@@ -104,10 +95,21 @@ const ensureDriverRecoveryConfiguration = (env, notificationConfig = null) => {
 const normalizePortal = (value) => String(value || "").trim().toUpperCase();
 const maskPhone = (phone) => `${phone.slice(0, 2)}${"*".repeat(Math.max(4, phone.length - 4))}${phone.slice(-2)}`;
 const getUtcMonthlyKey = (date) => date.toISOString().slice(0, 7);
-export const generatePasswordResetOtp = () => crypto
-  .randomInt(0, PASSWORD_RESET_OTP_LIMIT)
-  .toString()
-  .padStart(PASSWORD_RESET_OTP_LENGTH, "0");
+const isDevelopmentOtpEnabled = (env) => {
+  const nodeEnv = String(env.NODE_ENV || "").toLowerCase();
+  if (!["development", "test"].includes(nodeEnv)) return false;
+  return env === process.env || env.PASSWORD_RESET_DEVELOPMENT_OTP === DEVELOPMENT_PASSWORD_RESET_OTP;
+};
+const getPasswordResetOtpLength = (env) => isDevelopmentOtpEnabled(env)
+  ? DEVELOPMENT_PASSWORD_RESET_OTP_LENGTH
+  : PASSWORD_RESET_OTP_LENGTH;
+export const generatePasswordResetOtp = (env = process.env) => {
+  if (isDevelopmentOtpEnabled(env)) return DEVELOPMENT_PASSWORD_RESET_OTP;
+  return crypto
+    .randomInt(0, PASSWORD_RESET_OTP_LIMIT)
+    .toString()
+    .padStart(PASSWORD_RESET_OTP_LENGTH, "0");
+};
 const hashOtp = (challengeId, otp, secret) => crypto
   .createHmac("sha256", secret)
   .update(`password-reset-otp:v1:${challengeId}:${otp}`)
@@ -128,17 +130,9 @@ const activeAccountForPortal = (account, portal) =>
   accountHasWorkspaceRole(account, portal) &&
   isWorkspaceProfileActive(account, portal);
 
-const genericRequestResult = (phone, challengeId, otpLength, now, expiryMinutes) => ({
-  challengeId,
-  maskedPhone: maskPhone(phone),
-  otpLength,
-  message: "If an eligible account matches these details, recovery instructions will be sent.",
-  expiresAt: new Date(now.getTime() + expiryMinutes * 60 * 1000).toISOString(),
-});
-
-const makeOtp = (otpGenerator) => {
-  const otp = otpGenerator();
-  if (typeof otp !== "string" || !new RegExp(`^\\d{${PASSWORD_RESET_OTP_LENGTH}}$`).test(otp)) {
+const makeOtp = (otpGenerator, env) => {
+  const otp = otpGenerator(env);
+  if (typeof otp !== "string" || !new RegExp(`^\\d{${getPasswordResetOtpLength(env)}}$`).test(otp)) {
     throw fail("Password recovery is temporarily unavailable.", 503, "PASSWORD_RESET_CONFIG_INVALID");
   }
   return otp;
@@ -169,17 +163,18 @@ export const requestPasswordResetOtp = async ({
   }
   if (!isValidMobileNumber(phone)) throw fail("Enter a valid Nepal mobile number.", 400, "PASSWORD_RESET_PHONE_INVALID");
   if (!PASSWORD_RESET_PORTALS.has(portal)) throw fail("Password recovery is not available for this portal.", 400, "PASSWORD_RESET_PORTAL_INVALID");
-  ensurePasswordResetAvailable(env, portal);
+  ensurePasswordResetAvailable(env);
 
   const secret = String(env.OTP_SERVER_SECRET || "");
   if (secret.length < 32) throw fail("SMS verification is not configured.", 503, "PASSWORD_RESET_NOT_CONFIGURED");
   const { expiryMinutes, maxAttempts } = loadPasswordResetConfig(env);
+  const otpLength = getPasswordResetOtpLength(env);
   const notificationConfig = suppliedNotificationConfig || loadNotificationConfig(env);
   if (!notificationConfig.enabled || !notificationConfig.sms?.enabled) {
     throw fail("SMS verification is temporarily unavailable.", 503, "PASSWORD_RESET_SMS_UNAVAILABLE");
   }
   if (!["development", "test"].includes(String(env.NODE_ENV || "").toLowerCase())) {
-    ensureDriverRecoveryConfiguration(env, notificationConfig);
+    ensureProductionRecoveryConfiguration(env, notificationConfig);
   }
   const monthlyKey = getUtcMonthlyKey(now);
   const requestIp = String(ipAddress || "").slice(0, 64) || null;
@@ -212,17 +207,36 @@ export const requestPasswordResetOtp = async ({
     if (
       !activeAccountForPortal(accountWithDriver, portal) ||
       !isValidMobileNumber(account.phone) ||
+      normalizePhoneNumber(account.phone) !== phone ||
       String(account.email || "").trim().toLowerCase() !== email
-    ) return genericRequestResult(phone, crypto.randomUUID(), PASSWORD_RESET_OTP_LENGTH, now, expiryMinutes);
+    ) {
+      throw fail(
+        "No active account was found for this email and contact number in the selected portal. Check both details and try again.",
+        404,
+        "PASSWORD_RESET_ACCOUNT_NOT_FOUND",
+      );
+    }
 
     if (
       account.passwordResetLastRequestedAt &&
       now.getTime() - account.passwordResetLastRequestedAt.getTime() < 7 * 24 * 60 * 60 * 1000
-    ) return genericRequestResult(phone, crypto.randomUUID(), PASSWORD_RESET_OTP_LENGTH, now, expiryMinutes);
+    ) {
+      throw fail(
+        "A password reset was already requested within the last 7 days. Please try again later.",
+        429,
+        "PASSWORD_RESET_COOLDOWN",
+      );
+    }
     const monthlyCount = account.passwordResetMonthlyKey === monthlyKey
       ? Number(account.passwordResetMonthlyCount || 0)
       : 0;
-    if (monthlyCount >= 3) return genericRequestResult(phone, crypto.randomUUID(), PASSWORD_RESET_OTP_LENGTH, now, expiryMinutes);
+    if (monthlyCount >= 3) {
+      throw fail(
+        "The password reset request limit for this month has been reached. Please try again next month.",
+        429,
+        "PASSWORD_RESET_MONTHLY_LIMIT",
+      );
+    }
 
     const updatedQuota = await tx.authAccount.updateMany({
       where: {
@@ -237,10 +251,16 @@ export const requestPasswordResetOtp = async ({
         passwordResetMonthlyCount: monthlyCount + 1,
       },
     });
-    if (updatedQuota.count !== 1) return genericRequestResult(phone, crypto.randomUUID(), PASSWORD_RESET_OTP_LENGTH, now, expiryMinutes);
+    if (updatedQuota.count !== 1) {
+      throw fail(
+        "Another password reset request is being processed. Please try again shortly.",
+        409,
+        "PASSWORD_RESET_REQUEST_CONFLICT",
+      );
+    }
 
     const challengeId = crypto.randomUUID();
-    const otp = makeOtp(otpGenerator);
+    const otp = makeOtp(otpGenerator, env);
     const expiresAt = new Date(now.getTime() + expiryMinutes * 60 * 1000);
     await tx.adminTwoFactorChallenge.updateMany({
       where: {
@@ -289,7 +309,13 @@ export const requestPasswordResetOtp = async ({
       data: { notificationId: notification.id },
     });
 
-    return genericRequestResult(phone, challenge.id, PASSWORD_RESET_OTP_LENGTH, now, expiryMinutes);
+    return {
+      challengeId: challenge.id,
+      maskedPhone: maskPhone(account.phone),
+      otpLength,
+      message: "Verification code queued for delivery to the registered contact.",
+      expiresAt: expiresAt.toISOString(),
+    };
   });
 
   return requestResult;
@@ -308,7 +334,7 @@ export const resendPasswordResetOtp = async ({
 } = {}) => {
   const portal = normalizePortal(rawPortal);
   if (!PASSWORD_RESET_PORTALS.has(portal)) throw fail("Password recovery is not available for this portal.", 400, "PASSWORD_RESET_PORTAL_INVALID");
-  ensurePasswordResetAvailable(env, portal);
+  ensurePasswordResetAvailable(env);
 
   const secret = String(env.OTP_SERVER_SECRET || "");
   if (secret.length < 32) throw fail("Password recovery is temporarily unavailable.", 503, "PASSWORD_RESET_NOT_CONFIGURED");
@@ -318,7 +344,7 @@ export const resendPasswordResetOtp = async ({
     throw fail("SMS verification is temporarily unavailable.", 503, "PASSWORD_RESET_SMS_UNAVAILABLE");
   }
   if (!["development", "test"].includes(String(env.NODE_ENV || "").toLowerCase())) {
-    ensureDriverRecoveryConfiguration(env, notificationConfig);
+    ensureProductionRecoveryConfiguration(env, notificationConfig);
   }
 
   const normalizedChallengeId = String(challengeId || "");
@@ -380,7 +406,7 @@ export const resendPasswordResetOtp = async ({
       (challenge.lastSentAt && now.getTime() - challenge.lastSentAt.getTime() < resendCooldownSeconds * 1000)
     ) return;
 
-    const otp = makeOtp(otpGenerator);
+    const otp = makeOtp(otpGenerator, env);
     const otpHash = hashOtp(challenge.id, otp, secret);
     const nextResendCount = challenge.resendCount + 1;
     const expiresAt = new Date(now.getTime() + expiryMinutes * 60 * 1000);
@@ -490,7 +516,7 @@ export const verifyPasswordResetOtp = async ({
 } = {}) => {
   const portal = normalizePortal(rawPortal);
   if (!PASSWORD_RESET_PORTALS.has(portal)) throw fail("Invalid or expired verification code.", 401, "PASSWORD_RESET_OTP_INVALID");
-  ensurePasswordResetAvailable(env, portal);
+  ensurePasswordResetAvailable(env);
   const secret = String(env.OTP_SERVER_SECRET || "");
   if (
     secret.length < 32
@@ -498,11 +524,11 @@ export const verifyPasswordResetOtp = async ({
     throw fail("Password recovery is temporarily unavailable.", 503, "PASSWORD_RESET_NOT_CONFIGURED");
   }
   if (!["development", "test"].includes(String(env.NODE_ENV || "").toLowerCase())) {
-    ensureDriverRecoveryConfiguration(env);
+    ensureProductionRecoveryConfiguration(env);
   }
   if (
     !/^[0-9a-f-]{36}$/i.test(String(challengeId || "")) ||
-    !new RegExp(`^\\d{${PASSWORD_RESET_OTP_LENGTH}}$`).test(String(otp || ""))
+    !new RegExp(`^\\d{${getPasswordResetOtpLength(env)}}$`).test(String(otp || ""))
   ) {
     throw fail("Invalid or expired verification code.", 401, "PASSWORD_RESET_OTP_INVALID");
   }
@@ -666,13 +692,13 @@ export const completePasswordReset = async ({
 } = {}) => {
   const portal = normalizePortal(rawPortal);
   if (!PASSWORD_RESET_PORTALS.has(portal)) throw fail("Password recovery is not available for this portal.", 400, "PASSWORD_RESET_PORTAL_INVALID");
-  ensurePasswordResetAvailable(env, portal);
+  ensurePasswordResetAvailable(env);
   const secret = String(env.OTP_SERVER_SECRET || "");
   if (
     secret.length < 32
   ) throw fail("Password recovery is temporarily unavailable.", 503, "PASSWORD_RESET_NOT_CONFIGURED");
   if (!["development", "test"].includes(String(env.NODE_ENV || "").toLowerCase())) {
-    ensureDriverRecoveryConfiguration(env);
+    ensureProductionRecoveryConfiguration(env);
   }
   if (
     !/^[0-9a-f-]{36}$/i.test(String(challengeId || "")) ||

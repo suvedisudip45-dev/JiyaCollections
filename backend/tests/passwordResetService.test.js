@@ -8,6 +8,7 @@ import {
   resendPasswordResetOtp,
   verifyPasswordResetOtp,
 } from "../services/passwordResetService.js";
+import { decryptNotificationText } from "../utils/secureNotificationPayload.js";
 
 const SECRET = "password-reset-test-secret-with-more-than-32-characters";
 const TEST_OTP = "01234567";
@@ -192,7 +193,7 @@ test("password recovery creates an SMS-only OTP challenge with a masked contact"
   });
 
   assert.equal(result.maskedPhone, "98******78");
-  assert.match(result.message, /If an eligible account matches/);
+  assert.match(result.message, /queued for delivery to the registered contact/);
   assert.equal(challenges.get(result.challengeId).purpose, "PASSWORD_RESET");
   assert.equal(challenges.get(result.challengeId).method, "SMS");
   assert.match(challenges.get(result.challengeId).otpHash, /^[0-9a-f]{64}$/);
@@ -203,11 +204,52 @@ test("password recovery creates an SMS-only OTP challenge with a masked contact"
   assert.equal(account.passwordResetMonthlyCount, 1);
 });
 
-test("password recovery generates unpredictable eight-digit OTPs", () => {
-  const generated = new Set(Array.from({ length: 64 }, () => generatePasswordResetOtp()));
+test("password recovery generates unpredictable eight-digit OTPs outside development/test", () => {
+  const productionEnv = { NODE_ENV: "production" };
+  const generated = new Set(Array.from({ length: 64 }, () => generatePasswordResetOtp(productionEnv)));
   assert.equal(generated.size, 64);
   for (const otp of generated) assert.match(otp, /^\d{8}$/);
   assert.equal(generated.has("11111111"), false);
+});
+
+test("password recovery uses 111111 only when development OTP is explicitly enabled", async () => {
+  const { client, challenges, notifications } = makeClient();
+  const env = { ...TEST_ENV, PASSWORD_RESET_DEVELOPMENT_OTP: "111111" };
+  const request = await requestPasswordResetOtpService({
+    email: "customer@example.test",
+    phone: "9812345678",
+    portal: "CUSTOMER",
+    client,
+    notificationConfig: NOTIFICATION_CONFIG,
+    env,
+    now: new Date("2026-10-15T10:00:00.000Z"),
+  });
+
+  assert.equal(request.otpLength, 6);
+  const challenge = challenges.get(request.challengeId);
+  let notification = notifications.get(challenge.notificationId);
+  assert.match(decryptNotificationText(notification.payload.secureContent, SECRET), /code is 111111\./);
+
+  await resendPasswordResetOtp({
+    challengeId: request.challengeId,
+    portal: "CUSTOMER",
+    client,
+    notificationConfig: NOTIFICATION_CONFIG,
+    env,
+    now: new Date("2026-10-15T10:01:01.000Z"),
+  });
+  notification = notifications.get(challenges.get(request.challengeId).notificationId);
+  assert.match(decryptNotificationText(notification.payload.secureContent, SECRET), /code is 111111\./);
+
+  const verified = await verifyPasswordResetOtp({
+    challengeId: request.challengeId,
+    otp: "111111",
+    portal: "CUSTOMER",
+    client,
+    env,
+    now: new Date("2026-10-15T10:02:00.000Z"),
+  });
+  assert.equal(verified.challengeId, request.challengeId);
 });
 
 test("separate reset challenges use distinct injected OTPs and persist challenge-bound hashes", async () => {
@@ -244,37 +286,17 @@ test("separate reset challenges use distinct injected OTPs and persist challenge
   assert.equal(JSON.stringify(second.notifications.get(secondChallenge.notificationId).payload).includes("99999999"), false);
 });
 
-test("production driver recovery requires an explicit feature flag and full rate-limit configuration", async () => {
+test("production recovery requires complete SMS and rate-limit configuration", async () => {
   const { client } = makeClient();
-  const restrictedEnv = { ...TEST_ENV, NODE_ENV: "production", OTP_LENGTH: "8" };
-  for (const environment of ["production", "staging", undefined]) {
-    restrictedEnv.NODE_ENV = environment;
-    await assert.rejects(
-      requestPasswordResetOtp({
-        email: "customer@example.test",
-        phone: "9812345678",
-        portal: "CUSTOMER",
-        client,
-        notificationConfig: NOTIFICATION_CONFIG,
-        env: restrictedEnv,
-        now: new Date("2026-10-15T10:00:00.000Z"),
-      }),
-      { code: "PASSWORD_RESET_DISABLED", statusCode: 503 },
-    );
-  }
-  const enabledButUnconfigured = {
-    ...TEST_ENV,
-    NODE_ENV: "production",
-    PASSWORD_RESET_DRIVER_ENABLED: "true",
-  };
+  const incompleteProductionEnv = { ...TEST_ENV, NODE_ENV: "production" };
   await assert.rejects(
     requestPasswordResetOtp({
       email: "customer@example.test",
       phone: "9812345678",
-      portal: "DRIVER",
+      portal: "CUSTOMER",
       client,
       notificationConfig: NOTIFICATION_CONFIG,
-      env: enabledButUnconfigured,
+      env: incompleteProductionEnv,
     }),
     { code: "PASSWORD_RESET_NOT_CONFIGURED", statusCode: 503 },
   );
@@ -282,38 +304,35 @@ test("production driver recovery requires an explicit feature flag and full rate
     requestPasswordResetOtp({
       email: "customer@example.test",
       phone: "9812345678",
-      portal: "DRIVER",
+      portal: "CUSTOMER",
       client,
       notificationConfig: NOTIFICATION_CONFIG,
-      env: { ...enabledButUnconfigured, NODE_ENV: undefined },
+      env: { ...incompleteProductionEnv, NODE_ENV: undefined },
     }),
     { code: "PASSWORD_RESET_DISABLED", statusCode: 503 },
   );
-  for (const environment of ["production", "staging", undefined]) {
-    restrictedEnv.NODE_ENV = environment;
-    await assert.rejects(
-      verifyPasswordResetOtp({
-        challengeId: "123e4567-e89b-12d3-a456-426614174000",
-        otp: TEST_OTP,
-        portal: "CUSTOMER",
-        client,
-        env: restrictedEnv,
-      }),
-      { code: "PASSWORD_RESET_DISABLED", statusCode: 503 },
-    );
-    await assert.rejects(
-      completePasswordReset({
-        challengeId: "123e4567-e89b-12d3-a456-426614174000",
-        tfaToken: "unused",
-        newPassword: "StrongPass123!",
-        confirmPassword: "StrongPass123!",
-        portal: "CUSTOMER",
-        client,
-        env: restrictedEnv,
-      }),
-      { code: "PASSWORD_RESET_DISABLED", statusCode: 503 },
-    );
-  }
+  await assert.rejects(
+    verifyPasswordResetOtp({
+      challengeId: "123e4567-e89b-12d3-a456-426614174000",
+      otp: TEST_OTP,
+      portal: "CUSTOMER",
+      client,
+      env: incompleteProductionEnv,
+    }),
+    { code: "PASSWORD_RESET_NOT_CONFIGURED", statusCode: 503 },
+  );
+  await assert.rejects(
+    completePasswordReset({
+      challengeId: "123e4567-e89b-12d3-a456-426614174000",
+      tfaToken: "unused",
+      newPassword: "StrongPass123!",
+      confirmPassword: "StrongPass123!",
+      portal: "CUSTOMER",
+      client,
+      env: incompleteProductionEnv,
+    }),
+    { code: "PASSWORD_RESET_NOT_CONFIGURED", statusCode: 503 },
+  );
 });
 
 test("configured production driver recovery completes through the normal reset flow", async () => {
@@ -332,7 +351,6 @@ test("configured production driver recovery completes through the normal reset f
   const productionEnv = {
     ...TEST_ENV,
     NODE_ENV: "production",
-    PASSWORD_RESET_DRIVER_ENABLED: "true",
     PASSWORD_RESET_MAX_ATTEMPTS: "5",
     PASSWORD_RESET_MAX_RESENDS: "3",
     PASSWORD_RESET_RESEND_COOLDOWN_SECONDS: "60",
@@ -351,6 +369,14 @@ test("configured production driver recovery completes through the normal reset f
     env: productionEnv,
     now: new Date("2026-10-15T10:00:00.000Z"),
   });
+  await assert.rejects(() => verifyPasswordResetOtp({
+    challengeId: request.challengeId,
+    otp: "111111",
+    portal: "DRIVER",
+    client,
+    env: productionEnv,
+    now: new Date("2026-10-15T10:01:00.000Z"),
+  }), { code: "PASSWORD_RESET_OTP_INVALID", statusCode: 401 });
   const verified = await verifyPasswordResetOtp({
     challengeId: request.challengeId,
     otp: TEST_OTP,
@@ -403,7 +429,7 @@ test("password recovery attempt and TFA token limits use environment configurati
   assert.equal(challenges.get(request.challengeId).expiresAt.toISOString(), verified.expiresAt);
 });
 
-test("password recovery returns indistinguishable results for eligible and ineligible accounts", async () => {
+test("password recovery only sends to the registered contact when email, phone, and portal match", async () => {
   const now = new Date("2026-10-15T10:00:00.000Z");
   const active = makeClient();
   const activeResult = await requestPasswordResetOtp({
@@ -415,10 +441,12 @@ test("password recovery returns indistinguishable results for eligible and ineli
     env: TEST_ENV,
     now,
   });
+  assert.equal(activeResult.maskedPhone, "98******78");
+  assert.equal(active.notifications.get(active.challenges.get(activeResult.challengeId).notificationId).recipientAddress, active.account.phone);
 
   const missing = makeClient();
   missing.client.authAccount.findUnique = async () => null;
-  const missingResult = await requestPasswordResetOtp({
+  await assert.rejects(() => requestPasswordResetOtp({
     email: "customer@example.test",
     phone: "9812345678",
     portal: "CUSTOMER",
@@ -426,16 +454,16 @@ test("password recovery returns indistinguishable results for eligible and ineli
     notificationConfig: NOTIFICATION_CONFIG,
     env: TEST_ENV,
     now,
+  }), {
+    code: "PASSWORD_RESET_ACCOUNT_NOT_FOUND",
+    statusCode: 404,
+    message: "No active account was found for this email and contact number in the selected portal. Check both details and try again.",
   });
-  assert.deepEqual(
-    [missingResult.message, missingResult.maskedPhone, missingResult.otpLength, missingResult.expiresAt],
-    [activeResult.message, activeResult.maskedPhone, activeResult.otpLength, activeResult.expiresAt],
-  );
-  assert.notEqual(missingResult.challengeId, activeResult.challengeId);
   assert.equal(missing.challenges.size, 0);
+  assert.equal(missing.notifications.size, 0);
 
   const mismatch = makeClient();
-  const mismatchResult = await requestPasswordResetOtp({
+  await assert.rejects(() => requestPasswordResetOtp({
     email: "different@example.test",
     phone: "9812345678",
     portal: "CUSTOMER",
@@ -443,12 +471,35 @@ test("password recovery returns indistinguishable results for eligible and ineli
     notificationConfig: NOTIFICATION_CONFIG,
     env: TEST_ENV,
     now,
-  });
-  assert.deepEqual(
-    [mismatchResult.message, mismatchResult.maskedPhone, mismatchResult.otpLength, mismatchResult.expiresAt],
-    [activeResult.message, activeResult.maskedPhone, activeResult.otpLength, activeResult.expiresAt],
-  );
+  }), { code: "PASSWORD_RESET_ACCOUNT_NOT_FOUND", statusCode: 404 });
   assert.equal(mismatch.challenges.size, 0);
+  assert.equal(mismatch.notifications.size, 0);
+
+  const unknownPhone = makeClient();
+  await assert.rejects(() => requestPasswordResetOtp({
+    email: "customer@example.test",
+    phone: "9876543210",
+    portal: "CUSTOMER",
+    client: unknownPhone.client,
+    notificationConfig: NOTIFICATION_CONFIG,
+    env: TEST_ENV,
+    now,
+  }), { code: "PASSWORD_RESET_ACCOUNT_NOT_FOUND", statusCode: 404 });
+  assert.equal(unknownPhone.challenges.size, 0);
+  assert.equal(unknownPhone.notifications.size, 0);
+
+  const wrongPortal = makeClient();
+  await assert.rejects(() => requestPasswordResetOtp({
+    email: "customer@example.test",
+    phone: "9812345678",
+    portal: "MANUFACTURER",
+    client: wrongPortal.client,
+    notificationConfig: NOTIFICATION_CONFIG,
+    env: TEST_ENV,
+    now,
+  }), { code: "PASSWORD_RESET_ACCOUNT_NOT_FOUND", statusCode: 404 });
+  assert.equal(wrongPortal.challenges.size, 0);
+  assert.equal(wrongPortal.notifications.size, 0);
 });
 
 test("password recovery enforces one request per account every rolling seven days before issuing an OTP", async () => {
@@ -463,12 +514,10 @@ test("password recovery enforces one request per account every rolling seven day
     now: new Date("2026-10-15T10:00:00.000Z"),
   };
   const first = await requestPasswordResetOtp(request);
-  const secondWithinCooldown = await requestPasswordResetOtp({
+  await assert.rejects(() => requestPasswordResetOtp({
     ...request,
     now: new Date("2026-10-21T10:00:00.000Z"),
-  });
-  assert.equal(secondWithinCooldown.message, first.message);
-  assert.notEqual(secondWithinCooldown.challengeId, first.challengeId);
+  }), { code: "PASSWORD_RESET_COOLDOWN", statusCode: 429 });
   assert.equal(challenges.size, 1);
   assert.equal((await client.authAccount.findUnique()).passwordResetMonthlyCount, 1);
 
@@ -493,7 +542,7 @@ test("password recovery enforces three requests per account per UTC month before
       now: new Date(`2026-10-${String(day).padStart(2, "0")}T10:00:00.000Z`),
     });
   }
-  const throttled = await requestPasswordResetOtp({
+  await assert.rejects(() => requestPasswordResetOtp({
     phone: "9812345678",
     email: "customer@example.test",
     portal: "CUSTOMER",
@@ -501,8 +550,7 @@ test("password recovery enforces three requests per account per UTC month before
     notificationConfig: NOTIFICATION_CONFIG,
     env: TEST_ENV,
     now: new Date("2026-10-22T10:00:00.000Z"),
-  });
-  assert.match(throttled.message, /If an eligible account matches/);
+  }), { code: "PASSWORD_RESET_MONTHLY_LIMIT", statusCode: 429 });
   assert.equal(challenges.size, 3);
   assert.equal((await client.authAccount.findUnique()).passwordResetMonthlyCount, 3);
 });
@@ -885,23 +933,23 @@ test("driver password recovery requires its active linked driver profile and com
 });
 
 test("driver password recovery rejects a missing, inactive, or unlinked driver profile", async () => {
-  const { client, account, challenges } = makeClient();
+  const { client, account, challenges, notifications } = makeClient();
   account.role = "DRIVER";
   account.customerProfile = null;
   account.roleMappings = [
     { isActive: true, role: { code: "DRIVER", isActive: true } },
   ];
 
-  const missingProfileResult = await requestPasswordResetOtp({
+  await assert.rejects(() => requestPasswordResetOtp({
     email: account.email,
     phone: account.phone,
     portal: "DRIVER",
     client,
     notificationConfig: NOTIFICATION_CONFIG,
     env: TEST_ENV,
-  });
-  assert.match(missingProfileResult.message, /If an eligible account matches/);
+  }), { code: "PASSWORD_RESET_ACCOUNT_NOT_FOUND", statusCode: 404 });
   assert.equal(challenges.size, 0);
+  assert.equal(notifications.size, 0);
 
   account.deliveryDriverProfile = {
     id: "driver-profile-1",
@@ -909,16 +957,16 @@ test("driver password recovery rejects a missing, inactive, or unlinked driver p
     status: "ACTIVE",
     distributor: { id: "distributor-1", status: "INACTIVE", isActive: false },
   };
-  const inactiveDistributorResult = await requestPasswordResetOtp({
+  await assert.rejects(() => requestPasswordResetOtp({
     email: account.email,
     phone: account.phone,
     portal: "DRIVER",
     client,
     notificationConfig: NOTIFICATION_CONFIG,
     env: TEST_ENV,
-  });
-  assert.equal(inactiveDistributorResult.message, missingProfileResult.message);
+  }), { code: "PASSWORD_RESET_ACCOUNT_NOT_FOUND", statusCode: 404 });
   assert.equal(challenges.size, 0);
+  assert.equal(notifications.size, 0);
 });
 
 test("password recovery rejects invalid attempt and TFA token environment values", async () => {
@@ -989,40 +1037,55 @@ test("password reset requires the OTP-issued TFA token and matching confirmation
 });
 
 
-test("password reset rejects requests when PASSWORD_RESET_ENABLED is false", async () => {
-  const { client } = makeClient();
-  const disabledEnv = { ...TEST_ENV, PASSWORD_RESET_ENABLED: "false" };
-  await assert.rejects(
-    requestPasswordResetOtp({
-      email: "customer@example.test",
-      phone: "9812345678",
-      portal: "CUSTOMER",
-      client,
-      notificationConfig: NOTIFICATION_CONFIG,
-      env: disabledEnv,
-    }),
-    { code: "PASSWORD_RESET_DISABLED", statusCode: 503 },
-  );
-  await assert.rejects(
-    verifyPasswordResetOtp({
-      challengeId: "challenge-1",
-      otp: TEST_OTP,
-      portal: "CUSTOMER",
-      client,
-      env: disabledEnv,
-    }),
-    { code: "PASSWORD_RESET_DISABLED", statusCode: 503 },
-  );
-  await assert.rejects(
-    completePasswordReset({
-      challengeId: "challenge-1",
-      tfaToken: "token",
-      newPassword: "a-new-secure-password",
-      confirmPassword: "a-new-secure-password",
-      portal: "CUSTOMER",
-      client,
-      env: disabledEnv,
-    }),
-    { code: "PASSWORD_RESET_DISABLED", statusCode: 503 },
-  );
+test("production manufacturer password recovery works without legacy enablement flags", async () => {
+  const { client, account, challenges, sessions } = makeClient();
+  account.role = "MANUFACTURER";
+  account.customerProfile = null;
+  account.manufacturerProfile = { id: "manufacturer-profile-1" };
+  account.roleMappings = [
+    { isActive: true, role: { code: "MANUFACTURER", isActive: true } },
+  ];
+  const productionEnv = {
+    ...TEST_ENV,
+    NODE_ENV: "production",
+    PASSWORD_RESET_ENABLED: "false",
+    PASSWORD_RESET_MAX_ATTEMPTS: "5",
+    PASSWORD_RESET_MAX_RESENDS: "3",
+    PASSWORD_RESET_RESEND_COOLDOWN_SECONDS: "60",
+    PASSWORD_RESET_TFA_TOKEN_LIFETIME_MINUTES: "5",
+    AUTH_RATE_LIMIT_WINDOW_MS: "900000",
+    AUTH_PASSWORD_RESET_REQUEST_IP_BUCKET_SIZE: "10",
+    AUTH_PASSWORD_RESET_VERIFY_IP_BUCKET_SIZE: "10",
+    AUTH_PASSWORD_RESET_COMPLETE_IP_BUCKET_SIZE: "10",
+  };
+  const request = await requestPasswordResetOtp({
+    email: account.email,
+    phone: account.phone,
+    portal: "MANUFACTURER",
+    client,
+    notificationConfig: NOTIFICATION_CONFIG,
+    env: productionEnv,
+    now: new Date("2026-10-15T10:00:00.000Z"),
+  });
+  const verified = await verifyPasswordResetOtp({
+    challengeId: request.challengeId,
+    otp: TEST_OTP,
+    portal: "MANUFACTURER",
+    client,
+    env: productionEnv,
+    now: new Date("2026-10-15T10:01:00.000Z"),
+  });
+  await completePasswordReset({
+    challengeId: request.challengeId,
+    tfaToken: verified.tfaToken,
+    newPassword: "a-new-manufacturer-password",
+    confirmPassword: "a-new-manufacturer-password",
+    portal: "MANUFACTURER",
+    client,
+    env: productionEnv,
+    now: new Date("2026-10-15T10:02:00.000Z"),
+  });
+
+  assert.equal(challenges.get(request.challengeId).status, "COMPLETED");
+  assert.equal(sessions[0].revocationReason, "PASSWORD_RESET");
 });

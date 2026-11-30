@@ -85,3 +85,16 @@ POST /api/manufacturer/admin/branches/sync
 The endpoint is admin-authenticated. It fetches `GET /api/v2/branches`, upserts the exact NCM branch identity and covered areas, and marks branches no longer returned by NCM as inactive. Run this action after NCM changes its branch or coverage data.
 
 The local database was synchronized with `prisma db push`. This repository currently has older migration drift in the `Manufacturer` table, so `prisma migrate dev` requests a database reset and must not be run against the existing database without first reconciling that historical migration drift.
+
+## Manufacturer password recovery
+
+Password recovery is available for active manufacturer accounts in development, test, staging, and production. Staging and production require:
+
+- `OTP_SERVER_SECRET` (at least 32 characters) and `OTP_EXPIRY_MINUTES`.
+- `PASSWORD_RESET_MAX_ATTEMPTS`, `PASSWORD_RESET_MAX_RESENDS`, `PASSWORD_RESET_RESEND_COOLDOWN_SECONDS`, and `PASSWORD_RESET_TFA_TOKEN_LIFETIME_MINUTES`.
+- `AUTH_RATE_LIMIT_WINDOW_MS` and the `AUTH_PASSWORD_RESET_{REQUEST,VERIFY,COMPLETE}_IP_BUCKET_SIZE` limits.
+- `NOTIFICATIONS_ENABLED=true`, `SMS_ENABLED=true`, valid Sparrow SMS configuration, and RabbitMQ host, username, password, and virtual-host settings. Production also requires `RABBITMQ_TLS_ENABLED=true`.
+
+Production codes are random eight-digit OTPs delivered by SMS. The fixed `111111` code is development/test-only; do not configure it as a production recovery code.
+No `PASSWORD_RESET_ENABLED` or `PASSWORD_RESET_DRIVER_ENABLED` feature flag is required.
+The submitted email and phone must both match the active account in the selected portal. A mismatch returns `PASSWORD_RESET_ACCOUNT_NOT_FOUND` without creating a challenge or queuing a notification; a valid request queues the code to the phone stored on the account.

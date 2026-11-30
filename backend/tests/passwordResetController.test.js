@@ -34,7 +34,7 @@ test("password recovery configuration errors return a generic server response", 
     assert.deepEqual(result.body, {
       success: false,
       message: "Password recovery is temporarily unavailable.",
-      code: "PASSWORD_RESET_DISABLED",
+      code: "PASSWORD_RESET_NOT_CONFIGURED",
     });
     assert.equal(JSON.stringify(result.body).includes("customer@example.test"), false);
   } finally {
