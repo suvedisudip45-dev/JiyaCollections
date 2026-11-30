@@ -68,7 +68,7 @@ const AccountingApprovals = ({ token }) => {
       <header className="flex flex-col gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold text-slate-950">Accounting approvals</h1>
-          <p className="mt-1 text-sm text-slate-600">Review maker-checker requests. Approval executes the action atomically; rejection executes no accounting change.</p>
+          <p className="mt-1 text-sm text-slate-600">A different Admin account with accounting approval access must review each request; the submitting account cannot approve its own. Approval executes the action atomically, while rejection makes no accounting change.</p>
         </div>
         <div className="flex gap-2">
           <select value={status} onChange={(event) => setStatus(event.target.value)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">

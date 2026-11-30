@@ -90,7 +90,9 @@ export const createTreasuryAccount = async (req, res) => {
     });
     res.status(result.isReplay ? 200 : 202).json({
       success: true,
-      message: result.isReplay ? "This Treasury account request already exists." : "Treasury account creation submitted for independent Admin approval.",
+      message: result.isReplay
+        ? "This Treasury account request already exists."
+        : "Treasury account request submitted. Another Admin account with Accounting Approval access must review it under General Ledger > Accounting Approvals; the submitting account cannot approve it.",
       approvalRequest: result.approvalRequest,
     });
   } catch (error) {

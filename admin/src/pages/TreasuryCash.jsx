@@ -3,6 +3,7 @@ import React, { useCallback, useState, useEffect, useRef } from "react";
 import axios from "axios";
 import PropTypes from "prop-types";
 import { toast } from "react-toastify";
+import { Link } from "react-router-dom";
 import { backendUrl, currency } from "../App";
 
 const TreasuryCash = ({ token }) => {
@@ -733,6 +734,13 @@ const TreasuryCash = ({ token }) => {
                   required
                 />
               </div>
+              <p className="text-xs text-slate-600 sm:col-span-2">
+                Submitting creates a pending request, not an active Treasury account. A different Admin account with
+                <code className="mx-1">accounting:approval_read</code> and <code>accounting:approval_review</code>
+                must review it under General Ledger &gt;{" "}
+                <Link to="/accounting-approvals" className="font-semibold text-slate-900 underline">Accounting Approvals</Link>.
+                The submitting account cannot approve its own request.
+              </p>
 
               <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
                 <button
