@@ -188,13 +188,13 @@ self-delivery exchange with a price difference cannot be marked delivered
 until Admin verifies the distributor's exact-amount payment evidence.
 
 For distributor-assigned customer orders, the admin Order Assignments detail
-opens the same package-details workflow used by the fulfillment portal
-(product/package type, description, delivery instructions, weight, dimensions,
-fragile handling, and quality/packaging notes). Admins can request NCM delivery
-after package details are complete. Customer-order booking and tracking state
-is stored in the backend; NCM webhook updates are applied before acknowledging
-the webhook, and admin/distributor/manufacturer views read the persisted status
-instead of repeatedly querying NCM. The NCM create request sends the combined
+opens the package-details workflow (product/package type, description, delivery
+instructions, weight, dimensions, fragile handling, and quality/packaging notes).
+The distributor portal does not request package dimensions. Admins can request
+NCM delivery after package details are complete. Customer-order booking and
+tracking state is stored in the backend; NCM webhook updates are applied before
+acknowledging the webhook, and admin/distributor/manufacturer views read the
+persisted status instead of repeatedly querying NCM. The NCM create request sends the combined
 contents and handling summary as `package`, the selected parcel choice as
 `package_type`, and fragile status as `handling` (`Fragile` or `Non-Fragile`),
 so these values appear in their matching NCM portal fields. NCM delivery
