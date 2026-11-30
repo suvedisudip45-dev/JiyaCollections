@@ -757,6 +757,13 @@ webhook events are persisted idempotently, and normal manufacturer/distributor
 tracking reads the database. Only admin reconciliation calls NCM status/detail
 APIs and can recover a missed custody event. Production webhook authentication
 requires the configured secret; `User-Agent` is not authentication. The
+customer-delivery status mapper is case-insensitive, treats duplicate reports of
+the current canonical state as idempotent across status casing even when their
+event timestamp is older, and recognizes `Arrived at <branch>` while updating
+the recorded destination branch. The Admin status comparison also returns a
+normalized match result while preserving NCM's raw status. Ambiguous statuses
+such as `Not delivered` remain queued for reconciliation rather than being
+treated as a confirmed delivery attempt.
 manufacturer can request an NCM return through the
 documented vendor return endpoint; only NCM's vendor-return response confirms
 that request, and returned units still require a distributor receipt/inspection.

@@ -97,7 +97,6 @@ const NCM_STATUS_ALIASES = new Map([
     "failed delivery",
     "customer refused",
     "customer rejected",
-    "not delivered",
   ].map((value) => [
     value,
     { deliveryState: "CUSTOMER_NOT_FOUND", canonicalStatus: "Customer Not Found" },
@@ -139,6 +138,22 @@ const DELIVERY_STATE_RANK = {
   CANCELLED: 8,
 };
 
+const matchNcmStatus = (value) => {
+  const statusText = normalizeNcmStatusText(value);
+  const match = NCM_STATUS_ALIASES.get(statusText);
+  if (match) return match;
+
+  const arrivedAtBranch = String(value || "").trim().match(/^arrived\s+at\s+(.+)$/i);
+  if (arrivedAtBranch) {
+    return {
+      deliveryState: "ARRIVED_AT_DESTINATION",
+      canonicalStatus: "Arrived",
+      destinationBranchName: arrivedAtBranch[1].trim(),
+    };
+  }
+  return null;
+};
+
 /**
  * Normalizes any NCM event, status, or raw string variation into
  * canonical delivery state, assignment status, fulfillment status, and display status.
@@ -146,8 +161,8 @@ const DELIVERY_STATE_RANK = {
 export const normalizeDeliveryStatus = (rawStatus = "", rawEvent = "") => {
   const statusText = normalizeNcmStatusText(rawStatus);
   const eventText = normalizeNcmStatusText(rawEvent);
-  const statusMatch = NCM_STATUS_ALIASES.get(statusText);
-  const eventMatch = NCM_STATUS_ALIASES.get(eventText);
+  const statusMatch = matchNcmStatus(rawStatus);
+  const eventMatch = matchNcmStatus(rawEvent);
   const isGenericStatus = ["", "update received", "status changed", "order status changed"].includes(statusText);
   const mapped = statusMatch || (isGenericStatus ? eventMatch : null);
   const conflictingStatuses = statusMatch && eventMatch &&
@@ -160,6 +175,7 @@ export const normalizeDeliveryStatus = (rawStatus = "", rawEvent = "") => {
       assignmentStatus: mapped.deliveryState === "NCM_CREATED" ? "ready_for_pickup" : summary,
       fulfillmentStatus: summary,
       canonicalStatus: mapped.canonicalStatus,
+      ...(mapped.destinationBranchName ? { destinationBranchName: mapped.destinationBranchName } : {}),
     };
   }
 
@@ -1226,7 +1242,7 @@ export const applyNcmStatus = async ({
       continue;
     }
 
-    const { deliveryState, assignmentStatus, fulfillmentStatus, canonicalStatus } = normalizeDeliveryStatus(
+    const { deliveryState, assignmentStatus, fulfillmentStatus, canonicalStatus, destinationBranchName } = normalizeDeliveryStatus(
       payload.status,
       payload.event
     );
@@ -1237,7 +1253,9 @@ export const applyNcmStatus = async ({
     const latestStatusEventAt = delivery.events?.[0]?.occurredAt
       ? new Date(delivery.events[0].occurredAt).getTime()
       : null;
+    const isSameCanonicalState = deliveryState === delivery.state;
     const isOlderEvent = source !== "ADMIN_RECONCILIATION_DECISION" &&
+      !isSameCanonicalState &&
       latestStatusEventAt !== null &&
       occurredAt.getTime() < latestStatusEventAt;
     const isStaleStatus = source !== "ADMIN_RECONCILIATION_DECISION" &&
@@ -1254,9 +1272,9 @@ export const applyNcmStatus = async ({
 
     const eventKey = statusEventKey({
       orderId: trimmedId,
-      status: payload.status || canonicalStatus,
+      status: normalizeNcmStatusText(payload.status || canonicalStatus),
       timestamp: payload.timestamp,
-      event: payload.event,
+      event: normalizeNcmStatusText(payload.event),
     });
 
     const updated = await prisma.$transaction(async (tx) => {
@@ -1293,6 +1311,7 @@ export const applyNcmStatus = async ({
           ncmDeliveryChargeBeforeDiscount: ncmPricing.chargeBeforeDiscount,
           ncmDeliveryDiscount: ncmPricing.discountAmount,
         } : {}),
+        ...(destinationBranchName && shouldApplyStatus ? { destinationBranchName } : {}),
         ...(shouldApplyStatus ? { state: deliveryState } : {}),
         ...(deliveryState === "PICKUP_CONFIRMED" && shouldApplyStatus
           ? { pickedUpAt: delivery.pickedUpAt || new Date() }

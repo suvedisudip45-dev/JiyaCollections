@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { getNcmBranchName, getNcmBranchRows, getNcmCoveredAreas } from "../services/ncmClient.js";
 import { buildDeliveryInput } from "../services/deliveryService.js";
 import { prisma } from "../config/db.js";
-import { postNcmAdminRedirectOrder } from "../controllers/ncmAdminController.js";
+import { postNcmAdminCompareStatuses, postNcmAdminRedirectOrder } from "../controllers/ncmAdminController.js";
 
 test("normalizes documented NCM branch response shapes", () => {
   const rows = getNcmBranchRows({
@@ -93,6 +93,59 @@ test("uses customer city as the destination when no specific NCM branch is selec
   assert.equal(input.destination, "KATHMANDU");
   assert.deepEqual(input.originCandidates, ["POKHARA"]);
   assert.deepEqual(input.destinationCandidates, ["KATHMANDU"]);
+});
+
+test("NCM status comparison treats canonical status labels as case-insensitive", async () => {
+  const originalFindMany = prisma.deliveryOrder.findMany;
+  const originalFetch = globalThis.fetch;
+  const originalBaseUrl = process.env.NCM_API_BASE_URL;
+  const originalToken = process.env.NCM_API_TOKEN;
+  const originalMaxAttempts = process.env.NCM_HTTP_MAX_ATTEMPTS;
+
+  prisma.deliveryOrder.findMany = async () => [{
+    id: "delivery-1",
+    orderId: "order-1",
+    ncmOrderId: 6423,
+    state: "DELIVERED",
+    ncmStatus: "Delivered",
+    lastSyncedAt: new Date("2026-11-30T15:11:29.171Z"),
+  }];
+  globalThis.fetch = async (url, options) => {
+    assert.equal(new URL(url).pathname, "/api/v1/orders/statuses");
+    assert.equal(options.method, "POST");
+    assert.deepEqual(JSON.parse(options.body), { orders: [6423] });
+    return Response.json({ result: { "6423": "dElIvErEd" }, errors: [] });
+  };
+  process.env.NCM_API_BASE_URL = "https://ncm.test";
+  process.env.NCM_API_TOKEN = "test-token";
+  process.env.NCM_HTTP_MAX_ATTEMPTS = "1";
+
+  try {
+    const res = createResponse();
+    await postNcmAdminCompareStatuses({
+      body: { deliveryIds: ["delivery-1"] },
+      get: () => "test",
+    }, res);
+
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body.statusComparison, [{
+      deliveryId: "delivery-1",
+      ncmOrderId: 6423,
+      localState: "DELIVERED",
+      ncmStatus: "dElIvErEd",
+      normalizedNcmState: "DELIVERED",
+      matches: true,
+    }]);
+  } finally {
+    prisma.deliveryOrder.findMany = originalFindMany;
+    globalThis.fetch = originalFetch;
+    if (originalBaseUrl === undefined) delete process.env.NCM_API_BASE_URL;
+    else process.env.NCM_API_BASE_URL = originalBaseUrl;
+    if (originalToken === undefined) delete process.env.NCM_API_TOKEN;
+    else process.env.NCM_API_TOKEN = originalToken;
+    if (originalMaxAttempts === undefined) delete process.env.NCM_HTTP_MAX_ATTEMPTS;
+    else process.env.NCM_HTTP_MAX_ATTEMPTS = originalMaxAttempts;
+  }
 });
 
 test("rejects distributor delivery when its NCM pickup branch is not configured", () => {

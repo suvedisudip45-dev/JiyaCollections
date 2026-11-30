@@ -35,6 +35,7 @@ import {
   testWebhook,
   closeVendorTicket,
 } from "../services/ncmClient.js";
+import { normalizeDeliveryStatus } from "../services/deliveryService.js";
 
 const inputError = (message) => Object.assign(new Error(message), { statusCode: 400, code: "INVALID_NCM_INPUT" });
 
@@ -746,10 +747,31 @@ export const postNcmAdminCompareStatuses = async (req, res) => {
     });
     const localIds = localRecords.map((record) => record.ncmOrderId);
     const remote = localIds.length ? await getBulkOrderStatuses(localIds) : { data: [] };
+    const ncmData = remote?.data ?? null;
+    const remoteStatuses = ncmData?.result && typeof ncmData.result === "object"
+      ? ncmData.result
+      : {};
+    const statusComparison = localRecords.map((record) => {
+      const rawNcmStatus = remoteStatuses[String(record.ncmOrderId)];
+      const localState = normalizeDeliveryStatus(record.state).deliveryState;
+      const ncmState = typeof rawNcmStatus === "string"
+        ? normalizeDeliveryStatus(rawNcmStatus).deliveryState
+        : "NEEDS_RECONCILIATION";
+      const recognized = ncmState !== "NEEDS_RECONCILIATION";
+      return {
+        deliveryId: record.id,
+        ncmOrderId: record.ncmOrderId,
+        localState: record.state,
+        ncmStatus: typeof rawNcmStatus === "string" ? rawNcmStatus : null,
+        normalizedNcmState: recognized ? ncmState : null,
+        matches: recognized ? localState === ncmState : null,
+      };
+    });
     return res.json({
       success: true,
       local: localRecords,
-      ncm: remote?.data ?? null,
+      ncm: ncmData,
+      statusComparison,
       unmatchedDeliveryIds: ids.filter((id) => !localRecords.some((record) => record.id === id)),
     });
   } catch (error) {
