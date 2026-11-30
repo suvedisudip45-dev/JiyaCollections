@@ -12,6 +12,7 @@ import {
   resetLoginRateLimitOnSuccess,
 } from "../middleware/authRateLimit.js";
 import authRouter from "../routes/authRoute.js";
+import distributorRouter from "../routes/distributorRoute.js";
 import manufacturerRouter from "../routes/manufacturerRoute.js";
 import marketingCardRouter from "../routes/marketingCardRoute.js";
 import userRouter from "../routes/userRoute.js";
@@ -174,6 +175,14 @@ test("all public login routes use the shared login limiter", () => {
 });
 
 test("only public portal signup routes use the registration limiter", () => {
+  const [distributorRegister] = getPostRoutes(distributorRouter, "/register");
+  assert.ok(distributorRegister);
+  assert.equal(distributorRegister.route.stack[0].handle, publicRegistrationRateLimit);
+  assert.equal(
+    distributorRouter.stack.some((layer) => layer.route?.path === "/register" && layer.route.methods.get),
+    false,
+  );
+
   const [publicManufacturerRegister, adminManufacturerRegister] = getPostRoutes(manufacturerRouter, "/register");
   assert.ok(publicManufacturerRegister);
   assert.ok(adminManufacturerRegister);

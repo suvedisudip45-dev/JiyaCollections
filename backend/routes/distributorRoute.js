@@ -146,7 +146,7 @@ distributorRouter.post(
   setDistributorContext,
   acknowledgeDistributorSettlementRequest,
 );
-distributorRouter.get("/register", publicRegistrationRateLimit, registerDistributor);
+distributorRouter.post("/register", publicRegistrationRateLimit, registerDistributor);
 
 // Read-only product sales analytics are scoped by the authenticated distributor profile.
 distributorRouter.get(
