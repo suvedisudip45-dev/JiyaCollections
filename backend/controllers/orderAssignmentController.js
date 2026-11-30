@@ -67,6 +67,58 @@ export const canAdminReassignAssignment = ({ status, hasDeliveryOrder = false } 
   return ["assigned", "pending_acceptance", "pending_assignment", "rejected"].includes(normalized) || normalized === "";
 };
 
+export const canAdminReassignBeforeDispatch = ({
+  status,
+  hasCarrierHandoff = false,
+  dispatchedAt = null,
+} = {}) => {
+  const normalized = String(status || "").trim().toLowerCase();
+  if (hasCarrierHandoff || dispatchedAt) return false;
+  if ([
+    "dispatched",
+    "on_the_way",
+    "out_for_delivery",
+    "customer_not_found",
+    "undelivered",
+    "picked_up",
+    "in_transit",
+    "arrived_at_destination",
+    "delivered",
+    "returned",
+    "return_requested",
+  ].includes(normalized)) return false;
+  return [
+    "assigned",
+    "pending_acceptance",
+    "pending_assignment",
+    "rejected",
+    "accepted",
+    "preparing",
+    "quality_check",
+    "letter_ready",
+    "checklist_complete",
+    "packed",
+    "package_details_complete",
+    "ready_for_pickup",
+    "on_hold",
+  ].includes(normalized) || normalized === "";
+};
+
+const ncmHandoffAttemptWhere = (deliveryOrderId) => ({
+  deliveryOrderId,
+  OR: [
+    { result: { in: ["STARTED", "UNKNOWN", "SUCCESS"] } },
+    { result: "FAILED", OR: [{ httpStatus: null }, { httpStatus: { gte: 500 } }] },
+  ],
+});
+
+const hasNcmCarrierHandoff = ({ delivery, attempt }) => Boolean(
+  delivery?.ncmOrderId ||
+  attempt ||
+  ["NCM_SUBMISSION_STARTED", "NCM_CREATED", "PICKUP_CONFIRMED", "IN_TRANSIT", "ARRIVED_AT_DESTINATION", "OUT_FOR_DELIVERY", "DELIVERED", "RETURN_REQUESTED"]
+    .includes(String(delivery?.state || "").toUpperCase()),
+);
+
 export const canManufacturerRejectAssignment = ({ status, hasDeliveryOrder = false } = {}) => {
   const normalized = String(status || "").toLowerCase();
 
@@ -821,11 +873,21 @@ const adminReassignOrder = async (req, res) => {
         message: "This order is not an active customer order with the current assignment.",
       });
     }
-    if (!canAdminReassignAssignment({ status: assignment.status, hasDeliveryOrder: Boolean(delivery) })) {
+    const submissionAttempt = delivery
+      ? await prisma.ncmRequestAttempt.findFirst({
+          where: ncmHandoffAttemptWhere(delivery.id),
+          select: { id: true },
+        })
+      : null;
+    if (!canAdminReassignBeforeDispatch({
+      status: assignment.status,
+      hasCarrierHandoff: hasNcmCarrierHandoff({ delivery, attempt: submissionAttempt }),
+      dispatchedAt: assignment.dispatchedAt,
+    })) {
       return res.status(409).json({
         success: false,
         code: "ORDER_FULFILLMENT_LOCKED",
-        message: "Reassignment is allowed only before distributor acceptance and before delivery handoff.",
+        message: "Reassignment is allowed before distributor dispatch or NCM pickup creation.",
       });
     }
     if (assignment.distributorId === distributorId) {
@@ -852,13 +914,26 @@ const adminReassignOrder = async (req, res) => {
     }
 
     const { selected, requirements, productIds } = selection;
+    if (delivery && !selected.ncmPickupBranch) {
+      return res.status(409).json({
+        success: false,
+        code: "NCM_PICKUP_BRANCH_REQUIRED",
+        message: "Configure an NCM pickup branch for the selected hub before reassigning this prepared NCM order.",
+      });
+    }
     const result = await prisma.$transaction(async (tx) => {
       const currentAssignment = await tx.orderAssignment.findUnique({ where: { id: assignmentId } });
       const currentOrder = await tx.order.findUnique({ where: { id: assignment.orderId } });
       const currentDelivery = await tx.deliveryOrder.findUnique({
         where: { orderId: assignment.orderId },
-        select: { id: true },
+        select: { id: true, state: true, ncmOrderId: true, distributorId: true },
       });
+      const currentSubmissionAttempt = currentDelivery
+        ? await tx.ncmRequestAttempt.findFirst({
+            where: ncmHandoffAttemptWhere(currentDelivery.id),
+            select: { id: true },
+          })
+        : null;
       if (
         !currentAssignment ||
         currentAssignment.status !== assignment.status ||
@@ -868,9 +943,13 @@ const adminReassignOrder = async (req, res) => {
         currentOrder.assignmentId !== assignmentId ||
         !["ONLINE_STORE", "ADMIN_DIRECT"].includes(String(currentOrder.orderType || "").toUpperCase()) ||
         String(currentOrder.status || "").toLowerCase() === "cancelled" ||
-        !canAdminReassignAssignment({
+        !canAdminReassignBeforeDispatch({
           status: currentAssignment.status,
-          hasDeliveryOrder: Boolean(currentDelivery),
+          hasCarrierHandoff: hasNcmCarrierHandoff({
+            delivery: currentDelivery,
+            attempt: currentSubmissionAttempt,
+          }),
+          dispatchedAt: currentAssignment.dispatchedAt,
         })
       ) {
         throw Object.assign(new Error("The assignment changed or advanced while reassignment was being prepared. Refresh and retry."), {
@@ -1014,16 +1093,83 @@ const adminReassignOrder = async (req, res) => {
           fulfillmentStatus: currentOrder.fulfillmentStatus,
         },
         data: {
+          distributorId: selected.id,
           fulfillmentStatus: "assigned",
-          ...(String(currentOrder.status || "").toLowerCase() === "rejected by hub"
-            ? { status: "Order Placed" }
-            : {}),
+          status: "Order Placed",
         },
       });
       if (orderUpdated.count !== 1) {
         throw Object.assign(new Error("The order changed during reassignment. Refresh and retry."), {
           code: "ORDER_REASSIGNMENT_CONFLICT",
           statusCode: 409,
+        });
+      }
+      if (currentDelivery) {
+        const deliveryUpdated = await tx.deliveryOrder.updateMany({
+          where: {
+            id: currentDelivery.id,
+            state: currentDelivery.state,
+            ncmOrderId: null,
+          },
+          data: {
+            distributorId: selected.id,
+            assignmentId: assignment.id,
+            originBranchName: selected.ncmPickupBranch,
+          },
+        });
+        if (deliveryUpdated.count !== 1) {
+          throw Object.assign(new Error("The prepared NCM delivery changed during reassignment. Refresh and retry."), {
+            code: "ORDER_REASSIGNMENT_CONFLICT",
+            statusCode: 409,
+          });
+        }
+      }
+
+      const attachedCard = await tx.marketingCardOrder.findUnique({
+        where: { orderId: order.id },
+        include: { card: true },
+      });
+      if (attachedCard?.card) {
+        if (attachedCard.card.physicalStatus !== "ATTACHED") {
+          throw Object.assign(new Error("The order's marketing card is not in the attached state. Resolve its card status before reassignment."), {
+            code: "MARKETING_CARD_STATE_CONFLICT",
+            statusCode: 409,
+          });
+        }
+        await tx.marketingCardOrder.update({
+          where: { id: attachedCard.id },
+          data: { distributorId: selected.id },
+        });
+        if (attachedCard.card.assignedDistributorId === assignment.distributorId) {
+          const cardUpdated = await tx.marketingCard.updateMany({
+            where: {
+              id: attachedCard.cardId,
+              physicalStatus: "ATTACHED",
+              assignedDistributorId: assignment.distributorId,
+            },
+            data: { assignedDistributorId: selected.id },
+          });
+          if (cardUpdated.count !== 1) {
+            throw Object.assign(new Error("The attached marketing card changed during reassignment. Refresh and retry."), {
+              code: "MARKETING_CARD_STATE_CONFLICT",
+              statusCode: 409,
+            });
+          }
+        }
+        await tx.marketingCardEvent.create({
+          data: {
+            cardId: attachedCard.cardId,
+            eventType: "CARD_ORDER_HUB_REASSIGNED",
+            actorId: req.auth?.accountId || null,
+            actorRole: "ADMIN",
+            fromStatus: "ATTACHED",
+            toStatus: "ATTACHED",
+            referenceId: order.id,
+            metadata: {
+              fromDistributorId: assignment.distributorId,
+              toDistributorId: selected.id,
+            },
+          },
         });
       }
       await Promise.all(productIds.map((productId) =>

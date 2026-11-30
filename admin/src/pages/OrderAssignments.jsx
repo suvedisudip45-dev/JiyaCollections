@@ -451,6 +451,32 @@ const OrderAssignments = ({ token }) => {
                   const hub = a.distributor || a.manufacturer;
                   const items = order?.items || [];
                   const totalQty = items.reduce((sum, i) => sum + (i.quantity || 1), 0);
+                  const assignmentStatus = String(a.status || "").toLowerCase();
+                  const hasCarrierHandoff = Boolean(a.delivery?.ncmOrderId) || [
+                    "NCM_SUBMISSION_STARTED",
+                    "NCM_CREATED",
+                    "PICKUP_CONFIRMED",
+                    "IN_TRANSIT",
+                    "ARRIVED_AT_DESTINATION",
+                    "OUT_FOR_DELIVERY",
+                    "DELIVERED",
+                    "RETURN_REQUESTED",
+                  ].includes(String(a.delivery?.state || "").toUpperCase());
+                  const reassignableStatuses = [
+                    "assigned",
+                    "pending_acceptance",
+                    "pending_assignment",
+                    "rejected",
+                    "accepted",
+                    "preparing",
+                    "quality_check",
+                    "letter_ready",
+                    "checklist_complete",
+                    "packed",
+                    "package_details_complete",
+                    "ready_for_pickup",
+                    "on_hold",
+                  ];
 
                   return (
                     <tr key={a.id} className="hover:bg-slate-50/80 transition-colors">
@@ -508,7 +534,7 @@ const OrderAssignments = ({ token }) => {
                         {a.distributorId ? "Distributor" : a.manufacturerId ? "Legacy manufacturer" : "Unassigned"}
                       </td>
                       <td className="py-3.5 px-4 min-w-40">
-                        {canControlOrders && a.distributorId && !a.delivery && ["assigned", "pending_acceptance", "rejected"].includes(String(a.status || "").toLowerCase()) && (
+                        {canControlOrders && a.distributorId && reassignableStatuses.includes(assignmentStatus) && !a.dispatchedAt && !hasCarrierHandoff && (
                           <button
                             type="button"
                             onClick={() => openManualReassignment(a)}
@@ -694,7 +720,7 @@ const OrderAssignments = ({ token }) => {
                 className="mt-1 w-full rounded-lg border border-slate-200 p-3 text-sm font-normal"
               />
             </label>
-            <p className="text-[11px] text-slate-500">{activeManualAssignmentId ? "Available only before acceptance and before delivery handoff. The current stock reservation will be transferred atomically." : "This operation is audited. It will not fall back to another distributor if the selected hub lacks stock."}</p>
+            <p className="text-[11px] text-slate-500">{activeManualAssignmentId ? "Available before distributor dispatch or NCM pickup creation. The stock reservation and any attached marketing card are reassigned together." : "This operation is audited. It will not fall back to another distributor if the selected hub lacks stock."}</p>
             <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
               <button type="button" onClick={() => setActiveManualOrder(null)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600">Cancel</button>
               <button

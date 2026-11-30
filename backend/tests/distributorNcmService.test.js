@@ -20,6 +20,7 @@ const makeHoldClient = ({
   distributorDistrict = "Kaski",
   hasDelivery = false,
   latestAttempt = null,
+  dispatchedAt = null,
 } = {}) => {
   const calls = [];
   const assignment = {
@@ -29,6 +30,7 @@ const makeHoldClient = ({
     status: assignmentStatus,
     deliveryType,
     notes,
+    dispatchedAt,
   };
   const client = {
     orderAssignment: {
@@ -65,6 +67,18 @@ const makeHoldClient = ({
     ncmRequestAttempt: {
       findFirst: async () => latestAttempt,
     },
+    deliveryManifestStop: {
+      updateMany: async (query) => {
+        calls.push({ type: "manifestStop.updateMany", query });
+        return { count: 1 };
+      },
+    },
+    deliveryOtpChallenge: {
+      updateMany: async (query) => {
+        calls.push({ type: "deliveryOtpChallenge.updateMany", query });
+        return { count: 1 };
+      },
+    },
     systemAuditOutbox: {
       create: async ({ data }) => {
         calls.push({ type: "audit.create", data });
@@ -83,6 +97,72 @@ test("holding a packed distributor order stores selected delivery and on-hold st
     assignmentId: "assignment-1",
     deliveryType: "SELF_DELIVERY",
     client,
+  });
+
+  test("switching a dispatched self-delivery order to NCM requires hub-return confirmation", async () => {
+    const { client } = makeHoldClient({
+      assignmentStatus: "on_the_way",
+      deliveryType: "SELF_DELIVERY",
+      dispatchedAt: new Date("2026-10-01T10:00:00Z"),
+    });
+
+    await assert.rejects(
+      holdDistributorOrderForDelivery({
+        distributorId: "distributor-1",
+        assignmentId: "assignment-1",
+        deliveryType: "NCM",
+        client,
+      }),
+      { code: "SELF_DELIVERY_RETURN_CONFIRMATION_REQUIRED", statusCode: 409 },
+    );
+  });
+
+  test("dispatch timestamp requires confirmation even if assignment status is unexpectedly reset", async () => {
+    const { client } = makeHoldClient({
+      assignmentStatus: "ready_for_pickup",
+      deliveryType: "SELF_DELIVERY",
+      dispatchedAt: new Date("2026-10-01T10:00:00Z"),
+    });
+    await assert.rejects(
+      holdDistributorOrderForDelivery({
+        distributorId: "distributor-1",
+        assignmentId: "assignment-1",
+        deliveryType: "NCM",
+        client,
+      }),
+      { code: "SELF_DELIVERY_RETURN_CONFIRMATION_REQUIRED", statusCode: 409 },
+    );
+  });
+
+  test("confirmed hub return allows a dispatched self-delivery order to switch to NCM", async () => {
+    const { client, calls } = makeHoldClient({
+      assignmentStatus: "on_the_way",
+      deliveryType: "SELF_DELIVERY",
+      dispatchedAt: new Date("2026-10-01T10:00:00Z"),
+    });
+    const result = await holdDistributorOrderForDelivery({
+      distributorId: "distributor-1",
+      assignmentId: "assignment-1",
+      deliveryType: "NCM",
+      confirmReturnedToHub: true,
+      returnReason: "Customer requested delivery through the NCM network.",
+      client,
+    });
+
+    assert.equal(result.success, true);
+    assert.equal(result.deliveryType, "NCM");
+    assert.equal(result.status, "on_hold");
+    const assignmentUpdate = calls.find((call) => call.type === "assignment.updateMany");
+    const nextNotes = JSON.parse(assignmentUpdate.query.data.notes);
+    assert.equal(nextNotes.selfDeliveryReturnedToHubAt != null, true);
+    assert.equal(nextNotes.selfDeliveryReturnReason, "Customer requested delivery through the NCM network.");
+    assert.equal(calls.find((call) => call.type === "order.update").query.data.status, "Packing");
+    assert.equal(calls.find((call) => call.type === "audit.create").data.event.action, "DISTRIBUTOR_SELF_DELIVERY_RETURNED_TO_HUB_SWITCHED_TO_NCM");
+    assert.deepEqual(calls.find((call) => call.type === "manifestStop.updateMany").query.data, { status: "RESCHEDULED" });
+    assert.deepEqual(calls.find((call) => call.type === "deliveryOtpChallenge.updateMany").query.data, {
+      status: "SUPERSEDED",
+      activeOrderKey: null,
+    });
   });
 
   assert.equal(result.status, "on_hold");

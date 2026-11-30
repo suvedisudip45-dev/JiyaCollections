@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { prisma } from "../config/db.js";
-import { adminReassignOrder } from "../controllers/orderAssignmentController.js";
+import {
+  adminReassignOrder,
+  canAdminReassignBeforeDispatch,
+} from "../controllers/orderAssignmentController.js";
 
 const stubMethod = (t, target, name, implementation) => {
   const original = target[name];
@@ -17,6 +20,9 @@ const createHarness = (t, {
   targetOnHand = 5,
   assignmentStatus = "rejected",
   transactionAssignmentStatus = assignmentStatus,
+  attachedCard = null,
+  delivery = null,
+  submissionAttempt = null,
 } = {}) => {
   const source = {
     id: "source-balance",
@@ -58,7 +64,8 @@ const createHarness = (t, {
 
   stubMethod(t, prisma.orderAssignment, "findUnique", async () => ({ ...assignment }));
   stubMethod(t, prisma.order, "findUnique", async () => ({ ...order }));
-  stubMethod(t, prisma.deliveryOrder, "findUnique", async () => null);
+  stubMethod(t, prisma.deliveryOrder, "findUnique", async () => delivery);
+  stubMethod(t, prisma.ncmRequestAttempt, "findFirst", async () => submissionAttempt);
   stubMethod(t, prisma.product, "findMany", async () => [{ id: "product-1" }]);
   stubMethod(t, prisma.product, "findUnique", async () => ({ id: "product-1", variants: [] }));
   stubMethod(t, prisma.distributor, "findMany", async () => [{
@@ -102,7 +109,11 @@ const createHarness = (t, {
         findUnique: async () => ({ ...order }),
         updateMany: async () => ({ count: 1 }),
       },
-      deliveryOrder: { findUnique: async () => null },
+      deliveryOrder: {
+        findUnique: async () => delivery,
+        updateMany: async () => ({ count: 1 }),
+      },
+      ncmRequestAttempt: { findFirst: async () => submissionAttempt },
       distributor: { findFirst: async () => ({ id: "target-hub" }) },
       inventoryBalance: {
         findMany: async ({ where }) => {
@@ -133,6 +144,31 @@ const createHarness = (t, {
         create: async ({ data }) => {
           auditEvents.push(data.event);
           return { id: "audit-1" };
+        },
+      },
+      marketingCardOrder: {
+        findUnique: async () => attachedCard,
+        update: async ({ data }) => {
+          Object.assign(attachedCard, data);
+          return attachedCard;
+        },
+      },
+      marketingCard: {
+        updateMany: async ({ where, data }) => {
+          if (
+            !attachedCard?.card ||
+            attachedCard.card.id !== where.id ||
+            attachedCard.card.physicalStatus !== where.physicalStatus ||
+            attachedCard.card.assignedDistributorId !== where.assignedDistributorId
+          ) return { count: 0 };
+          Object.assign(attachedCard.card, data);
+          return { count: 1 };
+        },
+      },
+      marketingCardEvent: {
+        create: async ({ data }) => {
+          auditEvents.push(data);
+          return { id: "card-event-1" };
         },
       },
     };
@@ -257,4 +293,37 @@ test("Admin reassignment stops if the assignment advanced while stock was being 
   assert.equal(harness.source.reservedQuantity, 2);
   assert.equal(harness.target.reservedQuantity, 0);
   assert.equal(harness.isReassigned(), false);
+});
+
+test("Admin can reassign accepted or packed orders before either delivery handoff", () => {
+  assert.equal(canAdminReassignBeforeDispatch({ status: "accepted" }), true);
+  assert.equal(canAdminReassignBeforeDispatch({ status: "packed" }), true);
+  assert.equal(canAdminReassignBeforeDispatch({ status: "ready_for_pickup" }), true);
+  assert.equal(canAdminReassignBeforeDispatch({ status: "dispatched" }), false);
+  assert.equal(canAdminReassignBeforeDispatch({ status: "ready_for_pickup", dispatchedAt: new Date() }), false);
+  assert.equal(canAdminReassignBeforeDispatch({ status: "packed", hasCarrierHandoff: true }), false);
+});
+
+test("Admin reassignment keeps an attached marketing card attached and transfers its hub ownership", async (t) => {
+  const attachedCard = {
+    id: "card-order-link-1",
+    cardId: "card-1",
+    orderId: "order-1",
+    distributorId: "source-hub",
+    card: {
+      id: "card-1",
+      physicalStatus: "ATTACHED",
+      assignedDistributorId: "source-hub",
+    },
+  };
+  const harness = createHarness(t, { assignmentStatus: "packed", attachedCard });
+  const response = createResponse();
+
+  await adminReassignOrder(createRequest(), response.res);
+
+  assert.equal(response.getStatus(), 200);
+  assert.equal(attachedCard.distributorId, "target-hub");
+  assert.equal(attachedCard.card.assignedDistributorId, "target-hub");
+  assert.equal(attachedCard.card.physicalStatus, "ATTACHED");
+  assert.equal(harness.auditEvents.some((event) => event.eventType === "CARD_ORDER_HUB_REASSIGNED"), true);
 });

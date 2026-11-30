@@ -80,6 +80,8 @@ export const holdDistributorOrder = async (req, res) => {
       distributorId,
       assignmentId: req.params.id,
       deliveryType: req.body.deliveryType,
+      confirmReturnedToHub: req.body.confirmReturnedToHub,
+      returnReason: req.body.returnReason,
       actorContext: {
         actorId: req.auth?.accountId || req.auth?.userId || null,
         actorRole: req.auth?.role || "DISTRIBUTOR",

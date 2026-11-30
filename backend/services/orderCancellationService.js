@@ -24,7 +24,7 @@ const normalizeSkuKey = (value) => String(value || "Standard").trim().replace(/\
 
 const cancelledError = (message, code, statusCode = 400) => Object.assign(new Error(message), { code, statusCode });
 
-export const isBeforeNcmHandoff = ({ order, delivery, submissionAttempt }) => {
+export const isBeforeNcmHandoff = ({ order, delivery, submissionAttempt, assignment }) => {
   const attemptMayHaveReachedCarrier = submissionAttempt && (
     ["STARTED", "UNKNOWN", "SUCCESS"].includes(submissionAttempt.result) ||
     (submissionAttempt.result === "FAILED" && (!submissionAttempt.httpStatus || Number(submissionAttempt.httpStatus) >= 500))
@@ -35,7 +35,9 @@ export const isBeforeNcmHandoff = ({ order, delivery, submissionAttempt }) => {
   );
   const shippedStatus = ["shipped", "delivered", "returned"].includes(normalize(order?.status)) ||
     ["ncm_submission_started", "ncm_created", "picked_up", "in_transit", "arrived_at_destination", "out_for_delivery", "delivered", "return_requested"].includes(normalize(order?.fulfillmentStatus));
-  return !handedToCarrier && !shippedStatus;
+  const selfDeliveryDispatched = Boolean(assignment?.dispatchedAt) ||
+    ["dispatched", "on_the_way", "out_for_delivery", "customer_not_found", "undelivered", "delivered", "returned"].includes(normalize(assignment?.status));
+  return !handedToCarrier && !shippedStatus && !selfDeliveryDispatched;
 };
 
 const aggregateOrderItems = (items) => {
@@ -144,6 +146,7 @@ const cancelOrderBeforeHandoff = async ({
     if (order.status === "Cancelled") {
       return { alreadyCancelled: true, order };
     }
+    const assignment = await tx.orderAssignment.findUnique({ where: { orderId: order.id } });
     const [journalEntry, accountingDocument, cashTransaction, distributorCashEvent] = await Promise.all([
       tx.journalEntry.findFirst({ where: { sourceId: order.id }, select: { id: true } }),
       tx.accountingDocument.findFirst({ where: { sourceId: order.id }, select: { id: true } }),
@@ -174,7 +177,7 @@ const cancelOrderBeforeHandoff = async ({
           select: { result: true, httpStatus: true },
         })
       : null;
-    if (!isBeforeNcmHandoff({ order, delivery, submissionAttempt })) {
+    if (!isBeforeNcmHandoff({ order, delivery, submissionAttempt, assignment })) {
       throw cancelledError("This order can no longer be cancelled because it has been handed to the delivery partner. Submit an exchange request instead.", "CANCELLATION_CUTOFF_PASSED", 409);
     }
 
@@ -193,7 +196,6 @@ const cancelOrderBeforeHandoff = async ({
     }
     await releaseGiftRewardOnOrderCancellation(tx, order.id);
 
-    const assignment = await tx.orderAssignment.findUnique({ where: { orderId: order.id } });
     const itemLines = aggregateOrderItems(order.items);
     const productLines = new Map();
     for (const item of itemLines) {

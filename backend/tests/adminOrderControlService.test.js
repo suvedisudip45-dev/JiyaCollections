@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getAdminOrderControlDetails } from "../services/adminOrderControlService.js";
+import {
+  getAdminOrderControlDetails,
+  updateAdminOrderAddress,
+} from "../services/adminOrderControlService.js";
 
 const createClient = ({ order = null } = {}) => {
   const calls = {};
@@ -108,4 +111,129 @@ test("Admin order control details return null for a missing order without extra 
   assert.equal(result, null);
   assert.equal(calls.audit, undefined);
   assert.equal(calls.attempts, undefined);
+});
+
+const createAddressUpdateClient = ({ delivery = null, assignment = null } = {}) => {
+  const calls = { audit: [], notifications: [], updates: [], routeStops: [] };
+  const order = {
+    id: "order-1",
+    orderType: "ADMIN_DIRECT",
+    status: "Dispatched",
+    fulfillmentStatus: "out_for_delivery",
+    address: {
+      firstName: "Ada",
+      lastName: "Lovelace",
+      phone: "9800000000",
+      street: "Old street",
+      source: "Instagram",
+      socialUsername: "customer",
+      city: "Pokhara",
+      district: "Kaski",
+      state: "Gandaki Province",
+    },
+    updatedAt: new Date("2026-10-28T00:00:00Z"),
+    deliveryOrder: delivery,
+  };
+  const tx = {
+    order: {
+      findUnique: async () => order,
+      updateMany: async (args) => {
+        calls.updates.push(args);
+        return { count: 1 };
+      },
+    },
+    orderAssignment: { findUnique: async () => assignment },
+    ncmRequestAttempt: { findFirst: async () => null },
+    deliveryManifestStop: {
+      findMany: async () => [{ id: "stop-1", status: "IN_TRANSIT" }],
+      updateMany: async (args) => {
+        calls.routeStops.push(args);
+        return { count: 1 };
+      },
+    },
+    systemAuditOutbox: {
+      create: async ({ data }) => {
+        calls.audit.push(data.event);
+        return { id: "audit-1" };
+      },
+    },
+    distributor: { findUnique: async () => ({ accountId: "distributor-account-1" }) },
+    portalNotification: {
+      createMany: async ({ data }) => {
+        calls.notifications.push(...data);
+        return { count: data.length };
+      },
+    },
+  };
+  const client = {
+    $transaction: async (callback, options) => {
+      assert.equal(options.isolationLevel, "Serializable");
+      return callback(tx);
+    },
+  };
+  return { client, calls };
+};
+
+test("Admin can reroute a dispatched self-delivery order and preserve social-order metadata", async () => {
+  const { client, calls } = createAddressUpdateClient({
+    assignment: {
+      id: "assignment-1",
+      status: "on_the_way",
+      deliveryType: "SELF_DELIVERY",
+      dispatchedAt: new Date("2026-10-28T01:00:00Z"),
+      distributorId: "hub-1",
+    },
+  });
+
+  const result = await updateAdminOrderAddress({
+    orderId: "order-1",
+    actorId: "admin-1",
+    reason: "Customer shared a corrected delivery location.",
+    address: {
+      firstName: "Ada",
+      lastName: "Lovelace",
+      phone: "9800000001",
+      street: "New street",
+      landmark: "Blue gate",
+      city: "Pokhara",
+      district: "Kaski",
+      state: "Gandaki Province",
+    },
+    client,
+  });
+
+  assert.equal(result.rerouteAfterDispatch, true);
+  assert.equal(calls.updates[0].data.address.street, "New street");
+  assert.equal(calls.updates[0].data.address.address, "New street");
+  assert.equal(calls.updates[0].data.address.source, "Instagram");
+  assert.equal(calls.updates[0].data.address.socialUsername, "customer");
+  assert.equal(calls.audit[0].action, "ORDER_ADMIN_REROUTED_AFTER_DISPATCH");
+  assert.equal(calls.notifications.length, 1);
+  assert.equal(calls.routeStops[0].data.addressSnapshot.street, "New street");
+  assert.equal(calls.routeStops[0].data.recipientNameSnapshot, "Ada Lovelace");
+});
+
+test("Admin address updates require the existing NCM redirect flow after carrier handoff", async () => {
+  const { client, calls } = createAddressUpdateClient({
+    delivery: { id: "delivery-1", state: "IN_TRANSIT", ncmOrderId: 77 },
+  });
+
+  await assert.rejects(
+    updateAdminOrderAddress({
+      orderId: "order-1",
+      actorId: "admin-1",
+      reason: "Customer shared a corrected delivery location.",
+      address: {
+        firstName: "Ada",
+        phone: "9800000001",
+        street: "New street",
+        city: "Pokhara",
+        district: "Kaski",
+        state: "Gandaki Province",
+      },
+      client,
+    }),
+    { code: "NCM_REDIRECT_REQUIRED", statusCode: 409 },
+  );
+  assert.equal(calls.updates.length, 0);
 });

@@ -1150,6 +1150,10 @@ export const AdminOrderDetail = ({ token }) => {
   const [fulfillmentReason, setFulfillmentReason] = useState("");
   const [fulfillmentData, setFulfillmentData] = useState({});
   const [fulfillmentBusy, setFulfillmentBusy] = useState(false);
+  const [addressDialogOpen, setAddressDialogOpen] = useState(false);
+  const [addressForm, setAddressForm] = useState({});
+  const [addressReason, setAddressReason] = useState("");
+  const [addressBusy, setAddressBusy] = useState(false);
 
   const openFulfillmentDialog = () => {
     const notes = parseFulfillmentNotes(controlDetails?.order?.orderAssignment?.notes);
@@ -1168,6 +1172,51 @@ export const AdminOrderDetail = ({ token }) => {
       packagingChecklist: notes.packagingChecklist || {},
     });
     setFulfillmentDialogOpen(true);
+  };
+
+  const openAddressDialog = () => {
+    const address = controlDetails?.order?.address || {};
+    setAddressForm({
+      firstName: address.firstName || "",
+      lastName: address.lastName || "",
+      phone: address.phone || "",
+      street: address.street || address.address || "",
+      landmark: address.landmark || "",
+      city: address.city || "",
+      district: address.district || "",
+      state: address.state || address.province || "",
+      zipcode: address.zipcode || "",
+      deliveryInstruction: address.deliveryInstruction || "",
+      ncmBranch: address.ncmBranch || "",
+    });
+    setAddressReason("");
+    setAddressDialogOpen(true);
+  };
+
+  const submitAdminAddressUpdate = async (event) => {
+    event.preventDefault();
+    if (!canControlOrders || addressBusy || addressReason.trim().length < 10) return;
+    setAddressBusy(true);
+    try {
+      const response = await axios.patch(
+        `${backendUrl}/api/order/admin/control/${encodeURIComponent(orderId)}/address`,
+        { address: addressForm, reason: addressReason.trim() },
+        { headers: { token } },
+      );
+      if (!response.data.success) throw new Error(response.data.message || "Delivery address update failed.");
+      toast.success(response.data.message || "Delivery address updated.");
+      setAddressDialogOpen(false);
+      const { data } = await axios.get(`${backendUrl}/api/order/admin/control/${encodeURIComponent(orderId)}`, {
+        headers: { token },
+      });
+      if (!data.success) throw new Error(data.message || "The address was updated but order details could not be refreshed.");
+      setControlDetails(data);
+      setOrder(toAdminOrderCardData(data.order));
+    } catch (error) {
+      toast.error(error.response?.data?.message || error.message || "Delivery address update failed.");
+    } finally {
+      setAddressBusy(false);
+    }
   };
 
   const submitAdminCancellation = async (event) => {
@@ -1381,6 +1430,35 @@ export const AdminOrderDetail = ({ token }) => {
           {paperBill.adjustedAt && <p className="mt-1 text-xs text-amber-700">Adjusted: {dateTime(paperBill.adjustedAt)}{paperBill.adjustmentReason ? ` · ${paperBill.adjustmentReason}` : ""}</p>}
         </div>
 
+        <div className="rounded-xl border border-slate-200 bg-white p-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="text-xs font-bold uppercase tracking-wide text-slate-600">Customer delivery address</h3>
+              <p className="mt-2 text-sm font-semibold text-slate-900">
+                {[operational.address?.firstName, operational.address?.lastName].filter(Boolean).join(" ") || "—"}
+              </p>
+              <p className="text-xs text-slate-600">{operational.address?.phone || "—"}</p>
+              <p className="mt-1 text-xs text-slate-700">{operational.address?.street || operational.address?.address || "—"}</p>
+              <p className="text-xs text-slate-600">
+                {[operational.address?.city, operational.address?.district, operational.address?.state || operational.address?.province].filter(Boolean).join(", ")}
+              </p>
+            </div>
+            {delivery?.ncmOrderId ? (
+              <p className="max-w-sm text-xs text-sky-800">
+                NCM already has this parcel. Use the NCM delivery details redirect action so the carrier and local address remain synchronized.
+              </p>
+            ) : !["cancelled", "delivered", "returned"].includes(String(operational.status || "").toLowerCase()) && (
+              <button
+                type="button"
+                onClick={openAddressDialog}
+                className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
+              >
+                Update / reroute address
+              </button>
+            )}
+          </div>
+        </div>
+
         {operational.cancelledAt && (
           <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
             Cancelled {dateTime(operational.cancelledAt)}{operational.cancellationReason ? ` · ${operational.cancellationReason}` : ""}
@@ -1510,7 +1588,7 @@ export const AdminOrderDetail = ({ token }) => {
           <form onSubmit={submitAdminCancellation} className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-5 shadow-2xl">
             <div>
               <h2 className="text-base font-bold text-slate-900">Cancel order</h2>
-              <p className="mt-1 text-xs text-slate-600">This releases eligible stock and gift reservations. Cancellation is blocked after an NCM handoff/ambiguous carrier request and for paid orders, which must use the refund workflow.</p>
+              <p className="mt-1 text-xs text-slate-600">This releases eligible stock and gift reservations. Cancellation is blocked after NCM handoff, self-delivery dispatch, or for paid orders, which must use the refund workflow.</p>
             </div>
             <label className="block text-xs font-semibold text-slate-700">
               Cancellation reason
@@ -1534,6 +1612,79 @@ export const AdminOrderDetail = ({ token }) => {
                 className="rounded-lg bg-rose-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
               >
                 {cancellationBusy ? "Cancelling..." : "Confirm cancellation"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {addressDialogOpen && canControlOrders && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <form onSubmit={submitAdminAddressUpdate} className="max-h-[94vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">Update delivery address</h2>
+              <p className="mt-1 text-xs text-slate-600">For self-delivery already with the rider, this updates the active destination and notifies the assigned hub. NCM-booked parcels must be redirected in NCM delivery details.</p>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {[
+                ["firstName", "First name"],
+                ["lastName", "Last name"],
+                ["phone", "Phone"],
+                ["landmark", "Landmark"],
+                ["city", "City"],
+                ["district", "District"],
+                ["state", "Province"],
+                ["zipcode", "Postal code"],
+                ["ncmBranch", "NCM destination branch"],
+              ].map(([field, label]) => (
+                <label key={field} className="text-xs font-semibold text-slate-700">
+                  {label}{["firstName", "phone", "city", "district", "state"].includes(field) ? " *" : ""}
+                  <input
+                    required={["firstName", "phone", "city", "district", "state"].includes(field)}
+                    maxLength={field === "phone" ? 40 : field === "zipcode" ? 20 : 120}
+                    value={addressForm[field] || ""}
+                    onChange={(event) => setAddressForm((current) => ({ ...current, [field]: event.target.value }))}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-normal"
+                  />
+                </label>
+              ))}
+              <label className="text-xs font-semibold text-slate-700 sm:col-span-2">
+                Street address *
+                <textarea
+                  required
+                  maxLength={500}
+                  rows={2}
+                  value={addressForm.street || ""}
+                  onChange={(event) => setAddressForm((current) => ({ ...current, street: event.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-slate-200 p-3 text-sm font-normal"
+                />
+              </label>
+              <label className="text-xs font-semibold text-slate-700 sm:col-span-2">
+                Delivery instructions
+                <textarea
+                  maxLength={500}
+                  rows={2}
+                  value={addressForm.deliveryInstruction || ""}
+                  onChange={(event) => setAddressForm((current) => ({ ...current, deliveryInstruction: event.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-slate-200 p-3 text-sm font-normal"
+                />
+              </label>
+            </div>
+            <label className="block text-xs font-semibold text-slate-700">
+              Reason for address change
+              <textarea
+                required
+                minLength={10}
+                maxLength={500}
+                rows={3}
+                value={addressReason}
+                onChange={(event) => setAddressReason(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-200 p-3 text-sm font-normal"
+              />
+            </label>
+            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+              <button type="button" onClick={() => setAddressDialogOpen(false)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600">Cancel</button>
+              <button type="submit" disabled={addressBusy || addressReason.trim().length < 10} className="rounded-lg bg-indigo-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-50">
+                {addressBusy ? "Saving..." : "Save address"}
               </button>
             </div>
           </form>

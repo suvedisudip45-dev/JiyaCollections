@@ -453,6 +453,110 @@ test("self-delivery selection accepts the same city within the same province", a
   assert.deepEqual(orderUpdate, { fulfillmentStatus: "ready_for_pickup" });
 });
 
+test("switching a held NCM order to self-delivery cancels only its unsubmitted local draft", async () => {
+  const assignment = {
+    id: "assign-1",
+    orderId: "order-1",
+    distributorId: "dist-1",
+    deliveryType: "NCM",
+    status: "on_hold",
+    notes: JSON.stringify({ deliveryOnHold: true }),
+  };
+  const ncmDraft = { id: "delivery-1", state: "SUBMISSION_PENDING", ncmOrderId: null };
+  const calls = [];
+  const client = {
+    orderAssignment: { findFirst: async () => assignment },
+    order: {
+      findUnique: async () => ({
+        id: "order-1",
+        address: JSON.stringify({ district: "Kaski", province: "Gandaki Province" }),
+      }),
+    },
+    distributor: {
+      findUnique: async () => ({
+        district: "Kaski",
+        province: "Gandaki Province",
+        locations: [],
+      }),
+    },
+    deliveryOrder: { findUnique: async () => ncmDraft },
+    ncmRequestAttempt: { findFirst: async () => null },
+    $transaction: async (callback) => callback({
+      deliveryOrder: {
+        findUnique: async () => ncmDraft,
+        updateMany: async ({ data }) => {
+          calls.push({ type: "delivery.update", data });
+          return { count: 1 };
+        },
+      },
+      ncmRequestAttempt: { findFirst: async () => null },
+      deliveryEvent: {
+        create: async ({ data }) => {
+          calls.push({ type: "delivery.event", data });
+          return { id: "delivery-event-1" };
+        },
+      },
+      orderAssignment: {
+        updateMany: async ({ data }) => {
+          calls.push({ type: "assignment.update", data });
+          return { count: 1 };
+        },
+      },
+      order: { update: async ({ data }) => data },
+      systemAuditOutbox: { create: async () => ({ id: "audit-1" }) },
+    }),
+  };
+
+  const result = await markDistributorSelfDeliveryReady({
+    distributorId: "dist-1",
+    assignmentIdOrOrderId: "assign-1",
+    client,
+  });
+
+  assert.equal(result.success, true);
+  assert.equal(result.assignment.deliveryType, "SELF_DELIVERY");
+  assert.equal(calls.find((call) => call.type === "delivery.update").data.state, "CANCELLED");
+  assert.equal(calls.find((call) => call.type === "delivery.event").data.toState, "CANCELLED");
+  assert.equal(calls.find((call) => call.type === "assignment.update").data.status, "ready_for_pickup");
+});
+
+test("switching NCM to self-delivery refuses an ambiguous carrier submission", async () => {
+  const assignment = {
+    id: "assign-1",
+    orderId: "order-1",
+    distributorId: "dist-1",
+    deliveryType: "NCM",
+    status: "on_hold",
+    notes: JSON.stringify({ deliveryOnHold: true }),
+  };
+  const client = {
+    orderAssignment: { findFirst: async () => assignment },
+    order: {
+      findUnique: async () => ({
+        id: "order-1",
+        address: JSON.stringify({ district: "Kaski", province: "Gandaki Province" }),
+      }),
+    },
+    distributor: {
+      findUnique: async () => ({ district: "Kaski", province: "Gandaki Province", locations: [] }),
+    },
+    deliveryOrder: { findUnique: async () => ({ id: "delivery-1", state: "SUBMISSION_PENDING", ncmOrderId: null }) },
+    ncmRequestAttempt: { findFirst: async () => ({ id: "attempt-1" }) },
+    $transaction: async () => {
+      throw new Error("The transaction must not start for an ambiguous carrier submission.");
+    },
+  };
+
+  await assert.rejects(
+    markDistributorSelfDeliveryReady({
+      distributorId: "dist-1",
+      assignmentIdOrOrderId: "assign-1",
+      client,
+    }),
+    { code: "NCM_DELIVERY_EXISTS", statusCode: 409 },
+  );
+});
+
 test("self-delivery selection rejects orders outside the distributor district", async (t) => {
   const assignment = {
     id: "assign-1",

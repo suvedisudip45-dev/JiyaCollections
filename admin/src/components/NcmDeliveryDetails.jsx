@@ -180,7 +180,13 @@ const NcmDeliveryDetails = ({ token, recordId, row, onClose }) => {
       toast.success("NCM order redirected and local details synchronized.");
       await loadDetails();
     } catch (error) {
-      toast.error(error.response?.data?.message || error.message || "Redirect request failed.");
+      const responseMessage = error.response?.data?.message;
+      const fallbackMessage = !error.response
+        ? "No response from the server. The redirect may have reached NCM; verify the NCM order before retrying."
+        : error.response.status === 502
+          ? "The server returned HTTP 502. Verify the NCM order before retrying."
+          : error.message || "Redirect request failed.";
+      toast.error(responseMessage || fallbackMessage);
     } finally {
       setBusy("");
     }

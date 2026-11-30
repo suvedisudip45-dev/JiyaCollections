@@ -156,14 +156,37 @@ const fail = (message, statusCode = 400, code = "SELF_DELIVERY_ERROR") => {
   return error;
 };
 
-const ensureNoNcmDelivery = async (assignment, client) => {
+const SAFE_NCM_DRAFT_STATES = new Set(["READY_TO_DELIVER", "SUBMISSION_PENDING", "SUBMISSION_FAILED", "CANCELLED"]);
+const ncmSubmissionMayHaveReachedCarrier = async (deliveryOrderId, client) => client.ncmRequestAttempt.findFirst({
+  where: {
+    deliveryOrderId,
+    OR: [
+      { result: { in: ["STARTED", "UNKNOWN", "SUCCESS"] } },
+      { result: "FAILED", OR: [{ httpStatus: null }, { httpStatus: { gte: 500 } }] },
+    ],
+  },
+  select: { id: true },
+});
+
+const getSafeNcmDraft = async (assignment, client) => {
   const ncmDelivery = await client.deliveryOrder.findUnique({
     where: { orderId: assignment.orderId },
-    select: { id: true },
+    select: { id: true, state: true, ncmOrderId: true },
   });
-  if (ncmDelivery) {
-    throw fail("This order already has an NCM delivery and cannot be handled as self-delivery.", 409, "NCM_DELIVERY_EXISTS");
+  if (!ncmDelivery) return null;
+  const submissionAttempt = await ncmSubmissionMayHaveReachedCarrier(ncmDelivery.id, client);
+  if (
+    ncmDelivery.ncmOrderId != null ||
+    submissionAttempt ||
+    !SAFE_NCM_DRAFT_STATES.has(String(ncmDelivery.state || "").toUpperCase())
+  ) {
+    throw fail("This order already has an NCM pickup in progress and cannot be handled as self-delivery.", 409, "NCM_DELIVERY_EXISTS");
   }
+  return ncmDelivery;
+};
+
+const ensureNoNcmDelivery = async (assignment, client) => {
+  await getSafeNcmDraft(assignment, client);
 };
 
 const ensureSelfDeliveryAssignment = async (assignment, client) => {
@@ -281,10 +304,12 @@ export const listAssignedDistributorOrders = async ({
   const ncmDeliveries = assignmentOrderIds.length
     ? await client.deliveryOrder.findMany({
         where: { orderId: { in: assignmentOrderIds } },
-        select: { orderId: true },
+        select: { orderId: true, state: true, ncmOrderId: true },
       })
     : [];
-  const ncmOrderIds = new Set(ncmDeliveries.map((delivery) => delivery.orderId));
+  const ncmOrderIds = new Set(ncmDeliveries
+    .filter((delivery) => delivery.ncmOrderId != null || String(delivery.state || "").toUpperCase() !== "CANCELLED")
+    .map((delivery) => delivery.orderId));
   const selfDeliveryAssignments = assignments.filter((assignment) =>
     normalize(assignment.deliveryType || "SELF_DELIVERY") === "self_delivery" &&
     !ncmOrderIds.has(assignment.orderId) &&
@@ -388,10 +413,9 @@ export const markDistributorSelfDeliveryReady = async ({
     return { success: true, duplicate: true, assignment, order: serializeOrder(order) };
   }
 
-  const heldForSelfDelivery = normalize(assignment.status) === "on_hold" &&
-    parseJSON(assignment.notes, {}).deliveryOnHold === true &&
-    normalize(assignment.deliveryType) === "self_delivery";
-  if (normalize(assignment.status) !== "package_details_complete" && !heldForSelfDelivery) {
+  const heldForDelivery = normalize(assignment.status) === "on_hold" &&
+    parseJSON(assignment.notes, {}).deliveryOnHold === true;
+  if (normalize(assignment.status) !== "package_details_complete" && !heldForDelivery) {
     throw fail("Complete package details before selecting distributor self-delivery.", 409, "INVALID_SELF_DELIVERY_STATE");
   }
 
@@ -413,24 +437,51 @@ export const markDistributorSelfDeliveryReady = async ({
     );
   }
 
-  await ensureNoNcmDelivery(assignment, client);
+  await getSafeNcmDraft(assignment, client);
 
   return client.$transaction(async (tx) => {
-    const ncmDelivery = await tx.deliveryOrder.findUnique({
-      where: { orderId: assignment.orderId },
-      select: { id: true },
-    });
-    if (ncmDelivery) {
-      throw fail("This order already has an NCM delivery and cannot be handled as self-delivery.", 409, "NCM_DELIVERY_EXISTS");
+    const ncmDraft = await getSafeNcmDraft(assignment, tx);
+    if (ncmDraft && ncmDraft.state !== "CANCELLED") {
+      const deliveryUpdated = await tx.deliveryOrder.updateMany({
+        where: { id: ncmDraft.id, state: ncmDraft.state, ncmOrderId: null },
+        data: { state: "CANCELLED" },
+      });
+      if (deliveryUpdated.count !== 1) {
+        throw fail("The NCM delivery draft changed while switching delivery methods. Refresh and retry.", 409, "DELIVERY_METHOD_CHANGED");
+      }
+      const now = new Date();
+      await tx.deliveryEvent.create({
+        data: {
+          deliveryOrderId: ncmDraft.id,
+          orderId: assignment.orderId,
+          source: "DISTRIBUTOR",
+          eventType: "LOCAL_NCM_DRAFT_CANCELLED_FOR_SELF_DELIVERY",
+          fromState: ncmDraft.state,
+          toState: "CANCELLED",
+          actorId: actorContext.actorId || distributorId,
+          idempotencyKey: `self-delivery-method-switch:${ncmDraft.id}:${now.getTime()}`,
+        },
+      });
     }
 
+    const assignmentNotes = parseJSON(assignment.notes, {});
     const claimed = await tx.orderAssignment.updateMany({
       where: {
         id: assignment.id,
         status: assignment.status,
         deliveryType: assignment.deliveryType,
       },
-      data: { deliveryType: "SELF_DELIVERY", status: "ready_for_pickup" },
+      data: {
+        deliveryType: "SELF_DELIVERY",
+        status: "ready_for_pickup",
+        ...(heldForDelivery ? {
+          notes: JSON.stringify({
+            ...assignmentNotes,
+            deliveryOnHold: false,
+            deliveryMethodChangedAt: new Date().toISOString(),
+          }),
+        } : {}),
+      },
     });
     if (claimed.count !== 1) {
       throw fail("The delivery method changed while you were selecting self-delivery. Refresh and try again.", 409, "DELIVERY_METHOD_CHANGED");
@@ -458,7 +509,11 @@ export const markDistributorSelfDeliveryReady = async ({
         entityType: "Order",
         entityId: order.id,
         beforeState: { status: assignment.status, deliveryType: assignment.deliveryType },
-        afterState: { status: updatedAssignment.status, deliveryType: updatedAssignment.deliveryType },
+        afterState: {
+          status: updatedAssignment.status,
+          deliveryType: updatedAssignment.deliveryType,
+          cancelledLocalNcmDraft: Boolean(ncmDraft && ncmDraft.state !== "CANCELLED"),
+        },
       },
       { client: tx },
     );
