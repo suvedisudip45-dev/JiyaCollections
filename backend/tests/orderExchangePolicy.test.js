@@ -492,7 +492,10 @@ test("NCM exchange approval requires an allocated replacement bill for unequal-v
     replacementStockReleasedAt: null,
     replacementItems: [],
     cardId: null,
-    order: { status: "Delivered", deliveryOrder: { ncmOrderId: 123 } },
+    order: {
+      status: "Delivered",
+      deliveryOrder: { ncmOrderId: 123, vendorReference: "vendor-order-1" },
+    },
   };
   stubMethod(t, prisma, "$transaction", (callback) => callback({
     taxRegistrationVersion: {
@@ -511,6 +514,13 @@ test("NCM exchange approval requires an allocated replacement bill for unequal-v
         paperBillRequested: true,
         paperBillNumber: "VAT-0010",
         paperBillDocumentType: "VAT_TAX_INVOICE",
+      }),
+    },
+    distributor: {
+      findUnique: async () => ({
+        name: "Distributor",
+        phone: "9800000000",
+        address: "Main Road",
       }),
     },
   }));

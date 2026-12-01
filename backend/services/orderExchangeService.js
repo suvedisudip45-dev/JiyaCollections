@@ -4,6 +4,11 @@ import { prisma } from "../config/db.js";
 import { createExchangeOrder, createOrderComment, extractNcmCharge, getNcmErrorMessage, getNcmResponseRejection, getOrder, getOrderStatus } from "./ncmClient.js";
 import { syncProductStock } from "./stockSyncService.js";
 import { resolveReturnExchangeRoute } from "./returnExchangeRouting.js";
+import {
+  buildNcmDistributorPickupRedirectPayload,
+  NCM_DISTRIBUTOR_PICKUP_SELECT,
+  redirectNcmReturnPickup,
+} from "./ncmReturnPickupService.js";
 import { postOrderExchangeAccounting } from "./accountingPostingEngine.js";
 import { validatePaperBillChoice } from "./paperBillService.js";
 import {
@@ -819,6 +824,20 @@ export const decideCustomerExchangeRequest = async ({
     )) {
       throw fail("The original delivery route has changed or is unavailable. Review the order before approving this exchange.", "EXCHANGE_ROUTE_CHANGED", 409);
     }
+    if (normalizedDecision === "APPROVE" && route.route === "NCM") {
+      if (!assignment?.distributorId) {
+        throw fail("An assigned distributor is required for the NCM exchange return pickup.", "NCM_RETURN_DISTRIBUTOR_REQUIRED", 409);
+      }
+      const distributor = await tx.distributor.findUnique({
+        where: { id: assignment.distributorId },
+        select: NCM_DISTRIBUTOR_PICKUP_SELECT,
+      });
+      buildNcmDistributorPickupRedirectPayload({
+        ncmOrderId: current.order.deliveryOrder?.ncmOrderId,
+        vendorReference: current.order.deliveryOrder?.vendorReference,
+        distributor,
+      });
+    }
     const needsNcmReplacementBill = normalizedDecision === "APPROVE" &&
       route.route === "NCM" &&
       Boolean(assignment?.paperBillRequested) &&
@@ -958,6 +977,51 @@ export const submitApprovedExchange = async (requestId) => {
       include: { order: { include: { deliveryOrder: true } } },
     });
     if (!request) throw fail("Exchange request not found.", "EXCHANGE_NOT_FOUND", 404);
+    if (
+      request.status === "NCM_CREATED" &&
+      String(request.ncmSubmissionError || "").startsWith("NCM_RETURN_PICKUP_ADDRESS_UPDATE_FAILED:")
+    ) {
+      const assignment = await tx.orderAssignment.findUnique({
+        where: { orderId: request.orderId },
+        select: { distributorId: true },
+      });
+      if (!assignment?.distributorId) {
+        throw fail("An assigned distributor is required for the NCM exchange return pickup.", "NCM_RETURN_DISTRIBUTOR_REQUIRED", 409);
+      }
+      const distributor = await tx.distributor.findUnique({
+        where: { id: assignment.distributorId },
+        select: NCM_DISTRIBUTOR_PICKUP_SELECT,
+      });
+      const redirectPayload = buildNcmDistributorPickupRedirectPayload({
+        ncmOrderId: request.ncmReturnOrderId,
+        vendorReference: request.order.deliveryOrder?.vendorReference,
+        distributor,
+      });
+      const attemptNumber = await tx.returnExchangeNcmAttempt.count({
+        where: { exchangeRequestId: request.id, operation: "REDIRECT_RETURN_PICKUP" },
+      }) + 1;
+      const attempt = await tx.returnExchangeNcmAttempt.create({
+        data: {
+          exchangeRequestId: request.id,
+          operation: "REDIRECT_RETURN_PICKUP",
+          idempotencyKey: `EXCHANGE:${request.id}:REDIRECT_RETURN_PICKUP:${attemptNumber}`,
+          attemptNumber,
+          requestUrl: "/api/v2/vendor/order/redirect",
+          requestJson: redirectPayload,
+          result: "STARTED",
+        },
+      });
+      await addEvent(tx, {
+        exchangeRequestId: request.id,
+        eventType: "NCM_RETURN_PICKUP_ADDRESS_UPDATE_STARTED",
+        fromStatus: "NCM_CREATED",
+        toStatus: "NCM_CREATED",
+        actorRole: "SYSTEM",
+        metadata: { returnOrderId: request.ncmReturnOrderId, attemptNumber },
+        idempotencyKey: `${attempt.id}:STARTED`,
+      });
+      return { retryReturnPickupAddress: true, request, attempt, redirectPayload, distributor };
+    }
     if (!["APPROVED", "NCM_REJECTED"].includes(request.status)) {
       throw fail("Only approved exchanges with a confirmed NCM rejection can be submitted.", "EXCHANGE_NOT_SUBMITTABLE", 409);
     }
@@ -965,6 +1029,22 @@ export const submitApprovedExchange = async (requestId) => {
     if (!Number.isInteger(ncmOrderId) || ncmOrderId <= 0) {
       throw fail("The original delivery does not have a valid NCM order ID.", "NCM_ORDER_ID_MISSING", 409);
     }
+    const assignment = await tx.orderAssignment.findUnique({
+      where: { orderId: request.orderId },
+      select: { distributorId: true },
+    });
+    if (!assignment?.distributorId) {
+      throw fail("An assigned distributor is required for the NCM exchange return pickup.", "NCM_RETURN_DISTRIBUTOR_REQUIRED", 409);
+    }
+    const distributor = await tx.distributor.findUnique({
+      where: { id: assignment.distributorId },
+      select: NCM_DISTRIBUTOR_PICKUP_SELECT,
+    });
+    const pickupRedirectPayload = buildNcmDistributorPickupRedirectPayload({
+      ncmOrderId,
+      vendorReference: request.order.deliveryOrder?.vendorReference,
+      distributor,
+    });
     const previousStatus = request.status;
     const attemptedAt = new Date();
     const claimed = await tx.orderExchangeRequest.updateMany({
@@ -980,14 +1060,22 @@ export const submitApprovedExchange = async (requestId) => {
     const attemptNumber = await tx.returnExchangeNcmAttempt.count({
       where: { exchangeRequestId: request.id, operation: "CREATE_EXCHANGE" },
     }) + 1;
-    const requestJson = { pk: ncmOrderId };
+    const requestJson = {
+      createExchange: { pk: ncmOrderId },
+      returnPickupRedirect: {
+        name: pickupRedirectPayload.name,
+        phone: pickupRedirectPayload.phone,
+        address: pickupRedirectPayload.address,
+        vendorOrderid: pickupRedirectPayload.vendorOrderid,
+      },
+    };
     const attempt = await tx.returnExchangeNcmAttempt.create({
       data: {
         exchangeRequestId: request.id,
         operation: "CREATE_EXCHANGE",
         idempotencyKey: `EXCHANGE:${request.id}:CREATE_EXCHANGE:${attemptNumber}`,
         attemptNumber,
-        requestUrl: "/api/v2/vendor/order/exchange-create",
+        requestUrl: "/api/v2/vendor/order/exchange-create -> /api/v2/vendor/order/redirect",
         requestJson,
         result: "STARTED",
       },
@@ -998,12 +1086,85 @@ export const submitApprovedExchange = async (requestId) => {
       fromStatus: previousStatus,
       toStatus: "SUBMITTING",
       actorRole: "SYSTEM",
-      metadata: { attemptNumber, requestJson },
+      metadata: {
+        attemptNumber,
+        ncmOrderId,
+        distributorId: assignment.distributorId,
+        returnPickupAddressRedirectRequested: true,
+      },
       idempotencyKey: `EXCHANGE:${request.id}:SUBMISSION:${attemptNumber}`,
     });
-    return { request: updated, ncmOrderId, attempt };
+    return { request: updated, ncmOrderId, attempt, pickupRedirectPayload, distributor };
   }, { isolationLevel: "Serializable" });
 
+  if (submission.retryReturnPickupAddress) {
+    try {
+      const redirectResponse = await redirectNcmReturnPickup({
+        ncmOrderId: submission.redirectPayload.pk,
+        vendorReference: submission.redirectPayload.vendorOrderid,
+        distributor: submission.distributor,
+      });
+      return await prisma.$transaction(async (tx) => {
+        const updated = await tx.orderExchangeRequest.update({
+          where: { id: requestId },
+          data: { ncmSubmissionError: null },
+        });
+        await tx.returnExchangeNcmAttempt.update({
+          where: { id: submission.attempt.id },
+          data: {
+            result: "SUCCESS",
+            httpStatus: redirectResponse.httpStatus,
+            responseJson: {
+              returnPickupAddressRedirect: redirectResponse.data,
+              attemptHistory: redirectResponse.attemptHistory || [],
+            },
+            finishedAt: new Date(),
+          },
+        });
+        await addEvent(tx, {
+          exchangeRequestId: requestId,
+          eventType: "NCM_RETURN_PICKUP_ADDRESS_UPDATED",
+          fromStatus: "NCM_CREATED",
+          toStatus: "NCM_CREATED",
+          actorRole: "SYSTEM",
+          metadata: { returnOrderId: updated.ncmReturnOrderId },
+          idempotencyKey: `${submission.attempt.id}:SUCCESS`,
+        });
+        return updated;
+      });
+    } catch (error) {
+      await prisma.$transaction(async (tx) => {
+        await tx.returnExchangeNcmAttempt.update({
+          where: { id: submission.attempt.id },
+          data: {
+            result: "FAILED",
+            httpStatus: error.httpStatus || null,
+            responseJson: { response: error.response || null, attemptHistory: error.attemptHistory || [] },
+            errorCode: error.code || "NCM_RETURN_PICKUP_ADDRESS_UPDATE_FAILED",
+            errorMessage: error.message,
+            finishedAt: new Date(),
+          },
+        });
+        await tx.orderExchangeRequest.update({
+          where: { id: requestId },
+          data: { ncmSubmissionError: `NCM_RETURN_PICKUP_ADDRESS_UPDATE_FAILED: ${getNcmErrorMessage(error)}` },
+        });
+        await addEvent(tx, {
+          exchangeRequestId: requestId,
+          eventType: "NCM_RETURN_PICKUP_ADDRESS_UPDATE_FAILED",
+          fromStatus: "NCM_CREATED",
+          toStatus: "NCM_CREATED",
+          actorRole: "SYSTEM",
+          reason: error.message.slice(0, 2000),
+          metadata: { returnOrderId: submission.redirectPayload.pk, errorCode: error.code || null },
+          idempotencyKey: `${submission.attempt.id}:FAILED`,
+        });
+      });
+      throw error;
+    }
+  }
+
+  let createdExchange = null;
   try {
     const response = await createExchangeOrder({
       pk: submission.ncmOrderId,
@@ -1025,6 +1186,7 @@ export const submitApprovedExchange = async (requestId) => {
         response: response.data,
       });
     }
+    createdExchange = { response, returnOrderId, replacementOrderId };
 
     const responseData = response.data?.data && typeof response.data.data === "object" ? response.data.data : response.data;
     const [returnDetailResult, replacementDetailResult] = await Promise.allSettled([
@@ -1064,6 +1226,23 @@ export const submitApprovedExchange = async (requestId) => {
       returnOrderDetailError: returnDetailResult.status === "rejected" ? getNcmErrorMessage(returnDetailResult.reason) : null,
       replacementOrderDetailError: replacementDetailResult.status === "rejected" ? getNcmErrorMessage(replacementDetailResult.reason) : null,
     };
+    createdExchange = {
+      ...createdExchange,
+      returnCharge,
+      replacementCharge,
+      totalCharge,
+      auditResponse,
+    };
+    const returnPickupAddressRedirect = await redirectNcmReturnPickup({
+      ncmOrderId: returnOrderId,
+      vendorReference: submission.pickupRedirectPayload.vendorOrderid,
+      distributor: submission.distributor,
+    });
+    const completedAuditResponse = {
+      ...auditResponse,
+      returnPickupAddressRedirect: returnPickupAddressRedirect.data,
+      returnPickupAddressRedirectAttemptHistory: returnPickupAddressRedirect.attemptHistory || [],
+    };
     return await prisma.$transaction(async (tx) => {
       const current = await tx.orderExchangeRequest.findUnique({ where: { id: requestId } });
       if (!current || current.status !== "SUBMITTING") return current;
@@ -1083,7 +1262,7 @@ export const submitApprovedExchange = async (requestId) => {
       });
       await tx.returnExchangeNcmAttempt.update({
         where: { id: submission.attempt.id },
-        data: { result: "SUCCESS", httpStatus: response.httpStatus, responseJson: auditResponse, finishedAt: new Date() },
+        data: { result: "SUCCESS", httpStatus: response.httpStatus, responseJson: completedAuditResponse, finishedAt: new Date() },
       });
       await addEvent(tx, {
         exchangeRequestId: requestId,
@@ -1096,6 +1275,79 @@ export const submitApprovedExchange = async (requestId) => {
       return updated;
     });
   } catch (error) {
+    if (createdExchange && error.code === "NCM_RETURN_PICKUP_ADDRESS_UPDATE_FAILED") {
+      const errorMessage = `NCM_RETURN_PICKUP_ADDRESS_UPDATE_FAILED: ${getNcmErrorMessage(error)}`;
+      const updated = await prisma.$transaction(async (tx) => {
+        const current = await tx.orderExchangeRequest.findUnique({ where: { id: requestId } });
+        if (!current || current.status !== "SUBMITTING") return current;
+        const saved = await tx.orderExchangeRequest.update({
+          where: { id: requestId },
+          data: {
+            status: "NCM_CREATED",
+            ncmReturnOrderId: createdExchange.returnOrderId,
+            ncmReplacementOrderId: createdExchange.replacementOrderId,
+            returnPickupStatus: "AWAITING_PICKUP",
+            replacementStatus: "CREATED",
+            ncmReturnCharge: Number.isFinite(createdExchange.returnCharge) && createdExchange.returnCharge >= 0
+              ? createdExchange.returnCharge
+              : null,
+            ncmReplacementCharge: Number.isFinite(createdExchange.replacementCharge) && createdExchange.replacementCharge >= 0
+              ? createdExchange.replacementCharge
+              : null,
+            ncmTotalCharge: createdExchange.totalCharge,
+            ncmSubmissionError: errorMessage,
+          },
+        });
+        await tx.returnExchangeNcmAttempt.update({
+          where: { id: submission.attempt.id },
+          data: {
+            result: "ADDRESS_UPDATE_FAILED",
+            httpStatus: error.httpStatus || null,
+            responseJson: {
+              ...createdExchange.auditResponse,
+              returnPickupAddressRedirect: error.response || null,
+              returnPickupAddressRedirectAttemptHistory: error.attemptHistory || [],
+            },
+            errorCode: error.code,
+            errorMessage,
+            finishedAt: new Date(),
+          },
+        });
+        await addEvent(tx, {
+          exchangeRequestId: requestId,
+          eventType: "NCM_RETURN_PICKUP_ADDRESS_UPDATE_FAILED",
+          fromStatus: "SUBMITTING",
+          toStatus: "NCM_CREATED",
+          actorRole: "SYSTEM",
+          reason: errorMessage.slice(0, 2000),
+          metadata: {
+            returnOrderId: createdExchange.returnOrderId,
+            replacementOrderId: createdExchange.replacementOrderId,
+            errorCode: error.code,
+          },
+          idempotencyKey: `${submission.attempt.id}:RETURN_PICKUP_ADDRESS_UPDATE_FAILED`,
+        });
+        await addEvent(tx, {
+          exchangeRequestId: requestId,
+          eventType: "NCM_EXCHANGE_CREATED",
+          fromStatus: "SUBMITTING",
+          toStatus: "NCM_CREATED",
+          actorRole: "SYSTEM",
+          metadata: {
+            returnOrderId: createdExchange.returnOrderId,
+            replacementOrderId: createdExchange.replacementOrderId,
+            returnPickupAddressUpdatePending: true,
+          },
+          idempotencyKey: `EXCHANGE:${requestId}:NCM_CREATED`,
+        });
+        return saved;
+      }, { isolationLevel: "Serializable" });
+      throw Object.assign(new Error(errorMessage), {
+        code: error.code,
+        statusCode: 502,
+        request: updated,
+      });
+    }
     const explicitRejection = error.code === "NCM_RESPONSE_REJECTED" || /^NCM_HTTP_4\d\d$/.test(String(error.code || ""));
     const nextStatus = explicitRejection ? "NCM_REJECTED" : "NCM_SUBMISSION_UNKNOWN";
     const errorMessage = getNcmErrorMessage(error);

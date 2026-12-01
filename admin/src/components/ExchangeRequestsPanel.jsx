@@ -157,6 +157,9 @@ const ExchangeRequestsPanel = ({ token }) => {
         const isDistributorRoute = request.deliveryRoute === "DISTRIBUTOR";
         const statusClass = STATUS_STYLES[request.status] || "bg-slate-50 text-slate-700 border-slate-200";
         const canInspect = isNcmRoute && request.manufacturerReceivedAt && !request.inspectedAt;
+        const canRetryReturnPickupAddress = isNcmRoute &&
+          request.status === "NCM_CREATED" &&
+          String(request.ncmSubmissionError || "").startsWith("NCM_RETURN_PICKUP_ADDRESS_UPDATE_FAILED:");
         const canResolveNcm = isNcmRoute && (request.status === "NCM_SUBMISSION_UNKNOWN" || (
           request.status === "SUBMITTING" && Date.now() - new Date(request.ncmSubmissionAttemptedAt || 0).getTime() >= 120000
         ));
@@ -367,6 +370,15 @@ const ExchangeRequestsPanel = ({ token }) => {
                 <button disabled={busyId === request.id || decisionReason.trim().length < 3} onClick={() => postAction(request.id, "decision", { decision: "REJECT", reason: decisionReason }, "Exchange request closed; card unlocked")} className="px-3 py-2 rounded-md border border-rose-300 text-rose-800 text-xs font-bold disabled:opacity-50">Close exchange request</button>
                 <input value={decisionReason} onChange={(event) => setDecisionReasons({ ...decisionReasons, [request.id]: event.target.value })} className="min-w-0 flex-1 border border-slate-300 rounded-md px-3 py-2 text-xs" placeholder="Reason for closing" />
               </div>
+            )}
+            {canRetryReturnPickupAddress && (
+              <button
+                disabled={busyId === request.id}
+                onClick={() => postAction(request.id, "retry-ncm", {}, "NCM return pickup address updated")}
+                className="px-3 py-2 rounded-md bg-slate-900 text-white text-xs font-bold disabled:opacity-50"
+              >
+                Retry NCM return pickup address
+              </button>
             )}
             {isNcmRoute && request.ncmReturnOrderId && request.ncmReplacementOrderId && request.status !== "COMPLETED" && (
               <button disabled={busyId === request.id} onClick={() => postAction(request.id, "reconcile", {}, "NCM exchange statuses refreshed")} className="px-3 py-2 rounded-md border border-slate-300 text-slate-700 text-xs font-bold disabled:opacity-50">Reconcile NCM statuses</button>

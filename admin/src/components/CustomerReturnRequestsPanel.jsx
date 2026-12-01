@@ -162,7 +162,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
             )}
             {isNcmRoute && record.lifecycleStatus === "NCM_REJECTED" && (
               <div className="flex flex-wrap items-center gap-2">
-                <button disabled={busyId === record.id} onClick={() => postAction(record.id, "retry-ncm", { chargePayer }, "Return resubmitted to NCM")} className="px-3 py-2 rounded-md bg-slate-900 text-white text-xs font-bold disabled:opacity-50">Retry confirmed NCM rejection</button>
+                <button disabled={busyId === record.id} onClick={() => postAction(record.id, "retry-ncm", { chargePayer }, "Return resubmitted to NCM")} className="px-3 py-2 rounded-md bg-slate-900 text-white text-xs font-bold disabled:opacity-50">{String(record.ncmSubmissionError || "").startsWith("NCM_RETURN_PICKUP_ADDRESS_UPDATE_FAILED:") ? "Retry pickup address and return request" : "Retry confirmed NCM rejection"}</button>
                 <input value={note} onChange={(event) => setDecisionNotes({ ...decisionNotes, [record.id]: event.target.value })} className="min-w-0 flex-1 border border-slate-300 rounded-md px-3 py-2 text-xs" placeholder="Reason for closing this request" />
                 <button disabled={busyId === record.id || note.trim().length < 3} onClick={() => postAction(record.id, "decision", { decision: "REJECT", reason: note }, "Carrier-rejected request closed")} className="px-3 py-2 rounded-md border border-rose-300 text-rose-800 text-xs font-bold disabled:opacity-50">Close request</button>
               </div>
