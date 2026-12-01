@@ -214,12 +214,15 @@ limited to known local NCM order IDs.
 | `CustomerReturnEvent` | `customerReturnId`, event/status transition, actor, reason, metadata, idempotency key | return audit trail |
 | `DeliveryOtpChallenge` | order/distributor binding, hashed OTP, amount, attempt/expiry/status fields, active-order and notification keys | limits repeated delivery attempts and prevents unpaid COD handoff until the customer OTP is verified |
 | `DistributorRemittanceBatch` | distributor, amount, evidence/reference, status, idempotency key, optional company treasury account and review data | distributor-submitted COD remittances remain pending until Admin verifies and posts them |
-| `DistributorCashEvent` | distributor, optional order/return/exchange/remittance/accounting document, amount, event/status, payment evidence, journal/cash references, idempotency key | immutable-style operational cash trail for COD collection, company remittance, distributor-funded refund, and company reimbursement; NCM exchange price-difference proof is linked to its exchange and reviewed by Admin |
+| `DistributorCashEvent` | distributor, optional order/return/exchange/remittance/accounting document, delivery stop/driver, amount, event/status, payment evidence, journal/cash references, idempotency key | immutable-style operational cash trail for COD collection, company remittance, distributor-funded refund, and company reimbursement; NCM exchange price-difference proof is linked to its exchange and reviewed by Admin |
 | `DistributorSettlementOffset` | distributor, amount, journal entry, unique idempotency key, Admin approver/time, notes | records explicit Admin-approved offsets between open distributor COD receivables and verified distributor refund payables |
 | `OrderExchangeRequest` | `orderId`, `customerId`, `manufacturerId`, `settlementDistributorId`, returned `items`, `replacementItems`, `exchangeType`, warranty fields, original/replacement value and cost snapshots, `priceDifference`, settlement/COD fields, `exchangeJournalEntryId`, `scrapJournalEntryId`, `taxCreditNoteNumber`, NCM leg IDs/charges, `logisticsSettlementAmount`, stock reservation timestamps | exchange lifecycle and replacement-stock control; returned-item cost uses the original order snapshot, replacement cost is captured from the active catalog at request time, configured logistics settlement is snapshotted at approval, and NCM exchange price differences are settled with the original assigned distributor |
 | `OrderExchangeEvent` | `exchangeRequestId`, `eventType`, `fromStatus`, `toStatus`, `metadata` | audit trail for exchange state transitions |
 | `ReturnExchangeNcmAttempt` | optional return/exchange ID, operation, request/response JSON, HTTP status, result, error, idempotency key | durable NCM request history |
 | `DeliveryReturn` | `deliveryOrderId`, `orderId`, optional `manufacturerId`/`distributorId`, `state`, `returnReason`, `inspectionResult` | return-inspection record owned by the assigned fulfillment hub |
+
+Apply `20261201170000_add_cash_event_delivery_links` before deploying code that
+reads or writes cash-event delivery-stop or driver associations.
 
 ### 3.6.1 System audit and transactional outbox
 
