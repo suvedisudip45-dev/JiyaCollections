@@ -2593,7 +2593,7 @@ model DistributorCashEvent {
   @@index([remittanceBatchId])
   @@index([settlementBatchId])
   @@index([accountingDocumentId, status])
-  @@index([deliveryDriverId, eventType, status, occurredAt])
+  @@index([deliveryDriverId, eventType, status, occurredAt], map: "DistributorCashEvent_driver_event_status_time_idx")
   @@index([deliveryManifestStopId, eventType, status])
 }
 
