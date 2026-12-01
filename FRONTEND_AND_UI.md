@@ -158,7 +158,7 @@ In Admin order control, a delivered NCM COD order is shown as paid by the
 customer via NCM. The order's recorded-payment flag remains separate from the
 carrier's COD remittance and is not changed by the delivery status alone.
 
-The nearest-NPR-5 behavior is the existing commercial checkout convention, not the internal accounting NPR two-decimal HALF_EVEN policy. The backend keeps exact Decimal calculation values in a version-2 pricing snapshot under the order's existing `locationPricingSnapshot` JSON field and keeps legacy numeric order fields for portal/API compatibility. The snapshot preserves accepted pricing for downstream delivery accounting; it does not reprice historical orders. Approval/effective date for the commercial rounding convention is not documented.
+The nearest-NPR-5 behavior is the existing commercial checkout convention, not the internal accounting NPR two-decimal HALF_EVEN policy. The backend keeps exact Decimal calculation values in a version-3 pricing snapshot under the order's existing `locationPricingSnapshot` JSON field and keeps legacy numeric order fields for portal/API compatibility. The snapshot preserves accepted pricing and order-level discount components for downstream delivery accounting and the customer receipt; it does not reprice historical orders. Approval/effective date for the commercial rounding convention is not documented.
 
 Existing product percentage discounts also round the discounted unit price to a whole rupee before multiplying by quantity (`Math.round` for positive prices); the backend preserves that established per-unit behavior with Decimal HALF_UP. This is separate from the final-order nearest-5 rule and the accounting HALF_EVEN policy.
 
@@ -173,6 +173,8 @@ Customer checkout and admin-created direct/social orders collect the customer's 
 The Place Order submit action is disabled and shows a progress indicator during order submission. A synchronous handler guard also prevents repeat submissions before the disabled state renders.
 
 `PlaceOrder.jsx` loads the customer's claimed Own Store discount rewards and eligible VIP loyalty reward in the Offers Available section. The customer may select one reward or none; the total reflects only that selection, and the order request sends the choice and selected card ID for authoritative backend validation. The UI does not stack card and loyalty discounts.
+
+The customer order receipt shows applied order-level loyalty and marketing-card discounts separately from the merchandise subtotal and delivery charge. It uses the accepted pricing snapshot where available, with legacy loyalty/reward fields as a fallback for older orders.
 
 Carrier state labels are also intentionally strict. A failed NCM booking is presented as "Failed to Book Courier" or equivalent failure text instead of the optimistic "Courier Booked" state, and the manufacturer UI uses the same failed-state labels to prevent false-positive booking confirmations.
 
