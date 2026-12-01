@@ -14,7 +14,11 @@ import {
   createAccountingDocument,
 } from "../services/accountingSubledgerService.js";
 import { requestAccountingActionApproval } from "../services/accountingActionApprovalService.js";
-import { runFixedAssetDepreciationBatch } from "../services/fixedAssetDepreciationService.js";
+import {
+  buildFixedAssetDepreciationProposal,
+  getFixedAssetDepreciationPreview as buildFixedAssetDepreciationPreview,
+  runFixedAssetDepreciationBatch,
+} from "../services/fixedAssetDepreciationService.js";
 import {
   calculateFinancialDashboardRevenue,
   calculateFinancialDashboardProductCosts,
@@ -661,16 +665,17 @@ export const getFinancialAnalyticsDashboard = async (req, res) => {
     const totalOperatingExpenses = totalFixedOverheads + marketingSpend + deliveryAndOtherOverheads;
     const totalVariableCosts = recognizedProductCOGS + deliveryAndOtherOverheads + marketingSpend;
 
-    // Monthly Asset Depreciation
-    let monthlyDepreciation = 0;
+    const depreciationEstimate = buildFixedAssetDepreciationProposal({
+      assets: fixedAssets,
+      periodName: requestedPeriod,
+      periodStart: startDate,
+      periodEnd: endDate,
+      transactionDate: endDate,
+    });
+    const monthlyDepreciation = depreciationEstimate.financialDepreciationTotal;
     let damagedAssetLoss = 0;
     fixedAssets.forEach((asset) => {
-      if (asset.status === "ACTIVE") {
-        const annualRate = Number(asset.depreciationRate || 25) / 100;
-        const monthlyRate = annualRate / 12;
-        const bookVal = Number(asset.currentBookValue || asset.purchaseCost || 0);
-        monthlyDepreciation += Number((bookVal * monthlyRate).toFixed(2));
-      } else if (asset.status === "DAMAGED" || asset.status === "WRITTEN_OFF") {
+      if (asset.status === "DAMAGED" || asset.status === "WRITTEN_OFF") {
         damagedAssetLoss += Number(asset.scrapLossAmount || asset.currentBookValue || 0);
       }
     });
@@ -1102,6 +1107,64 @@ export const getFixedAssets = async (req, res) => {
   }
 };
 
+export const getFixedAssetDepreciationHistory = async (req, res) => {
+  try {
+    const pagination = getPagination(req.query);
+    const fixedAsset = await prisma.fixedAsset.findUnique({
+      where: { id: req.params.assetId },
+      select: { id: true, assetTag: true, assetName: true },
+    });
+    if (!fixedAsset) {
+      return res.status(404).json({ success: false, code: "FIXED_ASSET_NOT_FOUND", message: "Fixed asset not found." });
+    }
+    const [entries, total] = await prisma.$transaction([
+      prisma.fixedAssetDepreciationEntry.findMany({
+        where: { fixedAssetId: fixedAsset.id },
+        include: {
+          run: {
+            select: {
+              id: true,
+              status: true,
+              journalEntryId: true,
+              postedAt: true,
+            },
+          },
+        },
+        orderBy: [{ periodStart: "desc" }, { createdAt: "desc" }],
+        skip: pagination.skip,
+        take: pagination.limit,
+      }),
+      prisma.fixedAssetDepreciationEntry.count({ where: { fixedAssetId: fixedAsset.id } }),
+    ]);
+    return res.json({
+      success: true,
+      fixedAsset,
+      ...paginatedResponse("entries", entries, pagination, total),
+    });
+  } catch (error) {
+    console.error("Get Fixed Asset Depreciation History Error:", error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      code: error.code || "FIXED_ASSET_HISTORY_ERROR",
+      message: error.message || "Fixed asset depreciation history could not be loaded.",
+    });
+  }
+};
+
+export const getFixedAssetDepreciationPreview = async (req, res) => {
+  try {
+    const preview = await buildFixedAssetDepreciationPreview();
+    return res.json({ success: true, preview });
+  } catch (error) {
+    console.error("Get Fixed Asset Depreciation Preview Error:", error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      code: error.code || "DEPRECIATION_PREVIEW_ERROR",
+      message: error.message || "Depreciation preview could not be generated.",
+    });
+  }
+};
+
 export const createFixedAsset = async (req, res) => {
   try {
     const {
@@ -1113,6 +1176,9 @@ export const createFixedAsset = async (req, res) => {
       depreciationRate,
       depreciationMethod,
       usefulLifeMonths,
+      availableForUseDate,
+      bookDepreciationMethod = "STRAIGHT_LINE",
+      bookDepreciationRate = 25,
       paidFromAccountId,
       settlementType = "CREDIT_PAYABLE", // FULL_CASH, CREDIT_PAYABLE, PARTIAL
       recordAsPayable = false,
@@ -1122,13 +1188,46 @@ export const createFixedAsset = async (req, res) => {
       dueDate,
     } = req.body;
 
-    if (!assetName || !purchaseCost) {
-      return res.json({ success: false, message: "Asset Name and Purchase Cost are required" });
+    if (typeof assetName !== "string" || !assetName.trim() || purchaseCost === undefined || purchaseCost === null || purchaseCost === "") {
+      return res.status(400).json({ success: false, message: "Asset Name and Purchase Cost are required" });
     }
 
     const cost = Number(purchaseCost);
-    if (cost <= 0) {
-      return res.json({ success: false, message: "Purchase cost must be greater than zero" });
+    if (!Number.isFinite(cost) || cost <= 0) {
+      return res.status(400).json({
+        success: false,
+        code: "INVALID_FIXED_ASSET_COST",
+        message: "Purchase cost must be greater than zero.",
+      });
+    }
+    const residual = Number(salvageValue || 0);
+    const bookRate = Number(bookDepreciationRate);
+    const bookLife = Number(usefulLifeMonths || 60);
+    const purchaseDateValue = purchaseDate ? new Date(purchaseDate) : new Date();
+    const availableForUseDateValue = availableForUseDate
+      ? new Date(availableForUseDate)
+      : new Date(purchaseDateValue);
+    if (
+      !Number.isFinite(residual) ||
+      residual < 0 ||
+      residual > cost ||
+      !Number.isInteger(bookLife) ||
+      bookLife < 1 ||
+      bookLife > 1200 ||
+      !Number.isFinite(bookRate) ||
+      bookRate < 0 ||
+      bookRate > 100 ||
+      (bookDepreciationMethod === "REDUCING_BALANCE" && bookRate === 0) ||
+      !["STRAIGHT_LINE", "REDUCING_BALANCE"].includes(bookDepreciationMethod) ||
+      !Number.isFinite(purchaseDateValue.getTime()) ||
+      !Number.isFinite(availableForUseDateValue.getTime()) ||
+      availableForUseDateValue < purchaseDateValue
+    ) {
+      return res.status(400).json({
+        success: false,
+        code: "INVALID_FIXED_ASSET_DEPRECIATION_SETTINGS",
+        message: "Check the available-for-use date, residual value, useful life, and book depreciation settings.",
+      });
     }
 
     const rawIdempotencyKey = String(req.get?.("Idempotency-Key") || req.body?.idempotencyKey || "").trim();
@@ -1138,11 +1237,19 @@ export const createFixedAsset = async (req, res) => {
     const tag = `AST-${createHash("sha256").update(rawIdempotencyKey).digest("hex").slice(0, 24)}`;
     const finalVendorName = (vendorName && vendorName.trim()) || "Asset Vendor";
     let rate = Number(depreciationRate);
-    if (!rate || rate <= 0) {
+    if (!Number.isFinite(rate) || rate <= 0) {
       if (category === "COMPUTERS_IT" || category === "FURNITURE_FIXTURES") rate = 25;
       else if (category === "VEHICLES") rate = 20;
       else if (category === "MACHINERY_EQUIPMENT") rate = 15;
+      else if (category === "LEASEHOLD_IMPROVEMENTS") rate = 5;
       else rate = 25;
+    }
+    if (rate > 100 || !["WRITTEN_DOWN_VALUE_SLAB", "STRAIGHT_LINE"].includes(depreciationMethod || "WRITTEN_DOWN_VALUE_SLAB")) {
+      return res.status(400).json({
+        success: false,
+        code: "INVALID_TAX_DEPRECIATION_SETTINGS",
+        message: "The provisional tax method and annual rate are invalid.",
+      });
     }
 
     // Determine Settlement Breakdown (Cash vs Payable)
@@ -1172,10 +1279,13 @@ export const createFixedAsset = async (req, res) => {
         existingAsset.vendorName === finalVendorName &&
         existingAsset.invoiceNumber === (invoiceNumber ? invoiceNumber.trim() : "") &&
         Number(existingAsset.purchaseCost) === cost &&
-        Number(existingAsset.salvageValue) === Number(salvageValue || 0) &&
+        Number(existingAsset.salvageValue) === residual &&
         Number(existingAsset.depreciationRate) === rate &&
         existingAsset.depreciationMethod === (depreciationMethod || "WRITTEN_DOWN_VALUE_SLAB") &&
-        Number(existingAsset.usefulLifeMonths) === Number(usefulLifeMonths || 60) &&
+        Number(existingAsset.usefulLifeMonths) === bookLife &&
+        existingAsset.bookDepreciationMethod === bookDepreciationMethod &&
+        Number(existingAsset.bookDepreciationRate) === bookRate &&
+        new Date(existingAsset.availableForUseDate).getTime() === availableForUseDateValue.getTime() &&
         existingAsset.paidFromAccountId === (paidAmount > 0 ? paidFromAccountId : null) &&
         Number(existingAsset.paidAmount) === paidAmount &&
         Number(existingAsset.payableAmount) === payableAmount &&
@@ -1259,19 +1369,51 @@ export const createFixedAsset = async (req, res) => {
           category: category || "COMPUTERS_IT",
           vendorName: finalVendorName,
           invoiceNumber: invoiceNumber ? invoiceNumber.trim() : "",
-          purchaseDate: purchaseDate ? new Date(purchaseDate) : new Date(),
+          purchaseDate: purchaseDateValue,
+          availableForUseDate: availableForUseDateValue,
+          depreciationOpeningDate: availableForUseDateValue,
           purchaseCost: cost,
-          salvageValue: Number(salvageValue || 0),
+          salvageValue: residual,
           depreciationRate: rate,
           depreciationMethod: depreciationMethod || "WRITTEN_DOWN_VALUE_SLAB",
-          usefulLifeMonths: Number(usefulLifeMonths || 60),
+          usefulLifeMonths: bookLife,
+          bookDepreciationMethod,
+          bookDepreciationRate: bookRate,
           accumulatedDepreciation: 0,
           currentBookValue: cost,
+          taxAccumulatedDepreciation: 0,
+          taxWrittenDownValue: cost,
           paidFromAccountId: paidAmount > 0 ? paidFromAccountId : null,
           paidAmount,
           payableAmount,
           status: "ACTIVE",
         },
+      });
+
+      const openingEntry = (bookType, methodSnapshot, rateSnapshot, usefulLifeMonthsSnapshot, residualValueSnapshot) => ({
+        fixedAssetId: asset.id,
+        periodName: "OPENING",
+        periodStart: availableForUseDateValue,
+        periodEnd: availableForUseDateValue,
+        entryType: "OPENING_BALANCE",
+        bookType,
+        openingCostBasis: cost,
+        openingAccumulatedDepreciation: 0,
+        openingNetBookValue: cost,
+        depreciationAmount: 0,
+        closingAccumulatedDepreciation: 0,
+        closingNetBookValue: cost,
+        methodSnapshot,
+        rateSnapshot,
+        usefulLifeMonthsSnapshot,
+        residualValueSnapshot,
+        depreciationDays: 0,
+      });
+      await tx.fixedAssetDepreciationEntry.createMany({
+        data: [
+          openingEntry("FINANCIAL", bookDepreciationMethod, bookDepreciationMethod === "REDUCING_BALANCE" ? bookRate : null, bookLife, residual),
+          openingEntry("TAX", depreciationMethod || "WRITTEN_DOWN_VALUE_SLAB", rate, null, null),
+        ],
       });
 
       if (paidAmount > 0) {
@@ -1814,16 +1956,20 @@ export const recordOperatingExpense = async (req, res) => {
 export const runDepreciationBatch = async (req, res) => {
   try {
     const result = await runFixedAssetDepreciationBatch({
-      monthsCount: req.body?.monthsCount ?? 1,
+      previewHash: req.body?.previewHash,
+      createdByAccountId: req.auth?.accountId || req.auth?.userId || null,
     });
 
-    res.json({
+    return res.json({
       success: true,
       message: result.alreadyProcessed
-        ? "Depreciation has already been processed for the current BS accounting month."
-        : `Depreciation executed for ${result.count} assets`,
+        ? `Depreciation has already been processed for BS period ${result.periodName}.`
+        : `Depreciation posted for BS period ${result.periodName}.`,
       alreadyProcessed: result.alreadyProcessed,
-      totalDepreciated: result.totalDepreciated,
+      periodName: result.periodName,
+      financialDepreciationTotal: result.financialDepreciationTotal,
+      taxDepreciationTotal: result.taxDepreciationTotal,
+      count: result.count || 0,
     });
   } catch (error) {
     console.error("Run Depreciation Error:", error);
@@ -4860,6 +5006,13 @@ export const revertSettlement = async (req, res) => {
 export const getVATAndTaxReport = async (req, res) => {
   try {
     const requestedMonth = req.query.month || getCurrentYearMonth();
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(requestedMonth)) {
+      return res.status(400).json({
+        success: false,
+        code: "INVALID_TAX_REPORT_MONTH",
+        message: "Tax-report month must use YYYY-MM format.",
+      });
+    }
     const [year, month] = requestedMonth.split("-").map(Number);
     const startDate = new Date(year, month - 1, 1);
     const endDate = new Date(year, month, 0, 23, 59, 59, 999);
@@ -4889,14 +5042,14 @@ export const getVATAndTaxReport = async (req, res) => {
       }
     });
 
-    // Corporate income tax projection inputs
-    let monthlyTaxDepreciation = 0;
-    fixedAssets.forEach((asset) => {
-      const annualRate = Number(asset.depreciationRate || 25) / 100;
-      const bookVal = Number(asset.currentBookValue || 0);
-      monthlyTaxDepreciation += (bookVal * annualRate) / 12;
+    const taxDepreciationEstimate = buildFixedAssetDepreciationProposal({
+      assets: fixedAssets,
+      periodName: requestedMonth,
+      periodStart: startDate,
+      periodEnd: endDate,
+      transactionDate: endDate,
     });
-    monthlyTaxDepreciation = Number(monthlyTaxDepreciation.toFixed(2));
+    const monthlyTaxDepreciation = taxDepreciationEstimate.taxDepreciationTotal;
 
     const totalAllowableDeductions = Number((totalOperatingExpenses + monthlyTaxDepreciation).toFixed(2));
     const estimatedTaxableIncome = Math.max(0, Number((taxableSales - cogsTaxable - totalAllowableDeductions).toFixed(2)));
@@ -4948,6 +5101,7 @@ export const getVATAndTaxReport = async (req, res) => {
           period: requestedMonth,
           limitations: [
             "The VAT summary uses a posted-accounting snapshot, while the corporate income-tax projection also uses operational expense and asset records.",
+            "Fixed-asset tax depreciation is a per-asset estimate and does not implement Nepal IRD pooled tax blocks.",
             "The projection is not a tax assessment or filing; source completeness and tax treatment require qualified review.",
           ],
         },
@@ -5086,13 +5240,13 @@ export const getFinancialStatements = async (req, res) => {
 
     const totalOpex = marketing + rent + electricity + salaries + utilities + maintenance + misc;
 
-    let depreciation = 0;
-    fixedAssets.forEach((a) => {
-      if (a.status === "ACTIVE") {
-        depreciation += (Number(a.currentBookValue || 0) * (Number(a.depreciationRate || 25) / 100)) / 12;
-      }
-    });
-    depreciation = Number(depreciation.toFixed(2));
+    const depreciation = buildFixedAssetDepreciationProposal({
+      assets: fixedAssets,
+      periodName: requestedPeriod,
+      periodStart: startDate,
+      periodEnd: endDate,
+      transactionDate: endDate,
+    }).financialDepreciationTotal;
 
     const netOperatingIncome = Number((grossProfit - totalOpex - depreciation).toFixed(2));
     const incomeTaxCalculation = calculateCorporateIncomeTaxProjection({
@@ -5174,6 +5328,7 @@ export const getFinancialStatements = async (req, res) => {
           period: { startDate, endDate },
           limitations: [
             "Revenue and returns come from operational orders and returns; COGS uses current product costs and a fixed VAT assumption.",
+            "Fixed-asset depreciation uses the financial book schedule; tax estimates are maintained separately and are not an IRD filing calculation.",
             "The balance sheet combines operational Treasury, AP/AR, inventory, asset, liability, and partner records rather than posted journal balances.",
             "Cash flows and beginning cash are estimated from operational changes and do not reconcile to posted cash and bank movements.",
             "The report is retained for compatibility and management estimates; use the accounting statements endpoint for posted-ledger reporting.",

@@ -3494,15 +3494,25 @@ export const postDepreciationAccounting = async (params) => {
 
     const periodName = params.periodName ||
       (params.date ? `${new Date(params.date).getFullYear()}-${String(new Date(params.date).getMonth() + 1).padStart(2, "0")}` : `BATCH-${Date.now()}`);
-
-    const result = await postJournalEntry({
-      transactionDate: params.date ? new Date(params.date) : new Date(),
-      sourceType: "ASSET_DEPRECIATION",
-      sourceId: params.sourceId || `DEP-${periodName}`,
-      idempotencyKey: params.idempotencyKey || `ASSET_DEPRECIATION:${periodName}:${depAmt}`,
-      referenceNumber: `DEP-${periodName}`,
-      description: `Fixed Asset Depreciation batch for period ${periodName} (${params.count || 1} assets)`,
-      lines: [
+    const assetEntries = Array.isArray(params.assetEntries) ? params.assetEntries : [];
+    const lines = assetEntries.length
+      ? assetEntries.flatMap((assetEntry) => [
+        {
+          accountCode: "6600",
+          debit: Number(assetEntry.depreciationAmount),
+          credit: 0,
+          description: `Financial depreciation for ${assetEntry.assetName} (${assetEntry.assetTag})`,
+          assetId: assetEntry.assetId,
+        },
+        {
+          accountCode: "1590",
+          debit: 0,
+          credit: Number(assetEntry.depreciationAmount),
+          description: `Accumulated financial depreciation for ${assetEntry.assetName} (${assetEntry.assetTag})`,
+          assetId: assetEntry.assetId,
+        },
+      ])
+      : [
         {
           accountCode: "6600",
           debit: depAmt,
@@ -3515,7 +3525,16 @@ export const postDepreciationAccounting = async (params) => {
           credit: depAmt,
           description: `Accumulated depreciation for ${periodName}`,
         },
-      ],
+      ];
+
+    const result = await postJournalEntry({
+      transactionDate: params.date ? new Date(params.date) : new Date(),
+      sourceType: "ASSET_DEPRECIATION",
+      sourceId: params.sourceId || `DEP-${periodName}`,
+      idempotencyKey: params.idempotencyKey || `ASSET_DEPRECIATION:${periodName}:${depAmt}`,
+      referenceNumber: `DEP-${periodName}`,
+      description: `Fixed Asset Depreciation batch for period ${periodName} (${params.count || 1} assets)`,
+      lines,
       client: params.client || prisma,
       throwOnIdempotencyConflict: params.throwOnError === true,
     });

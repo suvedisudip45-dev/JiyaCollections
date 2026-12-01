@@ -194,6 +194,9 @@ const AccountingHealth = ({ token }) => {
 
   const ar = reconciliation?.accountsReceivable || {};
   const ap = reconciliation?.accountsPayable || {};
+  const accountingDocumentIntegrity = reconciliation?.accountingDocumentIntegrityReconciliation || {};
+  const accountingDocumentGroups = accountingDocumentIntegrity.bySource || [];
+  const accountingDocumentExceptions = accountingDocumentIntegrity.exceptions || [];
   const partySubledgers = reconciliation?.partySubledgers || [];
   const generalLedgerBalances = reconciliation?.generalLedgerBalances || {};
   const generalLedgerAccountRows = generalLedgerBalances.accounts || [];
@@ -347,11 +350,14 @@ const AccountingHealth = ({ token }) => {
                 </span>
               </div>
               <div className="flex justify-between text-slate-600">
-                <span>Active AR Bills Total:</span>
+                <span>Legacy open AR total:</span>
                 <span className="font-mono font-bold text-slate-900">
                   Rs {formatNprAmount(ar.subledgerTotal ?? "0")}
                 </span>
               </div>
+              <p className="text-[10px] leading-4 text-slate-400">
+                Legacy AccountReceivable records only; modern document integrity is shown separately and does not establish full 1130 coverage.
+              </p>
               <div className="flex justify-between pt-2 border-t border-slate-100 font-semibold">
                 <span>Reconciliation Variance:</span>
                 <span
@@ -405,11 +411,14 @@ const AccountingHealth = ({ token }) => {
                 </span>
               </div>
               <div className="flex justify-between text-slate-600">
-                <span>Active AP Bills Total:</span>
+                <span>Legacy open AP total:</span>
                 <span className="font-mono font-bold text-slate-900">
                   Rs {formatNprAmount(ap.subledgerTotal ?? "0")}
                 </span>
               </div>
+              <p className="text-[10px] leading-4 text-slate-400">
+                Legacy AccountPayable records only; modern document integrity is shown separately and does not establish full 2110 coverage.
+              </p>
               <div className="flex justify-between pt-2 border-t border-slate-100 font-semibold">
                 <span>Reconciliation Variance:</span>
                 <span
@@ -499,6 +508,90 @@ const AccountingHealth = ({ token }) => {
           </Link>
         </div>
       </div>
+
+      <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+        <div className="flex flex-col gap-2 border-b border-slate-100 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">AR / AP Accounting Document Integrity</h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Checks document balance arithmetic, allocation totals, reversal links, and allocation journal references. This is not a full GL-control or source-event reconciliation.
+            </p>
+          </div>
+          <span className={`w-fit rounded-full px-2.5 py-1 text-[10px] font-bold ${
+            accountingDocumentIntegrity.documentIntegrityStatus === "CONSISTENT"
+              ? "bg-emerald-100 text-emerald-800"
+              : "bg-amber-100 text-amber-800"
+          }`}>
+            {Number(accountingDocumentIntegrity.documentCount || 0) === 0
+              ? "NO DOCUMENTS"
+              : accountingDocumentIntegrity.documentIntegrityStatus === "CONSISTENT"
+                ? "INTERNAL CHECKS PASS · PARTIAL COVERAGE"
+                : `${Number(accountingDocumentIntegrity.exceptionDocumentCount || 0)} DOCUMENT(S) NEED REVIEW`}
+          </span>
+        </div>
+        <div className="grid grid-cols-2 gap-3 border-b border-slate-100 px-5 py-3 text-xs sm:grid-cols-4">
+          <div><span className="text-slate-500">Documents checked</span><p className="mt-1 font-mono font-semibold">{Number(accountingDocumentIntegrity.documentCount || 0).toLocaleString()}</p></div>
+          <div><span className="text-slate-500">Documents with exceptions</span><p className="mt-1 font-mono font-semibold">{Number(accountingDocumentIntegrity.exceptionDocumentCount || 0).toLocaleString()}</p></div>
+          <div><span className="text-slate-500">Allocation entries</span><p className="mt-1 font-mono font-semibold">{Number(accountingDocumentIntegrity.allocationCount || 0).toLocaleString()}</p></div>
+          <div><span className="text-slate-500">Missing / invalid journal links</span><p className="mt-1 font-mono font-semibold">{Number(accountingDocumentIntegrity.missingJournalCount || 0).toLocaleString()}</p></div>
+          <div><span className="text-slate-500">AR net open balance</span><p className="mt-1 font-mono font-semibold">Rs {formatNprAmount(accountingDocumentIntegrity.bySide?.RECEIVABLE?.netOpenBalance || "0")}</p></div>
+          <div><span className="text-slate-500">AP net open balance</span><p className="mt-1 font-mono font-semibold">Rs {formatNprAmount(accountingDocumentIntegrity.bySide?.PAYABLE?.netOpenBalance || "0")}</p></div>
+        </div>
+        <div className="max-h-80 overflow-auto">
+          <table className="min-w-full text-left text-xs">
+            <thead className="sticky top-0 bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
+              <tr>
+                <th className="px-5 py-3 font-semibold">Side / source</th>
+                <th className="px-5 py-3 text-right font-semibold">Documents</th>
+                <th className="px-5 py-3 text-right font-semibold">Open</th>
+                <th className="px-5 py-3 text-right font-semibold">Gross open</th>
+                <th className="px-5 py-3 text-right font-semibold">Net open</th>
+                <th className="px-5 py-3 text-right font-semibold">Exceptions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {accountingDocumentGroups.map((row) => (
+                <tr key={`${row.side}:${row.sourceType}`} className="text-slate-700">
+                  <td className="px-5 py-3"><span className="font-semibold">{row.side}</span><span className="ml-2 text-slate-500">{row.sourceType}</span></td>
+                  <td className="px-5 py-3 text-right font-mono">{Number(row.documentCount || 0).toLocaleString()}</td>
+                  <td className="px-5 py-3 text-right font-mono">{Number(row.openDocumentCount || 0).toLocaleString()}</td>
+                  <td className="px-5 py-3 text-right font-mono">Rs {formatNprAmount(row.grossOpenBalance || "0")}</td>
+                  <td className="px-5 py-3 text-right font-mono">Rs {formatNprAmount(row.netOpenBalance || "0")}</td>
+                  <td className="px-5 py-3 text-right font-mono">{Number(row.exceptionDocumentCount || 0).toLocaleString()}</td>
+                </tr>
+              ))}
+              {accountingDocumentGroups.length === 0 && (
+                <tr><td colSpan={6} className="px-5 py-8 text-center text-slate-400">No AccountingDocument records found.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+        {accountingDocumentExceptions.length > 0 && (
+          <div className="border-t border-slate-100">
+            <h3 className="px-5 py-3 text-xs font-bold text-amber-900">Exception sample</h3>
+            <div className="max-h-64 overflow-auto">
+              <table className="min-w-full text-left text-xs">
+                <thead className="sticky top-0 bg-amber-50 text-[10px] uppercase tracking-wide text-amber-800">
+                  <tr>
+                    <th className="px-5 py-2 font-semibold">Document</th>
+                    <th className="px-5 py-2 font-semibold">Side / source</th>
+                    <th className="px-5 py-2 font-semibold">Issues</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {accountingDocumentExceptions.map((row) => (
+                    <tr key={row.documentId} className="text-slate-700">
+                      <td className="px-5 py-2 font-mono">{row.documentNumber || row.documentId}</td>
+                      <td className="px-5 py-2">{row.side} / {row.sourceType}</td>
+                      <td className="px-5 py-2 text-amber-800">{row.issueCodes.join(", ")}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </section>
 
       <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
         <div className="flex flex-col gap-2 border-b border-slate-100 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
@@ -727,6 +820,7 @@ const AccountingHealth = ({ token }) => {
           <div><span className="text-slate-500">Net book value</span><p className="mt-1 font-mono font-semibold">Rs {Number(fixedAssetReconciliation.netBookValue || 0).toLocaleString()}</p></div>
           <div><span className="text-slate-500">Gross less depreciation vs register</span><p className="mt-1 font-mono font-semibold">Rs {Number(fixedAssetReconciliation.bookValueVariance || 0).toLocaleString()}</p></div>
           <div><span className="text-slate-500">Asset book-value exceptions</span><p className="mt-1 font-mono font-semibold">{Number(fixedAssetReconciliation.assetBookMismatchCount || 0)}</p></div>
+          <div><span className="text-slate-500">Tax-register arithmetic exceptions</span><p className="mt-1 font-mono font-semibold">{Number(fixedAssetReconciliation.taxBasisMismatchCount || 0)}</p></div>
           <div><span className="text-slate-500">Inactive assets with book value</span><p className="mt-1 font-mono font-semibold">{Number(fixedAssetReconciliation.inactiveAssetBookValueCount || 0)}</p></div>
           <div><span className="text-slate-500">Unrecognized categories</span><p className="mt-1 font-mono font-semibold">{Number(fixedAssetReconciliation.unsupportedCategoryCount || 0)}</p></div>
         </div>

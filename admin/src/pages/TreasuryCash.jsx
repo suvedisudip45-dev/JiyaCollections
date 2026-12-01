@@ -5,6 +5,7 @@ import PropTypes from "prop-types";
 import { toast } from "react-toastify";
 import { Link } from "react-router-dom";
 import { backendUrl, currency } from "../App";
+import TreasuryReconciliation from "./TreasuryReconciliation";
 
 const TreasuryCash = ({ token }) => {
   const [accounts, setAccounts] = useState([]);
@@ -420,6 +421,8 @@ const TreasuryCash = ({ token }) => {
           ))}
         </div>
       )}
+
+      <TreasuryReconciliation accounts={accounts} token={token} />
 
       <section className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

@@ -2,6 +2,8 @@ import express from "express";
 import {
   getFinancialAnalyticsDashboard,
   getFixedAssets,
+  getFixedAssetDepreciationHistory,
+  getFixedAssetDepreciationPreview,
   createFixedAsset,
   runDepreciationBatch,
   recordAssetDamageOrDisposal,
@@ -37,6 +39,12 @@ import {
   collectReceivable,
 } from "../controllers/treasuryAccountingController.js";
 import { getCustomerReceiptReconciliationReport } from "../controllers/customerReceiptReconciliationController.js";
+import {
+  createBankStatementReconciliationAdmin,
+  createCashCountReconciliationAdmin,
+  listTreasuryReconciliationsAdmin,
+  previewTreasuryStatement,
+} from "../controllers/treasuryReconciliationController.js";
 import { authenticate, authorize } from "../middleware/unifiedAuth.js";
 import {
   cancelTaxRegistrationVersionAdmin,
@@ -124,9 +132,15 @@ financialRouter.post("/map-treasury-account", authenticate, authorize("finance:t
 financialRouter.post("/cash-transfer", authenticate, authorize("finance:cash_transfer"), recordCashTransfer);
 financialRouter.post("/record-operating-expense", authenticate, authorize("finance:expense_record"), recordOperatingExpense);
 financialRouter.get("/cash-transactions", authenticate, authorize("finance:transactions_read"), getCashTransactions);
+financialRouter.get("/treasury-reconciliations", authenticate, authorize("finance:treasury_read"), listTreasuryReconciliationsAdmin);
+financialRouter.post("/treasury-reconciliations/statement-preview", authenticate, authorize("finance:treasury_read"), previewTreasuryStatement);
+financialRouter.post("/treasury-reconciliations/bank-statement", authenticate, authorize("finance:treasury_read"), createBankStatementReconciliationAdmin);
+financialRouter.post("/treasury-reconciliations/cash-count", authenticate, authorize("finance:treasury_read"), createCashCountReconciliationAdmin);
 
 // Fixed Assets & Depreciation
 financialRouter.get("/fixed-assets", authenticate, authorize("finance:assets_read"), getFixedAssets);
+financialRouter.get("/fixed-assets/depreciation-preview", authenticate, authorize("finance:assets_read"), getFixedAssetDepreciationPreview);
+financialRouter.get("/fixed-assets/:assetId/depreciation-history", authenticate, authorize("finance:assets_read"), getFixedAssetDepreciationHistory);
 financialRouter.post("/create-asset", authenticate, authorize("finance:asset_create"), createFixedAsset);
 financialRouter.post("/run-depreciation", authenticate, authorize("finance:depreciation_run"), runDepreciationBatch);
 financialRouter.post("/damage-asset", authenticate, authorize("finance:asset_damage"), recordAssetDamageOrDisposal);
