@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildNcmDistributorPickupRedirectPayload,
+  ensureNcmExchangeReplacementCod,
+  ensureNcmExchangeReplacementHasZeroCod,
   redirectNcmReturnPickup,
 } from "../services/ncmReturnPickupService.js";
 
@@ -53,6 +55,13 @@ test("NCM return redirect reports provider rejection instead of treating it as s
       ncmOrderId: 1234,
       vendorReference: "JIYA-ORDER-1234",
       distributor,
+      fetchLabel: async () => ({
+        data: {
+          orderid: 1234,
+          cod_charge: 100,
+          receiver: { name: "Customer", phone: "9800000000", address: "Customer address" },
+        },
+      }),
       redirect: async (payload) => {
         calls.push(payload);
         return {
@@ -65,4 +74,154 @@ test("NCM return redirect reports provider rejection instead of treating it as s
   );
   assert.equal(calls.length, 1);
   assert.equal(calls[0].address, "Warehouse Road, Ward 4, Lalitpur, Bagmati Province");
+});
+
+test("exchange return pickup redirect normalizes COD while keeping the distributor pickup recipient", async () => {
+  let label = {
+    orderid: 1234,
+    cod_charge: 100,
+    receiver: { name: "Customer", phone: "9800000000", address: "Customer address" },
+  };
+  let payload;
+  const result = await redirectNcmReturnPickup({
+    ncmOrderId: 1234,
+    vendorReference: "JIYA-ORDER-1234",
+    distributor,
+    codCharge: 0,
+    fetchLabel: async () => ({ data: label }),
+    redirect: async (request) => {
+      payload = request;
+      label = {
+        orderid: 1234,
+        cod_charge: 0,
+        receiver: { name: request.name, phone: request.phone, address: request.address },
+      };
+      return { httpStatus: 200, data: { message: "Redirected" } };
+    },
+  });
+
+  assert.equal(payload.cod_charge, 0);
+  assert.equal(payload.name, "Warehouse Contact");
+  assert.equal(result.verifiedLabel.cod_charge, 0);
+  assert.equal(result.skipped, false);
+});
+
+test("exchange waybill retry does not repeat an unresolved carrier redirect", async () => {
+  let redirects = 0;
+  await assert.rejects(
+    redirectNcmReturnPickup({
+      ncmOrderId: 1234,
+      vendorReference: "JIYA-ORDER-1234",
+      distributor,
+      codCharge: 0,
+      allowRedirect: false,
+      fetchLabel: async () => ({
+        data: {
+          orderid: 1234,
+          cod_charge: 100,
+          receiver: { name: "Customer", phone: "9800000000", address: "Customer address" },
+        },
+      }),
+      redirect: async () => {
+        redirects += 1;
+        return { httpStatus: 200, data: { message: "Redirected" } };
+      },
+    }),
+    { code: "NCM_EXCHANGE_WAYBILL_NORMALIZATION_FAILED", redirectOutcome: "UNRESOLVED" },
+  );
+  assert.equal(redirects, 0);
+});
+
+test("exchange replacement waybill already at zero COD is not redirected again", async () => {
+  let redirects = 0;
+  const result = await ensureNcmExchangeReplacementHasZeroCod({
+    ncmOrderId: 5678,
+    vendorReference: "JIYA-ORDER-1234",
+    fetchLabel: async () => ({
+      data: {
+        orderid: 5678,
+        cod_charge: 0,
+        receiver: { name: "Customer", phone: "9800000000", address: "Customer address" },
+      },
+    }),
+    redirect: async () => {
+      redirects += 1;
+      return { httpStatus: 200, data: { message: "Redirected" } };
+    },
+  });
+
+  assert.equal(result.skipped, true);
+  assert.equal(redirects, 0);
+});
+
+test("exchange replacement COD is set to the approved price difference and verified", async () => {
+  let label = {
+    orderid: 5679,
+    cod_charge: 0,
+    receiver: { name: "Customer", phone: "9800000000", address: "Customer address" },
+  };
+  let payload;
+  const result = await ensureNcmExchangeReplacementCod({
+    ncmOrderId: 5679,
+    expectedCod: 200,
+    fetchLabel: async () => ({ data: label }),
+    redirect: async (request) => {
+      payload = request;
+      label = { ...label, cod_charge: request.cod_charge };
+      return { httpStatus: 200, data: { message: "Redirected" } };
+    },
+  });
+
+  assert.equal(payload.cod_charge, 200);
+  assert.equal(result.verifiedLabel.cod_charge, 200);
+  assert.equal(result.skipped, false);
+});
+
+test("exchange replacement COD already at the approved amount is not redirected again", async () => {
+  let redirects = 0;
+  const result = await ensureNcmExchangeReplacementCod({
+    ncmOrderId: 5680,
+    expectedCod: 200,
+    fetchLabel: async () => ({
+      data: {
+        orderid: 5680,
+        cod_charge: 200,
+        receiver: { name: "Customer", phone: "9800000000", address: "Customer address" },
+      },
+    }),
+    redirect: async () => {
+      redirects += 1;
+      return { httpStatus: 200, data: { message: "Redirected" } };
+    },
+  });
+
+  assert.equal(result.skipped, true);
+  assert.equal(redirects, 0);
+});
+
+test("exchange replacement label must match the original customer before COD normalization", async () => {
+  let redirects = 0;
+  await assert.rejects(
+    ensureNcmExchangeReplacementHasZeroCod({
+      ncmOrderId: 5678,
+      expectedRecipient: {
+        name: "Customer",
+        phone: "9800000000",
+        address: "Original customer address",
+      },
+      fetchLabel: async () => ({
+        data: {
+          orderid: 5678,
+          cod_charge: 100,
+          receiver: { name: "Customer", phone: "9800000000", address: "Unexpected address" },
+        },
+      }),
+      redirect: async () => {
+        redirects += 1;
+        return { httpStatus: 200, data: { message: "Redirected" } };
+      },
+    }),
+    { code: "NCM_EXCHANGE_REPLACEMENT_RECIPIENT_MISMATCH", statusCode: 502 },
+  );
+  assert.equal(redirects, 0);
 });

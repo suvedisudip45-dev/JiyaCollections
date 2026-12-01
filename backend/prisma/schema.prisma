@@ -27,7 +27,7 @@ model AuthAccount {
   isEmailVerified      Boolean @default(false)
   isPhoneVerified      Boolean @default(false)
   mustChangePassword   Boolean @default(false)
-  profileImageUrl      String?  @db.VarChar(512)
+  profileImageUrl      String? @db.VarChar(512)
   profileImagePublicId String? @db.VarChar(255)
 
   createdAt DateTime @default(now())
@@ -1424,6 +1424,7 @@ model OrderExchangeRequest {
   events                           OrderExchangeEvent[]
   ncmAttempts                      ReturnExchangeNcmAttempt[]
   distributorCashEvents            DistributorCashEvent[]
+  ncmSettlementBatchItems          NcmSettlementBatchItem[]
 
   @@index([customerId, createdAt])
   @@index([orderId, status])
@@ -2086,6 +2087,7 @@ model AccountingDocument {
   distributorCashEvents                       DistributorCashEvent[]
   ncmVarianceResolutionsAsVariance            NcmSettlementVarianceResolution[]   @relation("NcmVarianceSourceDocument")
   ncmVarianceResolutionsAsTarget              NcmSettlementVarianceResolution[]   @relation("NcmVarianceTargetDocument")
+  ncmSettlementBatchItems                     NcmSettlementBatchItem[]
 
   @@index([partyId, side, status])
   @@index([sourceType, sourceId])
@@ -2316,28 +2318,28 @@ model Distributor {
 }
 
 model DistributorReconciliationFinding {
-  id              String      @id @default(uuid()) @db.VarChar(36)
-  distributorId   String      @db.VarChar(191)
-  findingKey      String      @db.Char(64)
-  occurrence      Int         @default(1)
-  category        String      @db.VarChar(64)
-  severity        String      @db.VarChar(16)
-  state           String      @default("OPEN") @db.VarChar(24) // OPEN | ACKNOWLEDGED | RESOLVED | NO_LONGER_PRESENT
-  sourceStatus    String?     @db.VarChar(32)
-  recordRefs      Json
-  expected        Json?
-  observed        Json?
-  explanation     String      @db.Text
-  nextAction      String      @db.Text
-  workflowPath    String      @db.VarChar(191)
-  detectedAt      DateTime    @default(now())
-  lastSeenAt      DateTime    @default(now())
-  acknowledgedAt  DateTime?
-  acknowledgedBy  String?     @db.VarChar(191)
-  resolvedAt      DateTime?
-  createdAt       DateTime    @default(now())
-  updatedAt       DateTime    @updatedAt
-  distributor     Distributor @relation(fields: [distributorId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  id             String      @id @default(uuid()) @db.VarChar(36)
+  distributorId  String      @db.VarChar(191)
+  findingKey     String      @db.Char(64)
+  occurrence     Int         @default(1)
+  category       String      @db.VarChar(64)
+  severity       String      @db.VarChar(16)
+  state          String      @default("OPEN") @db.VarChar(24) // OPEN | ACKNOWLEDGED | RESOLVED | NO_LONGER_PRESENT
+  sourceStatus   String?     @db.VarChar(32)
+  recordRefs     Json
+  expected       Json?
+  observed       Json?
+  explanation    String      @db.Text
+  nextAction     String      @db.Text
+  workflowPath   String      @db.VarChar(191)
+  detectedAt     DateTime    @default(now())
+  lastSeenAt     DateTime    @default(now())
+  acknowledgedAt DateTime?
+  acknowledgedBy String?     @db.VarChar(191)
+  resolvedAt     DateTime?
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+  distributor    Distributor @relation(fields: [distributorId], references: [id], onDelete: Restrict, onUpdate: Restrict)
 
   @@unique([distributorId, findingKey, occurrence])
   @@index([distributorId, state, detectedAt])
@@ -2548,7 +2550,7 @@ model DistributorRemittanceBatch {
 }
 
 model DistributorCashEvent {
-  id                     String                        @id @default(uuid())
+  id                     String                           @id @default(uuid())
   distributorId          String
   orderId                String?
   deliveryManifestStopId String?
@@ -2558,32 +2560,32 @@ model DistributorCashEvent {
   remittanceBatchId      String?
   settlementBatchId      String?
   accountingDocumentId   String?
-  eventType              String                        @db.VarChar(40) // CUSTOMER_COLLECTION | COMPANY_REMITTANCE | CUSTOMER_REFUND | DISTRIBUTOR_REFUND_REIMBURSEMENT | EXCHANGE_UPGRADE_COLLECTION | EXCHANGE_DOWNGRADE_REFUND | APPROVED_ADJUSTMENT | DISTRIBUTOR_BALANCE_SETTLEMENT
-  amount                 Decimal                       @db.Decimal(20, 2)
-  expectedAmount         Decimal?                      @db.Decimal(20, 2)
-  status                 String                        @default("PENDING_VERIFICATION") @db.VarChar(24) // PENDING_VERIFICATION | VERIFIED | POSTED | REJECTED
-  paymentMethod          String?                       @db.VarChar(32)
-  externalReference      String?                       @db.VarChar(191)
-  evidenceUrl            String?                       @db.Text
-  idempotencyKey         String                        @unique @db.VarChar(191)
-  occurredAt             DateTime                      @default(now())
+  eventType              String                           @db.VarChar(40) // CUSTOMER_COLLECTION | COMPANY_REMITTANCE | CUSTOMER_REFUND | DISTRIBUTOR_REFUND_REIMBURSEMENT | EXCHANGE_UPGRADE_COLLECTION | EXCHANGE_DOWNGRADE_REFUND | APPROVED_ADJUSTMENT | DISTRIBUTOR_BALANCE_SETTLEMENT
+  amount                 Decimal                          @db.Decimal(20, 2)
+  expectedAmount         Decimal?                         @db.Decimal(20, 2)
+  status                 String                           @default("PENDING_VERIFICATION") @db.VarChar(24) // PENDING_VERIFICATION | VERIFIED | POSTED | REJECTED
+  paymentMethod          String?                          @db.VarChar(32)
+  externalReference      String?                          @db.VarChar(191)
+  evidenceUrl            String?                          @db.Text
+  idempotencyKey         String                           @unique @db.VarChar(191)
+  occurredAt             DateTime                         @default(now())
   recordedByAccountId    String?
   verifiedByAccountId    String?
   verifiedAt             DateTime?
-  journalEntryId         String?                       @db.VarChar(191)
-  cashTransactionId      String?                       @db.VarChar(191)
-  notes                  String?                       @db.Text
-  createdAt              DateTime                      @default(now())
-  updatedAt              DateTime                      @updatedAt
-  distributor            Distributor                   @relation(fields: [distributorId], references: [id], onDelete: Restrict)
-  order                  Order?                        @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  deliveryManifestStop   DeliveryManifestStop?         @relation(fields: [deliveryManifestStopId], references: [id], onDelete: Restrict)
-  deliveryDriver         DeliveryDriver?               @relation("DeliveryCashCollector", fields: [deliveryDriverId], references: [id], onDelete: Restrict)
-  customerReturn         CustomerReturn?               @relation(fields: [customerReturnId], references: [id], onDelete: Restrict)
-  orderExchangeRequest   OrderExchangeRequest?         @relation(fields: [orderExchangeRequestId], references: [id], onDelete: Restrict)
-  remittanceBatch        DistributorRemittanceBatch?   @relation(fields: [remittanceBatchId], references: [id], onDelete: Restrict)
-  settlementBatch        DistributorBalanceSettlement? @relation(fields: [settlementBatchId], references: [id], onDelete: Restrict)
-  accountingDocument     AccountingDocument?           @relation(fields: [accountingDocumentId], references: [id], onDelete: Restrict)
+  journalEntryId         String?                          @db.VarChar(191)
+  cashTransactionId      String?                          @db.VarChar(191)
+  notes                  String?                          @db.Text
+  createdAt              DateTime                         @default(now())
+  updatedAt              DateTime                         @updatedAt
+  distributor            Distributor                      @relation(fields: [distributorId], references: [id], onDelete: Restrict)
+  order                  Order?                           @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  deliveryManifestStop   DeliveryManifestStop?            @relation(fields: [deliveryManifestStopId], references: [id], onDelete: Restrict)
+  deliveryDriver         DeliveryDriver?                  @relation("DeliveryCashCollector", fields: [deliveryDriverId], references: [id], onDelete: Restrict)
+  customerReturn         CustomerReturn?                  @relation(fields: [customerReturnId], references: [id], onDelete: Restrict)
+  orderExchangeRequest   OrderExchangeRequest?            @relation(fields: [orderExchangeRequestId], references: [id], onDelete: Restrict)
+  remittanceBatch        DistributorRemittanceBatch?      @relation(fields: [remittanceBatchId], references: [id], onDelete: Restrict)
+  settlementBatch        DistributorBalanceSettlement?    @relation(fields: [settlementBatchId], references: [id], onDelete: Restrict)
+  accountingDocument     AccountingDocument?              @relation(fields: [accountingDocumentId], references: [id], onDelete: Restrict)
   handoverAllocations    DeliveryCashHandoverAllocation[]
 
   @@index([distributorId, eventType, status, occurredAt], map: "DistributorCashEvent_distributor_event_status_time_idx")
@@ -2598,29 +2600,29 @@ model DistributorCashEvent {
 }
 
 model DeliveryCashHandover {
-  id                  String                          @id @default(uuid())
-  distributorId       String
-  driverId            String
-  correctionOfId      String?
-  correctionDirection String?                         @db.VarChar(16) // INCREASE | DECREASE
-  expectedAmount      Decimal                         @default(0) @db.Decimal(20, 2)
-  submittedAmount     Decimal                         @db.Decimal(20, 2)
-  confirmedAmount     Decimal?                        @db.Decimal(20, 2)
-  discrepancyAmount  Decimal?                        @db.Decimal(20, 2)
-  status              String                          @default("PENDING_VERIFICATION") @db.VarChar(24) // PENDING_VERIFICATION | VERIFIED | REJECTED
-  idempotencyKey      String                          @unique @db.VarChar(191)
-  evidenceReference   String?                         @db.Text
-  reason              String?                         @db.Text
+  id                   String                           @id @default(uuid())
+  distributorId        String
+  driverId             String
+  correctionOfId       String?
+  correctionDirection  String?                          @db.VarChar(16) // INCREASE | DECREASE
+  expectedAmount       Decimal                          @default(0) @db.Decimal(20, 2)
+  submittedAmount      Decimal                          @db.Decimal(20, 2)
+  confirmedAmount      Decimal?                         @db.Decimal(20, 2)
+  discrepancyAmount    Decimal?                         @db.Decimal(20, 2)
+  status               String                           @default("PENDING_VERIFICATION") @db.VarChar(24) // PENDING_VERIFICATION | VERIFIED | REJECTED
+  idempotencyKey       String                           @unique @db.VarChar(191)
+  evidenceReference    String?                          @db.Text
+  reason               String?                          @db.Text
   submittedByAccountId String?
-  verifiedByAccountId String?
-  verifiedAt          DateTime?
-  createdAt           DateTime                        @default(now())
-  updatedAt           DateTime                        @updatedAt
-  distributor         Distributor                     @relation(fields: [distributorId], references: [id], onDelete: Restrict)
-  driver              DeliveryDriver                  @relation(fields: [driverId], references: [id], onDelete: Restrict)
-  correctionOf        DeliveryCashHandover?            @relation("DeliveryCashHandoverCorrections", fields: [correctionOfId], references: [id], onDelete: Restrict)
-  corrections         DeliveryCashHandover[]           @relation("DeliveryCashHandoverCorrections")
-  allocations         DeliveryCashHandoverAllocation[]
+  verifiedByAccountId  String?
+  verifiedAt           DateTime?
+  createdAt            DateTime                         @default(now())
+  updatedAt            DateTime                         @updatedAt
+  distributor          Distributor                      @relation(fields: [distributorId], references: [id], onDelete: Restrict)
+  driver               DeliveryDriver                   @relation(fields: [driverId], references: [id], onDelete: Restrict)
+  correctionOf         DeliveryCashHandover?            @relation("DeliveryCashHandoverCorrections", fields: [correctionOfId], references: [id], onDelete: Restrict)
+  corrections          DeliveryCashHandover[]           @relation("DeliveryCashHandoverCorrections")
+  allocations          DeliveryCashHandoverAllocation[]
 
   @@index([distributorId, status, createdAt])
   @@index([driverId, status, createdAt])
@@ -2628,14 +2630,14 @@ model DeliveryCashHandover {
 }
 
 model DeliveryCashHandoverAllocation {
-  id                    String               @id @default(uuid())
-  handoverId            String
-  collectionEventId     String
-  expectedAmount        Decimal              @db.Decimal(20, 2)
-  confirmedAmount       Decimal?             @db.Decimal(20, 2)
-  createdAt             DateTime             @default(now())
-  handover              DeliveryCashHandover @relation(fields: [handoverId], references: [id], onDelete: Restrict)
-  collectionEvent       DistributorCashEvent @relation(fields: [collectionEventId], references: [id], onDelete: Restrict)
+  id                String               @id @default(uuid())
+  handoverId        String
+  collectionEventId String
+  expectedAmount    Decimal              @db.Decimal(20, 2)
+  confirmedAmount   Decimal?             @db.Decimal(20, 2)
+  createdAt         DateTime             @default(now())
+  handover          DeliveryCashHandover @relation(fields: [handoverId], references: [id], onDelete: Restrict)
+  collectionEvent   DistributorCashEvent @relation(fields: [collectionEventId], references: [id], onDelete: Restrict)
 
   @@unique([handoverId, collectionEventId])
   @@index([collectionEventId, createdAt])
@@ -4437,17 +4439,25 @@ model NcmSettlementBatch {
 }
 
 model NcmSettlementBatchItem {
-  id                   String                      @id @default(uuid())
+  id                   String                       @id @default(uuid())
   batchId              String
-  settlementId         String
-  priorSettlementState String?                     @db.VarChar(24)
-  batch                NcmSettlementBatch          @relation(fields: [batchId], references: [id], onDelete: Restrict)
-  settlement           DeliveryFinancialSettlement @relation(fields: [settlementId], references: [id], onDelete: Restrict)
-  createdAt            DateTime                    @default(now())
+  settlementId         String?
+  exchangeRequestId    String?
+  accountingDocumentId String?
+  codAmount            Decimal?                     @db.Decimal(20, 2)
+  priorSettlementState String?                      @db.VarChar(24)
+  batch                NcmSettlementBatch           @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  settlement           DeliveryFinancialSettlement? @relation(fields: [settlementId], references: [id], onDelete: Restrict)
+  exchangeRequest      OrderExchangeRequest?        @relation(fields: [exchangeRequestId], references: [id], onDelete: Restrict)
+  accountingDocument   AccountingDocument?          @relation(fields: [accountingDocumentId], references: [id], onDelete: Restrict)
+  createdAt            DateTime                     @default(now())
 
   @@unique([batchId, settlementId])
+  @@unique([batchId, exchangeRequestId], map: "NcmBatchItem_batch_exchange_key")
   @@index([batchId])
   @@index([settlementId])
+  @@index([exchangeRequestId], map: "NcmBatchItem_exchange_idx")
+  @@index([accountingDocumentId], map: "NcmBatchItem_document_idx")
 }
 
 model NcmSettlementVarianceResolution {

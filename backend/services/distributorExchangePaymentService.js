@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { recordSystemAudit } from "./auditService.js";
+import { submitApprovedExchange } from "./orderExchangeService.js";
 
 const fail = (message, statusCode = 400, code = "DISTRIBUTOR_EXCHANGE_PAYMENT_ERROR") => {
   const error = new Error(message);
@@ -84,6 +85,9 @@ export const submitDistributorExchangePaymentEvidence = async ({
     if (!request) throw fail("This exchange is not assigned to the distributor for price settlement.", 404, "EXCHANGE_PAYMENT_NOT_FOUND");
     const difference = new Prisma.Decimal(String(request.priceDifference || 0)).toDecimalPlaces(2);
     if (difference.isZero()) throw fail("This exchange has no price difference to settle.", 409, "EXCHANGE_PAYMENT_NOT_REQUIRED");
+    if (request.deliveryRoute === "NCM" && difference.isPositive()) {
+      throw fail("NCM collects the approved exchange upgrade amount as COD on the replacement waybill.", 409, "EXCHANGE_UPGRADE_COLLECTED_BY_NCM");
+    }
     const eventType = eventTypeFor(difference);
     const expectedAmount = difference.abs();
     if (!decAmount.equals(expectedAmount)) {
@@ -170,6 +174,7 @@ export const reviewDistributorExchangePaymentEvidence = async ({
   actorContext = {},
   client = prisma,
   now = new Date(),
+  submitNcmExchange = submitApprovedExchange,
 } = {}) => {
   const normalizedDecision = String(decision || "").trim().toUpperCase();
   if (!requestId || !cashEventId || !["VERIFY", "REJECT"].includes(normalizedDecision)) {
@@ -178,7 +183,7 @@ export const reviewDistributorExchangePaymentEvidence = async ({
   const notes = String(reviewNotes || "").trim();
   if (notes.length > 2000) throw fail("Review notes must be 2000 characters or fewer.");
 
-  return client.$transaction(async (tx) => {
+  const review = await client.$transaction(async (tx) => {
     const request = await tx.orderExchangeRequest.findFirst({
       where: {
         id: requestId,
@@ -189,6 +194,13 @@ export const reviewDistributorExchangePaymentEvidence = async ({
     const distributorId = request.deliveryRoute === "DISTRIBUTOR"
       ? request.distributorId
       : request.settlementDistributorId;
+    if (
+      request.deliveryRoute === "NCM" &&
+      new Prisma.Decimal(String(request.priceDifference || 0)).isPositive() &&
+      normalizedDecision === "VERIFY"
+    ) {
+      throw fail("NCM collects the approved exchange upgrade amount as COD on the replacement waybill.", 409, "EXCHANGE_UPGRADE_COLLECTED_BY_NCM");
+    }
     if (!distributorId) throw fail("Exchange has no distributor assigned for price settlement.", 409, "EXCHANGE_SETTLEMENT_DISTRIBUTOR_MISSING");
     const event = await tx.distributorCashEvent.findFirst({
       where: {
@@ -208,7 +220,13 @@ export const reviewDistributorExchangePaymentEvidence = async ({
       throw fail("Exchange payment evidence does not match the recorded price difference.", 409, "EXCHANGE_PAYMENT_AMOUNT_MISMATCH");
     }
     if (event.status === "VERIFIED" && normalizedDecision === "VERIFY") {
-      return { success: true, decision: "VERIFIED", cashEvent: event, isReplay: true };
+      return {
+        success: true,
+        decision: "VERIFIED",
+        cashEvent: event,
+        isReplay: true,
+        shouldSubmitNcm: request.deliveryRoute === "NCM" && request.status === "APPROVED",
+      };
     }
     if (event.status !== "PENDING_VERIFICATION") {
       throw fail("This exchange payment evidence is no longer awaiting review.", 409, "EXCHANGE_PAYMENT_NOT_PENDING");
@@ -266,6 +284,11 @@ export const reviewDistributorExchangePaymentEvidence = async ({
       decision: normalizedDecision === "VERIFY" ? "VERIFIED" : "REJECTED",
       cashEvent: { ...event, status: normalizedDecision === "VERIFY" ? "VERIFIED" : "REJECTED", verifiedAt: now },
       isReplay: false,
+      shouldSubmitNcm: normalizedDecision === "VERIFY" && request.deliveryRoute === "NCM" && request.status === "APPROVED",
     };
   }, { isolationLevel: "Serializable" });
+  const { shouldSubmitNcm, ...result } = review;
+  if (!shouldSubmitNcm) return result;
+  const submitted = await submitNcmExchange(requestId);
+  return { ...result, ncmSubmission: submitted.status };
 };

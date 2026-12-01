@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { isBeforeNcmHandoff } from "../services/orderCancellationService.js";
-import { calculateCustomerReturnRefundPolicy, decideCustomerReturnRequest, nextCustomerReturnNcmState, resolveCustomerReturnNcmState, returnItemsFromOrder } from "../services/customerReturnWorkflowService.js";
+import { calculateCustomerReturnRefundPolicy, decideCustomerReturnRequest, nextCustomerReturnNcmState, resolveCustomerReturnNcmState, returnItemsFromOrder, validateNcmReturnResponse } from "../services/customerReturnWorkflowService.js";
 import { applyExchangeNcmStatus, buildExchangeNcmReturnComment, decideCustomerExchangeRequest, isExchangeReturnReceiptConfirmed, listAdminExchangeRequests, mapExchangeNcmStatus, reconcileCustomerExchange, requestHashFor, snapshotReplacementItems, toAdminExchangeRequestDto } from "../services/orderExchangeService.js";
 import { resolveReturnExchangeRoute } from "../services/returnExchangeRouting.js";
 import {
@@ -33,6 +34,24 @@ test("return and exchange routing follows the completed delivery channel", () =>
     assignment: { distributorId: null, deliveryType: "SELF_DELIVERY" },
     deliveryOrder: null,
   }), null);
+});
+
+test("NCM return confirmation must mark the original waybill for vendor return", () => {
+  assert.deepEqual(validateNcmReturnResponse({
+    order: 1234,
+    vendor_return: true,
+  }, 1234), {
+    order: 1234,
+    vendor_return: true,
+  });
+  assert.throws(
+    () => validateNcmReturnResponse({ order: 5678, vendor_return: true }, 1234),
+    { code: "NCM_RETURN_RESPONSE_UNCONFIRMED", status: 502 },
+  );
+  assert.throws(
+    () => validateNcmReturnResponse({ order: 1234, vendor_return: false }, 1234),
+    { code: "NCM_RETURN_RESPONSE_UNCONFIRMED", status: 502 },
+  );
 });
 
 test("return and exchange settlement rates are selected by delivery route and operation", () => {
@@ -145,7 +164,7 @@ test("completed logistics creates one payable to the selected provider", async (
   assert.equal(payableCreates[0].totalAmount, 55);
   assert.equal(payableCreates[0].referenceType, "RETURN_LOGISTICS_SETTLEMENT");
 
-  const customerPaidNcmReturn = await createReturnExchangeSettlementPayable({
+  const ncmReturnPayable = await createReturnExchangeSettlementPayable({
     ...tx,
     accountPayable: {
       ...tx.accountPayable,
@@ -158,8 +177,8 @@ test("completed logistics creates one payable to the selected provider", async (
     ncmChargePayer: "CUSTOMER",
     logisticsSettlementAmount: 18,
   }, "RETURN");
-  assert.equal(customerPaidNcmReturn, null);
-  assert.equal(payableCreates.length, 1);
+  assert.equal(Number(ncmReturnPayable.totalAmount), 20);
+  assert.equal(payableCreates.length, 2);
 });
 
 test("customer cancellation is allowed only before any NCM handoff attempt", () => {
@@ -219,6 +238,9 @@ test("return-only NCM vendor receipt labels cannot complete the exchange replace
   const request = {
     id: "exchange-vendor-label-leg",
     status: "IN_PROGRESS",
+    deliveryRoute: "NCM",
+    priceDifferenceSettlement: "NCM_COD_COLLECTION",
+    priceDifferenceCodAmount: new Prisma.Decimal("200.00"),
     ncmReturnOrderId: 12359,
     ncmReplacementOrderId: 12360,
     ncmSubmissionAttemptedAt: attemptedAt,
@@ -264,16 +286,23 @@ test("return-only NCM vendor receipt labels cannot complete the exchange replace
   assert.equal(persistedRequest.status, "RETURN_PICKUP_COMPLETE");
   assert.equal(eventRows[0].eventType, "NCM_REPLACEMENT_DELIVERED_TO_VENDOR");
 
+  const codPostings = [];
   const deliveredApplied = await applyExchangeNcmStatus({
     ncmOrderId: request.ncmReplacementOrderId,
     status: "Delivered",
     timestamp: "2026-10-16T11:00:00.000Z",
+    postExchangeCod: async (input) => {
+      codPostings.push(input);
+      return { id: "exchange-cod-journal" };
+    },
   });
 
   assert.equal(deliveredApplied, true);
   assert.equal(persistedRequest.replacementStatus, "DELIVERED");
   assert.equal(persistedRequest.replacementDeliveredAt.toISOString(), "2026-10-16T11:00:00.000Z");
   assert.equal(persistedRequest.status, "RETURN_PICKUP_COMPLETE");
+  assert.equal(codPostings.length, 1);
+  assert.equal(codPostings[0].exchangeRequest.replacementDeliveredAt.toISOString(), "2026-10-16T11:00:00.000Z");
 });
 
 test("Admin NCM exchange reconciliation replays both complete histories oldest-first", async (t) => {
@@ -546,6 +575,72 @@ test("NCM exchange approval requires an allocated replacement bill for unequal-v
     }),
     { code: "PAPER_BILL_NUMBER_REQUIRED" },
   );
+});
+
+test("NCM exchange downgrade approval defers carrier submission until the distributor refund is verified", async (t) => {
+  const current = {
+    id: "exchange-ncm-1",
+    orderId: "order-ncm-1",
+    customerId: "customer-1",
+    manufacturerId: null,
+    distributorId: null,
+    settlementDistributorId: null,
+    deliveryRoute: null,
+    status: "REQUESTED",
+    priceDifference: new Prisma.Decimal("-125.00"),
+    replacementStockReservedAt: null,
+    replacementStockReleasedAt: null,
+    replacementItems: [{ productId: "product-1", size: "M", color: "Black", quantity: 1 }],
+    cardId: null,
+    order: {
+      status: "Delivered",
+      deliveryOrder: { ncmOrderId: 1234, vendorReference: "JIYA-ORDER-1" },
+    },
+  };
+  let updateData;
+  let findRequestCount = 0;
+  stubMethod(t, prisma, "$transaction", (callback) => callback({
+    orderExchangeRequest: {
+      findUnique: async () => {
+        findRequestCount += 1;
+        return findRequestCount === 1 ? current : { ...current, ...updateData };
+      },
+      updateMany: async ({ data }) => {
+        updateData = data;
+        return { count: 1 };
+      },
+    },
+    orderAssignment: {
+      findUnique: async () => ({ distributorId: "dist-1", deliveryType: "NCM" }),
+    },
+    distributor: {
+      findUnique: async () => ({
+        name: "Distributor",
+        phone: "9800000000",
+        address: "Office",
+        pickupAddress: "Warehouse Road",
+        pickupContactName: "Warehouse Contact",
+        pickupContactPhone: "9811111111",
+        city: "Lalitpur",
+        district: "Lalitpur",
+        province: "Bagmati Province",
+      }),
+    },
+    shippingConfig: { findFirst: async () => ({ ncmExchangeSettlementRate: 45 }) },
+    orderExchangeEvent: { create: async () => ({ id: "event-1" }) },
+  }));
+
+  const result = await decideCustomerExchangeRequest({
+    requestId: current.id,
+    adminId: "admin-1",
+    decision: "APPROVE",
+    reason: "Approved after review",
+  });
+
+  assert.equal(result.request.status, "APPROVED");
+  assert.equal(result.ncmSubmission, "AWAITING_DISTRIBUTOR_SETTLEMENT");
+  assert.equal(updateData.ncmChargePayer, "MERCHANT");
+  assert.equal(updateData.settlementDistributorId, "dist-1");
 });
 
 test("return requests cannot exceed purchased and previously returned quantities", () => {

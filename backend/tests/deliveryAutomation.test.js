@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createCodTransferTicket, createExchangeOrder, createOrder, extractNcmCharge, extractNcmDeliveryPricing, getNcmErrorMessage, getNcmResponseRejection, normalizeNcmPackageName, requestNcm, requestOrderReturnOnce, shippingRateTypeForNcm, validateCodTransferBankDetails } from "../services/ncmClient.js";
+import { createCodTransferTicket, createExchangeOrder, createOrder, extractNcmCharge, extractNcmDeliveryCharge, extractNcmDeliveryPricing, getNcmErrorMessage, getNcmResponseRejection, normalizeNcmPackageName, requestNcm, requestOrderReturnOnce, shippingRateTypeForNcm, validateCodTransferBankDetails } from "../services/ncmClient.js";
 import {
   STATUS_MAP,
   assignmentStatusFromNcmStatus,
@@ -36,6 +36,12 @@ test("NCM COD bank details validate text names and digit-only account numbers", 
     bankName: "Nepal Bank Ltd.",
     bankAccountName: "राम प्रसाद शर्मा",
     bankAccountNumber: "001234567",
+  });
+
+  test("NCM delivery-charge extraction ignores generic amount and COD-like charge fields", () => {
+    assert.equal(extractNcmDeliveryCharge({ amount: 1400, charge: 250, cod_charge: 990 }), null);
+    assert.equal(extractNcmDeliveryCharge({ data: { delivery_charge: "125.50" } }), 125.5);
+    assert.equal(extractNcmDeliveryCharge({ delivery_charge: "-1" }), null);
   });
 
   for (const bankDetails of [

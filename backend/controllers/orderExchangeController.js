@@ -144,7 +144,6 @@ export const adminDecideExchangeRequest = async (req, res) => {
       adminId: req.adminId,
       decision: req.body.decision,
       reason: req.body.reason,
-      chargePayer: req.body.chargePayer,
       replacementPaperBillNumber: req.body.replacementPaperBillNumber,
       replacementPaperBillAttached: req.body.replacementPaperBillAttached,
     });

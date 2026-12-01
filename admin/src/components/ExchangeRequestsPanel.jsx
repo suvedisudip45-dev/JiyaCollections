@@ -43,7 +43,6 @@ const ExchangeRequestsPanel = ({ token }) => {
   const [replacementBillAttached, setReplacementBillAttached] = useState({});
   const [inspectionForms, setInspectionForms] = useState({});
   const [ncmResolutionForms, setNcmResolutionForms] = useState({});
-  const [chargePayers, setChargePayers] = useState({});
   const [createForm, setCreateForm] = useState({ orderId: "", productId: "", size: "", color: "", quantity: 1, reasonCode: "DEFECTIVE", reasonDetails: "" });
   const [showCreateForm, setShowCreateForm] = useState(false);
 
@@ -79,6 +78,10 @@ const ExchangeRequestsPanel = ({ token }) => {
         else if (request?.status === "NCM_REJECTED") toast.error(request.ncmSubmissionError || "NCM rejected the exchange request");
         else if (request?.status === "NCM_SUBMISSION_UNKNOWN") toast.warning("NCM outcome is unknown. Reconcile with the carrier before retrying.");
         else if (request?.status === "APPROVED_FOR_DISTRIBUTOR") toast.success("Exchange approved and assigned to the distributor for return pickup and replacement delivery.");
+        else if (response.data.ncmSubmission === "AWAITING_DISTRIBUTOR_SETTLEMENT") toast.info("Exchange approved. NCM submission will start after the distributor payment or refund is verified.");
+        else if (response.data.ncmSubmission === "NCM_CREATED") toast.success("Payment evidence verified and the NCM exchange was created.");
+        else if (response.data.ncmSubmission === "NCM_SUBMISSION_UNKNOWN") toast.warning("Payment evidence verified, but the NCM exchange outcome is unknown. Reconcile with NCM.");
+        else if (response.data.ncmSubmission === "NCM_REJECTED") toast.error("Payment evidence verified, but NCM rejected the exchange.");
         else toast.success(successMessage);
         await fetchRequests();
       } else {
@@ -86,6 +89,7 @@ const ExchangeRequestsPanel = ({ token }) => {
       }
     } catch (error) {
       toast.error(error.response?.data?.message || "Exchange action failed");
+      await fetchRequests();
     } finally {
       setBusyId("");
     }
@@ -155,11 +159,23 @@ const ExchangeRequestsPanel = ({ token }) => {
         const ncmResolution = ncmResolutionForms[request.id] || { outcome: "FOUND", ncmReturnOrderId: "", ncmReplacementOrderId: "", reason: "" };
         const isNcmRoute = request.deliveryRoute === "NCM";
         const isDistributorRoute = request.deliveryRoute === "DISTRIBUTOR";
+        const awaitingDistributorSettlement = isNcmRoute &&
+          request.status === "APPROVED" &&
+          Number(request.priceDifference || 0) < 0 &&
+          !request.distributorCashEvents?.some((event) => event.status === "VERIFIED");
         const statusClass = STATUS_STYLES[request.status] || "bg-slate-50 text-slate-700 border-slate-200";
         const canInspect = isNcmRoute && request.manufacturerReceivedAt && !request.inspectedAt;
         const canRetryReturnPickupAddress = isNcmRoute &&
           request.status === "NCM_CREATED" &&
-          String(request.ncmSubmissionError || "").startsWith("NCM_RETURN_PICKUP_ADDRESS_UPDATE_FAILED:");
+          [
+            "NCM_RETURN_PICKUP_ADDRESS_UPDATE_FAILED:",
+            "NCM_EXCHANGE_WAYBILL_NORMALIZATION_FAILED:",
+            "NCM_EXCHANGE_COD_AMOUNT_UNAVAILABLE:",
+            "NCM_EXCHANGE_REPLACEMENT_RECIPIENT_INCOMPLETE:",
+            "NCM_EXCHANGE_REPLACEMENT_RECIPIENT_MISMATCH:",
+            "NCM_WAYBILL_LABEL_LOOKUP_FAILED:",
+            "NCM_WAYBILL_LABEL_INVALID:",
+          ].some((prefix) => String(request.ncmSubmissionError || "").startsWith(prefix));
         const canResolveNcm = isNcmRoute && (request.status === "NCM_SUBMISSION_UNKNOWN" || (
           request.status === "SUBMITTING" && Date.now() - new Date(request.ncmSubmissionAttemptedAt || 0).getTime() >= 120000
         ));
@@ -185,12 +201,17 @@ const ExchangeRequestsPanel = ({ token }) => {
               </p>
               <p className="mt-1">
                 {isNcmRoute
-                  ? "Approval creates NCM return and replacement legs. NCM coordinates reverse pickup and replacement delivery; returned goods are inspected at the manufacturer."
+                  ? "NCM creates separate return and replacement waybills. The return leg uses zero COD; any approved upgrade difference is collected by NCM as COD on the replacement leg. NCM carrier fees remain merchant costs."
                   : isDistributorRoute
                     ? `Approval assigns this request to distributor ${request.distributorId || "(profile unavailable)"}. The distributor receives and inspects the return, then dispatches and delivers the reserved replacement.`
                     : "Verify the original delivery method. The backend will resolve the current order route during approval."}
               </p>
             </div>
+            {awaitingDistributorSettlement && (
+              <p className="rounded-md border border-amber-200 bg-amber-50 p-2 text-xs font-semibold text-amber-900">
+              Approved; NCM submission is on hold until the distributor&apos;s exact-amount customer refund is verified.
+              </p>
+            )}
 
             <div className="grid gap-3 text-xs sm:grid-cols-3">
               <div><p className="text-slate-400">Customer</p><p className="font-semibold text-slate-800">{request.customer?.name || request.customerName}</p><p className="text-slate-500">{request.customer?.phone || request.customerPhone || "No phone"}</p></div>
@@ -208,7 +229,7 @@ const ExchangeRequestsPanel = ({ token }) => {
               </div>
               {isNcmRoute && Number(request.priceDifferenceCodAmount || 0) > 0 && (
                 <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
-                  Customer upgrade payment: {formatMoney(request.priceDifferenceCodAmount)}. NCM only transports the replacement; the assigned distributor records the customer payment and submits screenshot evidence for Admin verification.
+                  Customer upgrade COD: {formatMoney(request.priceDifferenceCodAmount)} on replacement waybill #{request.ncmReplacementOrderId || "created after approval"}. NCM collects this amount from the customer at delivery. The return waybill remains zero COD; reconcile NCM&apos;s actual remittance separately from the original order.
                 </p>
               )}
               {isNcmRoute && Number(request.priceDifference || 0) < 0 && (
@@ -357,8 +378,7 @@ const ExchangeRequestsPanel = ({ token }) => {
                   className="min-w-0 flex-1 border border-slate-300 rounded-md px-3 py-2 text-xs"
                   placeholder="Decision note (required)"
                 />
-                {isNcmRoute && <select value={chargePayers[request.id] || "MERCHANT"} onChange={(event) => setChargePayers({ ...chargePayers, [request.id]: event.target.value })} className="border border-slate-300 rounded-md px-2 py-2 text-xs" title="Who pays NCM exchange charges"><option value="MERCHANT">Merchant pays NCM</option><option value="CUSTOMER">Customer pays NCM</option></select>}
-                <button disabled={busyId === request.id || decisionReason.trim().length < 3 || (isNcmRoute && request.requiresReplacementPaperBill && (!replacementBillNumber.trim() || !replacementBillAttached[request.id]))} onClick={() => postAction(request.id, "decision", { decision: "APPROVE", reason: decisionReason, ...(isNcmRoute ? { chargePayer: chargePayers[request.id] || "MERCHANT" } : {}), ...(isNcmRoute && request.requiresReplacementPaperBill ? { replacementPaperBillNumber: replacementBillNumber.trim(), replacementPaperBillAttached: Boolean(replacementBillAttached[request.id]) } : {}) }, isDistributorRoute ? "Exchange approved and assigned to distributor" : "Exchange approved and submitted to NCM")} className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-bold disabled:opacity-50">Approve</button>
+                <button disabled={busyId === request.id || decisionReason.trim().length < 3 || (isNcmRoute && request.requiresReplacementPaperBill && (!replacementBillNumber.trim() || !replacementBillAttached[request.id]))} onClick={() => postAction(request.id, "decision", { decision: "APPROVE", reason: decisionReason, ...(isNcmRoute && request.requiresReplacementPaperBill ? { replacementPaperBillNumber: replacementBillNumber.trim(), replacementPaperBillAttached: Boolean(replacementBillAttached[request.id]) } : {}) }, isDistributorRoute ? "Exchange approved and assigned to distributor" : "Exchange approved and submitted to NCM")} className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-bold disabled:opacity-50">Approve</button>
                 <button disabled={busyId === request.id || decisionReason.trim().length < 3} onClick={() => postAction(request.id, "decision", { decision: "REJECT", reason: decisionReason }, "Exchange request rejected")} className="px-3 py-2 rounded-md bg-rose-700 text-white text-xs font-bold disabled:opacity-50">Reject</button>
                 </div>
               </div>
@@ -374,10 +394,10 @@ const ExchangeRequestsPanel = ({ token }) => {
             {canRetryReturnPickupAddress && (
               <button
                 disabled={busyId === request.id}
-                onClick={() => postAction(request.id, "retry-ncm", {}, "NCM return pickup address updated")}
+                onClick={() => postAction(request.id, "retry-ncm", {}, "NCM exchange waybill settings verified")}
                 className="px-3 py-2 rounded-md bg-slate-900 text-white text-xs font-bold disabled:opacity-50"
               >
-                Retry NCM return pickup address
+                Retry NCM waybill setup
               </button>
             )}
             {isNcmRoute && request.ncmReturnOrderId && request.ncmReplacementOrderId && request.status !== "COMPLETED" && (

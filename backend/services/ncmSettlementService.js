@@ -42,10 +42,19 @@ const normalizeIds = (settlementIds) => {
   return ids.sort();
 };
 
+const EXCHANGE_CANDIDATE_PREFIX = "exchange-cod:";
+const splitSettlementIds = (ids) => ({
+  settlementIds: ids.filter((id) => !id.startsWith(EXCHANGE_CANDIDATE_PREFIX)),
+  exchangeIds: ids
+    .filter((id) => id.startsWith(EXCHANGE_CANDIDATE_PREFIX))
+    .map((id) => id.slice(EXCHANGE_CANDIDATE_PREFIX.length)),
+});
+
 const getNcmSettlementPeriod = (startDate, endDate) =>
   getKathmanduDateRange({ range: "custom", startDate, endDate });
 
 const getSelectedNcmSettlementRecords = async (ids, period, client) => {
+  if (!ids.length) return [];
   const settlements = await client.deliveryFinancialSettlement.findMany({
     where: {
       id: { in: ids },
@@ -71,6 +80,115 @@ const getSelectedNcmSettlementRecords = async (ids, period, client) => {
   return settlements;
 };
 
+const getNcmExchangeCodRecords = async (ids, period, client, { strict = false } = {}) => {
+  if (!ids.length) return [];
+  const exchanges = await client.orderExchangeRequest.findMany({
+    where: {
+      id: { in: ids },
+      deliveryRoute: "NCM",
+      priceDifferenceSettlement: "NCM_COD_COLLECTION",
+      priceDifferenceCodAmount: { gt: 0 },
+      replacementStatus: "DELIVERED",
+      replacementDeliveredAt: period
+        ? { gte: period.start, lt: period.endExclusive }
+        : { not: null },
+      ncmReplacementOrderId: { not: null },
+      ncmSettlementBatchItems: { none: { batch: { status: { not: "REVERSED" } } } },
+    },
+    select: {
+      id: true,
+      orderId: true,
+      ncmReplacementOrderId: true,
+      replacementDeliveredAt: true,
+      priceDifferenceCodAmount: true,
+    },
+  });
+  if (strict && exchanges.length !== ids.length) {
+    throw fail("One or more selected NCM exchange waybills are no longer available for settlement.", 409, "SETTLEMENTS_CHANGED");
+  }
+  if (!exchanges.length) return [];
+
+  const documents = await client.accountingDocument.findMany({
+    where: {
+      idempotencyKey: { in: exchanges.map(({ id }) => `NCM_COD_SALE:EXCHANGE-${id}`) },
+      side: "RECEIVABLE",
+      sourceType: "NCM_COD_SALE",
+      status: "OPEN",
+    },
+  });
+  const documentsBySource = new Map(documents.map((document) => [document.sourceId, document]));
+  const records = [];
+  for (const exchange of exchanges) {
+    const codAmount = quantizeNprAmount(accountingDecimal(String(exchange.priceDifferenceCodAmount)));
+    const document = documentsBySource.get(`EXCHANGE-${exchange.id}`);
+    const isFullOpenReceivable = document &&
+      document.idempotencyKey === `NCM_COD_SALE:EXCHANGE-${exchange.id}` &&
+      accountingDecimal(String(document.originalAmount)).equals(codAmount) &&
+      accountingDecimal(String(document.remainingAmount)).equals(codAmount) &&
+      accountingDecimal(String(document.allocatedAmount || 0)).isZero();
+    if (!isFullOpenReceivable) {
+      if (strict) {
+        throw fail("The delivered exchange COD receivable is missing or already allocated; reconcile its accounting before settlement.", 409, "NCM_EXCHANGE_COD_SUBLEDGER_MISMATCH");
+      }
+      continue;
+    }
+    records.push({ exchange, document, codAmount });
+  }
+  if (strict && records.length !== ids.length) {
+    throw fail("One or more selected NCM exchange COD receivables are unavailable for settlement.", 409, "NCM_EXCHANGE_COD_SUBLEDGER_MISMATCH");
+  }
+  return records;
+};
+
+const getNcmBatchCodReceivables = async (batchId, ncmPartyId, client) => {
+  const batchItems = await client.ncmSettlementBatchItem.findMany({
+    where: { batchId },
+    select: { settlementId: true, accountingDocumentId: true },
+  });
+  const settlementIds = batchItems.map(({ settlementId }) => settlementId).filter(Boolean);
+  const settlements = settlementIds.length
+    ? await client.deliveryFinancialSettlement.findMany({
+      where: { id: { in: settlementIds } },
+      select: { deliveryOrderId: true },
+    })
+    : [];
+  const deliveryOrders = settlements.length
+    ? await client.deliveryOrder.findMany({
+      where: { id: { in: settlements.map(({ deliveryOrderId }) => deliveryOrderId) } },
+      select: { orderId: true },
+    })
+    : [];
+  const sourceIds = deliveryOrders.map(({ orderId }) => orderId);
+  const documentIds = batchItems.map(({ accountingDocumentId }) => accountingDocumentId).filter(Boolean);
+  const [deliveryReceivables, exchangeReceivables] = await Promise.all([
+    sourceIds.length
+      ? client.accountingDocument.findMany({
+        where: {
+          partyId: ncmPartyId,
+          side: "RECEIVABLE",
+          sourceType: "NCM_COD_SALE",
+          sourceId: { in: sourceIds },
+          status: { in: ["OPEN", "PARTIALLY_PAID"] },
+        },
+      })
+      : [],
+    documentIds.length
+      ? client.accountingDocument.findMany({
+        where: {
+          id: { in: documentIds },
+          partyId: ncmPartyId,
+          side: "RECEIVABLE",
+          sourceType: "NCM_COD_SALE",
+          status: { in: ["OPEN", "PARTIALLY_PAID"] },
+        },
+      })
+      : [],
+  ]);
+  return [...new Map(
+    [...deliveryReceivables, ...exchangeReceivables].map((document) => [document.id, document]),
+  ).values()];
+};
+
 export const validateNcmSettlementSelection = async ({
   settlementIds,
   startDate,
@@ -78,8 +196,19 @@ export const validateNcmSettlementSelection = async ({
 } = {}, client = prisma) => {
   const ids = normalizeIds(settlementIds);
   const period = getNcmSettlementPeriod(startDate, endDate);
-  const settlements = await getSelectedNcmSettlementRecords(ids, period, client);
-  return { ids, settlements, period };
+  const { settlementIds: regularIds, exchangeIds } = splitSettlementIds(ids);
+  const [settlements, exchangeRecords] = await Promise.all([
+    getSelectedNcmSettlementRecords(regularIds, period, client),
+    getNcmExchangeCodRecords(exchangeIds, period, client, { strict: true }),
+  ]);
+  return {
+    ids,
+    settlementIds: regularIds,
+    exchangeIds,
+    settlements,
+    exchangeRequests: exchangeRecords.map(({ exchange }) => exchange),
+    period,
+  };
 };
 
 const optionalText = (value, label, maxLength) => {
@@ -179,17 +308,34 @@ export const listNcmSettlementCandidates = async ({
     },
     orderBy: [{ deliveredAt: "desc" }, { id: "desc" }],
   });
-  if (!deliveries.length) {
-    return { success: true, candidates: [], pagination: { page: parsedPage, limit: parsedLimit, total: 0, pages: 0 } };
-  }
   const deliveryIds = deliveries.map(({ id }) => id);
-  const settlements = await client.deliveryFinancialSettlement.findMany({
+  const [settlements, exchangeRequests] = await Promise.all([
+    client.deliveryFinancialSettlement.findMany({
     where: {
       deliveryOrderId: { in: deliveryIds },
       settlementState: { in: ["PENDING", "COD_RECEIVED", "REQUESTED"] },
       ncmSettlementBatchItems: { none: { batch: { status: { not: "REVERSED" } } } },
     },
-  });
+    }),
+    client.orderExchangeRequest.findMany({
+      where: {
+        deliveryRoute: "NCM",
+        priceDifferenceSettlement: "NCM_COD_COLLECTION",
+        priceDifferenceCodAmount: { gt: 0 },
+        replacementStatus: "DELIVERED",
+        replacementDeliveredAt: { gte: range.start, lt: range.endExclusive },
+        ncmReplacementOrderId: { not: null },
+        ncmSettlementBatchItems: { none: { batch: { status: { not: "REVERSED" } } } },
+      },
+      select: {
+        id: true,
+        orderId: true,
+        ncmReplacementOrderId: true,
+        replacementDeliveredAt: true,
+        priceDifferenceCodAmount: true,
+      },
+    }),
+  ]);
   const settlementsByDeliveryId = new Map(settlements.map((settlement) => [settlement.deliveryOrderId, settlement]));
   const candidates = deliveries.flatMap((delivery) => {
     const settlement = settlementsByDeliveryId.get(delivery.id);
@@ -198,6 +344,7 @@ export const listNcmSettlementCandidates = async ({
     const fee = quantizeNprAmount(getSettlementFee(settlement));
     return [{
       id: settlement.id,
+      candidateType: "DELIVERY_COD",
       deliveryOrderId: delivery.id,
       orderId: delivery.orderId,
       ncmOrderId: delivery.ncmOrderId,
@@ -209,6 +356,45 @@ export const listNcmSettlementCandidates = async ({
       calculatedNetDeposit: quantizeNprAmount(subtractDecimals(cod, fee)).toFixed(2),
     }];
   });
+  const exchangeDocuments = exchangeRequests.length
+    ? await client.accountingDocument.findMany({
+      where: {
+        idempotencyKey: { in: exchangeRequests.map(({ id }) => `NCM_COD_SALE:EXCHANGE-${id}`) },
+        side: "RECEIVABLE",
+        sourceType: "NCM_COD_SALE",
+        status: "OPEN",
+      },
+    })
+    : [];
+  const exchangeDocumentsBySource = new Map(exchangeDocuments.map((document) => [document.sourceId, document]));
+  for (const exchange of exchangeRequests) {
+    const codAmount = quantizeNprAmount(accountingDecimal(String(exchange.priceDifferenceCodAmount)));
+    const document = exchangeDocumentsBySource.get(`EXCHANGE-${exchange.id}`);
+    if (
+      !document ||
+      document.idempotencyKey !== `NCM_COD_SALE:EXCHANGE-${exchange.id}` ||
+      !accountingDecimal(String(document.originalAmount)).equals(codAmount) ||
+      !accountingDecimal(String(document.remainingAmount)).equals(codAmount) ||
+      !accountingDecimal(String(document.allocatedAmount || 0)).isZero()
+    ) continue;
+    candidates.push({
+      id: `${EXCHANGE_CANDIDATE_PREFIX}${exchange.id}`,
+      candidateType: "EXCHANGE_COD",
+      deliveryOrderId: null,
+      orderId: exchange.orderId,
+      ncmOrderId: exchange.ncmReplacementOrderId,
+      deliveredAt: exchange.replacementDeliveredAt,
+      settlementState: "COD_RECEIVABLE",
+      ncmTicketId: null,
+      codAmount: codAmount.toFixed(2),
+      carrierFee: "0.00",
+      calculatedNetDeposit: codAmount.toFixed(2),
+    });
+  }
+  candidates.sort((left, right) =>
+    new Date(right.deliveredAt).getTime() - new Date(left.deliveredAt).getTime() ||
+    String(left.id).localeCompare(String(right.id))
+  );
   const offset = (parsedPage - 1) * parsedLimit;
   const pageRows = candidates.slice(offset, offset + parsedLimit);
   return {
@@ -355,27 +541,7 @@ export const resolveNcmSettlementVariance = async ({
       let sourceDocument = null;
       let targetDocumentId = null;
       if (isShortfall) {
-        const batchItems = await tx.ncmSettlementBatchItem.findMany({
-          where: { batchId },
-          select: { settlementId: true },
-        });
-        const settlements = await tx.deliveryFinancialSettlement.findMany({
-          where: { id: { in: batchItems.map(({ settlementId }) => settlementId) } },
-          select: { deliveryOrderId: true },
-        });
-        const deliveryOrders = await tx.deliveryOrder.findMany({
-          where: { id: { in: settlements.map(({ deliveryOrderId }) => deliveryOrderId) } },
-          select: { orderId: true },
-        });
-        const receivables = await tx.accountingDocument.findMany({
-          where: {
-            partyId: ncmParty.id,
-            side: "RECEIVABLE",
-            sourceType: "NCM_COD_SALE",
-            sourceId: { in: deliveryOrders.map(({ orderId }) => orderId) },
-            status: { in: ["OPEN", "PARTIALLY_PAID"] },
-          },
-        });
+        const receivables = await getNcmBatchCodReceivables(batchId, ncmParty.id, tx);
         const openBalance = receivables.reduce(
           (sum, document) => sum.plus(new Prisma.Decimal(String(document.remainingAmount))),
           new Prisma.Decimal(0),
@@ -452,28 +618,7 @@ export const resolveNcmSettlementVariance = async ({
       if (!journal?.id) throw fail("NCM variance resolution journal could not be posted.", 500, "NCM_ACCOUNTING_FAILED");
 
       if (isShortfall) {
-        const batchItems = await tx.ncmSettlementBatchItem.findMany({
-          where: { batchId },
-          select: { settlementId: true },
-        });
-        const settlements = await tx.deliveryFinancialSettlement.findMany({
-          where: { id: { in: batchItems.map(({ settlementId }) => settlementId) } },
-          select: { deliveryOrderId: true },
-        });
-        const deliveryOrders = await tx.deliveryOrder.findMany({
-          where: { id: { in: settlements.map(({ deliveryOrderId }) => deliveryOrderId) } },
-          select: { orderId: true },
-        });
-        const receivables = await tx.accountingDocument.findMany({
-          where: {
-            partyId: ncmParty.id,
-            side: "RECEIVABLE",
-            sourceType: "NCM_COD_SALE",
-            sourceId: { in: deliveryOrders.map(({ orderId }) => orderId) },
-            status: { in: ["OPEN", "PARTIALLY_PAID"] },
-          },
-          select: { id: true },
-        });
+        const receivables = await getNcmBatchCodReceivables(batchId, ncmParty.id, tx);
         const allocation = await documentAllocator({
           partyId: ncmParty.id,
           side: "RECEIVABLE",
@@ -630,7 +775,7 @@ export const correctNcmSettlementBatch = async ({
     let batch = await tx.ncmSettlementBatch.findUnique({
       where: { id: batchId },
       include: {
-        items: { include: { settlement: true } },
+        items: { include: { settlement: true, exchangeRequest: true, accountingDocument: true } },
         varianceResolutions: { orderBy: { createdAt: "asc" } },
       },
     });
@@ -652,7 +797,7 @@ export const correctNcmSettlementBatch = async ({
           batch = await tx.ncmSettlementBatch.findUnique({
             where: { id: batchItem.batchId },
             include: {
-              items: { include: { settlement: true } },
+              items: { include: { settlement: true, exchangeRequest: true, accountingDocument: true } },
               varianceResolutions: { orderBy: { createdAt: "asc" } },
             },
           });
@@ -664,7 +809,9 @@ export const correctNcmSettlementBatch = async ({
       throw fail("Only an unreversed NCM settlement batch can be corrected.", 409, "NCM_BATCH_NOT_CORRECTABLE");
     }
 
-    const settlementIds = batch.items.map(({ settlementId }) => settlementId);
+    const settlementItems = batch.items.filter(({ settlementId }) => settlementId);
+    const exchangeItems = batch.items.filter(({ exchangeRequestId }) => exchangeRequestId);
+    const settlementIds = settlementItems.map(({ settlementId }) => settlementId);
     const existing = await tx.settlementReversion.findFirst({
       where: {
         reversionType: "NCM_COD",
@@ -672,12 +819,28 @@ export const correctNcmSettlementBatch = async ({
       },
     });
     if (existing) throw fail("This NCM settlement batch has already been corrected.", 409, "SETTLEMENT_ALREADY_CORRECTED");
-    if (!batch.items.length || batch.items.some((item) =>
+    if (
+      !batch.items.length ||
+      settlementItems.some((item) =>
       !item.priorSettlementState ||
       !["PENDING", "COD_RECEIVED", "REQUESTED"].includes(item.priorSettlementState) ||
       item.settlement?.settlementState !== "SETTLED" ||
       item.settlement?.journalEntryId !== batch.journalEntryId
-    )) {
+      ) ||
+      exchangeItems.some((item) => {
+       const request = item.exchangeRequest;
+       const document = item.accountingDocument;
+       return !request ||
+         request.deliveryRoute !== "NCM" ||
+         request.replacementStatus !== "DELIVERED" ||
+         !document ||
+         document.side !== "RECEIVABLE" ||
+         document.sourceType !== "NCM_COD_SALE" ||
+         document.sourceId !== `EXCHANGE-${request.id}` ||
+         !new Prisma.Decimal(String(document.originalAmount)).equals(item.codAmount) ||
+         !new Prisma.Decimal(String(item.codAmount || 0)).greaterThan(0);
+      })
+    ) {
       throw fail("The original NCM delivery states are missing or changed; reconcile the batch before correcting it.", 409, "NCM_BATCH_SOURCE_STATE_MISMATCH");
     }
 
@@ -1043,7 +1206,7 @@ export const correctNcmSettlementBatch = async ({
       });
     }
 
-    for (const item of batch.items) {
+    for (const item of settlementItems) {
       const changed = await tx.deliveryFinancialSettlement.updateMany({
         where: {
           id: item.settlementId,
@@ -1067,10 +1230,16 @@ export const correctNcmSettlementBatch = async ({
       throw fail("NCM batch status changed while correcting the batch.", 409, "NCM_BATCH_CONFLICT");
     }
 
-    const originalStates = batch.items.map((item) => ({
-      settlementId: item.settlementId,
-      status: item.priorSettlementState,
-    }));
+    const originalStates = [
+      ...settlementItems.map((item) => ({
+        settlementId: item.settlementId,
+        status: item.priorSettlementState,
+      })),
+      ...exchangeItems.map((item) => ({
+        exchangeRequestId: item.exchangeRequestId,
+        status: "COD_RECEIVABLE",
+      })),
+    ];
     await tx.settlementReversion.create({
       data: {
         reversionType: "NCM_COD",
@@ -1100,7 +1269,7 @@ export const correctNcmSettlementBatch = async ({
       entityId: batch.id,
       beforeState: {
         status: batch.status,
-        settlementStates: batch.items.map(({ settlementId, settlement }) => ({
+        settlementStates: settlementItems.map(({ settlementId, settlement }) => ({
           settlementId,
           status: settlement?.settlementState,
         })),
@@ -1168,6 +1337,7 @@ export const confirmNcmSettlementBatch = async ({
   now = new Date(),
 } = {}) => {
   const ids = normalizeIds(settlementIds);
+  const { settlementIds: regularIds, exchangeIds } = splitSettlementIds(ids);
   if (typeof financialAccountId !== "string" || !financialAccountId.trim()) {
     throw fail("Select an active NPR treasury account.", 400, "TREASURY_ACCOUNT_REQUIRED");
   }
@@ -1260,11 +1430,16 @@ export const confirmNcmSettlementBatch = async ({
         throw fail("Select an active NPR cash, bank, or wallet account mapped to a debit-balance asset.", 409, "INVALID_TREASURY_ACCOUNT");
       }
 
-      const settlements = await tx.deliveryFinancialSettlement.findMany({
-        where: { id: { in: ids } },
-        orderBy: { id: "asc" },
-      });
-      if (settlements.length !== ids.length) {
+      const [settlements, exchangeRecords] = await Promise.all([
+        regularIds.length
+          ? tx.deliveryFinancialSettlement.findMany({
+            where: { id: { in: regularIds } },
+            orderBy: { id: "asc" },
+          })
+          : [],
+        getNcmExchangeCodRecords(exchangeIds, selectionPeriod, tx, { strict: true }),
+      ]);
+      if (settlements.length !== regularIds.length) {
         throw fail("One or more selected NCM settlements no longer exist. Refresh and retry.", 409, "SETTLEMENTS_CHANGED");
       }
       if (settlements.some((settlement) => !["PENDING", "COD_RECEIVED", "REQUESTED"].includes(settlement.settlementState))) {
@@ -1274,7 +1449,7 @@ export const confirmNcmSettlementBatch = async ({
         settlements.map(({ id, settlementState }) => [id, settlementState]),
       );
       if (selectionPeriod) {
-        await getSelectedNcmSettlementRecords(ids, selectionPeriod, tx);
+        await getSelectedNcmSettlementRecords(regularIds, selectionPeriod, tx);
       }
       let totalCod = accountingDecimal("0");
       let totalFee = accountingDecimal("0");
@@ -1286,6 +1461,9 @@ export const confirmNcmSettlementBatch = async ({
         }
         totalCod = addDecimals(totalCod, cod);
         totalFee = addDecimals(totalFee, fee);
+      }
+      for (const { codAmount } of exchangeRecords) {
+        totalCod = addDecimals(totalCod, codAmount);
       }
       const expectedNet = quantizeNprAmount(subtractDecimals(totalCod, totalFee));
       if (!expectedNet.greaterThan(0)) {
@@ -1312,13 +1490,16 @@ export const confirmNcmSettlementBatch = async ({
       if (deliveryOrders.length !== settlements.length) {
         throw fail("One or more NCM delivery orders are missing; reconcile them before remittance.", 409, "NCM_DELIVERY_LINK_MISSING");
       }
-      const orderIds = deliveryOrders.map(({ orderId }) => orderId);
+      const sourceIds = [
+        ...deliveryOrders.map(({ orderId }) => orderId),
+        ...exchangeRecords.map(({ exchange }) => `EXCHANGE-${exchange.id}`),
+      ];
       const receivableDocuments = await tx.accountingDocument.findMany({
         where: {
           partyId: ncmParty.id,
           side: "RECEIVABLE",
           sourceType: "NCM_COD_SALE",
-          sourceId: { in: orderIds },
+          sourceId: { in: sourceIds },
           status: { in: ["OPEN", "PARTIALLY_PAID"] },
         },
       });
@@ -1431,12 +1612,14 @@ export const confirmNcmSettlementBatch = async ({
         }, { client: tx });
       }
 
-      const journalLink = await tx.deliveryFinancialSettlement.updateMany({
-        where: { id: { in: ids }, settlementState: "SETTLED", journalEntryId: null },
-        data: { journalEntryId: journal.id },
-      });
-      if (journalLink.count !== settlements.length) {
-        throw fail("NCM settlement journal could not be linked to every order.", 409, "SETTLEMENT_JOURNAL_LINK_FAILED");
+      if (settlements.length) {
+        const journalLink = await tx.deliveryFinancialSettlement.updateMany({
+          where: { id: { in: regularIds }, settlementState: "SETTLED", journalEntryId: null },
+          data: { journalEntryId: journal.id },
+        });
+        if (journalLink.count !== settlements.length) {
+          throw fail("NCM settlement journal could not be linked to every order.", 409, "SETTLEMENT_JOURNAL_LINK_FAILED");
+        }
       }
 
       const balanceUpdate = await tx.financialAccount.updateMany({
@@ -1484,10 +1667,17 @@ export const confirmNcmSettlementBatch = async ({
           createdBy,
           settledAt,
           items: {
-            create: settlements.map(({ id, settlementState }) => ({
-              settlementId: id,
-              priorSettlementState: priorSettlementStates.get(id) || settlementState,
-            })),
+            create: [
+              ...settlements.map(({ id, settlementState }) => ({
+                settlementId: id,
+                priorSettlementState: priorSettlementStates.get(id) || settlementState,
+              })),
+              ...exchangeRecords.map(({ exchange, document, codAmount }) => ({
+                exchangeRequestId: exchange.id,
+                accountingDocumentId: document.id,
+                codAmount: codAmount.toFixed(2),
+              })),
+            ],
           },
         },
       });
@@ -1503,7 +1693,7 @@ export const confirmNcmSettlementBatch = async ({
         varianceAmount: varianceAmount.toFixed(2),
         totalCod: totalCod.toFixed(2),
         totalFee: totalFee.toFixed(2),
-        settledCount: settlements.length,
+        settledCount: settlements.length + exchangeRecords.length,
       };
     });
   } catch (error) {

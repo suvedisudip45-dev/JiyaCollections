@@ -91,13 +91,11 @@ const NCM_STATUS_ALIASES = new Map([
     "phone unreachable",
     "phone switched off",
     "door closed",
-    "undelivered",
     "delivery attempt failed",
     "delivery failed",
     "failed delivery",
     "customer refused",
     "customer rejected",
-    "not delivered",
   ].map((value) => [
     value,
     { deliveryState: "CUSTOMER_NOT_FOUND", canonicalStatus: "Customer Not Found" },
