@@ -9,6 +9,7 @@ import ShippingLabelModal from "../components/ShippingLabelModal";
 import Pagination from "../components/Pagination";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { usePermissions } from "../auth/PermissionsContext";
+import { isDeliveredNcmCodOrder } from "../utils/orderPaymentDisplay";
 
 const ORDERS_PAGE_SIZE = 10;
 const ADMIN_ORDER_STATUSES = [
@@ -1325,6 +1326,7 @@ export const AdminOrderDetail = ({ token }) => {
     const fulfillmentChoices = getAdminFulfillmentChoices(assignment);
     const deliveryControlLocked = Boolean(delivery || ["cancelled", "delivered"].includes(String(operational.status || "").toLowerCase()));
     const paperBill = getPaperBillSummary(assignment || {});
+    const ncmCodPaid = isDeliveredNcmCodOrder(operational);
 
     return (
       <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
@@ -1358,7 +1360,11 @@ export const AdminOrderDetail = ({ token }) => {
           {[
             ["Order", operational.status],
             ["Fulfillment", operational.fulfillmentStatus],
-            ["Payment", `${operational.payment ? "Paid" : "Unpaid"} · ${operational.paymentMethod || "Unknown method"}`],
+            ["Payment", operational.payment
+              ? `Paid · ${operational.paymentMethod || "Unknown method"}`
+              : ncmCodPaid
+                ? "Paid by customer · NCM COD"
+                : `Unpaid · ${operational.paymentMethod || "Unknown method"}`],
             ["Assignment", assignment ? `${assignment.status} · ${assignment.distributor?.name || assignment.manufacturer?.name || "Hub not identified"}` : "Not assigned"],
             ["Delivery", delivery ? `${delivery.state} · ${delivery.ncmStatus || delivery.deliveryType || "NCM"}` : "No carrier delivery record"],
             ["Order value", `${currency}${Number(operational.amount || 0).toLocaleString()}`],

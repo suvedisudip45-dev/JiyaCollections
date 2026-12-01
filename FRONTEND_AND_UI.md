@@ -154,6 +154,10 @@ tender and the API rejects other methods. Marketing cards are promotional
 benefits, not payment cards, and no payment gateway or payment-provider callback
 is part of this release.
 
+In Admin order control, a delivered NCM COD order is shown as paid by the
+customer via NCM. The order's recorded-payment flag remains separate from the
+carrier's COD remittance and is not changed by the delivery status alone.
+
 The nearest-NPR-5 behavior is the existing commercial checkout convention, not the internal accounting NPR two-decimal HALF_EVEN policy. The backend keeps exact Decimal calculation values in a version-2 pricing snapshot under the order's existing `locationPricingSnapshot` JSON field and keeps legacy numeric order fields for portal/API compatibility. The snapshot preserves accepted pricing for downstream delivery accounting; it does not reprice historical orders. Approval/effective date for the commercial rounding convention is not documented.
 
 Existing product percentage discounts also round the discounted unit price to a whole rupee before multiplying by quantity (`Math.round` for positive prices); the backend preserves that established per-unit behavior with Decimal HALF_UP. This is separate from the final-order nearest-5 rule and the accounting HALF_EVEN policy.
