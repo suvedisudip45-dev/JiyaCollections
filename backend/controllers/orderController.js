@@ -47,6 +47,7 @@ import {
   decimalFromStoredFloat,
   exactPricingApiFields,
   hasNoOverDiscount,
+  requirePricingDecimal,
   roundCommercialOrderTotal,
   toLegacyFloatMirror,
   wholeOrderQuantity,
