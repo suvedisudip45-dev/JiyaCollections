@@ -1268,7 +1268,7 @@ const MarketingCards = ({ token }) => {
                         <label className="text-[11px] font-bold uppercase text-slate-500">Promo image or video</label>
                         <input
                           type="file"
-                          accept="image/jpeg,image/png,image/webp,video/mp4,video/webm"
+                          accept="image/jpeg,.jfif,image/png,image/webp,video/mp4,video/webm"
                           disabled={adMediaUploading}
                           onChange={async (event) => {
                             const file = event.currentTarget.files?.[0];

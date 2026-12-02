@@ -81,6 +81,7 @@ test("enforces exact MIME types, matching extensions, and a single extension", (
 test("decodes supported image formats and rejects truncated or corrupt image content", async () => {
   const fixtures = [
     { format: "jpeg", extension: "jpg", mime: "image/jpeg" },
+    { format: "jpeg", extension: "jfif", mime: "image/jpeg" },
     { format: "png", extension: "png", mime: "image/png" },
     { format: "webp", extension: "webp", mime: "image/webp" },
   ];

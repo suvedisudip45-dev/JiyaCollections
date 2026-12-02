@@ -373,7 +373,7 @@ const DistributorPeerTransfers = () => {
           Evidence note
           <input maxLength={2000} value={current.details || ""} onChange={(event) => setEvidenceForm((all) => ({ ...all, [transfer.id]: { ...current, details: event.target.value } }))} className="mt-1 min-h-9 w-full rounded border border-slate-300 px-2 text-xs" placeholder="Describe what the photo shows" />
         </label>
-        <input type="file" accept="image/jpeg,image/png" aria-label="Upload peer transfer evidence image" onChange={(event) => setEvidenceForm((all) => ({ ...all, [transfer.id]: { ...current, file: event.target.files?.[0] || null } }))} className="block w-full text-xs" />
+        <input type="file" accept="image/jpeg,.jfif,image/png" aria-label="Upload peer transfer evidence image" onChange={(event) => setEvidenceForm((all) => ({ ...all, [transfer.id]: { ...current, file: event.target.files?.[0] || null } }))} className="block w-full text-xs" />
         <button type="button" disabled={evidenceUploadId === transfer.id || !current.file} onClick={() => uploadEvidence(transfer)} className="min-h-9 rounded-lg border border-slate-300 bg-white px-3 text-xs font-bold disabled:opacity-50">
           {evidenceUploadId === transfer.id ? "Uploading…" : "Upload private evidence"}
         </button>

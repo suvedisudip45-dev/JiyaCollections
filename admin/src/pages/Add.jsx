@@ -490,7 +490,7 @@ const Add = ({ token }) => {
                     }}
                     type="file"
                     id={id}
-                    accept="image/jpeg,image/png,image/webp"
+                    accept="image/jpeg,.jfif,image/png,image/webp"
                     hidden
                   />
                   {img && (
@@ -856,7 +856,7 @@ const Add = ({ token }) => {
               <label className="block text-[11px] font-bold text-slate-600 mb-1">Color Photo</label>
               <input
                 type="file"
-                accept="image/jpeg,image/png,image/webp"
+                accept="image/jpeg,.jfif,image/png,image/webp"
                 onChange={(e) => setVariantImageFile(e.target.files[0] || null)}
                 className="w-full text-[10px] text-slate-500 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-[10px] file:font-bold file:bg-slate-900 file:text-white cursor-pointer"
               />

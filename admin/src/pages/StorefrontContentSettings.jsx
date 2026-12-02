@@ -186,7 +186,7 @@ const StorefrontContentSettings = ({ token }) => {
             <input
               ref={logoImageInput}
               type="file"
-              accept="image/jpeg,image/png,image/webp"
+              accept="image/jpeg,.jfif,image/png,image/webp"
               className="sr-only"
               aria-label="Choose storefront logo image"
               onChange={(event) => uploadImage(
@@ -294,7 +294,7 @@ const StorefrontContentSettings = ({ token }) => {
             <input
               ref={aboutImageInput}
               type="file"
-              accept="image/jpeg,image/png,image/webp"
+              accept="image/jpeg,.jfif,image/png,image/webp"
               className="sr-only"
               aria-label="Choose About page image"
               onChange={(event) => uploadImage(
@@ -537,7 +537,7 @@ const StorefrontContentSettings = ({ token }) => {
                   <input
                     ref={(element) => { fileInputs.current[index] = element; }}
                     type="file"
-                    accept="image/jpeg,image/png,image/webp"
+                    accept="image/jpeg,.jfif,image/png,image/webp"
                     className="sr-only"
                     aria-label={`Choose image for benefit card ${index + 1}`}
                     onChange={(event) => uploadImage(
