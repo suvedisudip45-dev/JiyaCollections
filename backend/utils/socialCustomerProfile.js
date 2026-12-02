@@ -1,3 +1,5 @@
+import validator from "validator";
+
 export const sanitizePhoneNumber = (value = "") => {
   if (value === null || value === undefined) return "";
 
@@ -26,6 +28,18 @@ export const normalizeGender = (value = "") => {
   return ["MALE", "FEMALE", "OTHER", "PREFER_NOT_TO_SAY"].includes(normalized)
     ? normalized
     : "PREFER_NOT_TO_SAY";
+};
+
+export const getSocialProfileEmail = (user, inactiveProfileData = {}, originalAdminOrderEmail = "") => {
+  const candidates = user?.isInactiveProfile
+    ? [inactiveProfileData.email, user.email]
+    : !user?.accountId && user?.socialCustomerCode
+      ? [originalAdminOrderEmail, user.email]
+      : [user?.email];
+
+  return candidates
+    .map((candidate) => String(candidate || "").trim().toLowerCase())
+    .find((email) => email && !email.endsWith("@inactive.local") && validator.isEmail(email)) || "";
 };
 
 export const generateSocialCustomerCode = () => {

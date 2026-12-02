@@ -59,6 +59,7 @@ const Login = () => {
   const [existingCustomerPhone, setExistingCustomerPhone] = useState("");
   const [existingCustomerCode, setExistingCustomerCode] = useState("");
   const [validatedExistingCustomer, setValidatedExistingCustomer] = useState(null);
+  const isExistingCustomerEmailLocked = Boolean(validatedExistingCustomer?.emailLocked);
 
   const refreshTermsForAcceptance = async () => {
     try {
@@ -430,15 +431,16 @@ const Login = () => {
               </div>
             )}
 
-            {/* Email Input */}
-            <input
-              onChange={(e) => setEmail(e.target.value)}
-              value={email}
-              type="email"
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:border-black"
-              placeholder="Email address"
-              required
-            />
+            {!showExistingClient && (
+              <input
+                onChange={(e) => setEmail(e.target.value)}
+                value={email}
+                type="email"
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:border-black"
+                placeholder="Email address"
+                required
+              />
+            )}
 
             {/* Phone Number Input for Sign Up */}
             {currentState === "Sign Up" && !showExistingClient && (
@@ -452,15 +454,16 @@ const Login = () => {
               />
             )}
 
-            {/* Password Input */}
-            <input
-              onChange={(e) => setPassword(e.target.value)}
-              value={password}
-              type="password"
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:border-black"
-              placeholder="Password (min 8 characters)"
-              required
-            />
+            {!showExistingClient && (
+              <input
+                onChange={(e) => setPassword(e.target.value)}
+                value={password}
+                type="password"
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:border-black"
+                placeholder="Password (min 8 characters)"
+                required
+              />
+            )}
           </>
         )}
 
@@ -471,10 +474,18 @@ const Login = () => {
               onChange={(e) => setEmail(e.target.value)}
               value={email}
               type="email"
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:border-black"
+              readOnly={isExistingCustomerEmailLocked}
+              className={`w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:border-black ${
+                isExistingCustomerEmailLocked ? "bg-gray-100 text-gray-500" : "bg-white"
+              }`}
               placeholder="Email address"
               required
             />
+            <p className="mt-1 text-xs text-gray-500">
+              {isExistingCustomerEmailLocked
+                ? "This email was provided with your original order and cannot be changed."
+                : "No email was saved with your original order. Enter or confirm the email you want to use for account sign-in."}
+            </p>
           </div>
         )}
 

@@ -94,8 +94,8 @@ const CreateOrder = ({ token }) => {
   const [customerLookupError, setCustomerLookupError] = useState(false);
   const [matchedCustomer, setMatchedCustomer] = useState(null);
   const customerLookupRequestId = useRef(0);
-  const isExistingAccountEmailLocked = Boolean(
-    matchedCustomer?.phone === client.phone && matchedCustomer.customer?.hasAccount
+  const isExistingCustomerEmailLocked = Boolean(
+    matchedCustomer?.phone === client.phone && matchedCustomer.customer
   );
 
   // Load Shipping Config, Products & Categories
@@ -1058,15 +1058,17 @@ const CreateOrder = ({ token }) => {
                     placeholder="customer@email.com"
                     value={client.email}
                     onChange={handleClientChange}
-                    readOnly={isExistingAccountEmailLocked}
+                    readOnly={isExistingCustomerEmailLocked}
                     className={`w-full pl-8 pr-3 py-2 text-xs border border-gray-200 rounded-lg focus:bg-white focus:border-indigo-500 focus:outline-none ${
-                      isExistingAccountEmailLocked ? "bg-gray-100 text-gray-500 cursor-not-allowed" : "bg-gray-50/50"
+                      isExistingCustomerEmailLocked ? "bg-gray-100 text-gray-500 cursor-not-allowed" : "bg-gray-50/50"
                     }`}
                   />
                 </div>
-                {isExistingAccountEmailLocked && (
+                {isExistingCustomerEmailLocked && (
                   <p className="mt-1 text-[10px] text-gray-500">
-                    This email is linked to the existing customer account and cannot be changed here.
+                    {client.email
+                      ? "This saved customer email cannot be changed while creating an order."
+                      : "No email is saved for this customer. They can provide one when activating their account."}
                   </p>
                 )}
             </div>

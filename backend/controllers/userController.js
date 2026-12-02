@@ -1,24 +1,23 @@
 import { prisma } from "../config/db.js";
 import validator from "validator";
 import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
 import { decryptAES } from "../utils/crypto.js";
 import { sanitizeText } from "../middleware/sanitize.js";
 import {
   buildInactiveSocialProfile,
+  getSocialProfileEmail,
   generateSocialCustomerCode,
   isValidMobileNumber,
   normalizeGender,
   normalizePhoneNumber,
 } from "../utils/socialCustomerProfile.js";
 import { assignAccountRole } from "../services/rbacService.js";
+import { createSocialCustomerAuthAccount } from "../services/socialCustomerActivationService.js";
+import { isEmailUsedAcrossPortals } from "../services/customerEmailAvailabilityService.js";
 import { setRefreshCookie } from "../utils/refreshCookie.js";
 import { login as unifiedLogin } from "./authController.js";
 import { recordCustomerTermsAcceptance } from "../services/storefrontContentService.js";
-
-const createToken = (id) => {
-  return jwt.sign({ id }, process.env.JWT_SECRET);
-};
+import { getOriginalAdminOrderEmail } from "../services/adminOrderCustomerService.js";
 
 // Helper: Safely parse JSON array field from Prisma
 const parseJsonArray = (val) => {
@@ -387,11 +386,27 @@ export const createInactiveSocialCustomerProfile = async (payload = {}) => {
     };
   }
 
+  const submittedEmail = String(email || "").trim().toLowerCase();
+  if (submittedEmail && !validator.isEmail(submittedEmail)) {
+    return {
+      success: false,
+      code: "INVALID_CUSTOMER_EMAIL",
+      message: "Enter a valid customer email address or leave it blank.",
+    };
+  }
+  if (submittedEmail && await isEmailUsedAcrossPortals(submittedEmail)) {
+    return {
+      success: false,
+      code: "CUSTOMER_EMAIL_ALREADY_IN_USE",
+      message: "This email address is already associated with a user or portal account.",
+    };
+  }
+
   const baseProfile = buildInactiveSocialProfile({
     firstName,
     lastName,
     phone: normalizedPhone,
-    email,
+    email: submittedEmail,
     gender,
     province,
     city,
@@ -408,17 +423,14 @@ export const createInactiveSocialCustomerProfile = async (payload = {}) => {
 
   const generatedCode = baseProfile.socialCustomerCode;
   const activeCode = code && code.length === 8 ? code : generatedCode;
-  const candidateEmail = (email && validator.isEmail(email.trim()))
-    ? email.trim().toLowerCase()
-    : `social.${normalizedPhone}.${activeCode.toLowerCase()}@inactive.local`;
+  const candidateEmail = submittedEmail || `social.${normalizedPhone}.${activeCode.toLowerCase()}@inactive.local`;
 
   const duplicateEmail = await prisma.user.findUnique({ where: { email: candidateEmail } });
-  if (duplicateEmail?.isDisabled) {
+  if (duplicateEmail && submittedEmail) {
     return {
       success: false,
-      code: null,
-      user: duplicateEmail,
-      message: "This email belongs to a disabled customer account and cannot be reused.",
+      code: "CUSTOMER_EMAIL_ALREADY_IN_USE",
+      message: "This email address is already associated with a user or portal account.",
     };
   }
   const finalEmail = duplicateEmail ? `social.${normalizedPhone}.${Date.now()}.${activeCode.toLowerCase()}@inactive.local` : candidateEmail;
@@ -473,7 +485,10 @@ export const validateSocialCustomerProfile = async (req, res) => {
       where: {
         phone: normalizedPhone,
         socialCustomerCode: normalizedCode,
-        isInactiveProfile: true,
+        OR: [
+          { isInactiveProfile: true },
+          { isInactiveProfile: false, accountId: null },
+        ],
       },
     });
 
@@ -510,6 +525,13 @@ export const validateSocialCustomerProfile = async (req, res) => {
     const inactiveProfileData = typeof user.inactiveProfileData === "string"
       ? JSON.parse(user.inactiveProfileData || "{}")
       : (user.inactiveProfileData || {});
+    const originalAdminOrderEmail = !user.isInactiveProfile && !user.accountId
+      ? await getOriginalAdminOrderEmail(user.id)
+      : "";
+    const email = getSocialProfileEmail(user, inactiveProfileData, originalAdminOrderEmail);
+    const emailLocked = user.isInactiveProfile
+      ? Boolean(getSocialProfileEmail(user, inactiveProfileData))
+      : Boolean(getSocialProfileEmail({ email: originalAdminOrderEmail }));
 
     return res.json({
       success: true,
@@ -519,6 +541,8 @@ export const validateSocialCustomerProfile = async (req, res) => {
         lastName: user.lastName || inactiveProfileData.lastName || "",
         name: user.name || `${user.firstName || inactiveProfileData.firstName || ""} ${user.lastName || inactiveProfileData.lastName || ""}`.trim() || "Social Customer",
         phone: user.phone || user.socialCustomerPhone || normalizedPhone,
+        email,
+        emailLocked,
         gender: user.gender || inactiveProfileData.gender || "PREFER_NOT_TO_SAY",
         socialCustomerCode: user.socialCustomerCode,
         loyaltyTier: user.loyaltyTier || inactiveProfileData.loyaltyTier || "",
@@ -563,10 +587,6 @@ export const activateSocialCustomerProfile = async (req, res) => {
       });
     }
 
-    if (!email || !validator.isEmail(String(email).trim())) {
-      return res.json({ success: false, message: "Please enter a valid email address" });
-    }
-
     if (!password || String(password).length < 8) {
       return res.json({
         success: false,
@@ -578,7 +598,10 @@ export const activateSocialCustomerProfile = async (req, res) => {
       where: {
         phone: normalizedPhone,
         socialCustomerCode: normalizedCode,
-        isInactiveProfile: true,
+        OR: [
+          { isInactiveProfile: true },
+          { isInactiveProfile: false, accountId: null },
+        ],
       },
     });
 
@@ -596,15 +619,65 @@ export const activateSocialCustomerProfile = async (req, res) => {
       });
     }
 
-    const candidateEmail = String(email).trim().toLowerCase();
-    const existingEmailUser = await prisma.user.findUnique({ where: { email: candidateEmail } });
-    if (existingEmailUser && existingEmailUser.id !== user.id) {
-      return res.json({ success: false, message: "This email is already registered to another account" });
+    if (user.accountId) {
+      return res.status(409).json({
+        success: false,
+        code: "SOCIAL_PROFILE_ACCOUNT_LINKED",
+        message: "This customer profile is already linked to an account. Please sign in or contact support.",
+      });
     }
 
     const inactiveProfileData = typeof user.inactiveProfileData === "string"
       ? JSON.parse(user.inactiveProfileData || "{}")
       : (user.inactiveProfileData || {});
+    const originalAdminOrderEmail = !user.isInactiveProfile
+      ? await getOriginalAdminOrderEmail(user.id)
+      : "";
+    const lockedEmail = user.isInactiveProfile
+      ? getSocialProfileEmail(user, inactiveProfileData)
+      : getSocialProfileEmail({ email: originalAdminOrderEmail });
+    const submittedEmail = String(email || "").trim().toLowerCase();
+    if (lockedEmail && submittedEmail !== lockedEmail) {
+      return res.status(409).json({
+        success: false,
+        code: "SOCIAL_PROFILE_EMAIL_LOCKED",
+        message: "Use the email address provided with your original order.",
+      });
+    }
+
+    const candidateEmail = lockedEmail || submittedEmail;
+    if (!candidateEmail || !validator.isEmail(candidateEmail)) {
+      return res.status(400).json({ success: false, message: "Please enter a valid email address" });
+    }
+
+    const existingEmailUser = await prisma.user.findUnique({ where: { email: candidateEmail } });
+    if (existingEmailUser && existingEmailUser.id !== user.id) {
+      return res.json({ success: false, message: "This email is already registered to another account" });
+    }
+
+    const existingEmailAccount = await prisma.authAccount.findUnique({
+      where: { email: candidateEmail },
+      select: { id: true },
+    });
+    if (existingEmailAccount) {
+      return res.status(409).json({
+        success: false,
+        code: "CUSTOMER_EMAIL_ALREADY_REGISTERED",
+        message: "This email is already registered to another account.",
+      });
+    }
+
+    const existingPhoneAccount = await prisma.authAccount.findUnique({
+      where: { phone: normalizedPhone },
+      select: { id: true },
+    });
+    if (existingPhoneAccount) {
+      return res.status(409).json({
+        success: false,
+        code: "CUSTOMER_PHONE_ALREADY_REGISTERED",
+        message: "This mobile number is already registered to another account.",
+      });
+    }
 
     const finalFirstName = String(firstName || inactiveProfileData.firstName || user.firstName || "").trim();
     const finalLastName = String(lastName || inactiveProfileData.lastName || user.lastName || "").trim();
@@ -618,6 +691,13 @@ export const activateSocialCustomerProfile = async (req, res) => {
     const hashedPassword = await bcrypt.hash(password, salt);
 
     const updatedUser = await prisma.$transaction(async (tx) => {
+      const account = await createSocialCustomerAuthAccount({
+        client: tx,
+        email: candidateEmail,
+        phone: normalizedPhone,
+        passwordHash: hashedPassword,
+      });
+
       await recordCustomerTermsAcceptance({
         client: tx,
         customerId: user.id,
@@ -631,6 +711,7 @@ export const activateSocialCustomerProfile = async (req, res) => {
       return tx.user.update({
         where: { id: user.id },
         data: {
+          accountId: account.id,
           firstName: finalFirstName,
           lastName: finalLastName,
           name: `${finalFirstName} ${finalLastName}`.trim() || "Social Customer",
@@ -652,11 +733,22 @@ export const activateSocialCustomerProfile = async (req, res) => {
       });
     });
 
-    const token = createToken(updatedUser.id);
+    const { authenticateAccount } = await import("../services/authService.js");
+    const authResult = await authenticateAccount({
+      identifier: candidateEmail,
+      password,
+      targetPortal: "CUSTOMER",
+      ipAddress: req.ip || req.headers["x-forwarded-for"] || "",
+      userAgent: req.headers["user-agent"] || "",
+      correlationId: req.correlationId || null,
+    });
+    setRefreshCookie(res, "CUSTOMER", authResult.refreshToken, authResult.refreshTokenExpiresAt);
 
     res.json({
       success: true,
-      token,
+      token: authResult.accessToken,
+      accessToken: authResult.accessToken,
+      refreshTokenExpiresAt: authResult.refreshTokenExpiresAt,
       user: {
         id: updatedUser.id,
         firstName: updatedUser.firstName || "",
@@ -672,6 +764,13 @@ export const activateSocialCustomerProfile = async (req, res) => {
     });
   } catch (error) {
     console.error("Error activating social customer profile:", error);
+    if (error.code === "P2002") {
+      return res.status(409).json({
+        success: false,
+        code: "CUSTOMER_ACCOUNT_ALREADY_EXISTS",
+        message: "An account already uses this email or mobile number. Please sign in or contact support.",
+      });
+    }
     res.status(error.status || 500).json({
       success: false,
       code: error.code,

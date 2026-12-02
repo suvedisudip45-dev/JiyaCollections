@@ -1,5 +1,6 @@
 import { prisma } from "../config/db.js";
 import { randomUUID } from "node:crypto";
+import validator from "validator";
 import { calculateUserLoyalty } from "./loyaltyController.js";
 import { getPlatformFeatures } from "../services/platformFeatureService.js";
 import { postSalesOrderAccounting } from "../services/accountingPostingEngine.js";
@@ -12,6 +13,7 @@ import { runAllocationEngine } from "./orderAssignmentController.js";
 import { resolveDistrictShippingFee } from "./shippingController.js";
 import { createInactiveSocialCustomerProfile } from "./userController.js";
 import { isValidMobileNumber } from "../utils/socialCustomerProfile.js";
+import { isEmailUsedAcrossPortals } from "../services/customerEmailAvailabilityService.js";
 import { directOrderReceiptRequiredError } from "../utils/directOrderReceiptPolicy.js";
 import {
   findAdminOrderCustomer,
@@ -1715,8 +1717,26 @@ const adminCreateOrder = async (req, res) => {
 
     const suppliedSocialCode = String(client.socialCode || "").trim();
     const customerDecision = await getAdminOrderCustomerForCreation(client.phone, suppliedSocialCode);
+    const submittedEmail = String(client.email || "").trim().toLowerCase();
 
-    const customerData = customerDecision.customer?.hasAccount ? customerDecision.customer : null;
+    if (customerDecision.state === "NEW_CUSTOMER" && submittedEmail) {
+      if (!validator.isEmail(submittedEmail)) {
+        return res.status(400).json({
+          success: false,
+          code: "INVALID_CUSTOMER_EMAIL",
+          message: "Enter a valid customer email address or leave it blank.",
+        });
+      }
+      if (await isEmailUsedAcrossPortals(submittedEmail)) {
+        return res.status(409).json({
+          success: false,
+          code: "CUSTOMER_EMAIL_ALREADY_IN_USE",
+          message: "This email address is already associated with a user or portal account.",
+        });
+      }
+    }
+
+    const customerData = customerDecision.customer || null;
     let resolvedClient = customerData
       ? {
           ...client,
@@ -1736,6 +1756,9 @@ const adminCreateOrder = async (req, res) => {
           landmark: client.landmark || customerData.address.landmark,
         }
       : client;
+    if (!customerData && customerDecision.state === "NEW_CUSTOMER") {
+      resolvedClient = { ...resolvedClient, email: submittedEmail };
+    }
 
     const streetValidation = validateDeliveryStreet(resolvedClient.street);
     if (streetValidation.error) {
@@ -1958,10 +1981,31 @@ const adminCreateOrder = async (req, res) => {
           orderId: "",
         });
 
+        if (socialCustomerProfile?.code === "INVALID_CUSTOMER_EMAIL") {
+          return res.status(400).json({
+            success: false,
+            code: socialCustomerProfile.code,
+            message: socialCustomerProfile.message,
+          });
+        }
+        if (socialCustomerProfile?.code === "CUSTOMER_EMAIL_ALREADY_IN_USE") {
+          return res.status(409).json({
+            success: false,
+            code: socialCustomerProfile.code,
+            message: socialCustomerProfile.message,
+          });
+        }
         if (socialCustomerProfile?.success && socialCustomerProfile.user) {
           orderUserId = socialCustomerProfile.user.id;
         }
       } catch (profileErr) {
+        if (profileErr.code === "P2002") {
+          return res.status(409).json({
+            success: false,
+            code: "CUSTOMER_PROFILE_CONFLICT",
+            message: "Customer profile details are already in use. Check the email and phone number.",
+          });
+        }
         console.error("Error creating inactive social customer profile in admin order:", profileErr);
       }
     }
