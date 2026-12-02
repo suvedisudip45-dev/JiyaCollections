@@ -1716,7 +1716,7 @@ const adminCreateOrder = async (req, res) => {
     const suppliedSocialCode = String(client.socialCode || "").trim();
     const customerDecision = await getAdminOrderCustomerForCreation(client.phone, suppliedSocialCode);
 
-    const customerData = customerDecision.customer?.hasAccount ? customerDecision.customer : null;
+    const customerData = customerDecision.customer || null;
     let resolvedClient = customerData
       ? {
           ...client,

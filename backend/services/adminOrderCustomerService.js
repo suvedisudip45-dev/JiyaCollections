@@ -1,5 +1,8 @@
 import { prisma } from "../config/db.js";
-import { normalizePhoneNumber } from "../utils/socialCustomerProfile.js";
+import {
+  getSocialProfileEmail,
+  normalizePhoneNumber,
+} from "../utils/socialCustomerProfile.js";
 
 const parseJson = (value, fallback = {}) => {
   if (!value) return fallback;
@@ -32,19 +35,33 @@ const getLatestOrderForPhone = async (phoneVariants, userId = null, client = pri
   }) || null;
 };
 
-const buildCustomerSnapshot = (user, latestOrder) => {
+export const getOriginalAdminOrderEmail = async (userId, client = prisma) => {
+  if (!userId) return "";
+  const order = await client.order.findFirst({
+    where: { userId, orderType: "ADMIN_DIRECT" },
+    select: { address: true },
+    orderBy: { date: "asc" },
+  });
+  return String(parseJson(order?.address).email || "").trim();
+};
+
+const buildCustomerSnapshot = (user, latestOrder, originalAdminOrderEmail = "") => {
   const accountAddress = parseJson(user?.addresses, []);
+  const inactiveProfileData = parseJson(user?.inactiveProfileData);
   const previousAddress = parseJson(latestOrder?.address, {});
   const address = Array.isArray(accountAddress) && accountAddress.length > 0
     ? accountAddress[0]
     : previousAddress;
+  const email = user
+    ? getSocialProfileEmail(user, inactiveProfileData, originalAdminOrderEmail)
+    : String(previousAddress.email || "").trim().toLowerCase();
 
   return {
     id: user?.id || null,
     firstName: user?.firstName || previousAddress.firstName || "",
     lastName: user?.lastName || previousAddress.lastName || "",
     name: user?.name || `${user?.firstName || previousAddress.firstName || ""} ${user?.lastName || previousAddress.lastName || ""}`.trim(),
-    email: user?.email || previousAddress.email || "",
+    email,
     phone: user?.phone || user?.socialCustomerPhone || previousAddress.phone || "",
     gender: user?.gender || previousAddress.gender || "PREFER_NOT_TO_SAY",
     isInactiveProfile: Boolean(user?.isInactiveProfile),
@@ -53,7 +70,7 @@ const buildCustomerSnapshot = (user, latestOrder) => {
       firstName: user?.firstName || previousAddress.firstName || "",
       lastName: user?.lastName || previousAddress.lastName || "",
       phone: user?.phone || user?.socialCustomerPhone || previousAddress.phone || "",
-      email: user?.email || previousAddress.email || "",
+      email,
       gender: user?.gender || previousAddress.gender || "PREFER_NOT_TO_SAY",
       province: address.province || previousAddress.province || address.state || "Bagmati Province",
       district: address.district || previousAddress.district || address.city || "Kathmandu",
@@ -94,10 +111,14 @@ export const findAdminOrderCustomer = async (phone, client = prisma) => {
     return { state: "NEW_CUSTOMER", normalizedPhone, customer: null };
   }
 
+  const originalAdminOrderEmail = user && !user.isInactiveProfile && !user.accountId && user.socialCustomerCode
+    ? await getOriginalAdminOrderEmail(user.id, client)
+    : "";
+
   return {
     state: "CODE_OPTIONAL",
     normalizedPhone,
-    customer: buildCustomerSnapshot(user, latestOrder),
+    customer: buildCustomerSnapshot(user, latestOrder, originalAdminOrderEmail),
     socialCustomerCode: user?.socialCustomerCode || null,
     userId: user?.id || null,
   };

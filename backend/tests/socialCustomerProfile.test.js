@@ -7,6 +7,7 @@ import {
   sanitizePhoneNumber,
   isValidMobileNumber,
   buildInactiveSocialProfile,
+  getSocialProfileEmail,
 } from '../utils/socialCustomerProfile.js';
 
 test('generateSocialCustomerCode creates an 8-character uppercase code', () => {
@@ -57,4 +58,29 @@ test('buildInactiveSocialProfile stores social-media customer metadata for later
   assert.equal(profile.loyaltyTier, 'Silver VIP');
   assert.equal(profile.inactiveProfileData.source, 'Instagram');
   assert.match(profile.socialCustomerCode, /^[A-Z0-9]{8}$/);
+});
+
+test('social-profile email uses the original order email and hides generated placeholders', () => {
+  const inactiveProfile = {
+    isInactiveProfile: true,
+    email: 'social.9801234567.abc12345@inactive.local',
+  };
+
+  assert.equal(
+    getSocialProfileEmail(inactiveProfile, { email: 'Order.Email@example.com' }),
+    'order.email@example.com',
+  );
+  assert.equal(getSocialProfileEmail(inactiveProfile, { email: '' }), '');
+  assert.equal(
+    getSocialProfileEmail({ isInactiveProfile: false, email: 'Customer@example.com' }),
+    'customer@example.com',
+  );
+  assert.equal(
+    getSocialProfileEmail(
+      { isInactiveProfile: false, accountId: null, socialCustomerCode: 'CODE1234', email: 'customer@example.com' },
+      {},
+      'Original.Order@example.com',
+    ),
+    'original.order@example.com',
+  );
 });
