@@ -35,6 +35,10 @@ import { containsSqlInjection, sanitizeText } from "../middleware/sanitize.js";
 import { bindGiftRewardsToCheckout, createPendingGiftEntitlement } from "../services/giftService.js";
 import { createOrderIdentity } from "../utils/orderReference.js";
 import {
+  createAdminPortalNotifications,
+  createCustomerOrderNotification,
+} from "../services/portalNotificationService.js";
+import {
   addDecimals,
   compareDecimals,
   quantizeCurrencyAmount,
@@ -1190,6 +1194,28 @@ const placeOrder = async (req, res) => {
         orderId: createdOrders[0].id,
         preferredEntitlementId: preferredGiftEntitlementId,
       });
+      for (const order of createdOrders) {
+        const orderLabel = order.orderReference || order.id;
+        await createCustomerOrderNotification(tx, {
+          customerProfileId: userId,
+          category: "ORDER_PLACED",
+          title: "Order placed",
+          message: `Your order ${orderLabel} was placed successfully.`,
+          href: "/orders",
+          entityType: "Order",
+          entityId: order.id,
+          dedupeKey: `CUSTOMER_ORDER_PLACED:${order.id}`,
+        });
+        await createAdminPortalNotifications(tx, {
+          category: "ORDER_PLACED",
+          title: "New customer order",
+          message: `Customer order ${orderLabel} was placed.`,
+          href: "/orders",
+          entityType: "Order",
+          entityId: order.id,
+          dedupeKey: `CUSTOMER_ORDER_PLACED:${order.id}`,
+        });
+      }
       return createdOrders;
     });
 

@@ -16,6 +16,7 @@ import {
   postReturnExchangeSettlementAccounting,
 } from "./returnExchangeSettlementService.js";
 import { postDistributorReturnInventoryAccounting } from "./accountingPostingEngine.js";
+import { createCustomerOrderNotification } from "./portalNotificationService.js";
 import {
   formatCollectionAmount,
   isDistributorDeliveryOtpEnabled,
@@ -757,6 +758,18 @@ export const updateSelfDeliveryStatus = async ({
       where: { id: order.id },
       data: orderUpdateData,
     });
+    if (order.userId) {
+      await createCustomerOrderNotification(tx, {
+        customerProfileId: order.userId,
+        category: "ORDER_STATUS",
+        title: "Order delivery update",
+        message: `Your order ${order.orderReference || order.id} is now ${canonicalStatus.toLowerCase()}.`,
+        href: "/orders",
+        entityType: "Order",
+        entityId: order.id,
+        dedupeKey: `SELF_DELIVERY_STATUS:${order.id}:${internalStatus}`,
+      });
+    }
 
     await recordSystemAudit(
       {

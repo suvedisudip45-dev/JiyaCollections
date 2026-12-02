@@ -8,6 +8,7 @@ import {
   planReceivedCostLayerAllocations,
 } from "./stockTransferService.js";
 import { buildRoadRouteSuggestion, ROUTE_PROVENANCE } from "./roadRoutingService.js";
+import { createPortalNotificationForProfile } from "./portalNotificationService.js";
 
 const fail = (message, code = "INVALID_LOGISTICS_REQUEST", statusCode = 400) =>
   Object.assign(new Error(message), { code, statusCode });
@@ -702,12 +703,12 @@ export const createRouteManifest = async ({
   }
   const uniqueAssignmentIds = [...new Set(body.assignmentIds.map((id) => String(id || "").trim()).filter(Boolean))];
   if (uniqueAssignmentIds.length !== body.assignmentIds.length) throw fail("Duplicate assignment IDs are not allowed.");
-  if (body.driverId) {
-    const driver = await tx.deliveryDriver.findFirst({
+  const driver = body.driverId
+    ? await tx.deliveryDriver.findFirst({
       where: { id: body.driverId, distributorId, status: "ACTIVE" },
-    });
-    if (!driver) throw fail("Active driver not found.", "DRIVER_NOT_FOUND", 404);
-  }
+    })
+    : null;
+  if (body.driverId && !driver) throw fail("Active driver not found.", "DRIVER_NOT_FOUND", 404);
   const assignments = await tx.orderAssignment.findMany({
     where: { id: { in: uniqueAssignmentIds }, distributorId },
     include: { order: { select: { id: true, address: true, status: true, fulfillmentStatus: true } } },
@@ -734,7 +735,7 @@ export const createRouteManifest = async ({
   if (replay) return replay;
 
   const manifestCode = `RM-${crypto.randomBytes(5).toString("hex").toUpperCase()}`;
-  return tx.deliveryRouteManifest.create({
+  const created = await tx.deliveryRouteManifest.create({
     data: {
       distributorId,
       driverId: body.driverId || null,
@@ -769,6 +770,20 @@ export const createRouteManifest = async ({
     },
     include: { driver: true, stops: true },
   });
+  if (driver) {
+    await createPortalNotificationForProfile(tx, {
+      profileType: "deliveryDriver",
+      profileId: driver.id,
+      recipientRole: "DRIVER",
+      category: "DELIVERY_MANIFEST",
+      title: "Delivery manifest assigned",
+      message: `Manifest ${created.manifestCode} was assigned to you.`,
+      entityType: "DeliveryRouteManifest",
+      entityId: created.id,
+      dedupeKey: `DRIVER_MANIFEST_ASSIGNED:${created.id}:${driver.id}`,
+    });
+  }
+  return created;
 }, { isolationLevel: "Serializable" });
 
 export const listRouteManifests = async ({ distributorId, driverId = null, status = null, client }) => {
@@ -1068,6 +1083,17 @@ export const assignRouteManifest = async ({ distributorId, manifestId, driverId,
     const updated = await tx.deliveryRouteManifest.update({
       where: { id: manifest.id },
       data: { driverId: driver.id, status: "ASSIGNED" },
+    });
+    await createPortalNotificationForProfile(tx, {
+      profileType: "deliveryDriver",
+      profileId: driver.id,
+      recipientRole: "DRIVER",
+      category: "DELIVERY_MANIFEST",
+      title: "Delivery manifest assigned",
+      message: `Manifest ${updated.manifestCode} was assigned to you.`,
+      entityType: "DeliveryRouteManifest",
+      entityId: updated.id,
+      dedupeKey: `DRIVER_MANIFEST_ASSIGNED:${updated.id}:${driver.id}`,
     });
     await recordSystemAudit(
       { actorId: actorAccountId, actorRole: "DISTRIBUTOR", portalSource: "DISTRIBUTOR" },

@@ -26,6 +26,7 @@ import { applyGiftDeliveryTransition } from "./giftService.js";
 import { consumeDistributorOrderInventory } from "./distributorOrderInventoryService.js";
 import { accrueDistributorStockTransferEarning } from "./distributorServiceEarningService.js";
 import { pricingSnapshotAmounts } from "./checkoutPricingService.js";
+import { createCustomerOrderNotification } from "./portalNotificationService.js";
 
 const VALID_READY_STATES = new Set(["package_details_complete", "ready_for_pickup"]);
 const MAX_NCM_WEBHOOK_ORDER_IDS = 100;
@@ -1354,6 +1355,18 @@ export const applyNcmStatus = async ({
           where: { id: delivery.orderId },
           data: orderUpdateData,
         });
+        if (delivery.order?.userId) {
+          await createCustomerOrderNotification(tx, {
+            customerProfileId: delivery.order.userId,
+            category: "ORDER_STATUS",
+            title: "Order delivery update",
+            message: `Your order ${delivery.order.orderReference || delivery.orderId} is now ${deliveryState.toLowerCase().replace(/_/g, " ")}.`,
+            href: "/orders",
+            entityType: "Order",
+            entityId: delivery.orderId,
+            dedupeKey: `NCM_ORDER_STATUS:${delivery.orderId}:${deliveryState}`,
+          });
+        }
         if (deliveryState === "DELIVERED" && isNewDeliveryConfirmation) {
           await applyGiftDeliveryTransition(tx, delivery.orderId);
           await accrueCollaborationSalesForOrder({ orderId: delivery.orderId, deliveredAt: new Date(), client: tx });

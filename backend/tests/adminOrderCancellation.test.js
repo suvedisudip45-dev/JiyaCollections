@@ -66,6 +66,9 @@ const installCancellationMock = (t, {
       orderAssignment: {
         findUnique: async () => assignment,
       },
+      user: {
+        findUnique: async () => ({ accountId: null }),
+      },
       ncmRequestAttempt: {
         findFirst: async () => carrierAttempt,
       },

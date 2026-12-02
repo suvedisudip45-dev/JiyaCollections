@@ -54,6 +54,16 @@ Orders retain an internal UUID primary key and a separate unique 15-character
 `orderReference`. Customer/admin displays use the order reference, and new NCM
 delivery submissions send that same value as the carrier vendor reference.
 
+The in-app notification inbox is independent of the outbound SMS/email worker.
+It stores recipient account and workspace role, lists the newest ten records
+first with cursor pagination, and scopes read/count/update operations to both
+values from authenticated context. Order placement, assignment, fulfillment,
+delivery, cancellation, and return/exchange changes notify relevant customers,
+assigned workspaces or drivers, and Admins where appropriate. Publishing a
+product inserts one deduplicated announcement per active customer account in a
+single database statement. `portal_notifications:read` and
+`portal_notifications:mark_read` are seeded for supported roles.
+
 ## 2. Backend Directory Layout
 
 | Path | Purpose |
@@ -89,7 +99,7 @@ The backend mounts the following major route groups in `backend/server.js`:
 | `/api/distributor/gifts` | Distributor gift-stock inbox, allocation decisions, order options, and return/loss recording |
 | `/api/distributor` | Distributor direct orders, ledger-backed inventory reads, transfers, delivery, finance, and workspace profile |
 | `/api/notifications` | Notification service endpoints |
-| `/api/portal-notifications` | Authenticated Admin, Manufacturer, and Distributor inbox; account/workspace-scoped listing, unread count, and mark-read |
+| `/api/portal-notifications` | RBAC-protected, account/role-scoped inbox for Customer, Admin, Manufacturer, Distributor, Driver, and Marketing Partner workspaces; paginated listing, unread count, and mark-read |
 | `/api/user` | User profile / account management |
 | `/api/product` | Product creation, listing, publish toggles, stock adjustments |
 | `/api/cart` | Cart add/update/remove flows |

@@ -1,5 +1,6 @@
 import { prisma } from "../config/db.js";
 import { directOrderReceiptRequiredError } from "../utils/directOrderReceiptPolicy.js";
+import { createCustomerOrderNotification } from "./portalNotificationService.js";
 
 export const validateOrderStock = (items, dbProducts) => {
   const requestedByProduct = new Map();
@@ -176,6 +177,18 @@ export const createAdminDirectOrderWithStock = async ({
     }
 
     const order = await tx.order.create({ data: orderData });
+    if (order.userId && !String(order.userId).startsWith("GUEST_")) {
+      await createCustomerOrderNotification(tx, {
+        customerProfileId: order.userId,
+        category: "ORDER_PLACED",
+        title: "Order placed",
+        message: `Your order ${order.orderReference || order.id} was placed by the store team.`,
+        href: "/orders",
+        entityType: "Order",
+        entityId: order.id,
+        dedupeKey: `ADMIN_DIRECT_ORDER_PLACED:${order.id}`,
+      });
+    }
     for (const [productId, deduction] of productDeductions) {
       const product = currentProducts.find((record) => record.id === productId);
       if (!product) continue;

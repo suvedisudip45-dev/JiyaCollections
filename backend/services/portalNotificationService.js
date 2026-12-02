@@ -1,7 +1,21 @@
 import { prisma } from "../config/db.js";
 
-export const PORTAL_NOTIFICATION_ROLES = new Set(["ADMIN", "MANUFACTURER", "DISTRIBUTOR"]);
+export const PORTAL_NOTIFICATION_ROLES = new Set([
+  "ADMIN",
+  "CUSTOMER",
+  "MANUFACTURER",
+  "DISTRIBUTOR",
+  "DRIVER",
+  "MARKETING_PARTNER",
+]);
 export const PORTAL_NOTIFICATION_PAGE_SIZE = 10;
+const PROFILE_NOTIFICATION_TARGETS = {
+  user: { model: "user", role: "CUSTOMER" },
+  manufacturer: { model: "manufacturer", role: "MANUFACTURER" },
+  distributor: { model: "distributor", role: "DISTRIBUTOR" },
+  deliverydriver: { model: "deliveryDriver", role: "DRIVER" },
+  marketingpartner: { model: "marketingPartner", role: "MARKETING_PARTNER" },
+};
 
 const invalidCursor = () => Object.assign(new Error("Notification cursor is invalid."), {
   statusCode: 400,
@@ -14,7 +28,9 @@ export const encodePortalNotificationCursor = ({ createdAt, id }) =>
 export const decodePortalNotificationCursor = (cursor) => {
   if (!cursor) return null;
   try {
-    const value = JSON.parse(Buffer.from(String(cursor), "base64url").toString("utf8"));
+    const encoded = String(cursor);
+    if (encoded.length > 512) throw invalidCursor();
+    const value = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
     const createdAt = new Date(value.createdAt);
     if (!value.id || typeof value.id !== "string" || Number.isNaN(createdAt.getTime())) throw invalidCursor();
     return { createdAt, id: value.id };
@@ -74,10 +90,11 @@ export const createPortalNotificationForProfile = async (client, {
   ...notification
 }) => {
   const modelName = String(profileType || "").trim().toLowerCase();
-  if (!["manufacturer", "distributor"].includes(modelName) || !profileId) {
+  const target = PROFILE_NOTIFICATION_TARGETS[modelName];
+  if (!target || !profileId || String(recipientRole || "").trim().toUpperCase() !== target.role) {
     throw new Error("Portal notification profile target is invalid.");
   }
-  const profile = await client[modelName].findUnique({
+  const profile = await client[target.model].findUnique({
     where: { id: profileId },
     select: { accountId: true },
   });
@@ -87,6 +104,43 @@ export const createPortalNotificationForProfile = async (client, {
     recipientAccountId: profile.accountId,
     recipientRole,
   });
+};
+
+export const createCustomerOrderNotification = async (client, {
+  customerProfileId,
+  ...notification
+}) => createPortalNotificationForProfile(client, {
+  ...notification,
+  profileType: "user",
+  profileId: customerProfileId,
+  recipientRole: "CUSTOMER",
+});
+
+export const createStorefrontProductNotifications = async (client, { productId, productName }) => {
+  if (!productId || !productName) {
+    throw new Error("A product ID and name are required for a product announcement.");
+  }
+  const message = `${String(productName).slice(0, 450)} is now available in the store.`;
+  return client.$executeRaw`
+    INSERT INTO \`PortalNotification\`
+      (\`id\`, \`recipientAccountId\`, \`recipientRole\`, \`category\`, \`title\`, \`message\`,
+       \`href\`, \`entityType\`, \`entityId\`, \`dedupeKey\`, \`isRead\`)
+    SELECT
+      UUID(), account.\`id\`, 'CUSTOMER', 'NEW_PRODUCT', 'New product available', ${message},
+      CONCAT('/product/', ${productId}), 'Product', ${productId}, CONCAT('NEW_PRODUCT:', ${productId}), 0
+    FROM \`AuthAccount\` AS account
+    INNER JOIN \`AuthAccountRoleMapping\` AS roleMapping
+      ON roleMapping.\`accountId\` = account.\`id\` AND roleMapping.\`isActive\` = 1
+    INNER JOIN \`Role\` AS role
+      ON role.\`id\` = roleMapping.\`roleId\`
+      AND role.\`code\` = 'CUSTOMER'
+      AND role.\`portalScope\` = 'CUSTOMER'
+      AND role.\`isActive\` = 1
+    INNER JOIN \`User\` AS customer
+      ON customer.\`accountId\` = account.\`id\` AND customer.\`isDisabled\` = 0
+    WHERE account.\`status\` = 'ACTIVE'
+    ON DUPLICATE KEY UPDATE \`dedupeKey\` = VALUES(\`dedupeKey\`)
+  `;
 };
 
 export const createAdminPortalNotifications = async (client, notification, { excludeAccountId = null } = {}) => {

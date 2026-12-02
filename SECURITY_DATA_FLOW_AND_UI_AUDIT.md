@@ -82,13 +82,15 @@ Admin product reports require the ADMIN role and `product:sales_analytics_read`.
 ### Portal notification inbox
 
 The separate `/api/portal-notifications` API authenticates every request and
-requires the active `ADMIN`, `MANUFACTURER`, or `DISTRIBUTOR` workspace role.
-List, unread-count, and mark-read queries bind both the recipient account ID
-and active role from `req.auth`; a notification cannot be read or changed by a
-different account or by switching to another workspace on a dual-role account.
-Admin fan-out resolves active Admin role mappings server-side. The inbox does
-not reuse outbound SMS/email notification payloads and does not expose
-notification content through the customer or Marketing Partner portals.
+requires an active `ADMIN`, `CUSTOMER`, `MANUFACTURER`, `DISTRIBUTOR`, `DRIVER`,
+or `MARKETING_PARTNER` workspace role plus its seeded notification permission.
+List, unread-count, and mark-read queries bind both recipient account ID and
+active role from `req.auth`; a notification cannot be read or changed by another
+account or by switching to another workspace on a dual-role account. Admin
+fan-out resolves active Admin role mappings server-side. Order notifications
+are routed to relevant customer and fulfillment participants; product
+announcements are inserted only for active customer accounts. This in-app
+inbox is separate from outbound SMS/email payloads and worker delivery.
 
 Multipart uploads are restricted by endpoint: product, profile, storefront,
 category, bundle, customer-letter, and delivery/payment-evidence fields accept

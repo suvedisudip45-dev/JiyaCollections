@@ -4,6 +4,7 @@ import {
   createAdminPortalNotifications,
   createPortalNotification,
   createPortalNotificationForProfile,
+  createStorefrontProductNotifications,
   decodePortalNotificationCursor,
   getPortalNotificationUnreadCount,
   listPortalNotifications,
@@ -77,6 +78,87 @@ test("profile and Admin notifications target only resolved active recipients", a
   assert.deepEqual(saved.map(({ recipientAccountId, recipientRole }) => [recipientAccountId, recipientRole]), [
     ["distributor-account", "DISTRIBUTOR"],
     ["admin-1", "ADMIN"],
+  ]);
+});
+
+test("profile notifications support customer, driver, and marketing accounts with role matching", async () => {
+  const saved = [];
+  const client = {
+    user: { findUnique: async () => ({ accountId: "customer-account" }) },
+    deliveryDriver: { findUnique: async () => ({ accountId: "driver-account" }) },
+    marketingPartner: { findUnique: async () => ({ accountId: "partner-account" }) },
+    portalNotification: {
+      createMany: async ({ data }) => {
+        saved.push(...data);
+        return { count: data.length };
+      },
+    },
+  };
+  const event = {
+    category: "ORDER_UPDATE",
+    title: "Order update",
+    message: "There is an update to your order.",
+    dedupeKey: "ORDER_UPDATE:1",
+  };
+
+  await createPortalNotificationForProfile(client, {
+    ...event,
+    profileType: "user",
+    profileId: "customer-1",
+    recipientRole: "CUSTOMER",
+  });
+  await createPortalNotificationForProfile(client, {
+    ...event,
+    profileType: "deliveryDriver",
+    profileId: "driver-1",
+    recipientRole: "DRIVER",
+  });
+  await createPortalNotificationForProfile(client, {
+    ...event,
+    profileType: "marketingPartner",
+    profileId: "partner-1",
+    recipientRole: "MARKETING_PARTNER",
+  });
+
+  assert.deepEqual(saved.map(({ recipientAccountId, recipientRole }) => [recipientAccountId, recipientRole]), [
+    ["customer-account", "CUSTOMER"],
+    ["driver-account", "DRIVER"],
+    ["partner-account", "MARKETING_PARTNER"],
+  ]);
+  await assert.rejects(createPortalNotificationForProfile(client, {
+    ...event,
+    profileType: "user",
+    profileId: "customer-1",
+    recipientRole: "DRIVER",
+  }));
+});
+
+test("new product announcements are inserted in one parameterized active-customer query", async () => {
+  let query;
+  let values;
+  const count = await createStorefrontProductNotifications({
+    $executeRaw: async (strings, ...parameters) => {
+      query = strings.join("?");
+      values = parameters;
+      return 4;
+    },
+  }, {
+    productId: "product-1",
+    productName: "Everyday shirt",
+  });
+
+  assert.equal(count, 4);
+  assert.match(query, /INSERT INTO `PortalNotification`/);
+  assert.match(query, /INNER JOIN `AuthAccountRoleMapping`/);
+  assert.match(query, /`status` = 'ACTIVE'/);
+  assert.match(query, /`isDisabled` = 0/);
+  assert.match(query, /CONCAT\('\/product\/', \?\)/);
+  assert.match(query, /ON DUPLICATE KEY UPDATE/);
+  assert.deepEqual(values, [
+    "Everyday shirt is now available in the store.",
+    "product-1",
+    "product-1",
+    "product-1",
   ]);
 });
 

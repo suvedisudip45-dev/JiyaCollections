@@ -20,6 +20,7 @@ import {
 import { resolveOrderTaxPoint, resolveOutputVatRatePercent } from "./sellerTaxProfileService.js";
 import {
   createAdminPortalNotifications,
+  createCustomerOrderNotification,
   createPortalNotificationForProfile,
 } from "./portalNotificationService.js";
 
@@ -293,6 +294,16 @@ export const createCustomerReturnRequest = async ({ orderId, customerId, adminId
       idempotencyKey: `RETURN:${created.id}:REQUESTED`,
     });
     if (actorRole === "CUSTOMER") {
+      await createCustomerOrderNotification(tx, {
+        customerProfileId: customerId,
+        category: "CUSTOMER_RETURN",
+        title: "Return request received",
+        message: `Your return request for order ${orderId} was received.`,
+        href: "/orders",
+        entityType: "CustomerReturn",
+        entityId: created.id,
+        dedupeKey: `CUSTOMER_RETURN_REQUESTED:${created.id}`,
+      });
       await createAdminPortalNotifications(tx, {
         category: "CUSTOMER_RETURN",
         title: "New customer return request",
@@ -849,6 +860,18 @@ export const decideCustomerReturnRequest = async ({ returnId, adminId, actorCont
           dedupeKey: `CUSTOMER_RETURN_REVIEWED:${returnId}:${approvedStatus}`,
         });
       }
+      if (current.userId) {
+        await createCustomerOrderNotification(tx, {
+          customerProfileId: current.userId,
+          category: "CUSTOMER_RETURN",
+          title: "Return request approved",
+          message: `Your return request for order ${current.orderId} was approved.`,
+          href: "/orders",
+          entityType: "CustomerReturn",
+          entityId: returnId,
+          dedupeKey: `CUSTOMER_RETURN_REVIEWED:${returnId}:${approvedStatus}`,
+        });
+      }
       return { approvedStatus, route };
     }, { isolationLevel: "Serializable" });
     if (decisionResult.route.route === "DISTRIBUTOR") {
@@ -891,6 +914,18 @@ export const decideCustomerReturnRequest = async ({ returnId, adminId, actorCont
         title: "Return request declined",
         message: `The return request for order ${current.orderId} was declined by Admin.`,
         href: "/distributor/operations",
+        entityType: "CustomerReturn",
+        entityId: returnId,
+        dedupeKey: `CUSTOMER_RETURN_REVIEWED:${returnId}:REJECTED_BY_ADMIN`,
+      });
+    }
+    if (current.userId) {
+      await createCustomerOrderNotification(tx, {
+        customerProfileId: current.userId,
+        category: "CUSTOMER_RETURN",
+        title: "Return request declined",
+        message: `Your return request for order ${current.orderId} was declined by Admin.`,
+        href: "/orders",
         entityType: "CustomerReturn",
         entityId: returnId,
         dedupeKey: `CUSTOMER_RETURN_REVIEWED:${returnId}:REJECTED_BY_ADMIN`,
@@ -1111,6 +1146,18 @@ export const inspectCustomerReturn = async ({ returnId, adminId, actorContext, r
       metadata: { result: inspection, refundAmount: current.totalRefundAmount, ncmDeliveryCharge: current.ncmDeliveryCharge },
       idempotencyKey: `RETURN:${current.id}:INSPECTED:${inspection}`,
     });
+    if (current.userId) {
+      await createCustomerOrderNotification(tx, {
+        customerProfileId: current.userId,
+        category: "CUSTOMER_RETURN",
+        title: "Return inspection update",
+        message: `Your return request for order ${current.orderId} is now ${nextStatus.toLowerCase().replace(/_/g, " ")}.`,
+        href: "/orders",
+        entityType: "CustomerReturn",
+        entityId: current.id,
+        dedupeKey: `CUSTOMER_RETURN_STATUS:${current.id}:${nextStatus}`,
+      });
+    }
     await recordSystemAudit(actorContext, {
       action: "CUSTOMER_RETURN_INSPECTED",
       entityType: "CustomerReturn",
@@ -1229,6 +1276,18 @@ export const applyCustomerReturnNcmStatus = async ({
           ...(nextStatus === "RECEIVED_AT_WAREHOUSE" ? { manufacturerReceivedAt: returnRecord.manufacturerReceivedAt || happenedAt } : {}),
         },
       });
+      if (returnRecord.userId) {
+        await createCustomerOrderNotification(tx, {
+          customerProfileId: returnRecord.userId,
+          category: "CUSTOMER_RETURN",
+          title: "Return status update",
+          message: `Your return request for order ${returnRecord.orderId} is now ${nextStatus.toLowerCase().replace(/_/g, " ")}.`,
+          href: "/orders",
+          entityType: "CustomerReturn",
+          entityId: returnRecord.id,
+          dedupeKey: `CUSTOMER_RETURN_STATUS:${returnRecord.id}:${nextStatus}`,
+        });
+      }
     }
     await addReturnEvent(tx, {
       returnId: returnRecord.id,
@@ -1363,6 +1422,18 @@ export const markCustomerReturnRefunded = async ({ returnId, adminId, actorConte
       beforeState: { lifecycleStatus: current.lifecycleStatus, refundStatus: current.refundStatus },
       afterState: { lifecycleStatus: "REFUNDED", refundStatus: "COMPLETED" },
     }, { client: tx });
+    if (current.userId) {
+      await createCustomerOrderNotification(tx, {
+        customerProfileId: current.userId,
+        category: "CUSTOMER_RETURN",
+        title: "Refund completed",
+        message: `The refund for your return on order ${current.orderId} has been completed.`,
+        href: "/orders",
+        entityType: "CustomerReturn",
+        entityId: returnId,
+        dedupeKey: `CUSTOMER_RETURN_STATUS:${returnId}:REFUNDED`,
+      });
+    }
     return tx.customerReturn.findUnique({ where: { id: returnId } });
   });
   return updated;

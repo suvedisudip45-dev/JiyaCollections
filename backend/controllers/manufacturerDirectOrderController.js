@@ -8,6 +8,7 @@ import { postDeliveredOrderAccounting } from "../services/accountingPostingEngin
 import { allocateProductionLayersForOrderItem, transitionOrderProductionAllocations } from "../services/manufacturerProductionService.js";
 import { createOrderIdentity } from "../utils/orderReference.js";
 import { directOrderReceiptRequiredError } from "../utils/directOrderReceiptPolicy.js";
+import { createCustomerOrderNotification } from "../services/portalNotificationService.js";
 import {
   addDecimals,
   quantizeCurrencyAmount,
@@ -358,6 +359,18 @@ export const createDirectOrder = async (req, res) => {
       }
       const finalizedOrder = { ...createdOrder, items: acceptedItems };
       if (isWalkIn) await postDeliveredOrderAccounting({ order: finalizedOrder, client: tx });
+      if (!isWalkIn && loyaltyRewardApplied?.userId) {
+        await createCustomerOrderNotification(tx, {
+          customerProfileId: loyaltyRewardApplied.userId,
+          category: "ORDER_PLACED",
+          title: "Order placed",
+          message: `Your order ${createdOrder.orderReference || createdOrder.id} was placed by the manufacturer.`,
+          href: "/orders",
+          entityType: "Order",
+          entityId: createdOrder.id,
+          dedupeKey: `MANUFACTURER_DIRECT_ORDER_PLACED:${createdOrder.id}`,
+        });
+      }
       return finalizedOrder;
     });
 
@@ -534,12 +547,25 @@ export const updateDirectOrderStatus = async (req, res) => {
     }
 
     const shouldPostDelivery = status && status.toLowerCase() === "delivered" && order.status !== "Delivered";
-    const updated = shouldPostDelivery
-      ? await prisma.$transaction(async (tx) => {
-        const updatedOrder = await tx.order.update({
-          where: { id: orderId },
-          data: updateData,
+    const updated = await prisma.$transaction(async (tx) => {
+      const updatedOrder = await tx.order.update({
+        where: { id: orderId },
+        data: updateData,
+      });
+      if (status && order.status !== status && order.userId &&
+          !String(order.userId).startsWith("GUEST_")) {
+        await createCustomerOrderNotification(tx, {
+          customerProfileId: order.userId,
+          category: "ORDER_STATUS",
+          title: "Order delivery update",
+          message: `Your order ${order.orderReference || order.id} is now ${String(status).toLowerCase()}.`,
+          href: "/orders",
+          entityType: "Order",
+          entityId: order.id,
+          dedupeKey: `DIRECT_MANUFACTURER_ORDER_STATUS:${order.id}:${String(status).trim()}`,
         });
+      }
+      if (shouldPostDelivery) {
         await transitionOrderProductionAllocations({
           tx,
           orderId,
@@ -547,12 +573,9 @@ export const updateDirectOrderStatus = async (req, res) => {
           toState: "CONSUMED",
         });
         await postDeliveredOrderAccounting({ order: updatedOrder, client: tx });
-        return updatedOrder;
-      }, { isolationLevel: "Serializable" })
-      : await prisma.order.update({
-        where: { id: orderId },
-        data: updateData,
-      });
+      }
+      return updatedOrder;
+    }, { isolationLevel: "Serializable" });
     if (status && status.toLowerCase() === "delivered") {
       await accrueCollaborationSalesForOrder({ orderId, deliveredAt: new Date() });
     }

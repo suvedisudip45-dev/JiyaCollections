@@ -270,6 +270,12 @@ The top-right account menu shows the signed-in Admin and profile image, supports
 image updates, and contains logout; the notification bell sits immediately to
 its left.
 
+The customer storefront places the authenticated customer's bell in the responsive
+top navigation. It shows order lifecycle updates and new-product announcements
+for active customer accounts. The Marketing Partner header also provides the
+account-scoped inbox. Both use the same unread badge, newest-first ten-item scroll
+pagination, and mark-read behavior; neither renders for logged-out visitors.
+
 ### Admin routes and modules
 
 The application exposes modules such as:
@@ -388,12 +394,12 @@ New database seeds leave these optional features disabled until an admin enables
 them; core production, transfer, ordering, and delivery actions remain available.
 Turning a flag off does not delete loyalty or personalized-letter history. Its route list includes:
 
-The shared top navigation includes a notification bell for Manufacturer and
-Distributor workspaces. It displays the current workspace's unread count and
-loads newest-first batches of ten on scroll; clicking an item marks it read.
-Switching workspaces clears and reloads the inbox so notifications remain
-separated by account and active role. The restricted Driver workspace and
-Marketing Partner portal do not use this inbox.
+The shared top navigation includes a notification bell for Manufacturer,
+Distributor, and Driver workspaces. It displays the current workspace's unread
+count and loads newest-first batches of ten on scroll; clicking an item marks it
+read. Switching workspaces clears and reloads the inbox so notifications remain
+separated by account and active role. Drivers receive manifest assignment
+notifications. Marketing Partners use the separate header bell in their portal.
 The account avatar menu is aligned at the top-right with the bell immediately
 to its left. Manufacturer and Distributor users can update the account image,
 open Pickup setup, switch between available workspaces, request Distributor

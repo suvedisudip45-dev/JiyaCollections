@@ -5,6 +5,7 @@ import { ShopContext } from "../context/ShopContext";
 import { Heart, Menu, Search, ShoppingBag, UserRound, X } from "lucide-react";
 import axios from "axios";
 import { revokeAuthSession } from "../auth/tokenStorage";
+import NotificationBell from "./NotificationBell";
 
 const Navbar = () => {
   const [visible, setVisible] = useState(false);
@@ -132,6 +133,7 @@ const Navbar = () => {
         <button onClick={handleSearchClick} className="icon-button h-11 w-11" aria-label="Search products">
           <Search size={19} strokeWidth={1.8} />
         </button>
+        {token && <NotificationBell />}
         <div className="group relative hidden sm:block">
           <button onClick={() => (token ? null : navigate("/login"))} className="icon-button h-11 w-11" aria-label="Account">
             <UserRound size={19} strokeWidth={1.8} />

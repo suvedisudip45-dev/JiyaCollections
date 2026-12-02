@@ -26,6 +26,8 @@ const permissionDefinitions = [
   ["access:driver_users_manage", "Provision delivery driver workspace accounts."],
   ["access:roles_read", "List and view Admin portal roles."], ["access:roles_create", "Create Admin portal roles."], ["access:roles_update", "Update Admin portal roles."], ["access:roles_deactivate", "Activate or deactivate Admin portal roles."], ["access:roles_assign_permissions", "Assign permissions to Admin portal roles."], ["access:permissions_read", "View the system permission catalog."],
   ["admin:change_password", "Change an administrator password."],
+  ["portal_notifications:read", "Read the authenticated account's notifications in its active workspace."],
+  ["portal_notifications:mark_read", "Mark the authenticated account's own notification as read."],
   ["product:create", "Create products."], ["product:update", "Update products."], ["product:delete", "Delete products."], ["product:list_admin", "Read unpublished products in the administrative catalog."], ["product:sales_analytics_read", "Read administrative product sales, revenue, returns, and geographic analytics."],
   ["stock:adjust", "Adjust product stock."], ["stock:logs_read", "Read stock logs."],
   ["order:list_all", "Read all orders."], ["order:list_admin", "Read administrative order views."], ["order:control", "Perform audited order allocation and fulfillment controls."], ["order:customer_lookup", "Look up order customers."],
@@ -76,7 +78,7 @@ const permissionDefinitions = [
 
 const rolePermissionCodes = {
   ADMIN: permissionDefinitions.map(([code]) => code).filter((code) => !["all:function", "distributor:letter_print"].includes(code)),
-  CUSTOMER: permissionDefinitions.map(([code]) => code).filter((code) => (code.startsWith("customer:") && !code.startsWith("customer:admin_") && code !== "customer:account_manage") || code === "marketing_card:customer_manage" || ["order:customer_cancel", "exchange:customer_request", "exchange:customer_read", "returns:customer_create", "returns:customer_read"].includes(code)),
+  CUSTOMER: permissionDefinitions.map(([code]) => code).filter((code) => (code.startsWith("customer:") && !code.startsWith("customer:admin_") && code !== "customer:account_manage") || code === "marketing_card:customer_manage" || code.startsWith("portal_notifications:") || ["order:customer_cancel", "exchange:customer_request", "exchange:customer_read", "returns:customer_create", "returns:customer_read"].includes(code)),
   MANUFACTURER: permissionDefinitions.map(([code]) => code).filter((code) => (code.startsWith("manufacturer:") && !code.startsWith("manufacturer:admin_") && code !== "manufacturer:branches_sync" && ![
     "manufacturer:assignment_accept",
     "manufacturer:assignment_reject",
@@ -89,10 +91,10 @@ const rolePermissionCodes = {
     "manufacturer:hub_customers_read",
     "manufacturer:hub_gift_record",
     "manufacturer:hub_gifts_read",
-  ].includes(code)) || code === "finance:manufacturer_summary" || code === "transfer:manufacturer_read" || code === "transfer:manufacturer_dispatch"),
-  DISTRIBUTOR: permissionDefinitions.map(([code]) => code).filter((code) => (code.startsWith("distributor:") && !code.startsWith("distributor:admin_")) || code === "distributor:assignment_detail" || code.startsWith("marketing_card:distributor") || code === "transfer:distributor_request" || code === "transfer:distributor_read" || code === "transfer:distributor_receive" || code === "returns:customer_read" || code === "returns:supplier_read" || code === "returns:supplier_create"),
-  DRIVER: ["driver:delivery_read", "driver:delivery_complete"],
-  MARKETING_PARTNER: permissionDefinitions.map(([code]) => code).filter((code) => code.startsWith("partner:") || code.startsWith("marketing_card:partner")),
+  ].includes(code)) || code === "finance:manufacturer_summary" || code === "transfer:manufacturer_read" || code === "transfer:manufacturer_dispatch" || code.startsWith("portal_notifications:")),
+  DISTRIBUTOR: permissionDefinitions.map(([code]) => code).filter((code) => (code.startsWith("distributor:") && !code.startsWith("distributor:admin_")) || code === "distributor:assignment_detail" || code.startsWith("marketing_card:distributor") || code.startsWith("portal_notifications:") || code === "transfer:distributor_request" || code === "transfer:distributor_read" || code === "transfer:distributor_receive" || code === "returns:customer_read" || code === "returns:supplier_read" || code === "returns:supplier_create"),
+  DRIVER: ["driver:delivery_read", "driver:delivery_complete", "portal_notifications:read", "portal_notifications:mark_read"],
+  MARKETING_PARTNER: permissionDefinitions.map(([code]) => code).filter((code) => code.startsWith("partner:") || code.startsWith("marketing_card:partner") || code.startsWith("portal_notifications:")),
 };
 
 async function seedRbac(ownerEmail) {

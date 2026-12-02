@@ -5,6 +5,7 @@ import { transitionOrderProductionAllocations } from "./manufacturerProductionSe
 import { releaseGiftRewardOnOrderCancellation } from "./giftService.js";
 import {
   createAdminPortalNotifications,
+  createCustomerOrderNotification,
   createPortalNotificationForProfile,
 } from "./portalNotificationService.js";
 
@@ -300,6 +301,18 @@ const cancelOrderBeforeHandoff = async ({
       }
     }
     if (actorRole === "ADMIN") {
+      if (order.userId) {
+        await createCustomerOrderNotification(tx, {
+          customerProfileId: order.userId,
+          category: "ORDER_CANCELLATION",
+          title: "Order cancelled",
+          message: `Your order ${order.orderReference || order.id} was cancelled by Admin.`,
+          href: "/orders",
+          entityType: "Order",
+          entityId: order.id,
+          dedupeKey: `ADMIN_ORDER_CANCELLED:${order.id}`,
+        });
+      }
       await recordSystemAudit({
         actorId,
         actorRole,

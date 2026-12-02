@@ -18,7 +18,10 @@ import { isDistributorLocalDeliveryEligible } from "../services/deliveryLocation
 import { resolveLocationEntry } from "../utils/nepalLocationData.js";
 import { resolveSellerTaxTreatment } from "../services/sellerTaxProfileService.js";
 import { validatePaperBillChoice } from "../services/paperBillService.js";
-import { createPortalNotificationForProfile } from "../services/portalNotificationService.js";
+import {
+  createCustomerOrderNotification,
+  createPortalNotificationForProfile,
+} from "../services/portalNotificationService.js";
 
 // Helper: Safely parse JSON
 const parseJSON = (val, fallback = []) => {
@@ -699,6 +702,18 @@ export const runAllocationEngine = async (orderId, actorContext = {}) => {
         entityId: orderId,
         dedupeKey: `ORDER_ASSIGNMENT:${orderId}:${selected.id}`,
       });
+      if (order.userId) {
+        await createCustomerOrderNotification(tx, {
+          customerProfileId: order.userId,
+          category: "ORDER_ASSIGNED",
+          title: "Order assigned",
+          message: `Your order ${order.orderReference || order.id} has been assigned to a distributor.`,
+          href: "/orders",
+          entityType: "Order",
+          entityId: order.id,
+          dedupeKey: `ORDER_ASSIGNED:${order.id}:${createdAssignment.id}`,
+        });
+      }
       await recordSystemAudit(actor, {
         action: forcePreferredDistributorId ? "ORDER_ADMIN_ASSIGNED_DISTRIBUTOR" : "ORDER_AUTO_ASSIGNED",
         entityType: "Order",
@@ -1695,7 +1710,7 @@ const updateAssignmentStatus = async (req, res) => {
     await prisma.$transaction(async (tx) => {
       const orderBefore = await tx.order.findUnique({
         where: { id: assignment.orderId },
-        select: { fulfillmentStatus: true, date: true },
+        select: { fulfillmentStatus: true, date: true, userId: true, orderReference: true },
       });
       if ((adminControlReason || distributorOwnsAssignment) && !orderBefore) {
         throw Object.assign(new Error("Order not found for the fulfillment update."), {
@@ -1845,6 +1860,18 @@ const updateAssignmentStatus = async (req, res) => {
         await tx.order.update({
           where: { id: assignment.orderId },
           data: { fulfillmentStatus: normalizedStatus },
+        });
+      }
+      if (orderBefore?.userId) {
+        await createCustomerOrderNotification(tx, {
+          customerProfileId: orderBefore.userId,
+          category: "ORDER_STATUS",
+          title: "Order fulfillment update",
+          message: `Your order ${orderBefore.orderReference || assignment.orderId} is now ${normalizedStatus.replace(/_/g, " ")}.`,
+          href: "/orders",
+          entityType: "Order",
+          entityId: assignment.orderId,
+          dedupeKey: `ORDER_FULFILLMENT_STATUS:${assignment.orderId}:${normalizedStatus}`,
         });
       }
       await recordSystemAudit(auditActorContext(req), {

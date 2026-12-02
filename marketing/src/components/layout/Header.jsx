@@ -1,6 +1,7 @@
 import React from "react";
 import { useLocation } from "react-router-dom";
 import { useAuth } from "../../auth/AuthContext";
+import NotificationBell from "./NotificationBell";
 
 const PAGE_TITLES = {
   "/dashboard": "Dashboard",
@@ -36,6 +37,7 @@ const Header = () => {
 
       {/* Right area */}
       <div className="flex items-center gap-3">
+        <NotificationBell />
         {/* Avatar */}
         <div className="flex items-center gap-2.5">
           <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-brand-500 to-brand-700 flex items-center justify-center text-white text-xs font-bold shadow-sm">

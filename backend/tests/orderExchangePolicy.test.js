@@ -610,6 +610,7 @@ test("NCM exchange downgrade approval defers carrier submission until the distri
         return { count: 1 };
       },
     },
+    user: { findUnique: async () => ({ accountId: null }) },
     orderAssignment: {
       findUnique: async () => ({ distributorId: "dist-1", deliveryType: "NCM" }),
     },
@@ -794,6 +795,7 @@ test("admin approval routes a manufacturer-less self-delivery exchange to its di
         return { count: 1 };
       },
     },
+    user: { findUnique: async () => ({ accountId: null }) },
     orderAssignment: {
       findUnique: async () => ({ distributorId: "dist-1", deliveryType: "SELF_DELIVERY" }),
     },
