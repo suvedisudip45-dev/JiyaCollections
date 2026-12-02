@@ -1,6 +1,7 @@
 import { prisma } from "../config/db.js";
 import crypto from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { logger } from "../utils/logger.js";
 import {
   deletePrivateEvidenceImage,
   getPrivateEvidenceDownloadUrl,
@@ -88,6 +89,13 @@ export const createLogisticsManifest = async (req, res) => {
     });
     return res.status(201).json({ success: true, manifest });
   } catch (error) {
+    if (!error.statusCode) {
+      logger.error("Distributor manifest creation failed unexpectedly.", {
+        errorType: error instanceof Error ? error.constructor.name : typeof error,
+        errorCode: typeof error?.code === "string" ? error.code : null,
+        stack: error instanceof Error ? error.stack?.split("\n").slice(1).join("\n") : undefined,
+      });
+    }
     return respondError(res, error);
   }
 };

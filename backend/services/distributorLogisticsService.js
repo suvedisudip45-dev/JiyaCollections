@@ -24,6 +24,17 @@ const positiveQuantity = (value) => {
   return quantity;
 };
 const hashPayload = (payload) => crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+const parseAddressSnapshot = (value) => {
+  let address = value;
+  if (typeof value === "string") {
+    try {
+      address = JSON.parse(value || "{}");
+    } catch {
+      address = {};
+    }
+  }
+  return address && typeof address === "object" && !Array.isArray(address) ? address : {};
+};
 
 export const deterministicRouteSequence = (stops) =>
   [...stops].sort((left, right) => {
@@ -704,8 +715,7 @@ export const createRouteManifest = async ({
   if (assignments.length !== uniqueAssignmentIds.length) throw fail("One or more assignments do not belong to this distributor.", "ASSIGNMENT_NOT_FOUND", 404);
 
   const stopInputs = assignments.map((assignment) => {
-    let address = {};
-    try { address = typeof assignment.order.address === "object" ? assignment.order.address : JSON.parse(assignment.order.address || "{}"); } catch { address = {}; }
+    const address = parseAddressSnapshot(assignment.order.address);
     return {
       assignmentId: assignment.id,
       orderId: assignment.orderId,
