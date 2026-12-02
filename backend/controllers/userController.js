@@ -13,6 +13,7 @@ import {
 } from "../utils/socialCustomerProfile.js";
 import { assignAccountRole } from "../services/rbacService.js";
 import { createSocialCustomerAuthAccount } from "../services/socialCustomerActivationService.js";
+import { isEmailUsedAcrossPortals } from "../services/customerEmailAvailabilityService.js";
 import { setRefreshCookie } from "../utils/refreshCookie.js";
 import { login as unifiedLogin } from "./authController.js";
 import { recordCustomerTermsAcceptance } from "../services/storefrontContentService.js";
@@ -385,11 +386,27 @@ export const createInactiveSocialCustomerProfile = async (payload = {}) => {
     };
   }
 
+  const submittedEmail = String(email || "").trim().toLowerCase();
+  if (submittedEmail && !validator.isEmail(submittedEmail)) {
+    return {
+      success: false,
+      code: "INVALID_CUSTOMER_EMAIL",
+      message: "Enter a valid customer email address or leave it blank.",
+    };
+  }
+  if (submittedEmail && await isEmailUsedAcrossPortals(submittedEmail)) {
+    return {
+      success: false,
+      code: "CUSTOMER_EMAIL_ALREADY_IN_USE",
+      message: "This email address is already associated with a user or portal account.",
+    };
+  }
+
   const baseProfile = buildInactiveSocialProfile({
     firstName,
     lastName,
     phone: normalizedPhone,
-    email,
+    email: submittedEmail,
     gender,
     province,
     city,
@@ -406,17 +423,14 @@ export const createInactiveSocialCustomerProfile = async (payload = {}) => {
 
   const generatedCode = baseProfile.socialCustomerCode;
   const activeCode = code && code.length === 8 ? code : generatedCode;
-  const candidateEmail = (email && validator.isEmail(email.trim()))
-    ? email.trim().toLowerCase()
-    : `social.${normalizedPhone}.${activeCode.toLowerCase()}@inactive.local`;
+  const candidateEmail = submittedEmail || `social.${normalizedPhone}.${activeCode.toLowerCase()}@inactive.local`;
 
   const duplicateEmail = await prisma.user.findUnique({ where: { email: candidateEmail } });
-  if (duplicateEmail?.isDisabled) {
+  if (duplicateEmail && submittedEmail) {
     return {
       success: false,
-      code: null,
-      user: duplicateEmail,
-      message: "This email belongs to a disabled customer account and cannot be reused.",
+      code: "CUSTOMER_EMAIL_ALREADY_IN_USE",
+      message: "This email address is already associated with a user or portal account.",
     };
   }
   const finalEmail = duplicateEmail ? `social.${normalizedPhone}.${Date.now()}.${activeCode.toLowerCase()}@inactive.local` : candidateEmail;
