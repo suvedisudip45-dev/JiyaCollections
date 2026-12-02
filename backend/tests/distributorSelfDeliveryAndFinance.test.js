@@ -707,6 +707,8 @@ test("3. updateSelfDeliveryStatus transitions to Delivered, updates inventory an
   assert.equal(codResult.order.payment, false);
   assert.equal(cashEvents[0].amount, "220.00");
   assert.equal(cashEvents[0].status, "PENDING_VERIFICATION");
+  assert.equal(cashEvents[0].deliveryManifestStopId, null);
+  assert.equal(cashEvents[0].deliveryDriverId, null);
   assert.equal(cashEvents[0].recordedByAccountId, "account-dist-1");
   assert.match(cashEvents[0].notes, /SMS OTP was disabled/);
 });

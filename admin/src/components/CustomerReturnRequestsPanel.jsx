@@ -17,7 +17,6 @@ const CustomerReturnRequestsPanel = ({ token }) => {
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState("");
   const [decisionNotes, setDecisionNotes] = useState({});
-  const [chargePayers, setChargePayers] = useState({});
   const [inspections, setInspections] = useState({});
   const [resolutions, setResolutions] = useState({});
 
@@ -72,7 +71,6 @@ const CustomerReturnRequestsPanel = ({ token }) => {
       {!returns.length && <p className="py-5 text-center text-xs text-slate-500">No return requests recorded.</p>}
       {returns.map((record) => {
         const note = decisionNotes[record.id] || "";
-        const chargePayer = chargePayers[record.id] || "MERCHANT";
         const inspection = inspections[record.id] || { result: "RESTOCKABLE", notes: "" };
         const resolution = resolutions[record.id] || { outcome: "FOUND", reason: "" };
         const isNcmRoute = record.deliveryRoute === "NCM";
@@ -80,6 +78,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
         const canResolve = isNcmRoute && (record.lifecycleStatus === "NCM_SUBMISSION_UNKNOWN" || (
           record.lifecycleStatus === "SUBMITTING" && Date.now() - new Date(record.ncmSubmissionAttemptedAt || 0).getTime() >= 120000
         ));
+        const retryPickupAddress = String(record.ncmSubmissionError || "").startsWith("NCM_RETURN_PICKUP_ADDRESS_UPDATE_FAILED:");
         const items = Array.isArray(record.items) ? record.items : [];
         return (
           <article key={record.id} className="border border-slate-200 rounded-lg bg-white p-4 space-y-3">
@@ -106,7 +105,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
               <p><span className="text-slate-400">Cause</span><br /><span className="text-slate-800">{record.reason}</span></p>
               {isNcmRoute && <>
                 <p><span className="text-slate-400">NCM original order ID</span><br /><span className="font-mono text-slate-800">{record.originalNcmOrderId || "Not linked"}</span></p>
-                <p><span className="text-slate-400">NCM-reported charge</span><br /><span className="font-semibold text-slate-800">{record.ncmDeliveryCharge == null ? "Not supplied by NCM" : `${money(record.ncmDeliveryCharge)} · ${record.ncmChargeSource === "ORDER_DETAIL" ? "order detail" : "return response"}`} · {record.ncmChargePayer}</span></p>
+                <p><span className="text-slate-400">NCM return charge</span><br /><span className="font-semibold text-slate-800">{record.ncmDeliveryCharge == null ? "Not supplied by NCM; configured estimate applies" : `${money(record.ncmDeliveryCharge)} · return response`} · merchant payable</span></p>
               </>}
             </div>
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
@@ -114,7 +113,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
               <div className="mt-2 grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-4">
                 <p><span className="text-slate-400">Original invoice</span><br /><span className="font-semibold text-slate-800">{money(record.order?.amount)} · {formatOrderDate(record.order?.date)}</span></p>
                 <p><span className="text-slate-400">Approved return amount</span><br /><span className="font-semibold text-slate-800">{money(record.approvedRefundAmount ?? record.totalRefundAmount)}</span></p>
-                <p><span className="text-slate-400">Route / logistics</span><br /><span className="font-semibold text-slate-800">{isNcmRoute ? "NCM Courier" : isDistributorRoute ? "Distributor Self-Delivery" : "Unconfirmed"} · {money(record.ncmDeliveryCharge ?? record.logisticsSettlementAmount)}</span><br /><span className="text-slate-500">Payer: {isNcmRoute ? record.ncmChargePayer || "MERCHANT" : isDistributorRoute ? "MERCHANT" : "Unconfirmed"}</span></p>
+                <p><span className="text-slate-400">Route / logistics</span><br /><span className="font-semibold text-slate-800">{isNcmRoute ? "NCM Courier" : isDistributorRoute ? "Distributor Self-Delivery" : "Unconfirmed"} · {money(record.ncmDeliveryCharge ?? record.logisticsSettlementAmount)}</span><br /><span className="text-slate-500">Carrier charge: merchant payable</span></p>
                 <p><span className="text-slate-400">Refund status</span><br /><span className="font-semibold text-slate-800">{readable(record.refundStatus)}</span></p>
               </div>
               {record.journalEntry ? (
@@ -148,21 +147,17 @@ const CustomerReturnRequestsPanel = ({ token }) => {
               </details>
             )}
             {record.lifecycleStatus === "PENDING_ADMIN_REVIEW" && (
-              <div className={`grid gap-2 border-t border-slate-100 pt-3 ${isNcmRoute ? "sm:grid-cols-[1fr_auto_auto]" : "sm:grid-cols-[1fr_auto]"}`}>
+              <div className="grid gap-2 border-t border-slate-100 pt-3 sm:grid-cols-[1fr_auto]">
                 <input value={note} onChange={(event) => setDecisionNotes({ ...decisionNotes, [record.id]: event.target.value })} className="min-w-0 border border-slate-300 rounded-md px-3 py-2 text-xs" placeholder="Decision reason (required)" />
-                {isNcmRoute && <select value={chargePayer} onChange={(event) => setChargePayers({ ...chargePayers, [record.id]: event.target.value })} className="border border-slate-300 rounded-md px-2 py-2 text-xs" title="Who pays NCM return charge">
-                  <option value="MERCHANT">Merchant pays NCM</option>
-                  <option value="CUSTOMER">Customer pays NCM</option>
-                </select>}
                 <div className="flex gap-2">
-                  <button disabled={busyId === record.id || note.trim().length < 3 || (!isNcmRoute && !isDistributorRoute)} onClick={() => postAction(record.id, "decision", { decision: "APPROVE", reason: note, ...(isNcmRoute ? { chargePayer } : {}) }, isDistributorRoute ? "Return approved and assigned to the distributor" : "Return approved and submitted to NCM")} className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-bold disabled:opacity-50">Approve</button>
+                  <button disabled={busyId === record.id || note.trim().length < 3 || (!isNcmRoute && !isDistributorRoute)} onClick={() => postAction(record.id, "decision", { decision: "APPROVE", reason: note }, isDistributorRoute ? "Return approved and assigned to the distributor" : "Return approved and submitted to NCM")} className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-bold disabled:opacity-50">Approve</button>
                   <button disabled={busyId === record.id || note.trim().length < 3} onClick={() => postAction(record.id, "decision", { decision: "REJECT", reason: note }, "Return rejected")} className="px-3 py-2 rounded-md bg-rose-700 text-white text-xs font-bold disabled:opacity-50">Reject</button>
                 </div>
               </div>
             )}
             {isNcmRoute && record.lifecycleStatus === "NCM_REJECTED" && (
               <div className="flex flex-wrap items-center gap-2">
-                <button disabled={busyId === record.id} onClick={() => postAction(record.id, "retry-ncm", { chargePayer }, "Return resubmitted to NCM")} className="px-3 py-2 rounded-md bg-slate-900 text-white text-xs font-bold disabled:opacity-50">Retry confirmed NCM rejection</button>
+                <button disabled={busyId === record.id} onClick={() => postAction(record.id, "retry-ncm", {}, "Return resubmitted to NCM")} className="px-3 py-2 rounded-md bg-slate-900 text-white text-xs font-bold disabled:opacity-50">{retryPickupAddress ? "Retry pickup address and return request" : "Retry confirmed NCM rejection"}</button>
                 <input value={note} onChange={(event) => setDecisionNotes({ ...decisionNotes, [record.id]: event.target.value })} className="min-w-0 flex-1 border border-slate-300 rounded-md px-3 py-2 text-xs" placeholder="Reason for closing this request" />
                 <button disabled={busyId === record.id || note.trim().length < 3} onClick={() => postAction(record.id, "decision", { decision: "REJECT", reason: note }, "Carrier-rejected request closed")} className="px-3 py-2 rounded-md border border-rose-300 text-rose-800 text-xs font-bold disabled:opacity-50">Close request</button>
               </div>

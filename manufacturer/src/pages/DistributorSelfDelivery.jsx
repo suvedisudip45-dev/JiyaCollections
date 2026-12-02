@@ -647,6 +647,8 @@ const DistributorSelfDelivery = () => {
               const paymentEvidence = request.distributorCashEvents?.[0];
               const hasPriceDifference = difference !== 0;
               const isNcmSettlement = request.deliveryRoute === "NCM" && difference !== 0;
+              const isNcmUpgradeCod = request.deliveryRoute === "NCM" && difference > 0;
+              const isNcmDowngradeRefund = request.deliveryRoute === "NCM" && difference < 0;
               return (
               <article key={request.id} className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3">
                 <p className="text-xs font-bold text-[#171717]">Exchange · Order #{String(request.orderId || "").slice(0, 8).toUpperCase()}</p>
@@ -668,20 +670,24 @@ const DistributorSelfDelivery = () => {
                 {hasPriceDifference && (
                   <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
                     <p className="text-[11px] font-semibold text-amber-900">
-                      {difference > 0
+                      {isNcmUpgradeCod
+                        ? `NCM collects the NPR ${difference.toFixed(2)} upgrade difference as COD when delivering the replacement; no distributor payment evidence is needed.`
+                        : difference > 0
                         ? `Collect the NPR ${Math.abs(difference).toFixed(2)} upgrade payment from the customer.`
                         : `Pay the customer NPR ${Math.abs(difference).toFixed(2)} for the downgrade.`}
-                      {" "}{isNcmSettlement
-                        ? "NCM transports the replacement only; upload evidence for Admin verification."
-                        : "Admin must verify payment evidence before you can mark the replacement delivered."}
+                      {" "}{isNcmDowngradeRefund
+                        ? "For this downgrade, NCM handles transport; upload refund evidence for Admin verification."
+                        : isNcmUpgradeCod
+                          ? ""
+                          : "Admin must verify payment evidence before you can mark the replacement delivered."}
                     </p>
-                    {paymentEvidence && (
+                    {!isNcmUpgradeCod && paymentEvidence && (
                       <p className={`mt-2 text-[10px] font-semibold ${paymentEvidence.status === "VERIFIED" ? "text-emerald-800" : paymentEvidence.status === "REJECTED" ? "text-rose-800" : "text-amber-800"}`}>
                         Evidence {paymentEvidence.status.replace(/_/g, " ").toLowerCase()} · {paymentEvidence.externalReference || "No transaction reference"}
                       </p>
                     )}
-                    {paymentEvidence?.evidenceUrl && <a href={paymentEvidence.evidenceUrl} target="_blank" rel="noreferrer" className="mt-1 inline-block text-[10px] font-semibold text-blue-700 underline">View submitted screenshot</a>}
-                    {paymentEvidence?.status !== "PENDING_VERIFICATION" && paymentEvidence?.status !== "VERIFIED" && (
+                    {!isNcmUpgradeCod && paymentEvidence?.evidenceUrl && <a href={paymentEvidence.evidenceUrl} target="_blank" rel="noreferrer" className="mt-1 inline-block text-[10px] font-semibold text-blue-700 underline">View submitted screenshot</a>}
+                    {!isNcmUpgradeCod && paymentEvidence?.status !== "PENDING_VERIFICATION" && paymentEvidence?.status !== "VERIFIED" && (
                       <button type="button" onClick={() => openExchangePaymentEvidence(request)} className="mt-2 rounded-lg bg-amber-800 px-3 py-2 text-[10px] font-bold text-white">
                         {paymentEvidence?.status === "REJECTED" ? "Resubmit payment evidence" : "Record payment & upload evidence"}
                       </button>

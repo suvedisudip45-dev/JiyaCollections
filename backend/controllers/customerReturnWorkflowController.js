@@ -113,7 +113,6 @@ export const adminDecideReturnRequest = async (req, res) => {
       actorContext: actorContextFromRequest(req),
       decision: req.body.decision,
       reason: req.body.reason,
-      chargePayer: req.body.chargePayer,
     });
     return res.json({ success: true, returnRecord });
   } catch (error) {
@@ -127,7 +126,6 @@ export const adminRetryReturnSubmission = async (req, res) => {
       returnId: req.params.id,
       adminId: req.adminId,
       retry: true,
-      chargePayer: req.body.chargePayer,
     });
     return res.json({ success: true, returnRecord });
   } catch (error) {

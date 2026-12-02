@@ -77,25 +77,14 @@ const submit = (client, overrides = {}) => submitDistributorExchangePaymentEvide
   ...overrides,
 });
 
-test("NCM exchange payment evidence is exact, audited, and idempotent", async () => {
+test("NCM exchange upgrade evidence is rejected because NCM collects the difference as COD", async () => {
   const { state, client } = createHarness();
-  const first = await submit(client);
-  assert.equal(first.isReplay, false);
-  assert.equal(first.cashEvent.eventType, "EXCHANGE_UPGRADE_COLLECTION");
-  assert.equal(first.cashEvent.status, "PENDING_VERIFICATION");
-  assert.equal(state.exchangeEvents[0].eventType, "DISTRIBUTOR_PAYMENT_EVIDENCE_SUBMITTED");
-  assert.equal(state.audits.length, 1);
-
-  const replay = await submit(client);
-  assert.equal(replay.isReplay, true);
   await assert.rejects(
-    () => submit(client, { amount: "249.99" }),
-    (error) => error.code === "EXCHANGE_PAYMENT_AMOUNT_MISMATCH",
+    () => submit(client),
+    (error) => error.code === "EXCHANGE_UPGRADE_COLLECTED_BY_NCM",
   );
-  await assert.rejects(
-    () => submit(client, { idempotencyKey: "exchange-payment-2" }),
-    (error) => error.code === "EXCHANGE_PAYMENT_ALREADY_SUBMITTED",
-  );
+  assert.equal(state.cashEvents.length, 0);
+  assert.equal(state.audits.length, 0);
 });
 
 test("NCM exchange downgrade evidence records a distributor-paid customer refund", async () => {
@@ -149,9 +138,41 @@ test("Admin can verify distributor payment evidence and link an existing account
   assert.equal(state.cashEvents[0].journalEntryId, "journal-1");
 });
 
-test("Admin rejection allows corrected NCM exchange payment evidence", async () => {
-  const { state, client } = createHarness();
-  const submitted = await submit(client);
+test("verifying NCM exchange refund evidence submits the approved exchange after commit", async () => {
+  const { state, client } = createHarness("-250.00");
+  state.request.status = "APPROVED";
+  const submitted = await submit(client, { amount: "250.00" });
+  const originalTransaction = client.$transaction;
+  let reviewCommitted = false;
+  client.$transaction = async (callback) => {
+    const result = await originalTransaction(callback);
+    reviewCommitted = true;
+    return result;
+  };
+  let submissionCount = 0;
+  const result = await reviewDistributorExchangePaymentEvidence({
+    requestId: "exchange-1",
+    cashEventId: submitted.cashEvent.id,
+    decision: "VERIFY",
+    reviewerAccountId: "admin-1",
+    client,
+    submitNcmExchange: async (requestId) => {
+      assert.equal(reviewCommitted, true);
+      assert.equal(requestId, "exchange-1");
+      submissionCount += 1;
+      state.request.status = "NCM_CREATED";
+      return { status: "NCM_CREATED" };
+    },
+  });
+
+  assert.equal(result.decision, "VERIFIED");
+  assert.equal(result.ncmSubmission, "NCM_CREATED");
+  assert.equal(submissionCount, 1);
+});
+
+test("Admin rejection allows corrected NCM exchange refund evidence", async () => {
+  const { state, client } = createHarness("-250.00");
+  const submitted = await submit(client, { amount: "250.00" });
   const result = await reviewDistributorExchangePaymentEvidence({
     requestId: "exchange-1",
     cashEventId: submitted.cashEvent.id,
@@ -163,7 +184,7 @@ test("Admin rejection allows corrected NCM exchange payment evidence", async () 
   assert.equal(result.decision, "REJECTED");
   assert.equal(state.cashEvents[0].status, "REJECTED");
 
-  const corrected = await submit(client, { idempotencyKey: "exchange-payment-2" });
+  const corrected = await submit(client, { amount: "250.00", idempotencyKey: "exchange-payment-2" });
   assert.equal(corrected.isReplay, false);
   assert.equal(state.cashEvents.length, 2);
 });

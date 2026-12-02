@@ -72,6 +72,14 @@ export const extractNcmCharge = (payload) => {
   return Number.isFinite(charge) && charge >= 0 ? charge : null;
 };
 
+export const extractNcmDeliveryCharge = (payload) => {
+  const data = payload?.data && typeof payload.data === "object" ? payload.data : payload;
+  const rawCharge = data?.delivery_charge ?? data?.deliveryCharge;
+  if (rawCharge === undefined || rawCharge === null || rawCharge === "") return null;
+  const charge = Number(rawCharge);
+  return Number.isFinite(charge) && charge >= 0 ? Number(charge.toFixed(2)) : null;
+};
+
 export const extractNcmDeliveryPricing = (payload, { allowGenericDiscount = false } = {}) => {
   const data = payload?.data && typeof payload.data === "object" ? payload.data : payload;
   if (!data || typeof data !== "object") return null;

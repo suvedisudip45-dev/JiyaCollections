@@ -77,6 +77,7 @@ export const STANDARD_CHART_OF_ACCOUNTS = [
   { accountCode: "2170", accountName: "Marketing Partner Payable (Control)", accountType: "LIABILITY", normalBalance: "CREDIT", isSystemAccount: true, parentCode: "2100" },
   { accountCode: "2180", accountName: "NCM Carrier Payable (Control)", accountType: "LIABILITY", normalBalance: "CREDIT", isSystemAccount: true, parentCode: "2100" },
   { accountCode: "2185", accountName: "NCM Remittance Variance Suspense", accountType: "LIABILITY", normalBalance: "CREDIT", isSystemAccount: true, parentCode: "2100" },
+  { accountCode: "2186", accountName: "NCM Exchange COD Clearing", accountType: "LIABILITY", normalBalance: "CREDIT", isSystemAccount: true, parentCode: "2100" },
   { accountCode: "2190", accountName: "Distributor Payable (Control)", accountType: "LIABILITY", normalBalance: "CREDIT", isSystemAccount: true, parentCode: "2100" },
   { accountCode: "2500", accountName: "Non-Current Liabilities & Debt", accountType: "LIABILITY", normalBalance: "CREDIT", isSystemAccount: true, parentCode: "2000" },
   { accountCode: "2510", accountName: "Bank Term Loans & Credit Facilities", accountType: "LIABILITY", normalBalance: "CREDIT", isSystemAccount: true, parentCode: "2500" },
@@ -2620,6 +2621,84 @@ export const postDistributorCustomerRefundAccounting = async ({
   });
 };
 
+export const postNcmExchangeCodReceivable = async ({
+  exchangeRequest,
+  transactionDate = new Date(),
+  client = prisma,
+} = {}) => {
+  if (!exchangeRequest?.id) {
+    throw new Error("NCM exchange COD accounting requires a persisted exchange request.");
+  }
+  if (
+    exchangeRequest.deliveryRoute !== "NCM" ||
+    exchangeRequest.priceDifferenceSettlement !== "NCM_COD_COLLECTION" ||
+    !exchangeRequest.replacementDeliveredAt ||
+    !exchangeRequest.ncmReplacementOrderId
+  ) {
+    return null;
+  }
+  if (!exchangeRequest.orderId) {
+    throw new Error("NCM exchange COD accounting requires a linked customer order.");
+  }
+  const codAmount = new Prisma.Decimal(String(
+    exchangeRequest.priceDifferenceCodAmount ?? exchangeRequest.priceDifference ?? 0,
+  )).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  if (!codAmount.isFinite() || !codAmount.isPositive()) return null;
+  const approvedDifference = new Prisma.Decimal(String(exchangeRequest.priceDifference ?? codAmount))
+    .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  if (!approvedDifference.equals(codAmount)) {
+    throw new Error("NCM exchange COD does not match the approved exchange price difference.");
+  }
+
+  const ncmParty = await ensureAccountingParty({
+    partyType: "CARRIER",
+    sourceEntityId: "NCM",
+    displayName: "Nepal Can Move (NCM)",
+  }, { client });
+  const sourceId = `EXCHANGE-${exchangeRequest.id}`;
+  const documentNumber = `NCM-EXC-${crypto.createHash("sha256").update(exchangeRequest.id).digest("hex").slice(0, 24).toUpperCase()}`;
+  return postJournalEntry({
+    transactionDate,
+    sourceType: "NCM_EXCHANGE_COD_RECEIVABLE",
+    sourceId,
+    idempotencyKey: `NCM_EXCHANGE_COD_RECEIVABLE:${exchangeRequest.id}`,
+    referenceNumber: `NCM-${exchangeRequest.ncmReplacementOrderId}`,
+    description: `NCM exchange upgrade COD receivable for replacement waybill ${exchangeRequest.ncmReplacementOrderId}.`,
+    createdBy: "SYSTEM",
+    lines: [
+      {
+        mappingKey: "NCM_COD_RECEIVABLE",
+        debit: codAmount,
+        credit: 0,
+        description: `NCM exchange upgrade COD for Order #${exchangeRequest.orderId.slice(-6)}`,
+        accountingPartyId: ncmParty.id,
+      },
+      {
+        accountCode: "2186",
+        debit: 0,
+        credit: codAmount,
+        description: `NCM exchange COD pending exchange accounting for ${exchangeRequest.id}`,
+        accountingPartyId: ncmParty.id,
+      },
+    ],
+    client,
+    afterPost: async (tx) => {
+      await createAccountingDocument({
+        documentType: "INVOICE",
+        documentNumber,
+        partyId: ncmParty.id,
+        side: "RECEIVABLE",
+        sourceType: "NCM_COD_SALE",
+        sourceId,
+        amount: codAmount,
+        issueDate: transactionDate,
+        idempotencyKey: `NCM_COD_SALE:${sourceId}`,
+        notes: `NCM exchange upgrade COD for delivered replacement waybill ${exchangeRequest.ncmReplacementOrderId}.`,
+      }, { client: tx });
+    },
+  });
+};
+
 export const postOrderExchangeAccounting = async ({ exchangeRequest, client = prisma } = {}) => {
   if (!exchangeRequest?.id || !exchangeRequest.orderId) {
     throw new Error("Order exchange accounting requires a persisted exchange request.");
@@ -2728,7 +2807,18 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
   const settlementDistributorId = isDistributorRoute
     ? exchangeRequest.distributorId
     : exchangeRequest.settlementDistributorId;
-  if (grossChange.isPositive() || grossChange.isNegative()) {
+  const legacyNcmUpgradeCollection = exchangeRequest.deliveryRoute === "NCM" &&
+    grossChange.isPositive() &&
+    await client.distributorCashEvent?.findFirst?.({
+      where: {
+        orderExchangeRequestId: exchangeRequest.id,
+        eventType: "EXCHANGE_UPGRADE_COLLECTION",
+        status: { in: ["VERIFIED", "POSTED"] },
+      },
+      select: { id: true },
+    });
+  const distributorCollectsDifference = isDistributorRoute || grossChange.isNegative() || Boolean(legacyNcmUpgradeCollection);
+  if ((grossChange.isPositive() || grossChange.isNegative()) && distributorCollectsDifference) {
     if (!settlementDistributorId) {
       throw new Error("A distributor must be assigned to settle an exchange price difference.");
     }
@@ -2743,6 +2833,28 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
       displayName: distributor.name || `Distributor (${distributor.id.slice(-6)})`,
     }, { client });
   }
+  const ncmCodReceivableWasPosted = exchangeRequest.deliveryRoute === "NCM" &&
+    grossChange.isPositive() &&
+    !distributorParty &&
+    Boolean(await client.journalEntry?.findUnique?.({
+      where: { idempotencyKey: `NCM_EXCHANGE_COD_RECEIVABLE:${exchangeRequest.id}` },
+      select: { id: true },
+    }));
+  if (
+    ncmCodReceivableWasPosted &&
+    !new Prisma.Decimal(String(exchangeRequest.priceDifferenceCodAmount || 0))
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
+      .equals(grossChange)
+  ) {
+    throw new Error("Posted NCM exchange COD does not match the final exchange accounting value.");
+  }
+  const ncmPartyForClearing = ncmCodReceivableWasPosted
+    ? await ensureAccountingParty({
+        partyType: "CARRIER",
+        sourceEntityId: "NCM",
+        displayName: "Nepal Can Move (NCM)",
+      }, { client })
+    : null;
 
   if (grossChange.isPositive() && distributorParty) {
     lines.push({
@@ -2751,6 +2863,16 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
       credit: 0,
       description: `Distributor-collected exchange upgrade amount for Order #${order.id.slice(-6)}`,
       accountingPartyId: distributorParty?.id || null,
+      customerId: order.userId,
+      customerName,
+    });
+  } else if (grossChange.isPositive() && ncmPartyForClearing) {
+    lines.push({
+      accountCode: "2186",
+      debit: grossChange,
+      credit: 0,
+      description: `Clear delivered NCM exchange upgrade COD for Order #${order.id.slice(-6)}`,
+      accountingPartyId: ncmPartyForClearing.id,
       customerId: order.userId,
       customerName,
     });
@@ -2918,6 +3040,24 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
           },
           data: { accountingDocumentId: document.id, journalEntryId: postedEntry.id },
         });
+      } else if (grossChange.isPositive()) {
+        const ncmParty = await ensureAccountingParty({
+          partyType: "CARRIER",
+          sourceEntityId: "NCM",
+          displayName: "Nepal Can Move (NCM)",
+        }, { client: tx });
+        await createAccountingDocument({
+          documentType: "INVOICE",
+          documentNumber: `NCM-EXC-${crypto.createHash("sha256").update(exchangeRequest.id).digest("hex").slice(0, 24).toUpperCase()}`,
+          partyId: ncmParty.id,
+          side: "RECEIVABLE",
+          sourceType: "NCM_COD_SALE",
+          sourceId,
+          amount: grossChange,
+          issueDate: transactionDate,
+          idempotencyKey: `NCM_COD_SALE:${sourceId}`,
+          notes: `NCM exchange upgrade COD for replacement waybill ${exchangeRequest.ncmReplacementOrderId || "pending"}.`,
+        }, { client: tx });
       }
       if (grossChange.isNegative() && distributorParty) {
         const document = await createAccountingDocument({

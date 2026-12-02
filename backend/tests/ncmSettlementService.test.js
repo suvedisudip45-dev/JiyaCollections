@@ -9,10 +9,19 @@ import {
   summarizeNcmSettlementTotals,
 } from "../services/ncmSettlementService.js";
 
-const makeHarness = ({ settlements, existingCash = null, failClaim = false, priorBatchStatus = null } = {}) => {
+const makeHarness = ({
+  settlements,
+  exchangeRequests = [],
+  exchangeDocuments = [],
+  existingCash = null,
+  failClaim = false,
+  priorBatchStatus = null,
+} = {}) => {
   const state = {
     settlements: structuredClone(settlements || []),
-    documents: (settlements || []).map((settlement, index) => ({
+    exchangeRequests: structuredClone(exchangeRequests),
+    documents: [
+      ...(settlements || []).map((settlement, index) => ({
       id: `ncm-cod-doc-${index + 1}`,
       partyId: "ncm-party",
       side: "RECEIVABLE",
@@ -24,7 +33,9 @@ const makeHarness = ({ settlements, existingCash = null, failClaim = false, prio
       status: "OPEN",
       issueDate: new Date("2026-10-01T00:00:00.000Z"),
       idempotencyKey: `NCM_COD_SALE:${settlement.id}`,
-    })),
+      })),
+      ...structuredClone(exchangeDocuments),
+    ],
     cash: existingCash,
     priorBatchStatus,
     cashCreates: [],
@@ -46,11 +57,13 @@ const makeHarness = ({ settlements, existingCash = null, failClaim = false, prio
     },
     accountingDocument: {
       findMany: async ({ where }) => state.documents.filter((document) =>
-        document.partyId === where.partyId &&
+        (!where.partyId || document.partyId === where.partyId) &&
         document.side === where.side &&
         (where.sourceType?.in ? where.sourceType.in.includes(document.sourceType) : document.sourceType === where.sourceType) &&
         (!where.sourceId?.in || where.sourceId.in.includes(document.sourceId)) &&
-        where.status.in.includes(document.status)
+      (!where.id?.in || where.id.in.includes(document.id)) &&
+      (!where.idempotencyKey?.in || where.idempotencyKey.in.includes(document.idempotencyKey)) &&
+      (Array.isArray(where.status?.in) ? where.status.in.includes(document.status) : !where.status || where.status === document.status)
       ),
       upsert: async ({ create }) => {
         let document = state.documents.find((item) => item.idempotencyKey === create.idempotencyKey);
@@ -123,6 +136,17 @@ const makeHarness = ({ settlements, existingCash = null, failClaim = false, prio
         selected.forEach((row) => Object.assign(row, data));
         return { count: selected.length };
       },
+    },
+    orderExchangeRequest: {
+      findMany: async ({ where }) => state.exchangeRequests.filter((exchange) =>
+        (!where.id?.in || where.id.in.includes(exchange.id)) &&
+        (!where.deliveryRoute || where.deliveryRoute === exchange.deliveryRoute) &&
+        (!where.priceDifferenceSettlement || where.priceDifferenceSettlement === exchange.priceDifferenceSettlement) &&
+        (!where.replacementStatus || where.replacementStatus === exchange.replacementStatus) &&
+        (!where.ncmReplacementOrderId?.not || exchange.ncmReplacementOrderId != null) &&
+        (!where.replacementDeliveredAt?.gte || exchange.replacementDeliveredAt >= where.replacementDeliveredAt.gte) &&
+        (!where.replacementDeliveredAt?.lt || exchange.replacementDeliveredAt < where.replacementDeliveredAt.lt)
+      ),
     },
   };
   const client = {
@@ -281,6 +305,8 @@ test("NCM settlement candidates are date-filtered and paginated for manual selec
         { id: "settlement-b", deliveryOrderId: "delivery-b", settlementState: "REQUESTED", codCollected: 500, deliveryFeeActual: 40, ncmTicketId: 22 },
       ],
     },
+    orderExchangeRequest: { findMany: async () => [] },
+    accountingDocument: { findMany: async () => [] },
   });
 
   assert.equal(deliveryFilter.state, "DELIVERED");
@@ -289,6 +315,43 @@ test("NCM settlement candidates are date-filtered and paginated for manual selec
   assert.deepEqual(result.candidates.map(({ id }) => id), ["settlement-b"]);
   assert.equal(result.candidates[0].calculatedNetDeposit, "460.00");
   assert.deepEqual(result.pagination, { page: 2, limit: 1, total: 2, pages: 2 });
+});
+
+test("NCM settlement candidates include delivered exchange COD receivables by replacement waybill", async () => {
+  const exchangeDate = new Date("2026-10-02T10:00:00Z");
+  const result = await listNcmSettlementCandidates({
+    startDate: "2026-10-01",
+    endDate: "2026-10-02",
+  }, {
+    deliveryOrder: { findMany: async () => [] },
+    deliveryFinancialSettlement: { findMany: async () => [] },
+    orderExchangeRequest: {
+      findMany: async () => [{
+        id: "exchange-1",
+        orderId: "order-1",
+        ncmReplacementOrderId: 98765,
+        replacementDeliveredAt: exchangeDate,
+        priceDifferenceCodAmount: "200.00",
+      }],
+    },
+    accountingDocument: {
+      findMany: async () => [{
+        id: "exchange-doc-1",
+        idempotencyKey: "NCM_COD_SALE:EXCHANGE-exchange-1",
+        sourceId: "EXCHANGE-exchange-1",
+        originalAmount: "200.00",
+        allocatedAmount: "0.00",
+        remainingAmount: "200.00",
+      }],
+    },
+  });
+
+  assert.equal(result.candidates.length, 1);
+  assert.equal(result.candidates[0].candidateType, "EXCHANGE_COD");
+  assert.equal(result.candidates[0].id, "exchange-cod:exchange-1");
+  assert.equal(result.candidates[0].ncmOrderId, 98765);
+  assert.equal(result.candidates[0].codAmount, "200.00");
+  assert.equal(result.candidates[0].calculatedNetDeposit, "200.00");
 });
 
 test("NCM batch history bounds resolution details but derives remaining variance from all resolutions", async () => {
@@ -364,6 +427,68 @@ test("NCM batch posts a net receipt once and atomically claims and links every o
   ]);
   assert.equal(harness.state.batchCreates[0].status, "SETTLED");
   assert.equal(harness.state.options.isolationLevel, "Serializable");
+});
+
+test("NCM batch matches exchange COD directly with regular delivery remittances", async () => {
+  const exchangeDate = new Date("2026-10-02T10:00:00Z");
+  const harness = makeHarness({
+    settlements: [{
+      ...sampleSettlements()[0],
+      codExpected: 1000,
+      codCollected: 1000,
+      deliveryFeeActual: 100,
+    }],
+    exchangeRequests: [{
+      id: "exchange-1",
+      orderId: "order-exchange",
+      deliveryRoute: "NCM",
+      priceDifferenceSettlement: "NCM_COD_COLLECTION",
+      priceDifferenceCodAmount: "200.00",
+      replacementStatus: "DELIVERED",
+      replacementDeliveredAt: exchangeDate,
+      ncmReplacementOrderId: 98765,
+    }],
+    exchangeDocuments: [{
+      id: "exchange-doc-1",
+      partyId: "ncm-party",
+      side: "RECEIVABLE",
+      sourceType: "NCM_COD_SALE",
+      sourceId: "EXCHANGE-exchange-1",
+      originalAmount: "200.00",
+      allocatedAmount: "0.00",
+      remainingAmount: "200.00",
+      status: "OPEN",
+      idempotencyKey: "NCM_COD_SALE:EXCHANGE-exchange-1",
+    }],
+  });
+  const allocated = [];
+  const result = await confirmNcmSettlementBatch({
+    settlementIds: ["set-1", "exchange-cod:exchange-1"],
+    financialAccountId: "treasury-1",
+    actualNetDeposit: "1100.00",
+    reference: "NCM-STATEMENT-02",
+    notes: "Regular delivery plus exchange replacement waybill.",
+    periodStart: "2026-10-01",
+    periodEnd: "2026-10-03",
+    client: harness.client,
+    settlementPoster: async () => ({ id: "mixed-journal" }),
+    carrierFeeAccrualPoster: async () => ({ id: "mixed-fee-journal" }),
+    documentAllocator: async (input) => {
+      allocated.push(input);
+      return { unallocatedAmount: "0.00", allocations: [{ documentId: input.targetDocumentIds[0] }] };
+    },
+  });
+
+  assert.equal(result.totalCod, "1200.00");
+  assert.equal(result.totalFee, "100.00");
+  assert.equal(result.expectedNetDeposit, "1100.00");
+  assert.equal(result.settledCount, 2);
+  assert.deepEqual(harness.state.batchCreates[0].items.create, [
+    { settlementId: "set-1", priorSettlementState: "REQUESTED" },
+    { exchangeRequestId: "exchange-1", accountingDocumentId: "exchange-doc-1", codAmount: "200.00" },
+  ]);
+  assert.deepEqual(allocated[0].targetDocumentIds, ["ncm-cod-doc-1", "exchange-doc-1"]);
+  assert.equal(harness.state.settlements[0].settlementState, "SETTLED");
 });
 
 test("NCM batch refuses to substitute the expected remittance for an actual deposit", async () => {

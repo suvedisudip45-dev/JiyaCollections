@@ -22,6 +22,7 @@ import {
   postDistributorCustomerRefundAccounting,
   postDistributorReturnInventoryAccounting,
   postCustomerReturnAccounting,
+  postNcmExchangeCodReceivable,
   postOrderExchangeAccounting,
   postMarketingCpaRedemptionAccounting,
   postNcmRemittanceAccounting,
@@ -716,13 +717,14 @@ test("verified distributor-paid customer refund creates balanced GL and distribu
     assert.equal(state.entries.length, 1);
   });
 
-  test("NCM exchange upgrade posts distributor collection receivable and value-based VAT", async () => {
+  test("NCM exchange upgrade posts NCM COD receivable and value-based VAT without a collection distributor", async () => {
     const { client, state } = createComprehensiveHarness();
     const exchangeRequest = {
       id: "exchange-upgrade-001",
       orderId: "order-exchange-001",
       deliveryRoute: "NCM",
-      settlementDistributorId: "dist-001",
+      settlementDistributorId: null,
+      ncmReplacementOrderId: 12345,
       items: [{ productId: "shirt", name: "Shirt", quantity: 1, unitPrice: 1500, unitCostPrice: 50 }],
       replacementItems: [{ productId: "jacket", name: "Jacket", quantity: 1, unitPrice: 2500, unitCostPrice: 80 }],
       originalTotalValue: new Prisma.Decimal("1500.00"),
@@ -735,16 +737,67 @@ test("verified distributor-paid customer refund creates balanced GL and distribu
     client.orderExchangeRequest = { update: async () => exchangeRequest };
 
     const journal = await postOrderExchangeAccounting({ exchangeRequest, client });
-    const distributorReceivable = journal.lines.find((line) => line.account.accountCode === "1190");
+    const ncmReceivable = journal.lines.find((line) => line.account.accountCode === "1170");
     const revenue = journal.lines.find((line) => line.account.accountCode === "4100");
     const vat = journal.lines.find((line) => line.account.accountCode === "2120");
 
     assert.equal(journal.totalDebit.toFixed(2), journal.totalCredit.toFixed(2));
-    assert.equal(distributorReceivable.debit.toFixed(2), "1000.00");
+    assert.equal(ncmReceivable.debit.toFixed(2), "1000.00");
     assert.equal(revenue.credit.toFixed(2), "884.96");
     assert.equal(vat.credit.toFixed(2), "115.04");
     assert.equal(state.documents[0].side, "RECEIVABLE");
-    assert.equal(state.documents[0].sourceType, "DISTRIBUTOR_COD_SALE");
+    assert.equal(state.documents[0].partyId, "party-1");
+    assert.equal(state.documents[0].sourceType, "NCM_COD_SALE");
+    assert.equal(state.documents[0].sourceId, "EXCHANGE-exchange-upgrade-001");
+  });
+
+  test("NCM replacement delivery recognizes COD receivable and clears it at exchange accounting", async () => {
+    const { client, state } = createComprehensiveHarness();
+    const exchangeRequest = {
+      id: "exchange-cod-delivered-001",
+      orderId: "order-exchange-cod-001",
+      deliveryRoute: "NCM",
+      priceDifferenceSettlement: "NCM_COD_COLLECTION",
+      priceDifferenceCodAmount: new Prisma.Decimal("200.00"),
+      replacementStatus: "DELIVERED",
+      replacementDeliveredAt: new Date("2026-10-02T10:00:00.000Z"),
+      ncmReplacementOrderId: 98765,
+      items: [{ productId: "shirt", name: "Shirt", quantity: 1, unitPrice: 1500, unitCostPrice: 50 }],
+      replacementItems: [{ productId: "jacket", name: "Jacket", quantity: 1, unitPrice: 1700, unitCostPrice: 80 }],
+      originalTotalValue: new Prisma.Decimal("1500.00"),
+      replacementTotalValue: new Prisma.Decimal("1700.00"),
+    };
+    client.order.findUnique = async () => ({
+      id: exchangeRequest.orderId,
+      userId: "customer-1",
+      date: BigInt(new Date("2026-09-01").getTime()),
+    });
+    client.user = { findUnique: async () => ({ name: "Customer One" }) };
+    client.orderExchangeEvent = { findMany: async () => [] };
+    client.distributorCashEvent = { updateMany: async () => ({ count: 0 }) };
+    client.orderExchangeRequest = { update: async () => exchangeRequest };
+
+    const codJournal = await postNcmExchangeCodReceivable({
+      exchangeRequest,
+      transactionDate: exchangeRequest.replacementDeliveredAt,
+      client,
+    });
+    const replay = await postNcmExchangeCodReceivable({
+      exchangeRequest,
+      transactionDate: exchangeRequest.replacementDeliveredAt,
+      client,
+    });
+    const exchangeJournal = await postOrderExchangeAccounting({ exchangeRequest, client });
+
+    assert.equal(codJournal.id, replay.id);
+    assert.equal(state.entries.length, 2);
+    assert.equal(codJournal.lines.find((line) => line.account.accountCode === "1170").debit.toFixed(2), "200.00");
+    assert.equal(codJournal.lines.find((line) => line.account.accountCode === "2186").credit.toFixed(2), "200.00");
+    assert.equal(exchangeJournal.lines.find((line) => line.account.accountCode === "2186").debit.toFixed(2), "200.00");
+    assert.equal(exchangeJournal.lines.some((line) => line.account.accountCode === "1170" && line.debit.greaterThan(0)), false);
+    assert.equal(state.documents.length, 1);
+    assert.equal(state.documents[0].originalAmount.toFixed(2), "200.00");
+    assert.equal(state.documents[0].sourceId, "EXCHANGE-exchange-cod-delivered-001");
   });
 
   test("NCM exchange downgrade creates a distributor refund payable", async () => {

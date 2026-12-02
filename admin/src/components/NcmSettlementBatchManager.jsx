@@ -75,8 +75,9 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
     ? subtractDecimalStrings(actualDeposit || "0", totals.net)
     : "0";
   const hasVariance = compareDecimalStrings(variance, "0") !== 0;
+  const hasExchangeCod = selected.some((row) => row.candidateType === "EXCHANGE_COD");
   const allCurrentPageSelected = candidates.length > 0 && candidates.every((row) => selectedRows.has(row.id));
-  const requestAlreadySent = selected.some((row) => row.ncmTicketId != null || row.settlementState === "REQUESTED");
+  const requestAlreadySent = selected.some((row) => row.candidateType !== "EXCHANGE_COD" && (row.ncmTicketId != null || row.settlementState === "REQUESTED"));
   const bankNameValid = BANK_TEXT_PATTERN.test(bankDetails.bankName.trim()) && bankDetails.bankName.trim().length <= 191;
   const bankAccountNameValid = BANK_TEXT_PATTERN.test(bankDetails.bankAccountName.trim()) && bankDetails.bankAccountName.trim().length <= 191;
   const bankAccountNumberValid = BANK_ACCOUNT_NUMBER_PATTERN.test(bankDetails.bankAccountNumber.trim()) && bankDetails.bankAccountNumber.trim().length <= 64;
@@ -163,6 +164,7 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
 
   const submitRequest = async () => {
     if (!selected.length || selected.length > 100) return toast.error("Select between 1 and 100 delivered orders.");
+    if (hasExchangeCod) return toast.error("NCM exchange COD is reconciled against the confirmed bank remittance, not a standard transfer request.");
     if (requestAlreadySent) return toast.error("Some selected orders already have an NCM settlement ticket.");
     if (!bankNameValid) return toast.error("Enter a bank name using text only.");
     if (!bankAccountNameValid) return toast.error("Enter an account holder name using text only.");
@@ -312,7 +314,7 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
         <header className="flex items-start justify-between border-b border-slate-200 px-5 py-4">
           <div>
             <h2 id="ncm-settlement-title" className="text-lg font-semibold text-slate-900">Bulk NCM COD settlement</h2>
-            <p className="mt-1 text-sm text-slate-500">Manually select delivered orders by delivery date. One batch covers all selected orders, not individual products.</p>
+            <p className="mt-1 text-sm text-slate-500">Select delivered NCM orders and exchange replacement waybills by delivery date. A batch matches COD against the actual bank remittance.</p>
           </div>
           <button type="button" onClick={onClose} className="rounded-md p-1 text-slate-500 hover:bg-slate-100" aria-label="Close"><X className="h-5 w-5" /></button>
         </header>
@@ -345,17 +347,17 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
                   <tr key={row.id} className={selectedRows.has(row.id) ? "bg-indigo-50/60" : ""}>
                     <td className="px-3 py-3"><input type="checkbox" checked={selectedRows.has(row.id)} onChange={() => toggleRow(row)} aria-label={`Select order ${row.orderId}`} /></td>
                     <td className="whitespace-nowrap px-3 py-3 text-xs">{formatDeliveredAt(row.deliveredAt)}</td>
-                    <td className="px-3 py-3 font-mono text-xs">{row.orderId}<span className="mt-1 block text-slate-500">NCM #{row.ncmOrderId}</span></td>
+                    <td className="px-3 py-3 font-mono text-xs">{row.orderId}{row.candidateType === "EXCHANGE_COD" && <span className="ml-1 rounded bg-indigo-100 px-1 py-0.5 font-sans text-[10px] text-indigo-800">Exchange COD</span>}<span className="mt-1 block text-slate-500">NCM #{row.ncmOrderId}{row.candidateType === "EXCHANGE_COD" ? " · replacement" : ""}</span></td>
                     <td className="px-3 py-3 text-right tabular-nums">NPR {money(row.codAmount)}</td>
                     <td className="px-3 py-3 text-right tabular-nums">NPR {money(row.carrierFee)}</td>
                     <td className="px-3 py-3 text-right font-medium tabular-nums">NPR {money(row.calculatedNetDeposit)}</td>
-                    <td className="px-3 py-3 text-xs">{row.ncmTicketId ? `Ticket #${row.ncmTicketId}` : row.settlementState}</td>
+                    <td className="px-3 py-3 text-xs">{row.candidateType === "EXCHANGE_COD" ? "COD receivable" : row.ncmTicketId ? `Ticket #${row.ncmTicketId}` : row.settlementState}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
             <div className="flex items-center justify-between border-t border-slate-100 px-3 py-2 text-xs text-slate-500">
-              <span>{pagination?.total || 0} eligible delivered orders · up to 100 per batch</span>
+              <span>{pagination?.total || 0} eligible NCM COD items · up to 100 per batch</span>
               <div className="flex items-center gap-2">
                 <button type="button" onClick={() => loadCandidates(Math.max(1, (pagination?.page || 1) - 1))} disabled={loading || !pagination || pagination.page <= 1} className="rounded border px-2 py-1 disabled:opacity-40">Previous</button>
                 <span>Page {pagination?.page || 1} of {pagination?.pages || 1}</span>
@@ -384,9 +386,10 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
                 {!bankAccountNumberValid && <span className="mt-1 block font-normal text-rose-600">{bankDetails.bankAccountNumber.trim() ? "Use digits only." : "Required."}</span>}
               </label>
               <div className="flex items-end sm:col-span-3">
-                <button type="button" onClick={submitRequest} disabled={submitting || !selected.length || requestAlreadySent || !bankDetailsValid} className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{submitting ? "Requesting…" : `Request NCM settlement for ${selected.length} selected`}</button>
+                <button type="button" onClick={submitRequest} disabled={submitting || !selected.length || hasExchangeCod || requestAlreadySent || !bankDetailsValid} className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{submitting ? "Requesting…" : `Request NCM settlement for ${selected.length} selected`}</button>
               </div>
               {requestAlreadySent && <p className="text-xs text-amber-700 sm:col-span-3">A selected delivery already has an NCM settlement request; record its received settlement instead.</p>}
+              {hasExchangeCod && <p className="text-xs text-amber-700 sm:col-span-3">Exchange COD is already due from NCM after replacement delivery. Select “Record received settlement” to match the bank deposit.</p>}
             </div>
           ) : (
             <div className="space-y-3">
@@ -432,7 +435,7 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
             {batches.length === 0 ? <p className="text-xs text-slate-500">No remittance batches have been recorded.</p> : (
               <div className="overflow-x-auto">
                 <table className="min-w-[850px] w-full text-left text-xs">
-                  <thead className="text-slate-500"><tr><th className="py-2">Settled</th><th>Deliveries</th><th className="text-right">Expected</th><th className="text-right">Received</th><th className="text-right">Difference</th><th>Status</th></tr></thead>
+                  <thead className="text-slate-500"><tr><th className="py-2">Settled</th><th>COD items</th><th className="text-right">Expected</th><th className="text-right">Received</th><th className="text-right">Difference</th><th>Status</th></tr></thead>
                   <tbody className="divide-y divide-slate-100">
                     {batches.map((batch) => {
                       const remaining = String(batch.remainingVarianceAmount ?? absoluteAmount(batch.varianceAmount));

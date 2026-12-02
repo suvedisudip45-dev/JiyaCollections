@@ -220,6 +220,60 @@ test("NCM correction reverses the batch, fee, and variance accounting atomically
   assert.equal(state.audits[0].afterState.reversedAllocationCount, 3);
 });
 
+test("NCM correction reopens an exchange COD receivable linked to the batch", async () => {
+  const { client, state } = makeHarness();
+  const exchangeDocument = {
+    id: "exchange-cod-doc",
+    idempotencyKey: "NCM_COD_SALE:EXCHANGE-exchange-1",
+    sourceType: "NCM_COD_SALE",
+    sourceId: "EXCHANGE-exchange-1",
+    side: "RECEIVABLE",
+    originalAmount: "200.00",
+    allocatedAmount: "200.00",
+    remainingAmount: "0.00",
+    status: "PAID",
+  };
+  state.batch.items = [{
+    exchangeRequestId: "exchange-1",
+    accountingDocumentId: exchangeDocument.id,
+    codAmount: "200.00",
+    exchangeRequest: {
+      id: "exchange-1",
+      deliveryRoute: "NCM",
+      replacementStatus: "DELIVERED",
+    },
+    accountingDocument: exchangeDocument,
+  }];
+  state.documents.splice(0, state.documents.length, exchangeDocument, ...state.documents.slice(1));
+  state.allocations.splice(0, state.allocations.length,
+    { id: "allocation-exchange", documentId: exchangeDocument.id, journalEntryId: "journal-batch", amount: "200.00" },
+    ...state.allocations.slice(1));
+  const reverseCalls = [];
+
+  await correctNcmSettlementBatch({
+    batchId: "batch-1",
+    correctionMode: "RETURNED_FUNDS",
+    correctionReason: "NCM returned the incorrect remittance",
+    evidenceReference: "BANK-RETURN-EXCHANGE-01",
+    actorAccountId: "admin-1",
+    client,
+    reverseJournal: async (input) => {
+      reverseCalls.push(input);
+      return { id: `reversal-${input.journalEntryId}` };
+    },
+    writeAudit: async (_actor, event) => state.audits.push(event),
+    now: new Date("2026-11-09T12:00:00.000Z"),
+  });
+
+  assert.equal(reverseCalls.length, 3);
+  assert.equal(String(exchangeDocument.allocatedAmount), "0");
+  assert.equal(String(exchangeDocument.remainingAmount), "200");
+  assert.equal(exchangeDocument.status, "OPEN");
+  assert.equal(state.allocationCreates[0].documentId, exchangeDocument.id);
+  assert.equal(state.allocationCreates[0].amount.toString(), "-200");
+  assert.equal(state.batch.status, "REVERSED");
+});
+
 test("NCM correction fails closed when historical delivery state was not captured", async () => {
   const { client, state } = makeHarness({ priorSettlementState: null });
   await assert.rejects(() => correctNcmSettlementBatch({

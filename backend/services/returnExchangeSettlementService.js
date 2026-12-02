@@ -49,10 +49,6 @@ export const createReturnExchangeSettlementPayable = async (tx, request, operati
   }
   if (amount === 0) return null;
 
-  if (request.deliveryRoute === "NCM" && request.ncmChargePayer === "CUSTOMER") {
-    return null;
-  }
-
   let payeeName = "Nepal Can Move";
   if (request.deliveryRoute === "DISTRIBUTOR") {
     if (!request.distributorId) throw new Error("The distributor for this logistics settlement is missing.");

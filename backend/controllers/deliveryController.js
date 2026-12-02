@@ -768,12 +768,19 @@ export const adminRequestSettlement = async (req, res) => {
     const submittedBankDetails = { bankName, bankAccountName, bankAccountNumber };
     try {
       const bankDetails = validateCodTransferBankDetails(submittedBankDetails);
-      const { ids } = await validateNcmSettlementSelection({ settlementIds, startDate, endDate });
+      const { settlementIds: regularIds, exchangeIds } = await validateNcmSettlementSelection({ settlementIds, startDate, endDate });
+      if (exchangeIds.length) {
+        return res.status(409).json({
+          success: false,
+          code: "EXCHANGE_TRANSFER_REQUEST_UNSUPPORTED",
+          message: "NCM exchange COD is reconciled against the confirmed bank remittance; it cannot be included in a standard COD transfer request.",
+        });
+      }
       const selectedSettlements = await prisma.deliveryFinancialSettlement.findMany({
-        where: { id: { in: ids } },
+        where: { id: { in: regularIds } },
         select: { id: true, ncmTicketId: true, settlementState: true },
       });
-      if (selectedSettlements.length !== ids.length) {
+      if (selectedSettlements.length !== regularIds.length) {
         return res.status(409).json({
           success: false,
           code: "SETTLEMENTS_CHANGED",
@@ -806,13 +813,13 @@ export const adminRequestSettlement = async (req, res) => {
       const ticketId = savedTicket.ncmTicketId;
       const claimed = await prisma.deliveryFinancialSettlement.updateMany({
         where: {
-          id: { in: ids },
+          id: { in: regularIds },
           ncmTicketId: null,
           settlementState: { in: ["PENDING", "COD_RECEIVED"] },
         },
         data: { ncmTicketId: ticketId, settlementState: "REQUESTED" },
       });
-      if (claimed.count !== ids.length) {
+      if (claimed.count !== regularIds.length) {
         return res.status(409).json({
           success: false,
           code: "SETTLEMENT_REQUEST_LINK_CONFLICT",
@@ -820,7 +827,7 @@ export const adminRequestSettlement = async (req, res) => {
           ticketId,
         });
       }
-      res.status(201).json({ success: true, ticket, ticketId, selectedCount: ids.length });
+      res.status(201).json({ success: true, ticket, ticketId, selectedCount: regularIds.length });
     } catch (error) {
       res.status(error.statusCode || 502).json({
         success: false,
