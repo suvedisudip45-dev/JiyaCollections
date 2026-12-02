@@ -127,6 +127,11 @@ const Navbar = () => {
         <NavLink to="/shop?featured=new" className="py-2 transition-colors hover:text-[var(--ink)]">New Arrivals</NavLink>
         <NavLink to="/shop?featured=bestseller" className="py-2 transition-colors hover:text-[var(--ink)]">Best Sellers</NavLink>
         <NavLink to="/about" className="py-2 transition-colors hover:text-[var(--ink)]">The Journal</NavLink>
+        {platformFeatures?.marketingCardsEnabled && (
+          <NavLink to="/marketing-cards" className="whitespace-nowrap py-2 text-[10px] transition-colors hover:text-[var(--ink)]">
+            Card Scan
+          </NavLink>
+        )}
       </ul>
 
       <div className="z-10 flex items-center gap-1 sm:gap-3">
@@ -143,7 +148,6 @@ const Navbar = () => {
               <div className="flex w-40 flex-col gap-3 border border-[var(--line)] bg-[var(--white)] px-5 py-4 text-sm text-[var(--muted)] shadow-xl">
                 <p onClick={() => navigate("/profile")} className="cursor-pointer transition-colors hover:text-[var(--ink)]">My Profile</p>
                 <p onClick={() => navigate("/orders")} className="cursor-pointer transition-colors hover:text-[var(--ink)]">Orders</p>
-                {platformFeatures?.marketingCardsEnabled && <p onClick={() => navigate("/marketing-cards")} className="cursor-pointer transition-colors hover:text-[var(--ink)]">Marketing Cards</p>}
                 <p onClick={logout} className="cursor-pointer font-semibold text-[var(--accent)] transition-colors hover:text-[var(--ink)]">Logout</p>
               </div>
             </div>
@@ -213,9 +217,9 @@ const Navbar = () => {
           <Link onClick={() => setVisible(false)} to="/wishlist" className="min-h-14 border-b border-[var(--line)] px-5 py-5 text-sm font-medium uppercase tracking-[0.08em] text-[var(--muted)]">
             Wishlist
           </Link>
-          {token && platformFeatures?.marketingCardsEnabled && (
+          {platformFeatures?.marketingCardsEnabled && (
             <Link onClick={() => setVisible(false)} to="/marketing-cards" className="min-h-14 border-b border-[var(--line)] px-5 py-5 text-sm font-medium uppercase tracking-[0.08em] text-[var(--muted)]">
-              Marketing Cards
+              Card Scan
             </Link>
           )}
         </div>

@@ -48,7 +48,7 @@ const App = () => {
     "/orders": "Your orders",
     "/profile": "Your profile",
     "/wishlist": "Your wishlist",
-    "/marketing-cards": "Marketing cards",
+    "/marketing-cards": "Card Scan",
   };
   const privatePageName = privatePageNames[pathname];
 
@@ -78,11 +78,11 @@ const App = () => {
         <Route path="/product/:productId" element={<Product />} />
         <Route path="/cart" element={<Cart />} />
         <Route path="/login" element={<Login />} />
+        <Route path="/marketing-cards" element={<FeatureRoute enabled={platformFeatures?.marketingCardsEnabled}><MarketingCards /></FeatureRoute>} />
         <Route element={<CustomerOnly />}>
           <Route path="place-order" element={<PlaceOrder />} />
           <Route path="orders" element={<Orders />} />
           <Route path="profile" element={<Profile />} />
-          <Route path="marketing-cards" element={<FeatureRoute enabled={platformFeatures?.marketingCardsEnabled}><MarketingCards /></FeatureRoute>} />
         </Route>
         <Route path="/wishlist" element={<Wishlist />} />
         </Routes>

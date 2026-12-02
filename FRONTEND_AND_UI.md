@@ -91,7 +91,7 @@ The storefront app is bootstrapped through `frontend/src/App.jsx` and includes r
 | `/place-order` | Checkout |
 | `/orders` | Customer order history |
 | `/profile` | Customer profile |
-| `/marketing-cards` | Customer marketing cards |
+| `/marketing-cards` | Public Card Scan page; login is required to scan and access personal cards |
 | `/wishlist` | Wishlist |
 | `/verify` | Verification flow |
 
