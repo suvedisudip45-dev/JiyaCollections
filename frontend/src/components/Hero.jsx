@@ -1,201 +1,213 @@
-/* eslint-disable no-unused-vars */
-import React, { useContext } from "react";
-import { assets } from "../assets/assets";
-import { ShopContext } from "../context/ShopContext";
-import { Link } from "react-router-dom";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { ArrowRight, Sparkles } from "lucide-react";
+import { Link } from "react-router-dom";
+import { ShopContext } from "../context/ShopContext";
+import { assets } from "../assets/assets";
+import "./Hero.css";
+
+const HERO_SLIDE_DURATION = 4000;
+const MAX_HERO_SLIDES = 5;
+
+const getProductImage = (product) => {
+  if (Array.isArray(product?.image)) {
+    return product.image.find((image) => typeof image === "string" && image.trim()) || "";
+  }
+  return typeof product?.image === "string" ? product.image : "";
+};
 
 const Hero = () => {
   const { products, currency } = useContext(ShopContext);
+  const [activeIndex, setActiveIndex] = useState(0);
 
-  // Find the designated "New in Store" product, or fallback to the latest added product
-  const featuredProduct = products.find((p) => p.newInStore) || (products.length > 0 ? products[0] : null);
+  const slides = useMemo(() => {
+    const productsWithImages = (products || []).filter((product) => getProductImage(product));
+    const arrivals = productsWithImages.filter((product) => product.newInStore);
+    const otherProducts = productsWithImages.filter((product) => !product.newInStore);
+    const selectedProducts = [...arrivals, ...otherProducts].slice(0, MAX_HERO_SLIDES);
 
-  const heroImage =
-    featuredProduct && featuredProduct.image && featuredProduct.image.length > 0
-      ? featuredProduct.image[0]
-      : assets.hero_img;
+    if (selectedProducts.length === 0) {
+      return [
+        {
+          id: "featured-collection",
+          image: assets.hero_img,
+          name: "Find your next favorite",
+          isNewArrival: true,
+          productId: null,
+          price: 0,
+          discount: 0,
+        },
+        {
+          id: "everyday-edit",
+          image: assets.about_img,
+          name: "Everyday styles, made yours",
+          isNewArrival: false,
+          productId: null,
+          price: 0,
+          discount: 0,
+        },
+      ];
+    }
 
-  const finalPrice = featuredProduct
-    ? featuredProduct.discount > 0
-      ? Math.round(featuredProduct.price * (1 - featuredProduct.discount / 100))
-      : featuredProduct.price
-    : null;
+    const productSlides = selectedProducts.map((product) => ({
+      id: product._id || product.id || product.name,
+      image: getProductImage(product),
+      name: product.name || "Featured style",
+      isNewArrival: Boolean(product.newInStore),
+      productId: product._id || product.id,
+      price: Number(product.price) || 0,
+      discount: Number(product.discount) || 0,
+    }));
+
+    return productSlides.length > 1
+      ? productSlides
+      : [
+          ...productSlides,
+          {
+            id: "everyday-edit",
+            image: assets.about_img,
+            name: "Everyday styles, made yours",
+            isNewArrival: false,
+            productId: null,
+            price: 0,
+            discount: 0,
+          },
+        ];
+  }, [products]);
+
+  const activeSlide = slides[activeIndex] || slides[0];
+  const finalPrice = activeSlide.discount > 0
+    ? Math.round(activeSlide.price * (1 - activeSlide.discount / 100))
+    : activeSlide.price;
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [slides.length]);
+
+  useEffect(() => {
+    if (slides.length < 2 || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      return undefined;
+    }
+
+    const timeout = window.setTimeout(() => {
+      setActiveIndex((currentIndex) => (currentIndex + 1) % slides.length);
+    }, HERO_SLIDE_DURATION);
+
+    return () => window.clearTimeout(timeout);
+  }, [activeIndex, slides.length]);
+
+  const showSlide = (index) => setActiveIndex(index);
 
   return (
-    <section className="relative mx-auto w-full max-w-[1440px] overflow-hidden bg-[#111210] text-white">
-      {/* ========================================================
-          MOBILE VIEW (Full-Bleed Immersive Visual with Overlay)
-          ======================================================== */}
-      <div className="relative block lg:hidden min-h-[560px] sm:min-h-[620px] w-full">
-        {/* Background Model Image */}
+    <section
+      aria-label="Featured styles"
+      aria-roledescription="carousel"
+      className="relative mx-auto w-full max-w-[1440px] overflow-hidden bg-[#111210] text-white"
+    >
+      <div className="relative min-h-[520px] sm:min-h-[580px] lg:min-h-[620px]">
         <img
-          src={heroImage}
-          alt={featuredProduct?.name || "New in Store"}
-          className="absolute inset-0 h-full w-full object-cover object-top"
+          key={`${activeSlide.id}-${activeIndex}`}
+          src={activeSlide.image}
+          alt=""
+          aria-hidden="true"
+          className="hero-carousel-image absolute inset-0 h-full w-full object-cover object-top"
         />
+        <div className="absolute inset-0 bg-black/45" />
+        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/30 to-black/25" />
 
-        {/* Deep Cinematic Gradient Overlay */}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/50 to-black/20" />
-
-        {/* Floating Top Pill */}
-        <div className="absolute top-5 left-5 z-20">
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/20 text-[10px] font-extrabold uppercase tracking-widest text-amber-400 shadow-md">
-            <Sparkles size={11} />
-            <span>NEW IN STORE • 2026</span>
-          </span>
-        </div>
-
-        {/* Content Anchored at Bottom */}
-        <div className="absolute bottom-0 left-0 right-0 z-20 p-6 sm:p-8 space-y-4">
-          <div>
-            <h2 className="text-3xl sm:text-4xl font-black uppercase tracking-tight text-white leading-tight drop-shadow-md">
-              {featuredProduct?.name || "THE NEW STREET EDIT"}
-            </h2>
-          </div>
-
-          {/* Price Tag Bar */}
-          {featuredProduct && (
-            <div className="flex items-center gap-3 py-1">
-              <span className="text-2xl sm:text-3xl font-black text-white drop-shadow-sm">
-                {currency}{finalPrice}
-              </span>
-              {featuredProduct.discount > 0 && (
-                <>
-                  <span className="text-sm font-semibold text-white/60 line-through">
-                    {currency}{featuredProduct.price}
-                  </span>
-                  <span className="px-2.5 py-0.5 rounded-md bg-rose-600 text-white font-black text-xs uppercase tracking-wider shadow-sm">
-                    {featuredProduct.discount}% OFF
-                  </span>
-                </>
-              )}
-            </div>
-          )}
-
-          {/* Action CTAs */}
-          <div className="flex items-center gap-3 pt-1">
-            {featuredProduct ? (
-              <Link
-                to={`/product/${featuredProduct._id}`}
-                className="flex-1 inline-flex items-center justify-center gap-2 bg-white text-black py-3.5 px-5 rounded-md text-xs font-black uppercase tracking-wider shadow-lg hover:bg-amber-400 transition-colors"
-              >
-                <span>Shop Product</span>
-                <ArrowRight size={15} />
-              </Link>
-            ) : null}
-            <Link
-              to="/shop"
-              className="flex-1 inline-flex items-center justify-center bg-white/15 backdrop-blur-md border border-white/30 text-white py-3.5 px-5 rounded-md text-xs font-bold uppercase tracking-wider hover:bg-white/25 transition-colors"
-            >
-              <span>Explore</span>
-            </Link>
-          </div>
-        </div>
-      </div>
-
-      {/* ========================================================
-          DESKTOP VIEW (Editorial Split Screen with High Contrast)
-          ======================================================== */}
-      <div className="hidden lg:grid lg:grid-cols-12 min-h-[620px] items-stretch">
-        {/* Left Editorial Text Column */}
-        <div className="lg:col-span-6 xl:col-span-7 flex flex-col justify-center px-12 xl:px-16 py-16 z-10 space-y-7">
-          {/* Category Tag */}
-          <div className="flex items-center gap-3">
-            <span className="h-0.5 w-10 bg-amber-400 inline-block" />
-            <span className="text-xs font-extrabold uppercase tracking-widest text-amber-400">
-              FEATURED ARRIVAL • SEASON DROP
-            </span>
-          </div>
-
-          {/* Headline */}
-          <div>
-            <h2 className="text-6xl xl:text-7xl font-black uppercase tracking-tight text-white leading-[0.95]">
-              New in <br />
-              <span className="text-amber-400">Store</span>
-            </h2>
-            <p className="mt-4 text-lg font-semibold text-white/90 capitalize max-w-md">
-              {featuredProduct?.name || "Signature Garments & Streetwear Essentials"}
+        <div className="relative z-10 flex min-h-[520px] items-center justify-center px-5 pb-20 pt-14 text-center sm:min-h-[580px] sm:px-10 lg:min-h-[620px]">
+          <div key={`copy-${activeSlide.id}-${activeIndex}`} className="hero-carousel-copy mx-auto max-w-4xl">
+            <p className="flex items-center justify-center gap-3 text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-300 sm:text-xs">
+              <span className="h-px w-8 bg-amber-300" />
+              <Sparkles size={13} aria-hidden="true" />
+              {activeSlide.isNewArrival ? "Featured arrival · New season" : "Featured style · Aashrit Corner"}
+              <span className="h-px w-8 bg-amber-300" />
             </p>
-          </div>
 
-          {/* Price Tag Card */}
-          {featuredProduct && (
-            <div className="inline-flex items-center gap-4 py-2 px-4 rounded-xl bg-white/10 backdrop-blur-md border border-white/15 w-fit">
-              <div className="flex items-baseline gap-2.5">
-                <span className="text-3xl font-black text-white">
-                  {currency}{finalPrice}
+            <h1 className="mt-5 text-balance text-4xl font-black uppercase leading-[0.98] tracking-tight text-white drop-shadow-lg sm:text-6xl lg:text-7xl">
+              {activeSlide.name}
+            </h1>
+            <p className="mx-auto mt-4 max-w-xl text-sm font-medium text-white/85 drop-shadow sm:text-base">
+              Fresh styles for everyday movement. Find your next favorite at Aashrit Corner.
+            </p>
+
+            {activeSlide.productId && (
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                <span className="rounded-lg border border-white/25 bg-black/35 px-4 py-2 text-lg font-black text-white backdrop-blur-sm sm:text-xl">
+                  {currency}{finalPrice.toLocaleString()}
+                  {activeSlide.discount > 0 && (
+                    <span className="ml-2 text-xs font-bold text-white/55 line-through">
+                      {currency}{activeSlide.price.toLocaleString()}
+                    </span>
+                  )}
                 </span>
-                {featuredProduct.discount > 0 && (
-                  <span className="text-base font-semibold text-white/50 line-through">
-                    {currency}{featuredProduct.price}
+                {activeSlide.discount > 0 && (
+                  <span className="rounded-md bg-rose-600 px-2.5 py-1 text-[10px] font-black uppercase tracking-wide text-white">
+                    {activeSlide.discount}% off
                   </span>
                 )}
               </div>
-              {featuredProduct.discount > 0 && (
-                <span className="bg-rose-600 text-white px-3 py-1 text-xs font-black uppercase tracking-wider rounded-md shadow-md">
-                  {featuredProduct.discount}% OFF
-                </span>
-              )}
-            </div>
-          )}
-
-          {/* Action CTAs */}
-          <div className="flex items-center gap-4 pt-2">
-            {featuredProduct && (
-              <Link
-                to={`/product/${featuredProduct._id}`}
-                className="group inline-flex items-center gap-3 bg-white text-black px-8 py-4 rounded-md text-xs font-black uppercase tracking-widest hover:bg-amber-400 transition-all duration-200 shadow-xl"
-              >
-                <span>Shop Product</span>
-                <ArrowRight size={16} className="transition-transform group-hover:translate-x-1" />
-              </Link>
             )}
-            <Link
-              to="/shop"
-              className="inline-flex items-center gap-2 border border-white/30 bg-transparent px-7 py-4 rounded-md text-xs font-bold uppercase tracking-widest text-white hover:bg-white/10 hover:border-white transition-all"
-            >
-              <span>Explore Shop</span>
-            </Link>
+
+            <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+              {activeSlide.productId && (
+                <Link
+                  to={`/product/${encodeURIComponent(activeSlide.productId)}`}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-md bg-white px-6 py-3 text-[10px] font-black uppercase tracking-[0.14em] text-black transition-colors hover:bg-amber-300 sm:text-xs"
+                >
+                  Shop now <ArrowRight size={15} aria-hidden="true" />
+                </Link>
+              )}
+              <Link
+                to="/shop"
+                className="inline-flex min-h-11 items-center rounded-md border border-white/55 bg-black/20 px-6 py-3 text-[10px] font-bold uppercase tracking-[0.14em] text-white backdrop-blur-sm transition-colors hover:bg-white/15 sm:text-xs"
+              >
+                Explore shop
+              </Link>
+            </div>
           </div>
-
         </div>
 
-        {/* Right Photo Column */}
-        <div className="lg:col-span-6 xl:col-span-5 relative min-h-[620px] overflow-hidden group">
-          {featuredProduct ? (
-            <Link to={`/product/${featuredProduct._id}`} className="block w-full h-full relative">
-              <img
-                src={heroImage}
-                alt={featuredProduct.name || "Hero"}
-                className="w-full h-full object-cover object-center transition-transform duration-700 group-hover:scale-105"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/20 opacity-60 group-hover:opacity-40 transition-opacity" />
-
-              {/* Floating Featured Badge */}
-              <div className="absolute top-6 right-6 bg-black/75 backdrop-blur-md border border-white/20 px-4 py-1.5 rounded-full text-[10px] font-extrabold uppercase tracking-widest text-white shadow-xl">
-                ★ FEATURED PIECE
-              </div>
-
-              {/* Bottom Card */}
-              <div className="absolute bottom-6 left-6 right-6 p-4 rounded-xl bg-black/75 backdrop-blur-md text-white border border-white/20 flex items-center justify-between">
-                <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">Available In Stock</span>
-                  <p className="text-sm font-black truncate max-w-[220px]">{featuredProduct.name}</p>
-                </div>
-                <span className="text-xs font-bold underline flex items-center gap-1 hover:text-amber-400">
-                  Quick View <ArrowRight size={13} />
-                </span>
-              </div>
-            </Link>
-          ) : (
-            <img
-              src={heroImage}
-              alt="Hero"
-              className="w-full h-full object-cover object-center"
-            />
-          )}
-        </div>
+        {slides.length > 1 && (
+          <div className="absolute bottom-5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2.5" aria-label="Choose featured slide">
+            {slides.map((slide, index) => (
+              <button
+                key={slide.id}
+                type="button"
+                onClick={() => showSlide(index)}
+                aria-label={`Show slide ${index + 1}: ${slide.name}`}
+                aria-current={index === activeIndex ? "true" : undefined}
+                className="relative flex h-5 w-5 items-center justify-center rounded-full transition-transform hover:scale-110 focus-visible:outline-white"
+              >
+                <svg className="absolute inset-0 -rotate-90" viewBox="0 0 24 24" aria-hidden="true">
+                  {index === activeIndex && (
+                    <circle
+                      cx="12"
+                      cy="12"
+                      r="9.5"
+                      fill="none"
+                      stroke="rgba(255,255,255,0.55)"
+                      strokeWidth="1.5"
+                    />
+                  )}
+                  {index === activeIndex && (
+                    <circle
+                      cx="12"
+                      cy="12"
+                      r="9.5"
+                      fill="none"
+                      stroke="white"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                      className="hero-carousel-progress"
+                      style={{ "--hero-carousel-duration": `${HERO_SLIDE_DURATION}ms` }}
+                    />
+                  )}
+                </svg>
+                <span className={`relative rounded-full ${index === activeIndex ? "h-1 w-1 bg-white" : "h-2.5 w-2.5 bg-white/55"}`} />
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     </section>
   );

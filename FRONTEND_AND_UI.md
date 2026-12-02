@@ -97,6 +97,7 @@ The storefront app is bootstrapped through `frontend/src/App.jsx` and includes r
 
 Product-detail breadcrumbs follow actual storefront routes (`Home > Shop > product name`). Product category and subcategory are classification/filter fields, not separate breadcrumb pages.
 Product-detail tabs stack as full-width controls below the medium breakpoint to keep long labels accessible on narrow screens; they return to a horizontal row on wider screens. Product titles and tab-panel content wrap within the available viewport width.
+The home-page hero prioritizes new-in-store products in a responsive carousel that auto-advances every four seconds, with selectable circular progress indicators. The active indicator is slightly larger, auto-rotation is disabled for reduced-motion preferences, and existing storefront imagery fills the carousel when fewer than two catalog products are available.
 
 ### Storefront SEO
 

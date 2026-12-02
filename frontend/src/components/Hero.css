@@ -1,0 +1,53 @@
+.hero-carousel-image {
+  animation: hero-carousel-image-enter 800ms ease-out both;
+}
+
+.hero-carousel-copy {
+  animation: hero-carousel-copy-enter 650ms ease-out both;
+}
+
+.hero-carousel-progress {
+  stroke-dasharray: 59.69;
+  stroke-dashoffset: 59.69;
+  animation: hero-carousel-progress var(--hero-carousel-duration) linear forwards;
+}
+
+@keyframes hero-carousel-image-enter {
+  from {
+    opacity: 0.6;
+    transform: scale(1.025);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes hero-carousel-copy-enter {
+  from {
+    opacity: 0;
+    transform: translateY(0.75rem);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes hero-carousel-progress {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-carousel-image,
+  .hero-carousel-copy {
+    animation: none;
+  }
+
+  .hero-carousel-progress {
+    animation: none;
+    stroke-dashoffset: 0;
+  }
+}
