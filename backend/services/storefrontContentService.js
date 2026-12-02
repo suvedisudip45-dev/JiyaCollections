@@ -1,6 +1,52 @@
 import { createHash } from "node:crypto";
 import { prisma } from "../config/db.js";
 
+export const DEFAULT_HERO_CAROUSEL = Object.freeze([
+  {
+    id: "shop-men",
+    title: "Shop Men",
+    description: "Refined essentials and easy layers, made for everyday confidence.",
+    image: "",
+  },
+  {
+    id: "shop-women",
+    title: "Shop Women",
+    description: "Considered pieces and effortless fits, made to feel like you.",
+    image: "",
+  },
+  {
+    id: "new-in-store",
+    title: "New in Store",
+    description: "Meet the latest arrivals: thoughtful style, easy to make your own.",
+    image: "",
+  },
+  {
+    id: "featured-product",
+    title: "Featured Product",
+    description: "A considered design, selected to become a favorite in your rotation.",
+    image: "",
+  },
+].map((slide) => Object.freeze(slide)));
+
+const LEGACY_DEFAULT_EXPLORE_SLIDES = [
+  {
+    title: "Quiet Confidence",
+    description: "Timeless silhouettes that go further, without the fuss.",
+  },
+  {
+    title: "Everyday, Elevated",
+    description: "Easy-to-wear pieces with a polished finish.",
+  },
+  {
+    title: "Find Your Own Fit",
+    description: "Fresh proportions and thoughtful details, made to move with you.",
+  },
+  {
+    title: "The Considered Wardrobe",
+    description: "Build a wardrobe you love, one good piece at a time.",
+  },
+];
+
 export const DEFAULT_STOREFRONT_CONTENT = Object.freeze({
   announcementPrimary: "Free shipping on orders over Rs 3,000",
   announcementSecondary: "Made for everyday movement",
@@ -8,6 +54,7 @@ export const DEFAULT_STOREFRONT_CONTENT = Object.freeze({
   footerDescription: "",
   contactPhone: "",
   contactEmail: "",
+  heroCarousel: DEFAULT_HERO_CAROUSEL,
   aboutPage: {
     image: "",
     title: "About Us",
@@ -80,6 +127,44 @@ export const DEFAULT_STOREFRONT_CONTENT = Object.freeze({
   ],
 });
 
+const normalizeHeroCarousel = (slides) => {
+  if (
+    !Array.isArray(slides)
+    || slides.length < DEFAULT_HERO_CAROUSEL.length
+    || slides.length > DEFAULT_HERO_CAROUSEL.length + 4
+  ) {
+    return DEFAULT_HERO_CAROUSEL.map((slide) => ({ ...slide }));
+  }
+  const fixedSlides = DEFAULT_HERO_CAROUSEL.map((defaultSlide, index) => {
+    const slide = slides[index];
+    if (!slide || typeof slide !== "object") return { ...defaultSlide };
+    return {
+      id: defaultSlide.id,
+      title: typeof slide.title === "string" ? slide.title : defaultSlide.title,
+      description: typeof slide.description === "string" ? slide.description : defaultSlide.description,
+      image: typeof slide.image === "string" ? slide.image : defaultSlide.image,
+    };
+  });
+  const exploreSlides = slides.slice(DEFAULT_HERO_CAROUSEL.length)
+    .filter((slide, index) => {
+      if (!slide || typeof slide !== "object") return false;
+      if (slide.custom === true) return true;
+      const legacyDefault = LEGACY_DEFAULT_EXPLORE_SLIDES[index];
+      return (typeof slide.image === "string" && Boolean(slide.image.trim()))
+        || slide.title !== legacyDefault?.title
+        || slide.description !== legacyDefault?.description;
+    })
+    .slice(0, 4)
+    .map((slide, index) => ({
+      id: `explore-${index + 1}`,
+      custom: true,
+      title: typeof slide.title === "string" ? slide.title : `Explore Shop ${index + 1}`,
+      description: typeof slide.description === "string" ? slide.description : "",
+      image: typeof slide.image === "string" ? slide.image : "",
+    }));
+  return [...fixedSlides, ...exploreSlides];
+};
+
 const normalizeContent = (config) => ({
   announcementPrimary: config?.announcementPrimary ?? DEFAULT_STOREFRONT_CONTENT.announcementPrimary,
   announcementSecondary: config?.announcementSecondary ?? DEFAULT_STOREFRONT_CONTENT.announcementSecondary,
@@ -93,6 +178,7 @@ const normalizeContent = (config) => ({
     config?.contactEmail && config.contactEmail !== "contact@aamacollections.com"
       ? config.contactEmail
       : DEFAULT_STOREFRONT_CONTENT.contactEmail,
+  heroCarousel: normalizeHeroCarousel(config?.heroCarousel),
   aboutPage: config?.aboutPage && typeof config.aboutPage === "object"
     ? { ...DEFAULT_STOREFRONT_CONTENT.aboutPage, ...config.aboutPage }
     : DEFAULT_STOREFRONT_CONTENT.aboutPage,
@@ -128,6 +214,7 @@ export const getStorefrontContent = async (client = prisma) => {
       footerDescription: true,
       contactPhone: true,
       contactEmail: true,
+      heroCarousel: true,
       benefits: true,
       aboutPage: true,
       termsAndConditions: true,
@@ -214,6 +301,9 @@ export const updateStorefrontContent = async (content, client = prisma) => {
     throw error;
   }
 
+  const heroCarousel = Object.hasOwn(content, "heroCarousel")
+    ? normalizeHeroCarouselForSave(content.heroCarousel)
+    : undefined;
   const data = {
     announcementPrimary: requireText(content.announcementPrimary, "Primary announcement", 180),
     announcementSecondary: requireText(content.announcementSecondary, "Secondary announcement", 180),
@@ -259,8 +349,8 @@ export const updateStorefrontContent = async (content, client = prisma) => {
 
   const saved = await client.storefrontContentConfig.upsert({
     where: { id: "default" },
-    create: { id: "default", ...data },
-    update: data,
+    create: { id: "default", ...data, heroCarousel: heroCarousel ?? DEFAULT_HERO_CAROUSEL },
+    update: { ...data, ...(heroCarousel ? { heroCarousel } : {}) },
     select: {
       announcementPrimary: true,
       announcementSecondary: true,
@@ -268,12 +358,62 @@ export const updateStorefrontContent = async (content, client = prisma) => {
       footerDescription: true,
       contactPhone: true,
       contactEmail: true,
+      heroCarousel: true,
       benefits: true,
       aboutPage: true,
       termsAndConditions: true,
     },
   });
   return normalizeContent(saved);
+};
+
+const normalizeHeroCarouselForSave = (slides) => {
+  const maxSlides = DEFAULT_HERO_CAROUSEL.length + 4;
+  if (
+    !Array.isArray(slides)
+    || slides.length < DEFAULT_HERO_CAROUSEL.length
+    || slides.length > maxSlides
+  ) {
+    const error = new Error(`Homepage carousel must include its ${DEFAULT_HERO_CAROUSEL.length} fixed slides and no more than four optional slides.`);
+    error.status = 400;
+    error.code = "INVALID_STOREFRONT_CONTENT";
+    throw error;
+  }
+
+  const normalizeSlide = (slide, index, expectedId, custom = false) => {
+    if (!slide || typeof slide !== "object" || slide.id !== expectedId || (custom && slide.custom !== true)) {
+      const error = new Error(`Homepage carousel slide ${index + 1} is invalid.`);
+      error.status = 400;
+      error.code = "INVALID_STOREFRONT_CONTENT";
+      throw error;
+    }
+    const image = requireText(slide.image ?? "", `Homepage carousel slide ${index + 1} image`, 2048);
+    if (image && !/^https:\/\//i.test(image)) {
+      const error = new Error(`Homepage carousel slide ${index + 1} image must use a secure URL.`);
+      error.status = 400;
+      error.code = "INVALID_STOREFRONT_CONTENT";
+      throw error;
+    }
+    return {
+      id: expectedId,
+      title: requireText(slide.title, `Homepage carousel slide ${index + 1} title`, 80, false),
+      description: requireText(slide.description, `Homepage carousel slide ${index + 1} description`, 240),
+      image,
+      ...(custom ? { custom: true } : {}),
+    };
+  };
+  const fixedSlides = DEFAULT_HERO_CAROUSEL.map((slide, index) => (
+    normalizeSlide(slides[index], index, slide.id)
+  ));
+  const exploreSlides = slides.slice(DEFAULT_HERO_CAROUSEL.length).map((slide, index) => (
+    normalizeSlide(
+      slide,
+      DEFAULT_HERO_CAROUSEL.length + index,
+      `explore-${index + 1}`,
+      true,
+    )
+  ));
+  return [...fixedSlides, ...exploreSlides];
 };
 
 const normalizeTermsAndConditions = (terms) => {

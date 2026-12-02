@@ -1,12 +1,12 @@
 import { useContext, useEffect, useMemo, useState } from "react";
-import { ArrowRight, Sparkles } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { Link } from "react-router-dom";
 import { ShopContext } from "../context/ShopContext";
-import { assets } from "../assets/assets";
+import { assets, products as bundledProducts } from "../assets/assets";
+import { DEFAULT_STOREFRONT_CONTENT } from "../constants/storefrontContent";
 import "./Hero.css";
 
 const HERO_SLIDE_DURATION = 4000;
-const MAX_HERO_SLIDES = 5;
 
 const getProductImage = (product) => {
   if (Array.isArray(product?.image)) {
@@ -15,69 +15,73 @@ const getProductImage = (product) => {
   return typeof product?.image === "string" ? product.image : "";
 };
 
+const shuffle = (items) => {
+  const shuffled = [...items];
+  for (let index = shuffled.length - 1; index > 0; index -= 1) {
+    const target = Math.floor(Math.random() * (index + 1));
+    [shuffled[index], shuffled[target]] = [shuffled[target], shuffled[index]];
+  }
+  return shuffled;
+};
+
 const Hero = () => {
-  const { products, currency } = useContext(ShopContext);
+  const { products, storefrontContent } = useContext(ShopContext);
   const [activeIndex, setActiveIndex] = useState(0);
 
   const slides = useMemo(() => {
-    const productsWithImages = (products || []).filter((product) => getProductImage(product));
-    const arrivals = productsWithImages.filter((product) => product.newInStore);
-    const otherProducts = productsWithImages.filter((product) => !product.newInStore);
-    const selectedProducts = [...arrivals, ...otherProducts].slice(0, MAX_HERO_SLIDES);
+    const configuredSlides = Array.isArray(storefrontContent?.heroCarousel)
+      && storefrontContent.heroCarousel.length >= DEFAULT_STOREFRONT_CONTENT.heroCarousel.length
+      && storefrontContent.heroCarousel.length <= DEFAULT_STOREFRONT_CONTENT.heroCarousel.length + 4
+      ? storefrontContent.heroCarousel
+      : DEFAULT_STOREFRONT_CONTENT.heroCarousel;
+    const catalog = (products?.length ? products : bundledProducts)
+      .filter((product) => getProductImage(product));
+    const randomizedCatalog = shuffle(catalog);
+    const menProduct = catalog.find((product) => String(product.category || "").toLowerCase().startsWith("men"));
+    const womenProduct = catalog.find((product) => String(product.category || "").toLowerCase().startsWith("women"));
+    const newArrivalProduct = catalog.find((product) => product.newInStore) || catalog[0];
+    const featuredProduct = catalog.find((product) => product.bestseller) || catalog[0];
 
-    if (selectedProducts.length === 0) {
-      return [
-        {
-          id: "featured-collection",
-          image: assets.hero_img,
-          name: "Find your next favorite",
-          isNewArrival: true,
-          productId: null,
-          price: 0,
-          discount: 0,
-        },
-        {
-          id: "everyday-edit",
-          image: assets.about_img,
-          name: "Everyday styles, made yours",
-          isNewArrival: false,
-          productId: null,
-          price: 0,
-          discount: 0,
-        },
-      ];
-    }
+    return configuredSlides.map((slide, index) => {
+      const exploreFallback = randomizedCatalog.length
+        ? randomizedCatalog[(index - 4) % randomizedCatalog.length]
+        : undefined;
+      const fallbackProduct = {
+        "shop-men": menProduct,
+        "shop-women": womenProduct,
+        "new-in-store": newArrivalProduct,
+        "featured-product": featuredProduct,
+      }[slide.id] || exploreFallback;
+      const productId = featuredProduct?._id || featuredProduct?.id;
+      const href = slide.id === "shop-men"
+        ? "/shop?category=Men"
+        : slide.id === "shop-women"
+          ? "/shop?category=Women"
+          : slide.id === "new-in-store"
+            ? "/shop?featured=new"
+            : slide.id === "featured-product" && productId
+              ? `/product/${encodeURIComponent(productId)}`
+              : "/shop";
+      const actionLabel = slide.id === "shop-men"
+        ? "Shop Men"
+        : slide.id === "shop-women"
+          ? "Shop Women"
+          : slide.id === "new-in-store"
+            ? "Explore New Arrivals"
+            : slide.id === "featured-product"
+              ? "Discover the Product"
+              : "Explore the Shop";
 
-    const productSlides = selectedProducts.map((product) => ({
-      id: product._id || product.id || product.name,
-      image: getProductImage(product),
-      name: product.name || "Featured style",
-      isNewArrival: Boolean(product.newInStore),
-      productId: product._id || product.id,
-      price: Number(product.price) || 0,
-      discount: Number(product.discount) || 0,
-    }));
-
-    return productSlides.length > 1
-      ? productSlides
-      : [
-          ...productSlides,
-          {
-            id: "everyday-edit",
-            image: assets.about_img,
-            name: "Everyday styles, made yours",
-            isNewArrival: false,
-            productId: null,
-            price: 0,
-            discount: 0,
-          },
-        ];
-  }, [products]);
+      return {
+        ...slide,
+        image: slide.image || getProductImage(fallbackProduct) || assets.hero_img,
+        href,
+        actionLabel,
+      };
+    });
+  }, [products, storefrontContent?.heroCarousel]);
 
   const activeSlide = slides[activeIndex] || slides[0];
-  const finalPrice = activeSlide.discount > 0
-    ? Math.round(activeSlide.price * (1 - activeSlide.discount / 100))
-    : activeSlide.price;
 
   useEffect(() => {
     setActiveIndex(0);
@@ -118,50 +122,23 @@ const Hero = () => {
           <div key={`copy-${activeSlide.id}-${activeIndex}`} className="hero-carousel-copy mx-auto max-w-4xl">
             <p className="flex items-center justify-center gap-3 text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-300 sm:text-xs">
               <span className="h-px w-8 bg-amber-300" />
-              <Sparkles size={13} aria-hidden="true" />
-              {activeSlide.isNewArrival ? "Featured arrival · New season" : "Featured style · Aashrit Corner"}
+              Aashrit Corner
               <span className="h-px w-8 bg-amber-300" />
             </p>
 
-            <h1 className="mt-5 text-balance text-4xl font-black uppercase leading-[0.98] tracking-tight text-white drop-shadow-lg sm:text-6xl lg:text-7xl">
-              {activeSlide.name}
+            <h1 className="mt-5 text-balance font-serif text-4xl font-medium leading-[1.05] tracking-[0.01em] text-white drop-shadow-lg sm:text-6xl lg:text-7xl">
+              {activeSlide.title}
             </h1>
             <p className="mx-auto mt-4 max-w-xl text-sm font-medium text-white/85 drop-shadow sm:text-base">
-              Fresh styles for everyday movement. Find your next favorite at Aashrit Corner.
+              {activeSlide.description}
             </p>
 
-            {activeSlide.productId && (
-              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-                <span className="rounded-lg border border-white/25 bg-black/35 px-4 py-2 text-lg font-black text-white backdrop-blur-sm sm:text-xl">
-                  {currency}{finalPrice.toLocaleString()}
-                  {activeSlide.discount > 0 && (
-                    <span className="ml-2 text-xs font-bold text-white/55 line-through">
-                      {currency}{activeSlide.price.toLocaleString()}
-                    </span>
-                  )}
-                </span>
-                {activeSlide.discount > 0 && (
-                  <span className="rounded-md bg-rose-600 px-2.5 py-1 text-[10px] font-black uppercase tracking-wide text-white">
-                    {activeSlide.discount}% off
-                  </span>
-                )}
-              </div>
-            )}
-
             <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
-              {activeSlide.productId && (
-                <Link
-                  to={`/product/${encodeURIComponent(activeSlide.productId)}`}
-                  className="inline-flex min-h-11 items-center gap-2 rounded-md bg-white px-6 py-3 text-[10px] font-black uppercase tracking-[0.14em] text-black transition-colors hover:bg-amber-300 sm:text-xs"
-                >
-                  Shop now <ArrowRight size={15} aria-hidden="true" />
-                </Link>
-              )}
               <Link
-                to="/shop"
-                className="inline-flex min-h-11 items-center rounded-md border border-white/55 bg-black/20 px-6 py-3 text-[10px] font-bold uppercase tracking-[0.14em] text-white backdrop-blur-sm transition-colors hover:bg-white/15 sm:text-xs"
+                to={activeSlide.href}
+                className="inline-flex min-h-11 items-center gap-2 rounded-md bg-white px-6 py-3 text-xs font-semibold tracking-[0.06em] text-black transition-colors hover:bg-amber-300 sm:text-sm"
               >
-                Explore shop
+                {activeSlide.actionLabel} <ArrowRight size={15} aria-hidden="true" />
               </Link>
             </div>
           </div>

@@ -97,7 +97,7 @@ The storefront app is bootstrapped through `frontend/src/App.jsx` and includes r
 
 Product-detail breadcrumbs follow actual storefront routes (`Home > Shop > product name`). Product category and subcategory are classification/filter fields, not separate breadcrumb pages.
 Product-detail tabs stack as full-width controls below the medium breakpoint to keep long labels accessible on narrow screens; they return to a horizontal row on wider screens. Product titles and tab-panel content wrap within the available viewport width.
-The home-page hero prioritizes new-in-store products in a responsive carousel that auto-advances every four seconds, with selectable circular progress indicators. The active indicator is slightly larger, auto-rotation is disabled for reduced-motion preferences, and existing storefront imagery fills the carousel when fewer than two catalog products are available.
+The home-page hero always includes four fixed destinations: Shop Men, Shop Women, New in Store, and Featured Product. Admins can add up to four optional Explore Shop slides; only slides they add are displayed. Images, headings, and descriptions are editable in Storefront Content Settings. Catalog imagery fills any slide without a custom image; the Featured Product portal links to a catalog product, and no slide displays price or discount. The carousel auto-advances every four seconds with selectable circular progress indicators and stops auto-rotation for reduced-motion preferences.
 
 ### Storefront SEO
 
@@ -544,7 +544,7 @@ This portal is clearly structured around the backend `marketing-cards` router an
 1. Admin logs in and receives a token.
 2. `PermissionsProvider` resolves role permissions.
 3. Shipping Rate Settings manage normal customer delivery tiers and four company-paid return/exchange settlement rates; the latter are snapshotted on approval and are not displayed as customer delivery charges.
-4. Storefront Content Settings updates the announcement bar, shared storefront header/footer logo, and three policy/benefit cards, including image upload, title, and description. Uploaded logo images are managed through the protected image-upload endpoint; removing a custom logo restores the bundled storefront default. The storefront reloads these values from the public content endpoint.
+4. Storefront Content Settings updates the announcement bar, shared storefront header/footer logo, homepage carousel slides, and three policy/benefit cards, including image uploads, headings, and descriptions. Carousel destinations remain fixed while slide copy and images are editable; removing a custom slide image restores catalog-image fallback. Uploaded images are managed through the protected image-upload endpoint, and the storefront reloads this content from the public endpoint.
 5. Route access is checked against the route-permission map.
 6. Each module calls the backend APIs for product, order, accounting, or access-management actions.
 7. The Returns page displays the distributor assigned to each distributor-handled order, its fulfillment status, and return-received date alongside evidence; settling a verified distributor refund still requires selecting the company treasury payout account.

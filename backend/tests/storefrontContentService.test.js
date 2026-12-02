@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  DEFAULT_HERO_CAROUSEL,
   DEFAULT_STOREFRONT_CONTENT,
   getStorefrontContent,
   getTermsAndConditionsVersion,
@@ -77,11 +78,13 @@ test("storefront content update saves announcements and benefit cards", async ()
   assert.equal(result.footerDescription, "A shorter store description.");
   assert.equal(result.contactPhone, "+977 9800000000");
   assert.equal(result.contactEmail, "hello@example.com");
+  assert.deepEqual(result.heroCarousel, content.heroCarousel);
   assert.equal(result.aboutPage.description, content.aboutPage.description);
   assert.deepEqual(result.termsAndConditions.conditions, content.termsAndConditions.conditions);
   assert.deepEqual(saved.update.termsAndConditions.conditions, content.termsAndConditions.conditions);
   assert.equal(result.benefits[0].image, content.benefits[0].image);
   assert.deepEqual(saved.update.benefits, content.benefits);
+  assert.deepEqual(saved.update.heroCarousel, content.heroCarousel);
 });
 
 test("storefront content accepts blank optional promotional and About copy", async () => {
@@ -208,4 +211,109 @@ test("storefront content requires exactly three benefits and secure image URLs",
     }, { storefrontContentConfig: {} }),
     { code: "INVALID_STOREFRONT_CONTENT", status: 400 }
   );
+});
+
+test("homepage carousel keeps four fixed portals and saves only explicitly added Explore Shop slides", async () => {
+  const client = {
+    storefrontContentConfig: {
+      upsert: async ({ create }) => create,
+    },
+  };
+  const heroCarousel = [
+    ...DEFAULT_HERO_CAROUSEL.map((slide, index) => (
+      index === 0
+        ? { ...slide, title: "The modern wardrobe", image: "https://res.cloudinary.com/store/men.jpg" }
+        : slide
+    )),
+    {
+      id: "explore-1",
+      custom: true,
+      title: "Explore the edit",
+      description: "A few considered favorites for every day.",
+      image: "https://res.cloudinary.com/store/explore.jpg",
+    },
+  ];
+  const content = await updateStorefrontContent({
+    ...DEFAULT_STOREFRONT_CONTENT,
+    heroCarousel,
+  }, client);
+
+  assert.equal(content.heroCarousel.length, 5);
+  assert.equal(content.heroCarousel[0].title, "The modern wardrobe");
+  assert.equal(content.heroCarousel[0].image, "https://res.cloudinary.com/store/men.jpg");
+  assert.deepEqual(
+    content.heroCarousel.slice(0, 4).map((slide) => slide.id),
+    DEFAULT_HERO_CAROUSEL.map((slide) => slide.id),
+  );
+  assert.equal(content.heroCarousel[4].id, "explore-1");
+  assert.equal("price" in content.heroCarousel[2], false);
+  assert.equal("discount" in content.heroCarousel[3], false);
+  assert.equal(content.heroCarousel[4].custom, true);
+
+  await assert.rejects(
+    updateStorefrontContent({
+      ...DEFAULT_STOREFRONT_CONTENT,
+      heroCarousel: DEFAULT_HERO_CAROUSEL.slice(0, 3),
+    }, client),
+    { code: "INVALID_STOREFRONT_CONTENT", status: 400 },
+  );
+  await assert.rejects(
+    updateStorefrontContent({
+      ...DEFAULT_STOREFRONT_CONTENT,
+      heroCarousel: heroCarousel.map((slide, index) => (
+        index === 0 ? { ...slide, image: "http://example.com/men.jpg" } : slide
+      )),
+    }, client),
+    { code: "INVALID_STOREFRONT_CONTENT", status: 400 },
+  );
+  await assert.rejects(
+    updateStorefrontContent({
+      ...DEFAULT_STOREFRONT_CONTENT,
+      heroCarousel: [
+        ...DEFAULT_HERO_CAROUSEL,
+        ...Array.from({ length: 5 }, (_, index) => ({
+          id: `explore-${index + 1}`,
+          custom: true,
+          title: `Explore ${index + 1}`,
+          description: "",
+          image: "",
+        })),
+      ],
+    }, client),
+    { code: "INVALID_STOREFRONT_CONTENT", status: 400 },
+  );
+});
+
+test("legacy carousel rows are hidden unless Explore Shop content was customized", async () => {
+  const legacySlides = [
+    { id: "explore-1", title: "Quiet Confidence", description: "Timeless silhouettes that go further, without the fuss.", image: "" },
+    { id: "explore-2", title: "Everyday, Elevated", description: "Easy-to-wear pieces with a polished finish.", image: "" },
+    { id: "explore-3", title: "Find Your Own Fit", description: "Fresh proportions and thoughtful details, made to move with you.", image: "" },
+    { id: "explore-4", title: "The Considered Wardrobe", description: "Build a wardrobe you love, one good piece at a time.", image: "" },
+  ];
+  const content = await getStorefrontContent({
+    storefrontContentConfig: {
+      findUnique: async () => ({
+        heroCarousel: [...DEFAULT_HERO_CAROUSEL, ...legacySlides],
+      }),
+    },
+  });
+
+  assert.deepEqual(content.heroCarousel.map((slide) => slide.id), DEFAULT_HERO_CAROUSEL.map((slide) => slide.id));
+
+  const customizedContent = await getStorefrontContent({
+    storefrontContentConfig: {
+      findUnique: async () => ({
+        heroCarousel: [
+          ...DEFAULT_HERO_CAROUSEL,
+          ...legacySlides.map((slide, index) => (
+            index === 1 ? { ...slide, description: "A newly curated edit." } : slide
+          )),
+        ],
+      }),
+    },
+  });
+  assert.equal(customizedContent.heroCarousel.length, 5);
+  assert.equal(customizedContent.heroCarousel[4].id, "explore-1");
+  assert.equal(customizedContent.heroCarousel[4].custom, true);
 });

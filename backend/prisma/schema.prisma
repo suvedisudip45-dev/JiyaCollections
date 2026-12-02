@@ -824,6 +824,7 @@ model StorefrontContentConfig {
   footerDescription     String   @db.Text
   contactPhone          String   @default("") @db.VarChar(80)
   contactEmail          String   @default("") @db.VarChar(254)
+  heroCarousel          Json?
   benefits              Json
   aboutPage             Json?
   termsAndConditions    Json?
