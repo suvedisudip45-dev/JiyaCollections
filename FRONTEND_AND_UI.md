@@ -494,7 +494,7 @@ The distributor Finance dashboard keeps COD balances distinct from delivery-serv
 
 The Admin distributor profile's general rate card separates self-delivery/phone-order compensation, per-unit stock-transfer compensation (additional across all successful delivery channels), and hub counter-sale compensation. Rate changes create immutable approved versions; portal earnings are snapshots, and verified hub-sale returns appear as proportional negative adjustments.
 
-The public `GET /api/features` response includes company contact values configured through the backend's `COMPANY_CONTACT_EMAIL` and `COMPANY_CONTACT_PHONE` environment variables. The Manufacturer/Distributor portal displays those values on parcel slips; blank values are omitted.
+The public `GET /api/features` response reads company contact values from the Admin-editable `StorefrontContentConfig`. The initial email and phone are inserted by the backend seed only when the default configuration row is first created, so later seed runs preserve Admin edits. The Manufacturer/Distributor portal displays those values on parcel slips; blank values are omitted.
 
 The distributor demand screen loads the factory catalog separately from inbound
 transfer history so a history API error does not hide requestable stock. Its

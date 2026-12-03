@@ -173,6 +173,18 @@ async function main() {
     },
   });
 
+  await prisma.storefrontContentConfig.upsert({
+    where: { id: "default" },
+    update: {},
+    create: {
+      id: "default",
+      footerDescription: "",
+      contactPhone: "9846008536",
+      contactEmail: "support.sudeepcollections@gmail.com",
+      benefits: [],
+    },
+  });
+
   const adminPhone = (process.env.ADMIN_SEED_PHONE || "9846008536").trim();
   const rawPassword = process.env.ADMIN_SEED_PASSWORD || "Admin@1234";
 

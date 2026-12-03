@@ -707,7 +707,7 @@ Each challenge uses a cryptographically random eight-digit OTP (`crypto.randomIn
 
 ### Security features currently active
 
-- CORS whitelist via `CORS_ALLOWED_ORIGINS`, `ACCEPTED_URL`, `FRONTEND_URL`, `ADMIN_URL`, `MANUFACTURER_URL`, and `MARKETING_URL`
+- CORS whitelist via `CORS_ALLOWED_ORIGINS` (comma-separated deployed portal origins) and built-in localhost allowances
 - JSON-body limits and sanitization middleware
 - Auth rate limiting for login and public registration flows
 - Session revocation and invalid-token checks

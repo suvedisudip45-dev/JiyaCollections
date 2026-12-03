@@ -22,8 +22,6 @@ test("normalizes documented NCM branch response shapes", () => {
 });
 
 test("uses the selected NCM branch instead of a city mapping", () => {
-  process.env.NCM_BRANCH_MAP_JSON = JSON.stringify({ pokhara: ["POKHARA", "BHAKTAPUR"] });
-
   const input = buildDeliveryInput({
     order: {
       id: "order-1",

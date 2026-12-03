@@ -1,13 +1,3 @@
-const parseJson = (value, fallback = {}) => {
-  if (!value) return fallback;
-  if (typeof value === "object") return value;
-  try {
-    return JSON.parse(value);
-  } catch {
-    return fallback;
-  }
-};
-
 const normalizeBranch = (value) => String(value || "").trim().toUpperCase();
 
 const normalizeCity = (value) => String(value || "").trim().toLowerCase().replace(/\s*\([^)]*\)\s*/g, "").replace(/[^a-z0-9]+/g, "");
@@ -55,8 +45,7 @@ const resolveCityBranch = (cityMap, city) => {
   return resolveMappedBranch(directMatch || "");
 };
 
-export const resolveNcmBranches = ({ manufacturer, address }) => {
-  const cityMap = parseJson(process.env.NCM_BRANCH_MAP_JSON, {});
+export const resolveNcmBranches = ({ manufacturer, address, cityMap = {} }) => {
   const manufacturerPickupBranch = normalizeBranch(manufacturer?.ncmPickupBranch || manufacturer?.pickupBranch || "");
   const destinationBranch = resolveCityBranch(cityMap, address?.city);
 

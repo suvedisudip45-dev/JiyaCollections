@@ -1,13 +1,19 @@
 import { getPlatformFeatures, updatePlatformFeatures } from "../services/platformFeatureService.js";
+import { getStorefrontContent } from "../services/storefrontContentService.js";
 
 export const getPublicPlatformFeatures = async (_req, res) => {
   try {
+    const [features, storefrontContent] = await Promise.all([
+      getPlatformFeatures(),
+      getStorefrontContent(),
+    ]);
+
     return res.json({
       success: true,
-      features: await getPlatformFeatures(),
+      features,
       companyContact: {
-        email: process.env.COMPANY_CONTACT_EMAIL || "",
-        phone: process.env.COMPANY_CONTACT_PHONE || "",
+        email: storefrontContent.contactEmail,
+        phone: storefrontContent.contactPhone,
       },
     });
   } catch (error) {
