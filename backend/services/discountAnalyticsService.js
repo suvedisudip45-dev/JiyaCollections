@@ -130,6 +130,10 @@ const getOrderReward = (order) => {
 export const classifyOrderDiscounts = (order, distributorId = null) => {
   const reward = getOrderReward(order);
   const items = parseJson(order.items, []);
+  const pricingSnapshot = parseJson(order.locationPricingSnapshot, {});
+  const adminPriceAdjustments = Array.isArray(pricingSnapshot?.adminPriceAdjustments)
+    ? pricingSnapshot.adminPriceAdjustments
+    : [];
   const location = getOrderLocation(order);
   const components = [];
 
@@ -169,6 +173,32 @@ export const classifyOrderDiscounts = (order, distributorId = null) => {
         customerId: order.userId,
       });
     }
+  }
+
+  for (const [index, adjustment] of adminPriceAdjustments.entries()) {
+    if (!adjustment || typeof adjustment !== "object" || String(adjustment.kind).toUpperCase() !== "DISCOUNT") continue;
+    const amount = roundMoney(Math.max(0, safeNumber(adjustment.amount)));
+    if (!amount) continue;
+
+    components.push({
+      key: `${order.id}:admin-adjustment:${normalizeText(adjustment.id) || index}`,
+      orderId: order.id,
+      category: "ADMIN_ORDER",
+      amount,
+      productId: "",
+      productName: "",
+      productCategory: "",
+      size: "",
+      color: "",
+      quantity: 0,
+      percentage: 0,
+      distributorId,
+      province: location.province,
+      district: location.district,
+      customerId: order.userId,
+      rewardName: normalizeText(adjustment.reason) || "Admin price adjustment",
+      cardCode: "",
+    });
   }
 
   const loyaltyDiscount = Math.max(0, safeNumber(order.loyaltyDiscount));
@@ -326,6 +356,7 @@ export const getDiscountAnalytics = async (filters = {}, client = prisma) => {
         amount: true,
         deliveryFee: true,
         address: true,
+        locationPricingSnapshot: true,
         status: true,
         date: true,
         loyaltyDiscount: true,

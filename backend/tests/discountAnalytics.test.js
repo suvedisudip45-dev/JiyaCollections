@@ -110,6 +110,26 @@ test("discount analytics distinguishes marketing-card and admin order discounts"
   assert.equal(DISCOUNT_CATEGORIES[adminOrder[0].category], "Admin order discount");
 });
 
+test("discount analytics includes Admin price discounts but excludes price increases", () => {
+  const components = classifyOrderDiscounts({
+    id: "order-adjusted",
+    userId: "customer-1",
+    items: [],
+    locationPricingSnapshot: {
+      adminPriceAdjustments: [
+        { id: "discount-1", kind: "DISCOUNT", amount: "125.50", reason: "Price match" },
+        { id: "increase-1", kind: "INCREASE", amount: "40.00", reason: "Correction" },
+        { id: "invalid-1", kind: "DISCOUNT", amount: "not-a-number" },
+      ],
+    },
+  });
+
+  assert.equal(components.length, 1);
+  assert.equal(components[0].category, "ADMIN_ORDER");
+  assert.equal(components[0].amount, 125.5);
+  assert.equal(components[0].rewardName, "Price match");
+});
+
 test("discount analytics applies location and category filters consistently across breakdowns", async () => {
   const distributorA = "1b73a191-51a0-4b2d-9e49-52bbf776f7d1";
   const distributorB = "2b73a191-51a0-4b2d-9e49-52bbf776f7d2";
@@ -159,6 +179,12 @@ test("discount analytics applies location and category filters consistently acro
       amount: 75,
       deliveryFee: 0,
       address: { province: "Koshi Province", district: "Morang" },
+      locationPricingSnapshot: {
+        adminPriceAdjustments: [
+          { id: "admin-discount-1", kind: "DISCOUNT", amount: "30.00", reason: "Customer goodwill" },
+          { id: "admin-increase-1", kind: "INCREASE", amount: "50.00", reason: "Correction" },
+        ],
+      },
       status: "Delivered",
       date,
       loyaltyDiscount: 0,
@@ -199,9 +225,11 @@ test("discount analytics applies location and category filters consistently acro
     { id: distributorA, name: "Distributor A" },
     { id: distributorB, name: "Distributor B" },
   ];
+  let selectedPricingSnapshot = false;
   const client = {
     order: {
-      findMany: async ({ take, cursor }) => {
+      findMany: async ({ take, cursor, select }) => {
+        selectedPricingSnapshot = selectedPricingSnapshot || select.locationPricingSnapshot === true;
         const startIndex = cursor ? orders.findIndex((order) => order.id === cursor.id) + 1 : 0;
         return orders.slice(startIndex, startIndex + take);
       },
@@ -221,11 +249,28 @@ test("discount analytics applies location and category filters consistently acro
   };
 
   const report = await getDiscountAnalytics({ period: "all" }, client);
-  assert.equal(report.summary.totalDiscount, 70);
+  assert.equal(selectedPricingSnapshot, true);
+  assert.equal(report.summary.totalDiscount, 100);
   assert.equal(report.summary.ordersWithDiscount, 2);
-  assert.equal(report.breakdowns.distributorCategories.length, 4);
+  assert.equal(report.breakdowns.distributorCategories.length, 5);
   assert.equal(report.breakdowns.customers.rows.length, 2);
   assert.equal(report.breakdowns.orders.rows.length, 2);
+  const adminCategory = report.breakdowns.categories.find((row) => row.category === "ADMIN_ORDER");
+  assert.equal(adminCategory.amount, 30);
+  const adminOrder = report.breakdowns.orders.rows.find((row) => row.orderId === "order-b");
+  assert.deepEqual(adminOrder.discountBreakdown.find((entry) => entry.category === "ADMIN_ORDER"), {
+    category: "ADMIN_ORDER",
+    label: "Admin order discount",
+    amount: 30,
+    productName: "",
+    productCategory: "",
+    size: "",
+    color: "",
+    quantity: 0,
+    percentage: 0,
+    rewardName: "Customer goodwill",
+    cardCode: "",
+  });
 
   const filtered = await getDiscountAnalytics({
     period: "all",
@@ -242,4 +287,11 @@ test("discount analytics applies location and category filters consistently acro
   assert.equal(filtered.breakdowns.distributors[0].distributorName, "Distributor A");
   assert.equal(filtered.breakdowns.customers.rows[0].customer.name, "Customer A");
   assert.equal(filtered.breakdowns.orders.rows[0].discountBreakdown[0].label, "Place-wise discount");
+
+  const adminFiltered = await getDiscountAnalytics({
+    period: "all",
+    category: "ADMIN_ORDER",
+  }, client);
+  assert.equal(adminFiltered.summary.totalDiscount, 30);
+  assert.equal(adminFiltered.breakdowns.categories[0].category, "ADMIN_ORDER");
 });
