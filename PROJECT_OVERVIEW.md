@@ -37,6 +37,7 @@ The planned first release is basic website and manually entered social-media cus
 ### Fully implemented / active
 
 - Customer storefront browsing, cart, wishlist, product search, COD order placement, return/exchange flows, and promotional marketing-card discount/reward UX. Marketing cards are not payment instruments.
+- Marketing-card reporting supports partner-scoped scan, unique-customer, campaign, offer-type, and province/district aggregates with all-time, weekly/monthly, and custom date filtering. Admin Own Store analytics additionally sums actual checkout discount amounts; no monetary total is inferred for partner-store QR redemptions.
 - Customer checkout now verifies server-authoritative location pricing by province/district and stores the resolved local-discount manufacturer, price snapshot, and assignment context on the order.
 - Admin portal with catalog management, orders, manufacturer management, inventory monitoring, financing/accounting, tax, refunds, shared shipment-rate tiers with optional corridor overrides, access control, and exchange/return reconciliation.
 - Customer, Admin, Manufacturer, Distributor, Driver, and Marketing Partner workspaces have a separate account- and active-role-scoped in-app notification inbox. It covers order lifecycle events for relevant participants and new-product announcements for active customers; this is separate from outbound SMS/email delivery.

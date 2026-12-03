@@ -4,6 +4,7 @@ import { toast } from "react-toastify";
 import { backendUrl } from "../App";
 import PrintSheetModal from "../components/PrintSheetModal";
 import MarketingPartnerOverview from "../components/marketing/MarketingPartnerOverview";
+import MarketingCardAnalytics from "../components/marketing/MarketingCardAnalytics";
 import { getDistrictsForProvince, useLocationLookups } from "../utils/locationLookups";
 
 // ─── helpers ────────────────────────────────────────────────────────────────
@@ -137,6 +138,7 @@ const InvalidateModal = ({ count, onConfirm, onClose, working }) => {
 // ─── TABS ────────────────────────────────────────────────────────────────────
 const TABS = [
   { key: "overview",  label: "📊 Overview & Stats" },
+  { key: "analytics", label: "📈 Own Store Analytics" },
   { key: "tracker",   label: "🗃️ Card Tracker" },
   { key: "setup",     label: "⚙️ Setup & Generate" },
 ];
@@ -604,6 +606,10 @@ const MarketingCards = ({ token }) => {
             )}
           </section>
         </div>
+      )}
+
+      {!loading && tab === "analytics" && (
+        <MarketingCardAnalytics token={token} campaigns={campaigns} />
       )}
 
       {/* ══ TRACKER TAB ═══════════════════════════════════════════════════════ */}

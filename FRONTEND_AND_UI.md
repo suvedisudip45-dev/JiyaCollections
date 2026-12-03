@@ -525,7 +525,7 @@ The marketing portal is built around a protected dashboard layout and includes t
 | `/profile` | Partner profile |
 | `/settings` | Settings |
 
-This portal is clearly structured around the backend `marketing-cards` router and is meant to be partner-scoped rather than admin-scoped.
+This portal is clearly structured around the backend `marketing-cards` router and is meant to be partner-scoped rather than admin-scoped. The Dashboard timeframe filters scan, unique-customer, redemption, and gift counts. Reports supports all-time, today, week, month, year, and custom date ranges plus campaign, province, and district filters; campaign/offer and scan-location tables are aggregates and do not expose customer identities. Partner reports show redemption counts by offer type, not monetary discount totals, because partner-store QR redemption does not capture an order subtotal or applied amount.
 
 ## 6. Client-Side State and Flow
 
@@ -550,7 +550,8 @@ This portal is clearly structured around the backend `marketing-cards` router an
 4. Storefront Content Settings updates the announcement bar, shared storefront header/footer logo, homepage carousel slides, and three policy/benefit cards, including image uploads, headings, and descriptions. Carousel destinations remain fixed while slide copy and images are editable; removing a custom slide image restores catalog-image fallback. Uploaded images are managed through the protected image-upload endpoint, and the storefront reloads this content from the public endpoint.
 5. Route access is checked against the route-permission map.
 6. Each module calls the backend APIs for product, order, accounting, or access-management actions.
-7. The Returns page displays the distributor assigned to each distributor-handled order, its fulfillment status, and return-received date alongside evidence; settling a verified distributor refund still requires selecting the company treasury payout account.
+7. Marketing Cards includes an Own Store Analytics tab with date, campaign, province, and district filters. It reports campaign and offer redemption totals and actual checkout discounts recorded in Own Store orders; it does not infer a currency amount for partner-store redemptions.
+8. The Returns page displays the distributor assigned to each distributor-handled order, its fulfillment status, and return-received date alongside evidence; settling a verified distributor refund still requires selecting the company treasury payout account.
 
 ### Manufacturer flow
 

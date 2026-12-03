@@ -14,6 +14,10 @@ export const metricsApi = {
   get: () => api.get("/api/marketing-cards/partner/metrics"),
 };
 
+export const analyticsApi = {
+  get: (params = {}) => api.get("/api/marketing-cards/partner/analytics", { params }),
+};
+
 export const redemptionsApi = {
   list: (params = {}) => api.get("/api/marketing-cards/partner/redemptions", { params }),
 };

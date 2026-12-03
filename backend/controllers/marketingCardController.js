@@ -22,6 +22,10 @@ import {
 } from "../services/marketingCardService.js";
 import { getAdminMarketingPartnerDetail } from "../services/marketingPartnerService.js";
 import {
+  getOwnStoreMarketingCardAnalytics,
+  getPartnerCardAnalytics,
+} from "../services/marketingCardAnalyticsService.js";
+import {
   claimCustomerReward,
   linkCustomerCard,
   listClaimedCustomerRewards,
@@ -183,6 +187,23 @@ export const adminCardMetrics = async (_req, res) => {
   try { return res.json({ success: true, metrics: await getCardMetrics() }); } catch (error) { return sendError(res, error); }
 };
 
+export const adminOwnStoreCardAnalytics = async (req, res) => {
+  try {
+    const analytics = await getOwnStoreMarketingCardAnalytics(req.query);
+    return res.json({ success: true, ...analytics });
+  } catch (error) {
+    if (error.code === "INVALID_INPUT") {
+      return res.status(400).json({ success: false, message: error.message, code: "INVALID_INPUT" });
+    }
+    console.error("Failed to load own-store marketing card analytics:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to load own-store marketing card analytics.",
+      code: "MARKETING_CARD_ANALYTICS_FAILED",
+    });
+  }
+};
+
 export const adminInvalidate = async (req, res) => {
   try {
     const { cardIds, reason } = req.body;
@@ -306,4 +327,21 @@ export const customerRevealCard = async (req, res) => {
 
 export const customerRedeemBenefit = async (req, res) => {
   try { return res.status(201).json({ success: true, redemption: await redeemCustomerBenefit({ customerId: req.userId, cardId: req.params.cardId, benefitId: req.params.benefitId }), message: "Benefit redeemed successfully." }); } catch (error) { return sendError(res, error); }
+};
+
+export const partnerCardAnalytics = async (req, res) => {
+  try {
+    const analytics = await getPartnerCardAnalytics({ ...req.query, partnerId: req.partnerId });
+    return res.json({ success: true, ...analytics });
+  } catch (error) {
+    if (error.code === "INVALID_INPUT") {
+      return res.status(400).json({ success: false, message: error.message, code: "INVALID_INPUT" });
+    }
+    console.error("Failed to load marketing partner card analytics:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to load marketing card analytics.",
+      code: "MARKETING_CARD_ANALYTICS_FAILED",
+    });
+  }
 };

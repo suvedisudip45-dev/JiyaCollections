@@ -395,7 +395,9 @@ continues to reconcile already-recorded collaboration sales.
 - `POST /api/delivery/admin/:id/resolve-ncm-handoff`
 - `POST /api/delivery/manufacturer/return` requests an NCM return for an eligible manufacturer/distributor delivery. The request remains `RETURN_REQUESTED`; it does not set physical `returnedAt`, mark the order fully returned, reverse COD/payment, or post a refund/restock/accounting adjustment. Delivery settlement writes are part of the webhook transaction and failures propagate for retry.
 - `GET /api/marketing-cards/admin/cards`
+- `GET /api/marketing-cards/admin/analytics` returns filtered Own Store campaign scans, unique scanners, redeemed offer types, scan locations, and actual checkout discount totals; it requires `marketing_card:admin_manage`.
 - `GET /api/marketing-cards/admin/partners/:partnerId/analytics` returns partner-scoped campaign, distributor, and province/district aggregate reporting; it requires `marketing_card:analytics_read`.
+- `GET /api/marketing-cards/partner/analytics` returns only aggregate scan and redemption reporting scoped to the authenticated partner. Both analytics routes accept optional `from`, `to`, `campaignId`, `province`, and `district` filters. Date bounds are inclusive Kathmandu calendar dates; scan counts represent unique cards successfully scanned, and scanner counts are distinct customers. Actual discount currency totals are available only for Own Store checkout rewards; partner-store QR redemptions do not record purchase totals or applied discount amounts.
 - `POST /api/marketing-cards/customer/cards/scan`
 - `GET /api/admin/gifts/catalog`, `POST /api/admin/gifts/catalog`, `DELETE /api/admin/gifts/catalog/:id` (archive)
 - `GET /api/admin/gifts/tiers`, `POST /api/admin/gifts/tiers`, and `POST /api/admin/gifts/assign-distributor`

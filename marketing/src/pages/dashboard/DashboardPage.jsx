@@ -2,9 +2,9 @@ import React, { useState, useEffect, useCallback } from "react";
 import { Link } from "react-router-dom";
 import {
   Megaphone, CreditCard, CheckCircle2, Gift, RefreshCcw,
-  ArrowRight, TrendingUp, Layers, MapPin, AlertCircle, ChevronRight
+  ArrowRight, MapPin, AlertCircle, ChevronRight
 } from "lucide-react";
-import { metricsApi, campaignsApi } from "../../api";
+import { metricsApi, analyticsApi, campaignsApi } from "../../api";
 import { getErrorMessage } from "../../api/client";
 import { useAuth } from "../../auth/AuthContext";
 import Badge from "../../components/common/Badge";
@@ -18,6 +18,18 @@ const TIME_RANGES = [
   { id: "month", label: "This Month" },
   { id: "year", label: "This Year" },
 ];
+
+const getAnalyticsRange = (range) => {
+  if (range === "all") return {};
+  const today = new Date();
+  const to = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  if (range === "week") start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+  if (range === "month") start.setDate(1);
+  if (range === "year") start.setMonth(0, 1);
+  const from = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}-${String(start.getDate()).padStart(2, "0")}`;
+  return { from, to };
+};
 
 const StatCard = ({ title, value, subtitle, icon: Icon, color, linkTo }) => {
   const content = (
@@ -50,6 +62,7 @@ const DashboardPage = () => {
   const { partner } = useAuth();
   const [selectedRange, setSelectedRange] = useState("all");
   const [metrics, setMetrics] = useState(null);
+  const [activity, setActivity] = useState(null);
   const [campaigns, setCampaigns] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -58,18 +71,23 @@ const DashboardPage = () => {
     setLoading(true);
     setError(null);
     try {
-      const [mRes, cRes] = await Promise.all([
+      const [mRes, analyticsRes, cRes] = await Promise.all([
         metricsApi.get(),
+        analyticsApi.get(getAnalyticsRange(selectedRange)),
         campaignsApi.list({ limit: 5 }),
       ]);
-      if (mRes.data?.success) setMetrics(mRes.data.metrics);
-      if (cRes.data?.success) setCampaigns(cRes.data.campaigns || []);
+      if (!mRes.data?.success) throw new Error(mRes.data?.message || "Card metrics response was unsuccessful.");
+      if (!analyticsRes.data?.success) throw new Error(analyticsRes.data?.message || "Analytics response was unsuccessful.");
+      if (!cRes.data?.success) throw new Error(cRes.data?.message || "Campaign response was unsuccessful.");
+      setMetrics(mRes.data.metrics);
+      setActivity(analyticsRes.data.metrics);
+      setCampaigns(cRes.data.campaigns || []);
     } catch (err) {
       setError(getErrorMessage(err, "Failed to load dashboard data."));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [selectedRange]);
 
   useEffect(() => {
     fetchData();
@@ -118,7 +136,6 @@ const DashboardPage = () => {
   const totalCampaigns = metrics?.totalCampaigns || 0;
 
   // Calculate funnel stages
-  const generated = physical.GENERATED || 0;
   const assigned = (physical.ASSIGNED || 0) + (physical.RECEIVED || 0) + (physical.AVAILABLE || 0) + (physical.ATTACHED || 0);
   const attached = physical.ATTACHED || 0;
 
@@ -221,6 +238,29 @@ const DashboardPage = () => {
           linkTo="/redemptions"
         />
       </div>
+
+      <section className="rounded-2xl border border-[var(--mp-line)] bg-white p-5 shadow-sm">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-[var(--mp-ink)]">Customer activity for selected period</h3>
+            <p className="mt-0.5 text-[11px] text-[var(--mp-muted)]">Based on completed card scans and redeemed benefits.</p>
+          </div>
+          <Link to="/reports" className="text-xs font-bold text-brand-600 hover:text-brand-700">Detailed reports →</Link>
+        </div>
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          {[
+            ["Cards scanned", activity?.scannedCards],
+            ["Unique customers", activity?.uniqueScanners],
+            ["Rewards redeemed", activity?.rewardsRedeemed],
+            ["Gifts redeemed", activity?.giftsRedeemed],
+          ].map(([label, value]) => (
+            <div key={label} className="rounded-xl bg-[var(--mp-bg)] p-3">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--mp-muted)]">{label}</span>
+              <p className="mt-1 text-xl font-extrabold text-[var(--mp-ink)]">{Number(value || 0).toLocaleString()}</p>
+            </div>
+          ))}
+        </div>
+      </section>
 
       {/* Main Grid: Funnel & Campaigns */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

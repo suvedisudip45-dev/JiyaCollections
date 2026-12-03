@@ -44,6 +44,34 @@ store operation was inspected.
   redemption. `MarketingCardEvent` records lifecycle actions, and Admin and
   partner reporting expose card, scan, and redemption aggregates.
 
+## Reporting semantics
+
+- Partner analytics are scoped to the authenticated marketing partner and
+  support inclusive Kathmandu-calendar `from`/`to` dates, campaign, province,
+  and district filters.
+  Scan totals count successful customer-card scan/link records (one per card);
+  unique scanner totals count distinct customer accounts. Results include
+  campaign, benefit type/name, scan date, and scan-location aggregates without
+  returning customer identities.
+- The partner dashboard timeframe applies to scan, distinct-customer,
+  redemption, and gift totals. The report additionally supports custom dates,
+  campaign selection, and province/district filters.
+- Admin Own Store analytics use the same filters and show campaign/offer and
+  location aggregates. Actual discount totals are summed from the `discountAmount`
+  snapshot saved on non-cancelled Own Store checkout orders, matched to a
+  benefit with a `REDEEMED` record in the selected period. Date filters use the
+  relevant recorded timestamp: `scannedAt`, `redeemedAt`, checkout `Order.date`,
+  or gift `fulfilledAt`.
+  Gift redemptions and fulfilled card-gift entitlements are reported separately.
+  The Admin report also lists the latest 100 matching scan records with card
+  code, campaign, offer, scan time/location, and recorded discount, without
+  customer identity. A partner-store QR redemption does not capture its purchase
+  subtotal or applied discount, so the system reports its redemption count but
+  does not estimate a currency amount from the configured percentage.
+- Offer reporting groups by the persisted benefit type and name rather than a
+  hard-coded list, so newly added benefit types remain visible in aggregate
+  reports.
+
 ## Requirement assessment
 
 | Requirement | Source finding | Release assessment |
