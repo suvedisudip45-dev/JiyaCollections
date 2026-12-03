@@ -216,7 +216,9 @@ test("customer cancellation is allowed only before any NCM handoff attempt", () 
 test("exchange NCM statuses normalize pickup and both delivery legs", () => {
   assert.equal(mapExchangeNcmStatus("Pickup Complete"), "PICKUP_COMPLETE");
   assert.equal(mapExchangeNcmStatus("pickup_completed"), "PICKUP_COMPLETE");
+  assert.equal(mapExchangeNcmStatus("Drop off Order Created"), "PICKUP_PENDING");
   assert.equal(mapExchangeNcmStatus("Delivered"), "DELIVERED");
+  assert.equal(mapExchangeNcmStatus("RETURNED"), "DELIVERED_TO_VENDOR");
   assert.equal(mapExchangeNcmStatus("Sent to Vendor"), "DELIVERED_TO_VENDOR");
   assert.equal(mapExchangeNcmStatus("Sent for Delivery"), "IN_TRANSIT");
   assert.equal(isExchangeReturnReceiptConfirmed({
@@ -231,6 +233,58 @@ test("exchange NCM statuses normalize pickup and both delivery legs", () => {
     mappedStatus: "DELIVERED_TO_VENDOR",
     currentStatus: "AWAITING_PICKUP",
   }), true);
+});
+
+test("RETURNED on the exchange return waybill unlocks manufacturer inspection", async (t) => {
+  const submittedAt = new Date("2026-10-16T08:00:00.000Z");
+  let request = {
+    id: "exchange-returned-waybill",
+    status: "IN_PROGRESS",
+    deliveryRoute: "NCM",
+    ncmReturnOrderId: 12400,
+    ncmReplacementOrderId: 12401,
+    ncmSubmissionAttemptedAt: submittedAt,
+    returnPickupStatus: "PICKUP_PENDING",
+    returnPickupCompletedAt: null,
+    manufacturerReceivedAt: null,
+    replacementStatus: "IN_TRANSIT",
+    replacementDeliveredAt: null,
+    replacementStockReservedAt: null,
+    replacementStockConsumedAt: null,
+    inspectionResult: null,
+    cardId: null,
+    customerId: null,
+  };
+  const events = [];
+  const tx = {
+    orderExchangeRequest: {
+      findUnique: async () => ({ ...request }),
+      update: async ({ data }) => {
+        request = { ...request, ...data };
+        return { ...request };
+      },
+    },
+    orderExchangeEvent: {
+      create: async ({ data }) => {
+        events.push(data);
+        return data;
+      },
+    },
+  };
+  stubMethod(t, prisma.orderExchangeRequest, "findFirst", async () => ({ ...request }));
+  stubMethod(t, prisma, "$transaction", async (callback) => callback(tx));
+
+  const applied = await applyExchangeNcmStatus({
+    ncmOrderId: 12400,
+    status: "RETURNED",
+    timestamp: "2026-10-16T10:00:00.000Z",
+  });
+
+  assert.equal(applied, true);
+  assert.equal(request.returnPickupStatus, "DELIVERED_TO_VENDOR");
+  assert.equal(request.manufacturerReceivedAt.toISOString(), "2026-10-16T10:00:00.000Z");
+  assert.equal(request.status, "RETURN_RECEIVED");
+  assert.equal(events[0].eventType, "NCM_RETURN_DELIVERED_TO_VENDOR");
 });
 
 test("return-only NCM vendor receipt labels cannot complete the exchange replacement leg", async (t) => {
@@ -660,6 +714,10 @@ test("return webhooks ignore original delivery completion until the return leg s
     lifecycleStatus: "PENDING_ADMIN_REVIEW",
     returnPickupStatus: undefined,
   });
+  assert.deepEqual(nextCustomerReturnNcmState({ currentStatus: "NCM_RETURN_INITIATED", status: "Drop off Order Created" }), {
+    lifecycleStatus: "NCM_RETURN_INITIATED",
+    returnPickupStatus: "PICKUP_PENDING",
+  });
   assert.deepEqual(nextCustomerReturnNcmState({ currentStatus: "NCM_RETURN_INITIATED", status: "Pickup Complete" }), {
     lifecycleStatus: "RETURN_IN_TRANSIT",
     returnPickupStatus: "PICKUP_COMPLETE",
@@ -669,6 +727,10 @@ test("return webhooks ignore original delivery completion until the return leg s
     returnPickupStatus: undefined,
   });
   assert.deepEqual(nextCustomerReturnNcmState({ currentStatus: "NCM_RETURN_INITIATED", status: "Sent to Vendor" }), {
+    lifecycleStatus: "RECEIVED_AT_WAREHOUSE",
+    returnPickupStatus: "DELIVERED_TO_MANUFACTURER",
+  });
+  assert.deepEqual(nextCustomerReturnNcmState({ currentStatus: "NCM_RETURN_INITIATED", status: "RETURNED" }), {
     lifecycleStatus: "RECEIVED_AT_WAREHOUSE",
     returnPickupStatus: "DELIVERED_TO_MANUFACTURER",
   });

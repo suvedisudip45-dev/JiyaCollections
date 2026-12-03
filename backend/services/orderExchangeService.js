@@ -1713,9 +1713,9 @@ export const resolveUnknownExchangeSubmission = async ({ requestId, adminId, out
 export const mapExchangeNcmStatus = (status, event) => {
   const value = normalized(status || event).replace(/[_-]+/g, " ");
   if (["pickup complete", "pickup completed"].includes(value)) return "PICKUP_COMPLETE";
-  if (["returned to vendor", "sent to vendor"].includes(value)) return "DELIVERED_TO_VENDOR";
+  if (["returned", "returned to vendor", "sent to vendor"].includes(value)) return "DELIVERED_TO_VENDOR";
   if (["delivered", "delivery complete", "delivery completed"].includes(value)) return "DELIVERED";
-  if (["sent for pickup", "pickup order created"].includes(value)) return "PICKUP_PENDING";
+  if (["sent for pickup", "pickup order created", "drop off order created"].includes(value)) return "PICKUP_PENDING";
   if (["sent for delivery", "dispatched", "arrived", "out for delivery"].includes(value)) return "IN_TRANSIT";
   return String(status || event || "UNKNOWN").slice(0, 64);
 };

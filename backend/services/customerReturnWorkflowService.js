@@ -1189,7 +1189,7 @@ export const nextCustomerReturnNcmState = ({ currentStatus, currentPickupStatus,
   const statusText = normalize(status || event).replace(/[_-]+/g, " ");
   let lifecycleStatus = currentStatus;
   let returnPickupStatus = currentPickupStatus;
-  if (["sent for pickup", "pickup order created", "return requested", "return initiated"].includes(statusText)) {
+  if (["sent for pickup", "pickup order created", "drop off order created", "return requested", "return initiated"].includes(statusText)) {
     returnPickupStatus = "PICKUP_PENDING";
   } else if (["pickup complete", "pickup completed"].includes(statusText)) {
     returnPickupStatus = "PICKUP_COMPLETE";
@@ -1203,10 +1203,10 @@ export const nextCustomerReturnNcmState = ({ currentStatus, currentPickupStatus,
   } else if (["arrived", "order arrived"].includes(statusText)) {
     returnPickupStatus = "ARRIVED_AT_DESTINATION";
     if (["NCM_RETURN_INITIATED", "RETURN_IN_TRANSIT"].includes(currentStatus)) lifecycleStatus = "RETURN_IN_TRANSIT";
-  } else if (["delivered", "delivery complete", "delivery completed", "returned to vendor", "sent to vendor"].includes(statusText)) {
+  } else if (["delivered", "delivery complete", "delivery completed", "returned", "returned to vendor", "sent to vendor"].includes(statusText)) {
     if (
       currentStatus === "RETURN_IN_TRANSIT" ||
-      (["returned to vendor", "sent to vendor"].includes(statusText) && currentStatus === "NCM_RETURN_INITIATED")
+      (["returned", "returned to vendor", "sent to vendor"].includes(statusText) && currentStatus === "NCM_RETURN_INITIATED")
     ) {
       returnPickupStatus = "DELIVERED_TO_MANUFACTURER";
       lifecycleStatus = "RECEIVED_AT_WAREHOUSE";
