@@ -149,15 +149,22 @@ The component tree includes:
 
 The storefront checkout is designed around server-authoritative pricing rather than local product-price assumptions. `ShopContext`, `Product.jsx`, `Cart.jsx`, and `PlaceOrder.jsx` fetch or verify current location-aware pricing using the customer’s saved address or selected province/district, and they reject stale or invalid quote state before creating an order. Customer order totals round to the nearest 0 or 5 rupees: final digits 0–3 round down, 4–7 round to 5, and 8–9 round up to the next ten. The backend applies this rule to the saved total, including split-shipment orders.
 
-The first production customer-order payment method is COD only. Storefront
-checkout submits COD; Admin social-media order entry displays COD as a fixed
-tender and the API rejects other methods. Marketing cards are promotional
-benefits, not payment cards, and no payment gateway or payment-provider callback
-is part of this release.
+Storefront checkout submits COD; Admin social-media order entry remains COD.
+In Admin order control, authorized staff can make a fixed-NPR discount or
+increase to the final amount including delivery, and can record a full bank
+transfer/QR prepayment for an unpaid storefront order. Both actions require a
+reason/reference and are locked after payment or carrier/driver handoff.
+Recording payment marks the order paid and clears COD, but leaves delivery
+status unchanged; only confirmed fulfillment marks it delivered. Marketing
+cards are promotional benefits, not payment cards, and no payment gateway or
+payment-provider callback is part of this release.
 
 In Admin order control, a delivered NCM COD order is shown as paid by the
 customer via NCM. The order's recorded-payment flag remains separate from the
 carrier's COD remittance and is not changed by the delivery status alone.
+Customer order history and tracking show **Paid** for a recorded full payment
+or a delivered NCM COD order; otherwise they show the exact amount due and when
+it is due. Partial payments are not currently supported.
 
 The nearest-NPR-5 behavior is the existing commercial checkout convention, not the internal accounting NPR two-decimal HALF_EVEN policy. The backend keeps exact Decimal calculation values in a version-3 pricing snapshot under the order's existing `locationPricingSnapshot` JSON field and keeps legacy numeric order fields for portal/API compatibility. The snapshot preserves accepted pricing and order-level discount components for downstream delivery accounting and the customer receipt; it does not reprice historical orders. Approval/effective date for the commercial rounding convention is not documented.
 

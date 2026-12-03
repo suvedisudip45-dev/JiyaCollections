@@ -274,7 +274,7 @@ const buildOrderListItem = (order) => {
     orderReference: order.orderReference,
     userId: order.userId,
     items: parsedItems,
-    amount: Number(order.amount || 0),
+    amount: Number(exactPricingApiFields(order).amountDecimal || 0),
     deliveryFee: Number(order.deliveryFee || 0),
     ...exactPricingApiFields(order),
     address,

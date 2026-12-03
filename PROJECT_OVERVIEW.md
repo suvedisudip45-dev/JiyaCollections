@@ -14,7 +14,7 @@ The repository separates factory production and replenishment from customer-faci
 
 ## First production release boundary
 
-The planned first release is basic website and manually entered social-media customer orders with one active distributor and COD as the only order payment method. Bank/debit/credit-card gateways, payment processors, card-token storage, PCI payment processing, and payment-provider webhooks are out of scope. Marketing cards are promotional instruments only. The system has COD, delivery, return/exchange, gift, and marketing-card workflows, but the readiness assessment records the material partial implementations and pre-release gates; this summary is not a production approval.
+The planned first release is basic website and manually entered social-media customer orders with one active distributor and COD as the checkout default. Before carrier/driver handoff, authorized Admins may record a manually verified full bank/QR prepayment for an unpaid storefront order; this is booked as a customer advance and does not change delivery status. Bank/debit/credit-card gateways, payment processors, card-token storage, PCI payment processing, and payment-provider webhooks are out of scope. Marketing cards are promotional instruments only. The system has COD, delivery, return/exchange, gift, and marketing-card workflows, but the readiness assessment records the material partial implementations and pre-release gates; this summary is not a production approval.
 
 ## 2. Technology Stack
 
@@ -26,7 +26,7 @@ The planned first release is basic website and manually entered social-media cus
 | Manufacturer portal | React 19.2.8 + Vite 8 + Tailwind |
 | API auth | JWT access/refresh tokens; custom RBAC enforcement; privileged-portal MFA controlled by backend `MFA_ENABLED` (enabled by default) |
 | Storage | Cloudinary integration for product/media/contract uploads and account profile images |
-| Payments | First production release is COD only. No bank/debit/credit-card gateway, processor, card-token, PCI-processing, or payment-provider callback path is included |
+| Payments | Checkout defaults to COD; Admin can record full manual bank/QR prepayments as customer advances. No payment gateway, processor, card-token, PCI-processing, or payment-provider callback path is included |
 | Email / SMS / notifications | SMTP + Sparrow SMS primitives and a notification worker, but production enablement is still gated |
 | Delivery integration | Nepal Can Move APIs and webhook handlers |
 | UI libraries | `react-toastify`, `lucide-react`, `qrcode`, `jspdf`, `xlsx`, `leaflet` |

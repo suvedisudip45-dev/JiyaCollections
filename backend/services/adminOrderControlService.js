@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { prisma } from "../config/db.js";
 import { recordSystemAudit } from "./auditService.js";
 import { createPortalNotificationForProfile } from "./portalNotificationService.js";
+import { pricingSnapshotAmounts } from "./checkoutPricingService.js";
 
 const ORDER_CONTROL_SELECT = {
   id: true,
@@ -9,6 +10,7 @@ const ORDER_CONTROL_SELECT = {
   items: true,
   amount: true,
   deliveryFee: true,
+  locationPricingSnapshot: true,
   address: true,
   status: true,
   paymentMethod: true,
@@ -82,10 +84,39 @@ const ORDER_CONTROL_SELECT = {
       journalEntryId: true,
     },
   },
+  adminPriceAdjustments: {
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: 50,
+    select: {
+      id: true,
+      kind: true,
+      amount: true,
+      reason: true,
+      previousTotal: true,
+      adjustedTotal: true,
+      createdBy: true,
+      createdAt: true,
+    },
+  },
+  adminPaymentReceipt: {
+    select: {
+      id: true,
+      amount: true,
+      tenderMethod: true,
+      externalPaymentReference: true,
+      financialAccountId: true,
+      cashTransactionId: true,
+      journalEntryId: true,
+      receivedByAccountId: true,
+      receivedAt: true,
+      appliedAt: true,
+    },
+  },
 };
 
 const serializeOrder = (order) => ({
   ...order,
+  amount: Number(pricingSnapshotAmounts(order).finalPayableTotal),
   date: Number(order.date),
   items: Array.isArray(order.items) ? order.items : [],
   address: order.address && typeof order.address === "object" ? order.address : {},

@@ -21,9 +21,11 @@ const stableStringify = (value) => {
 
 const makeOrder = () => ({
   id: "order-1",
+  orderReference: "ORD123456",
   amount: 226,
   deliveryFee: 22.6,
   items: [{ productId: "product-1", quantity: 1, agreedUnitCogsVatInclusiveAtAcceptance: 100 }],
+  payment: false,
   paymentMethod: "COD",
   userId: "customer-1",
   customerName: "Customer One",
@@ -165,6 +167,33 @@ test("delivery outbox freezes the exact accepted checkout amounts from its versi
   assert.equal(created.payload.order.deliveryCharge, "2.5");
   assert.equal(created.payload.order.pricingSnapshot.version, 3);
   assert.equal(created.payload.order.pricingSnapshot.totals.finalPayableTotal, "102.75");
+});
+
+test("delivery outbox preserves bank/QR payment state and order reference for advance application", async () => {
+  let created;
+  const client = {
+    accountingEvent: {
+      upsert: async (args) => {
+        created = args.create;
+        return { id: "event-prepaid", ...args.create };
+      },
+    },
+  };
+
+  await enqueueDeliveredSaleAccounting({
+    order: {
+      ...makeOrder(),
+      orderReference: "ORDPAID123",
+      payment: true,
+      paymentMethod: "QR_PAYMENT",
+    },
+  }, { client });
+
+  assert.equal(created.sourceVersion, 2);
+  assert.equal(created.payload.snapshotVersion, 2);
+  assert.equal(created.payload.order.orderReference, "ORDPAID123");
+  assert.equal(created.payload.order.payment, true);
+  assert.equal(created.payload.order.paymentMethod, "QR_PAYMENT");
 });
 
 test("delivery accounting worker posts claimed events and marks them posted", async () => {

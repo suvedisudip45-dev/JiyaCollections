@@ -2,10 +2,14 @@ import crypto from "node:crypto";
 import { prisma } from "../config/db.js";
 import { logger } from "../utils/logger.js";
 import { postDeliveredOrderAccounting } from "./accountingPostingEngine.js";
-import { readOrderPricingSnapshot } from "./checkoutPricingService.js";
+import {
+  effectiveOrderPricingSnapshot,
+  pricingSnapshotAmounts,
+} from "./checkoutPricingService.js";
 
 const DELIVERY_SALE_SOURCE = "DELIVERY_SALE";
-const SNAPSHOT_VERSION = 1;
+const SNAPSHOT_VERSION = 2;
+const SUPPORTED_SNAPSHOT_VERSIONS = new Set([1, SNAPSHOT_VERSION]);
 const BATCH_SIZE = 25;
 const CLAIM_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_RETRY_DELAY_MS = 60 * 60 * 1000;
@@ -50,15 +54,18 @@ const buildDeliverySaleSnapshot = ({ order, deliveryOrder }) => {
   if (!order?.id) throw new Error("Delivered-sale accounting event requires an order ID.");
   const now = new Date();
   const effectiveAt = toIsoDate(deliveryOrder?.deliveredAt || order.deliveredAt, now);
-  const pricingSnapshot = readOrderPricingSnapshot(order.locationPricingSnapshot ?? order.pricingSnapshot);
+  const pricingSnapshot = effectiveOrderPricingSnapshot(order);
+  const payableAmount = pricingSnapshotAmounts(order).finalPayableTotal;
   const deliveryCharge = pricingSnapshot?.totals.deliveryFee ??
     String(order.deliveryCharge || order.deliveryFee || deliveryOrder?.customerDeliveryCharge || 0);
   const orderSnapshot = {
     id: String(order.id),
-    amount: pricingSnapshot?.totals.finalPayableTotal ?? String(order.amount ?? 0),
+    orderReference: order.orderReference ? String(order.orderReference) : null,
+    amount: payableAmount,
     deliveryCharge: String(deliveryCharge),
     ...(pricingSnapshot ? { pricingSnapshot } : {}),
     items: snapshotItems(order.items),
+    payment: Boolean(order.payment),
     paymentMethod: String(order.paymentMethod || "COD"),
     collectionDistributorId: order.collectionDistributorId ? String(order.collectionDistributorId) : null,
     userId: order.userId ? String(order.userId) : null,
@@ -124,7 +131,7 @@ const isValidSnapshot = (event) => {
   return event?.sourceType === DELIVERY_SALE_SOURCE &&
     event?.eventType === DELIVERY_SALE_SOURCE &&
     event?.idempotencyKey === `${DELIVERY_SALE_SOURCE}:${event.sourceId}` &&
-    payload?.snapshotVersion === SNAPSHOT_VERSION &&
+    SUPPORTED_SNAPSHOT_VERSIONS.has(payload?.snapshotVersion) &&
     payload?.order?.id === event.sourceId &&
     typeof payload.order.items === "string" &&
     event.payloadHash === crypto.createHash("sha256").update(stableStringify(payload)).digest("hex");

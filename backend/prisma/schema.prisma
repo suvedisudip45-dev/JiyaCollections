@@ -707,6 +707,8 @@ model Order {
   letterDeliveries                   LetterDelivery[]                      @relation("OrderLetterDelivery")
   marketingCardOrder                 MarketingCardOrder?
   exchangeRequests                   OrderExchangeRequest[]
+  adminPriceAdjustments              OrderPriceAdjustment[]
+  adminPaymentReceipt                OrderAdminPaymentReceipt?
   collaborationSales                 CollaborationSale[]
   manufacturerCostAllocations        ManufacturerInventoryCostAllocation[]
   assignedGift                       GiftCatalog?                          @relation("GiftCatalogOrder", fields: [assignedGiftId], references: [id], onDelete: SetNull)
@@ -726,6 +728,42 @@ model Order {
   @@index([updatedAt])
   @@index([status])
   @@index([payment])
+}
+
+model OrderPriceAdjustment {
+  id            String   @id @default(uuid())
+  orderId       String
+  idempotencyKey String  @unique @db.VarChar(191)
+  kind          String   @db.VarChar(16) // DISCOUNT | INCREASE
+  amount        Decimal  @db.Decimal(20, 2)
+  reason        String   @db.VarChar(500)
+  previousTotal Decimal  @db.Decimal(20, 2)
+  adjustedTotal Decimal  @db.Decimal(20, 2)
+  createdBy     String   @db.VarChar(191)
+  createdAt     DateTime @default(now())
+  order         Order    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([orderId, createdAt])
+}
+
+model OrderAdminPaymentReceipt {
+  id                        String   @id @default(uuid())
+  orderId                   String   @unique
+  idempotencyKey            String   @unique @db.VarChar(191)
+  amount                    Decimal  @db.Decimal(20, 2)
+  tenderMethod              String   @db.VarChar(32) // BANK_TRANSFER | QR_PAYMENT
+  externalPaymentReference  String   @db.VarChar(191)
+  financialAccountId        String   @db.VarChar(191)
+  cashTransactionId         String   @unique @db.VarChar(191)
+  journalEntryId            String   @unique @db.VarChar(191)
+  applicationJournalEntryId String?  @unique @db.VarChar(191)
+  accountingDocumentId      String?  @db.VarChar(191)
+  receivedByAccountId       String   @db.VarChar(191)
+  receivedAt                DateTime @default(now())
+  appliedAt                 DateTime?
+  order                     Order    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([receivedAt])
 }
 
 model DistributorReview {

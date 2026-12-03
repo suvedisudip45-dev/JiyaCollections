@@ -10,11 +10,14 @@ import {
   decimalFromStoredFloat,
   decimalQuantity,
   exactPricingApiFields,
+  effectiveOrderPricingSnapshot,
   hasNoOverDiscount,
+  pricingSnapshotAmounts,
   readOrderPricingSnapshot,
   requirePricingDecimal,
   roundCommercialOrderTotal,
   wholeOrderQuantity,
+  withAdminOrderPriceAdjustment,
   withOrderPricingSnapshot,
 } from "../services/checkoutPricingService.js";
 
@@ -203,6 +206,52 @@ test("v3 snapshots preserve typed discount provenance and reconcile accepted amo
   const invalidSnapshot = structuredClone(snapshot);
   invalidSnapshot.lines[0].discountComponents[0].amount = "19";
   assert.equal(readOrderPricingSnapshot(invalidSnapshot), null);
+});
+
+test("Admin fixed price changes update final payable totals without changing accepted line prices", () => {
+  const pricingSnapshot = createOrderPricingSnapshotV3({
+    lines: [{
+      productId: "product-1",
+      size: "M",
+      color: "Navy",
+      catalogUnitPrice: "100",
+      unitPrice: "100",
+      quantity: "2",
+      lineTotal: "200",
+    }],
+    subtotal: "200",
+    deliveryFee: "10",
+    preCommercialRoundingTotal: "210",
+    finalPayableTotal: "210",
+  });
+  const locationPricingSnapshot = withOrderPricingSnapshot(null, pricingSnapshot);
+  const adjustedSnapshot = withAdminOrderPriceAdjustment(locationPricingSnapshot, {
+    id: "adjustment-1",
+    kind: "DISCOUNT",
+    amount: "15",
+    reason: "Admin-approved customer discount.",
+    createdAt: new Date("2026-12-03T00:00:00.000Z"),
+  });
+  const order = { amount: 210, deliveryFee: 10, locationPricingSnapshot: adjustedSnapshot };
+  const effective = effectiveOrderPricingSnapshot(order);
+
+  assert.equal(pricingSnapshotAmounts(order).finalPayableTotal, "195");
+  assert.equal(effective.totals.orderDiscountTotal, "15");
+  assert.equal(effective.totals.preCommercialRoundingTotal, "195");
+  assert.equal(effective.lines[0].acceptedLineTotal, "200");
+  assert.equal(exactPricingApiFields(order).amountDecimal, "195");
+  assert.equal(readOrderPricingSnapshot(adjustedSnapshot).totals.finalPayableTotal, "210");
+
+  const increasedSnapshot = withAdminOrderPriceAdjustment(locationPricingSnapshot, {
+    id: "adjustment-2",
+    kind: "INCREASE",
+    amount: "20",
+    reason: "Admin-approved additional charge.",
+    createdAt: new Date("2026-12-03T00:00:00.000Z"),
+  });
+  const increasedOrder = { ...order, locationPricingSnapshot: increasedSnapshot };
+  assert.equal(pricingSnapshotAmounts(increasedOrder).finalPayableTotal, "230");
+  assert.equal(effectiveOrderPricingSnapshot(increasedOrder).totals.otherAdjustments, "20");
 });
 
 test("new order snapshot rejects values outside the legacy database amount range", () => {

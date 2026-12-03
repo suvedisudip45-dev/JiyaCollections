@@ -543,7 +543,7 @@ export const buildDeliveryInput = ({ order, assignment, manufacturer, packagingM
     instruction,
     packageDescription,
     vendorReference,
-    codAmount: itemAmount,
+    codAmount: String(order.paymentMethod || "COD").toUpperCase() === "COD" ? itemAmount : "0",
     originCandidates: origin === "KATHMANDU" ? ["TINKUNE", origin] : [origin],
   };
 };

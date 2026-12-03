@@ -9,7 +9,10 @@ import {
 import { classifySaleChannel, calculateLegacyManufacturerCommission } from "./accountingRecognitionPolicy.js";
 import { ensureAccountingParty } from "./accountingPartyService.js";
 import { hasValidVatSupplierIdentity } from "./manufacturerTaxIdentity.js";
-import { createAccountingDocument } from "./accountingSubledgerService.js";
+import {
+  allocatePaymentToDocuments,
+  createAccountingDocument,
+} from "./accountingSubledgerService.js";
 import { recordSystemAudit } from "./auditService.js";
 import {
   accountingDecimal,
@@ -19,7 +22,10 @@ import {
   multiplyDecimals,
   quantizeNprAmount,
 } from "./accountingDecimal.js";
-import { readOrderPricingSnapshot } from "./checkoutPricingService.js";
+import {
+  effectiveOrderPricingSnapshot,
+  pricingSnapshotAmounts,
+} from "./checkoutPricingService.js";
 import {
   resolveOrderTaxPoint,
   resolveOutputVatRatePercent,
@@ -725,16 +731,101 @@ export const postManufacturerLogisticsAccounting = async ({
   });
 };
 
+const applyAdminOrderAdvanceToInvoice = async ({
+  client,
+  order,
+  receipt,
+  invoice,
+  customerParty,
+  amount,
+}) => {
+  if (!customerParty?.id || !invoice?.id || !receipt?.cashTransactionId) {
+    throw new Error("Order prepayment is missing its customer, invoice, or cash receipt link.");
+  }
+  const receiptAmount = accountingDecimal(receipt.amount, "Order prepayment amount");
+  if (!receiptAmount.equals(amount)) {
+    throw Object.assign(new Error("Order prepayment does not match the delivered order total."), {
+      code: "ORDER_PREPAYMENT_AMOUNT_MISMATCH",
+    });
+  }
+
+  const applicationJournal = await postJournalEntry({
+    transactionDate: new Date(),
+    sourceType: "ORDER_CUSTOMER_ADVANCE_APPLICATION",
+    sourceId: receipt.id,
+    idempotencyKey: `ORDER_CUSTOMER_ADVANCE_APPLICATION:${receipt.id}`,
+    referenceNumber: `ADV-APP-${order.orderReference}`,
+    description: `Apply customer advance to delivered order ${order.orderReference}`,
+    createdBy: receipt.receivedByAccountId || "system",
+    lines: [
+      {
+        accountCode: "2140",
+        debit: amount,
+        credit: 0,
+        description: `Apply customer advance for order ${order.orderReference}`,
+        accountingPartyId: customerParty.id,
+      },
+      {
+        mappingKey: "CUSTOMER_RECEIVABLE_CONTROL",
+        debit: 0,
+        credit: amount,
+        description: `Settle customer receivable for order ${order.orderReference}`,
+        customerId: order.userId,
+        accountingPartyId: customerParty.id,
+      },
+    ],
+    client,
+  });
+
+  const allocationKey = `ORDER_ADMIN_PAYMENT_ALLOCATION:${receipt.id}:${invoice.id}`;
+  const existingAllocation = await client.accountingAllocation.findUnique({
+    where: { idempotencyKey: allocationKey },
+  });
+  if (existingAllocation) {
+    if (
+      existingAllocation.documentId !== invoice.id ||
+      existingAllocation.cashTransactionId !== receipt.cashTransactionId ||
+      existingAllocation.journalEntryId !== applicationJournal.id ||
+      !accountingDecimal(existingAllocation.amount).equals(amount)
+    ) {
+      throw new Error("Stored order advance allocation does not match its invoice and journal.");
+    }
+  } else {
+    const allocation = await allocatePaymentToDocuments({
+      partyId: customerParty.id,
+      amount,
+      journalEntryId: applicationJournal.id,
+      cashTransactionId: receipt.cashTransactionId,
+      allocationType: "CASH",
+      targetDocumentIds: [invoice.id],
+      notes: `Apply verified advance receipt ${receipt.id} to order ${order.orderReference}`,
+      idempotencyKey: `ORDER_ADMIN_PAYMENT_ALLOCATION:${receipt.id}`,
+    }, { client });
+    if (!allocation.unallocatedAmount.isZero() || !allocation.totalAllocated.equals(amount)) {
+      throw Object.assign(new Error("Order advance could not be fully allocated to its delivered-sale invoice."), {
+        code: "ORDER_PREPAYMENT_ALLOCATION_FAILED",
+      });
+    }
+  }
+
+  await client.orderAdminPaymentReceipt.update({
+    where: { id: receipt.id },
+    data: {
+      applicationJournalEntryId: applicationJournal.id,
+      accountingDocumentId: invoice.id,
+      appliedAt: new Date(),
+    },
+  });
+};
+
 export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => {
   const client = opts.client || prisma;
   const order = orderOrParams.order || orderOrParams;
   const deliveryOrder = orderOrParams.deliveryOrder || opts.deliveryOrder || null;
   if (!order || !order.id) return null;
 
-  const acceptedPricing = readOrderPricingSnapshot(order.pricingSnapshot ?? order.locationPricingSnapshot);
-  const grossAmount = quantizeNprAmount(
-    acceptedPricing?.totals.finalPayableTotal ?? String(order.amount ?? 0),
-  );
+  const acceptedPricing = effectiveOrderPricingSnapshot(order);
+  const grossAmount = quantizeNprAmount(pricingSnapshotAmounts(order).finalPayableTotal);
   if (!grossAmount.greaterThan(0)) {
     throw Object.assign(new Error("Delivered sale requires a positive source order amount."), {
       code: "DELIVERED_SALE_AMOUNT_INVALID",
@@ -946,7 +1037,30 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
   directLegacyInventoryCogs = quantizeNprAmount(directLegacyInventoryCogs);
   const paymentMethod = String(order.paymentMethod || "COD").toUpperCase();
   const isCod = paymentMethod === "COD";
-  if (order.payment === true && (!isCod || isSelfFulfilledDirectSale)) {
+  const orderAdminPaymentReceipt = order.payment === true && client.orderAdminPaymentReceipt
+    ? await client.orderAdminPaymentReceipt.findUnique({
+        where: { orderId: order.id },
+        select: {
+          id: true,
+          amount: true,
+          tenderMethod: true,
+          cashTransactionId: true,
+          journalEntryId: true,
+          applicationJournalEntryId: true,
+          accountingDocumentId: true,
+        },
+      })
+    : null;
+  const verifiedAdminAdvance = Boolean(
+    orderAdminPaymentReceipt &&
+    accountingDecimal(orderAdminPaymentReceipt.amount).equals(grossAmount) &&
+    orderAdminPaymentReceipt.tenderMethod === paymentMethod,
+  );
+  if (
+    order.payment === true &&
+    (!isCod || isSelfFulfilledDirectSale) &&
+    !verifiedAdminAdvance
+  ) {
     throw Object.assign(new Error("Delivered sale has a paid status without a source-linked customer receipt."), {
       code: "DELIVERED_SALE_TENDER_UNVERIFIED",
     });
@@ -1145,7 +1259,7 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
         if (!customerParty?.id) {
           throw new Error(`Customer accounting party is required for customer receivable ${order.id}.`);
         }
-        await createAccountingDocument({
+        const customerInvoice = await createAccountingDocument({
           documentType: "INVOICE",
           documentNumber: `DIRECT-${order.id}`,
           partyId: customerParty.id,
@@ -1157,6 +1271,16 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
           idempotencyKey: `DIRECT_ORDER_RECEIVABLE:${order.id}`,
           notes: `Customer receivable for delivered order ${order.id}.`,
         }, { client: tx });
+        if (orderAdminPaymentReceipt) {
+          await applyAdminOrderAdvanceToInvoice({
+            client: tx,
+            order,
+            receipt: orderAdminPaymentReceipt,
+            invoice: customerInvoice,
+            customerParty,
+            amount: grossAmount,
+          });
+        }
       }
 
       for (const costs of manufacturerCosts.values()) {

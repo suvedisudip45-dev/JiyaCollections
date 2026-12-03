@@ -498,6 +498,73 @@ test("delivered-sale explicitly supports legacy Float-backed source values witho
   assert.equal(state.documents[0].originalAmount.toFixed(2), "113.25");
 });
 
+test("delivered storefront sale applies a verified bank/QR advance to its customer invoice", async () => {
+  const { client, state } = createComprehensiveHarness();
+  const receipt = {
+    id: "advance-receipt-1",
+    amount: new Prisma.Decimal("113.00"),
+    tenderMethod: "QR_PAYMENT",
+    cashTransactionId: "cash-advance-1",
+    journalEntryId: "journal-advance-1",
+    receivedByAccountId: "admin-1",
+  };
+  const allocations = [];
+  let updatedReceipt = null;
+  client.orderAdminPaymentReceipt = {
+    findUnique: async () => receipt,
+    update: async ({ data }) => {
+      updatedReceipt = data;
+      return { ...receipt, ...data };
+    },
+  };
+  client.accountingDocument.findMany = async ({ where }) => state.documents.filter((document) =>
+    document.id === where.id.in[0] &&
+    document.partyId === where.partyId &&
+    document.side === where.side &&
+    ["OPEN", "PARTIALLY_PAID"].includes(document.status)
+  );
+  client.accountingDocument.updateMany = async ({ where, data }) => {
+    const document = state.documents.find((entry) => entry.id === where.id &&
+      entry.allocatedAmount.equals(where.allocatedAmount) &&
+      entry.remainingAmount.equals(where.remainingAmount) &&
+      entry.status === where.status);
+    if (!document) return { count: 0 };
+    Object.assign(document, data);
+    return { count: 1 };
+  };
+  client.accountingAllocation = {
+    findUnique: async ({ where }) => allocations.find((allocation) => allocation.idempotencyKey === where.idempotencyKey) || null,
+    create: async ({ data }) => {
+      const allocation = { id: `allocation-${allocations.length + 1}`, ...data };
+      allocations.push(allocation);
+      return allocation;
+    },
+  };
+
+  const saleJournal = await postDeliveredOrderAccounting({
+    id: "ord-prepaid-001",
+    userId: "user-prepaid-001",
+    customerName: "Customer Prepaid",
+    amount: 113,
+    deliveryFee: 0,
+    payment: true,
+    paymentMethod: "QR_PAYMENT",
+    orderType: "ONLINE_STORE",
+    items: [{ quantity: 1, costPrice: 0 }],
+  }, { client });
+
+  const applicationJournal = state.entries.find((entry) =>
+    entry.sourceType === "ORDER_CUSTOMER_ADVANCE_APPLICATION"
+  );
+  assert.equal(saleJournal.lines.find((line) => line.account.accountCode === "1130").debit.toFixed(2), "113.00");
+  assert.ok(applicationJournal);
+  assert.equal(applicationJournal.lines.find((line) => line.account.accountCode === "2140").debit.toFixed(2), "113.00");
+  assert.equal(applicationJournal.lines.find((line) => line.account.accountCode === "1130").credit.toFixed(2), "113.00");
+  assert.equal(allocations[0].cashTransactionId, receipt.cashTransactionId);
+  assert.equal(allocations[0].journalEntryId, applicationJournal.id);
+  assert.equal(updatedReceipt.appliedAt instanceof Date, true);
+});
+
 test("delivered-sale rejects order amounts outside the database Decimal range before writes", async () => {
   const { client, state } = createComprehensiveHarness();
   await assert.rejects(

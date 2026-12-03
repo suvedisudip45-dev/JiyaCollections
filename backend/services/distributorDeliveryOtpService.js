@@ -3,8 +3,8 @@ import { prisma } from "../config/db.js";
 import { createNotificationInTransaction } from "../notifications/notificationService.js";
 import { loadNotificationConfig } from "../notifications/config.js";
 import { encryptNotificationText } from "../utils/secureNotificationPayload.js";
-import { accountingDecimal, addDecimals, quantizeNprAmount } from "./accountingDecimal.js";
-import { readOrderPricingSnapshot } from "./checkoutPricingService.js";
+import { accountingDecimal, quantizeNprAmount } from "./accountingDecimal.js";
+import { pricingSnapshotAmounts } from "./checkoutPricingService.js";
 import { generateSecureOtp, loadOtpConfig } from "./otpService.js";
 import { TOO_MANY_REQUESTS_MESSAGE } from "../utils/rateLimitMessage.js";
 
@@ -30,13 +30,10 @@ const parseAddress = (address) => {
 
 export const formatCollectionAmount = (order) => {
   try {
-    const snapshot = readOrderPricingSnapshot(order?.locationPricingSnapshot);
-    const amount = snapshot
-      ? accountingDecimal(snapshot.totals.finalPayableTotal, "Order amount")
-      : addDecimals(
-          accountingDecimal(String(order?.amount ?? 0), "Order amount"),
-          accountingDecimal(String(order?.deliveryFee ?? 0), "Delivery fee"),
-        );
+    const amount = accountingDecimal(
+      pricingSnapshotAmounts(order).finalPayableTotal,
+      "Order amount",
+    );
     if (amount.isNegative()) {
       throw fail("The order collection amount is invalid.", 409, "INVALID_COLLECTION_AMOUNT");
     }

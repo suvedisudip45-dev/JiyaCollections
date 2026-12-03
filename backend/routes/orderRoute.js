@@ -12,6 +12,8 @@ import { customerCancelOrder } from "../controllers/orderCancellationController.
 import {
   getAdminOrderControl,
   updateAdminOrderAddressControl,
+  adjustAdminOrderPriceControl,
+  recordAdminOrderBankPaymentControl,
   cancelAdminOrderControl,
 } from "../controllers/adminOrderControlController.js";
 import { authenticate, authorize } from "../middleware/unifiedAuth.js";
@@ -49,6 +51,21 @@ orderRouter.patch(
   requireAdminOrderControl,
   authorize("order:control"),
   updateAdminOrderAddressControl,
+);
+orderRouter.post(
+  "/admin/control/:orderId/price-adjustment",
+  authenticate,
+  requireAdminOrderControl,
+  authorize("order:control"),
+  adjustAdminOrderPriceControl,
+);
+orderRouter.post(
+  "/admin/control/:orderId/bank-payment",
+  authenticate,
+  requireAdminOrderControl,
+  authorize("order:control"),
+  authorize("finance:receivable_collect"),
+  recordAdminOrderBankPaymentControl,
 );
 orderRouter.post(
   "/admin/control/:orderId/cancel",

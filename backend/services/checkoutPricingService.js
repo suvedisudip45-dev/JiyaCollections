@@ -683,8 +683,74 @@ export const withOrderPricingSnapshot = (existing, pricingSnapshot) => ({
   pricingSnapshot,
 });
 
+const adminPriceAdjustments = (value) => {
+  const wrapper = parseJsonObject(value);
+  return Array.isArray(wrapper?.adminPriceAdjustments) ? wrapper.adminPriceAdjustments : [];
+};
+
+export const withAdminOrderPriceAdjustment = (existing, adjustment) => ({
+  ...(parseJsonObject(existing) || {}),
+  adminPriceAdjustments: [
+    ...adminPriceAdjustments(existing),
+    {
+      id: String(adjustment.id),
+      kind: String(adjustment.kind).toUpperCase(),
+      amount: serializeAccountingDecimal(adjustment.amount),
+      reason: String(adjustment.reason || ""),
+      createdAt: new Date(adjustment.createdAt || Date.now()).toISOString(),
+    },
+  ],
+});
+
+export const effectiveOrderPricingSnapshot = (order) => {
+  const source = order?.locationPricingSnapshot ?? order?.pricingSnapshot;
+  const snapshot = readOrderPricingSnapshot(source);
+  if (!snapshot) return null;
+
+  const adjustments = adminPriceAdjustments(source);
+  const discount = addDecimals(...adjustments
+    .filter((adjustment) => String(adjustment.kind).toUpperCase() === "DISCOUNT")
+    .map((adjustment) => adjustment.amount));
+  const increase = addDecimals(...adjustments
+    .filter((adjustment) => String(adjustment.kind).toUpperCase() === "INCREASE")
+    .map((adjustment) => adjustment.amount));
+  if (discount.isZero() && increase.isZero()) return snapshot;
+
+  const totals = {
+    ...snapshot.totals,
+    discountTotal: serializeAccountingDecimal(addDecimals(snapshot.totals.discountTotal || "0", discount)),
+    otherAdjustments: serializeAccountingDecimal(addDecimals(snapshot.totals.otherAdjustments || "0", increase)),
+    preCommercialRoundingTotal: serializeAccountingDecimal(
+      subtractDecimals(addDecimals(snapshot.totals.preCommercialRoundingTotal, increase), discount),
+    ),
+    finalPayableTotal: serializeAccountingDecimal(
+      subtractDecimals(addDecimals(snapshot.totals.finalPayableTotal, increase), discount),
+    ),
+  };
+  const effective = { ...snapshot, totals };
+
+  if (snapshot.version === ORDER_PRICING_SNAPSHOT_V3_VERSION) {
+    totals.orderDiscountTotal = serializeAccountingDecimal(
+      addDecimals(snapshot.totals.orderDiscountTotal || "0", discount),
+    );
+    effective.adjustments = [
+      ...snapshot.adjustments,
+      ...adjustments.map((adjustment) => ({
+        source: String(adjustment.kind).toUpperCase() === "DISCOUNT"
+          ? "ADMIN_ORDER_DISCOUNT"
+          : "ADMIN_ORDER_INCREASE",
+        kind: String(adjustment.kind).toUpperCase() === "DISCOUNT" ? "DISCOUNT" : "ADJUSTMENT",
+        amount: serializeAccountingDecimal(adjustment.amount),
+      })),
+    ];
+    effective.provenanceStatus = "PARTIAL";
+  }
+  return effective;
+};
+
 export const exactPricingApiFields = (order) => {
-  const snapshot = readOrderPricingSnapshot(order?.locationPricingSnapshot);
+  const snapshot = effectiveOrderPricingSnapshot(order);
+  const amounts = pricingSnapshotAmounts(order);
   return snapshot
     ? {
         amountDecimal: snapshot.totals.finalPayableTotal,
@@ -694,7 +760,7 @@ export const exactPricingApiFields = (order) => {
         legacyNumericFieldsCompatibilityOnly: true,
       }
     : {
-        amountDecimal: serializeAccountingDecimal(decimalFromStoredFloat(order?.amount, "Legacy order amount")),
+        amountDecimal: amounts.finalPayableTotal,
         deliveryFeeDecimal: serializeAccountingDecimal(decimalFromStoredFloat(order?.deliveryFee, "Legacy delivery fee")),
         pricingSnapshotVersion: null,
         pricingSnapshot: null,
@@ -703,10 +769,25 @@ export const exactPricingApiFields = (order) => {
 };
 
 export const pricingSnapshotAmounts = (order) => {
-  const snapshot = readOrderPricingSnapshot(order?.locationPricingSnapshot);
+  const snapshot = effectiveOrderPricingSnapshot(order);
   if (snapshot) return snapshot.totals;
+  const adjustments = adminPriceAdjustments(order?.locationPricingSnapshot);
+  const discount = addDecimals(...adjustments
+    .filter((adjustment) => String(adjustment.kind).toUpperCase() === "DISCOUNT")
+    .map((adjustment) => adjustment.amount));
+  const increase = addDecimals(...adjustments
+    .filter((adjustment) => String(adjustment.kind).toUpperCase() === "INCREASE")
+    .map((adjustment) => adjustment.amount));
   return {
-    finalPayableTotal: serializeAccountingDecimal(decimalFromStoredFloat(order?.amount, "Legacy order amount")),
+    finalPayableTotal: serializeAccountingDecimal(
+      subtractDecimals(
+        addDecimals(
+          decimalFromStoredFloat(order?.amount, "Legacy order amount"),
+          increase,
+        ),
+        discount,
+      ),
+    ),
     deliveryFee: serializeAccountingDecimal(decimalFromStoredFloat(order?.deliveryFee, "Legacy delivery fee")),
   };
 };

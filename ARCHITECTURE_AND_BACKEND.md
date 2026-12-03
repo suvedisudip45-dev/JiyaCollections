@@ -104,7 +104,7 @@ The backend mounts the following major route groups in `backend/server.js`:
 | `/api/product` | Product creation, listing, publish toggles, stock adjustments |
 | `/api/cart` | Cart add/update/remove flows |
 | `/api/order` | Orders, admin order lookup, customer order reads, admin create order |
-| `/api/order/admin/control/:orderId` | Permission-protected Admin order detail with bounded split-shipment, carrier, cash/accounting, and audit history; `PATCH /:orderId/address` updates an audited customer-order destination before carrier handoff, while `POST /:orderId/cancel` permits unpaid cancellation before NCM handoff or self-delivery dispatch |
+| `/api/order/admin/control/:orderId` | Permission-protected Admin order detail with bounded split-shipment, carrier, cash/accounting, and audit history; address and price adjustments are audited and locked after carrier/driver handoff; `POST /:orderId/bank-payment` records a full verified storefront bank/QR prepayment before handoff, requiring both `order:control` and `finance:receivable_collect` |
 | `/api/order-assignment/admin/control` | Permission-protected Admin failed-order assignment override; reasoned and ledger-reserved |
 | `/api/returns` | Customer and supplier return workflows; Admin supplier-credit reconciliation, eligible later-bill lookup, and audited credit application; exchange lifecycle |
 | `/api/shipping` | Shipping config and dynamic rate calculation; checkout quotes return the stock-eligible probable distributor and fail rather than invent a generic rate when no shipping origin can be resolved |
@@ -466,9 +466,11 @@ reference, and a JPG/PNG transfer evidence image; Admin verification rechecks th
 inside a serializable transaction, posts the treasury receipt, creates a cash
 transaction, and allocates the amount to the distributor's receivable documents.
 
-The first production customer-order release is COD only. Admin social-media
-order entry accepts COD only and rejects other payment-method values; marketing
-cards remain promotional benefits and do not process or represent payment.
+Storefront and Admin-created customer orders default to COD. Admin may record a
+manually verified full bank/QR prepayment for an unpaid storefront order before
+carrier/driver handoff; this does not change delivery status and is not a
+payment-provider integration. Marketing cards remain promotional benefits and
+do not process or represent payment.
 
 Admin return approval snapshots the configured percentage charge against
 returned product value; the original delivery fee is excluded. For distributor
@@ -791,9 +793,13 @@ data, not manufacturer or distributor payables.
 
 ## 6. Third-Party Integrations
 
-The first production release uses COD only. No card-payment provider is
-integrated; unused Stripe/Razorpay dependencies and configuration placeholders,
-and the legacy storefront verification route, have been removed.
+Storefront checkout defaults to COD. Admin may record a separately received,
+full-amount bank transfer or QR payment against an eligible storefront order
+before carrier/driver handoff; this is a manually verified customer advance,
+not an integrated payment-provider flow. Payment recording does not mark the
+order delivered. No card-payment provider is integrated; unused Stripe/Razorpay
+dependencies and configuration placeholders, and the legacy storefront
+verification route, have been removed.
 
 | Integration | Current usage |
 | --- | --- |
