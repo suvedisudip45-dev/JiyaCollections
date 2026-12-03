@@ -136,7 +136,7 @@ The component tree includes:
 - `LatestCollection`
 - `BestSeller`
 - `CategoryShowcase`
-- `ProductItem`
+- `ProductItem` — product cards swap to the next non-color gallery image on hover and reveal quick add; the inline size/color selector uses existing cart stock validation.
 - `RelatedProducts`
 - `ReviewSection`
 - `NepalMapModal`
@@ -314,6 +314,7 @@ The application exposes modules such as:
 - Admin distributor Finance offers a paginated Settlement activity view that combines legacy earnings requests, Admin-issued net-balance requests, and direct balance settlements. It labels the source workflow and exposes available cash/journal references, payout evidence, and requested, paid, and remaining amounts without conflating the underlying request types.
 - `/distributor-applications` shows a COD receivable/pending-remittance warning beside legacy Admin service-settlement requests. Requests lacking earning documents are labeled reconciliation-required and do not expose the normal pay action.
 - `/add`, `/list`, `/inventory`, `/cogs`, `/special-offers`
+- Admin product edits in `/list` let staff select an existing or newly uploaded gallery photo as cover, add up to eight new gallery photos per update, and remove unwanted existing or newly added photos. Variant/color images remain separate from the cover gallery, and at least one gallery photo must remain before saving.
 - `/create-order`, `/orders`, `/product-analytics`, `/discount-analytics`, `/order-assignments`, `/delivery-monitor`, `/ncm-deliveries`, `/self-deliveries`, `/ncm-tools`
 - In `/order-assignments`, Admins with `order:control` can manually assign failed, unassigned online orders and reroute an existing distributor assignment before acceptance or delivery handoff. The assignment table exposes **Reassign hub** for both `assigned`/pending-acceptance and rejected distributor assignments when no delivery record exists; it is hidden after acceptance or delivery handoff. Both dialogs require an active distributor and a reason; rerouting atomically transfers the exact stock reservation, and backend validation does not silently substitute another hub.
 - `/orders/:orderId` displays the permission-protected control timeline to authorized Admins: checkout split shipments, current assignment and delivery state, bounded carrier attempts/events, distributor cash/accounting entries, and order audit history. Admins can advance fulfillment to its next validated stage with a reason; acceptance reuses the normal acceptance workflow, and the control is blocked after a delivery record exists.

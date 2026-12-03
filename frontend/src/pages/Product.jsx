@@ -717,8 +717,8 @@ const Product = () => {
             {/* Discount + Wishlist badges */}
             <div className="absolute top-3 right-3 z-20 flex items-center gap-2">
               {displayDiscount > 0 && (
-                <span className="bg-[#d85b3f] text-white text-[11px] font-black uppercase tracking-wider px-3 py-1 rounded-full shadow-md">
-                  -{productData.discount}% OFF
+                <span className="bg-[#d85b3f] text-white text-[11px] font-black tracking-wider px-3 py-1 rounded-full shadow-md">
+                  Save {displayDiscount}%
                 </span>
               )}
               <button
@@ -854,9 +854,9 @@ const Product = () => {
 
               {/* Top-Right Action Badges (Discount & Wishlist) */}
               <div className="absolute top-4 right-4 z-20 flex items-center gap-2">
-                {productData.discount > 0 && (
-                  <span className="bg-[#d85b3f] text-white text-[11px] font-black uppercase tracking-wider px-3 py-1 rounded-full shadow-md">
-                    -{productData.discount}% OFF
+                {displayDiscount > 0 && (
+                  <span className="bg-[#d85b3f] text-white text-[11px] font-black tracking-wider px-3 py-1 rounded-full shadow-md">
+                    Save {displayDiscount}%
                   </span>
                 )}
                 <button

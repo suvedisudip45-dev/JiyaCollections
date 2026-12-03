@@ -1,9 +1,25 @@
 /* eslint-disable no-unused-vars */
 /* eslint-disable react/prop-types */
-import React, { useContext } from "react";
+import React, { useContext, useState } from "react";
 import { ShopContext } from "../context/ShopContext";
 import { Link } from "react-router-dom";
-import { Heart } from "lucide-react";
+import { Heart, ShoppingBag, X } from "lucide-react";
+
+const parseArray = (value) => {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== "string" || !value.trim()) return [];
+
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed)) return parsed;
+    return typeof parsed === "string" ? [parsed] : [];
+  } catch {
+    return [value];
+  }
+};
+
+const getOptionName = (option) =>
+  typeof option === "string" ? option.trim() : String(option?.name || "").trim();
 
 const ProductItem = ({
   id,
@@ -19,25 +35,49 @@ const ProductItem = ({
   bestseller,
   isUnisex,
 }) => {
-  const { currency, wishlist, toggleWishlist } = useContext(ShopContext);
+  const { products, currency, wishlist, toggleWishlist, addToCart, getMaxStock } =
+    useContext(ShopContext);
+  const [isImageHovered, setIsImageHovered] = useState(false);
+  const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
+  const [quickAddSize, setQuickAddSize] = useState("");
+  const [quickAddColor, setQuickAddColor] = useState("");
+  const product = products.find(
+    (item) => String(item._id || item.id) === String(id)
+  );
   const finalPrice = discount > 0 ? Math.round(price * (1 - discount / 100)) : price;
 
-  let parsedVariants = variants;
-  if (typeof variants === "string") {
-    try {
-      parsedVariants = JSON.parse(variants || "[]");
-    } catch {
-      parsedVariants = [];
-    }
-  }
+  const parsedVariants = parseArray(product?.variants ?? variants);
   const hasVariants = Array.isArray(parsedVariants) && parsedVariants.length > 0;
   const effectiveStock = hasVariants
     ? parsedVariants.reduce((sum, v) => sum + Math.max(0, Number(v.quantity || 0)), 0)
-    : Number(stockQuantity ?? 0);
+    : Number(product?.stockQuantity ?? stockQuantity ?? 0);
 
   const isOutOfStock = effectiveStock <= 0;
   const isLowStock = effectiveStock > 0 && effectiveStock < 10;
   const numRating = Number(rating) || 0;
+  const gallery = parseArray(image).length
+    ? parseArray(image)
+    : parseArray(product?.image);
+  const colorImageUrls = new Set(
+    parseArray(product?.colorImages)
+      .map((entry) => (typeof entry === "string" ? entry : entry?.image))
+      .filter(Boolean)
+  );
+  const coverImages = gallery.filter(
+    (imageUrl) => typeof imageUrl === "string" && imageUrl && !colorImageUrls.has(imageUrl)
+  );
+  const primaryImage = coverImages[0] || "";
+  const hoverImage = coverImages[1] || primaryImage;
+  const sizeOptions = [...new Set(
+    parseArray(product?.sizes).map(getOptionName).filter(Boolean)
+  )];
+  const colorOptions = [...new Set(
+    parseArray(product?.colors).map(getOptionName).filter(Boolean)
+  )];
+  const quickAddStock =
+    product && quickAddSize && quickAddColor
+      ? getMaxStock(product, quickAddSize, quickAddColor)
+      : 0;
 
   const handleWishlistToggle = (event) => {
     event.preventDefault();
@@ -45,40 +85,70 @@ const ProductItem = ({
     toggleWishlist(id);
   };
 
-  return (
-    <Link className="group relative block cursor-pointer text-[var(--ink)]" to={`/product/${id}`}>
-      <div className="product-card-image relative aspect-[3/4] overflow-hidden bg-stone-100">
-        <img
-          className={`transition duration-500 ease-out group-hover:scale-105 w-full h-full object-cover ${
-            isOutOfStock ? "opacity-60 grayscale" : ""
-          }`}
-          src={Array.isArray(image) ? image[0] : image}
-          alt={name}
-          loading="lazy"
-        />
+  const handleQuickAddClick = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setIsQuickAddOpen(true);
+  };
 
-        <button onClick={handleWishlistToggle} aria-label={`${wishlist.includes(id) ? "Remove" : "Add"} ${name} ${wishlist.includes(id) ? "from" : "to"} wishlist`} className="absolute right-3 top-3 z-10 flex h-11 w-11 items-center justify-center bg-white/95 text-[var(--ink)] transition-colors hover:bg-[var(--accent)] hover:text-white">
+  const handleAddToCart = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!quickAddStock) return;
+    addToCart(id, quickAddSize, quickAddColor);
+    setIsQuickAddOpen(false);
+  };
+
+  return (
+    <article className="group relative block cursor-pointer text-[var(--ink)]">
+      <div
+        className="product-card-image relative aspect-[3/4] overflow-hidden bg-stone-100"
+        onMouseEnter={() => setIsImageHovered(true)}
+        onMouseLeave={() => {
+          setIsImageHovered(false);
+          setIsQuickAddOpen(false);
+        }}
+      >
+        <Link
+          aria-label={`View ${name}`}
+          className="absolute inset-0 z-0"
+          to={`/product/${id}`}
+          tabIndex={-1}
+        >
+          <img
+            className={`h-full w-full object-cover transition duration-500 ease-out ${
+              isImageHovered ? "scale-105" : ""
+            } ${isOutOfStock ? "opacity-60 grayscale" : ""}`}
+            src={isImageHovered ? hoverImage : primaryImage}
+            alt={name}
+            loading="lazy"
+          />
+        </Link>
+
+        <button
+          type="button"
+          onClick={handleWishlistToggle}
+          aria-label={`${wishlist.includes(id) ? "Remove" : "Add"} ${name} ${wishlist.includes(id) ? "from" : "to"} wishlist`}
+          className="absolute right-3 top-3 z-10 flex h-11 w-11 items-center justify-center bg-white/95 text-[var(--ink)] transition-colors hover:bg-[var(--accent)] hover:text-white"
+        >
           <Heart size={17} strokeWidth={1.8} fill={wishlist.includes(id) ? "currentColor" : "none"} />
         </button>
 
-        {/* Top Badges */}
-        {bestseller && (
-          <div className="absolute top-2 left-2 z-10">
+        {!isQuickAddOpen && bestseller && (
+          <div className="absolute left-2 top-2 z-10">
             <span className="bg-[var(--ink)]/95 px-2.5 py-1 text-[9px] font-bold uppercase tracking-[0.16em] text-white shadow-2xs">
               Bestseller
             </span>
           </div>
         )}
 
-        {/* Discount Badge */}
-        {discount > 0 && (
-          <span className="absolute bottom-3 left-3 z-10 whitespace-nowrap bg-[var(--accent)] px-2.5 py-1 text-[9px] font-bold uppercase tracking-[0.12em] text-white">
-            {discount}% OFF
+        {!isQuickAddOpen && discount > 0 && (
+          <span className="absolute bottom-3 left-3 z-10 whitespace-nowrap bg-[var(--accent)] px-2.5 py-1 text-[9px] font-bold tracking-[0.12em] text-white">
+            Save {discount}%
           </span>
         )}
 
-        {/* Stock Status Badges */}
-        {isOutOfStock ? (
+        {!isQuickAddOpen && (isOutOfStock ? (
           <span className="absolute bottom-3 right-3 z-10 whitespace-nowrap bg-[var(--ink)]/90 px-2.5 py-1 text-[9px] font-semibold uppercase tracking-[0.12em] text-white">
             OUT OF STOCK
           </span>
@@ -86,7 +156,89 @@ const ProductItem = ({
           <span className="absolute bottom-3 right-3 z-10 whitespace-nowrap bg-[var(--accent)] px-2.5 py-1 text-[9px] font-semibold uppercase tracking-[0.12em] text-white">
             Only {effectiveStock} left
           </span>
-        ) : null}
+        ) : null)}
+
+        {!isOutOfStock && !isQuickAddOpen && (
+          <button
+            type="button"
+            onClick={handleQuickAddClick}
+            className={`absolute inset-x-3 bottom-12 z-20 flex min-h-10 items-center justify-center gap-2 bg-white/95 px-3 text-xs font-bold text-[var(--ink)] shadow-md transition duration-200 hover:bg-[var(--accent)] hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
+              isImageHovered ? "opacity-100" : "opacity-100 sm:opacity-0"
+            }`}
+          >
+            <ShoppingBag size={15} />
+            Add to cart
+          </button>
+        )}
+
+        {isQuickAddOpen && (
+          <div className="absolute inset-0 z-30 flex items-end bg-black/45 p-2">
+            <div className="w-full space-y-2 bg-white p-3 shadow-lg">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-bold text-[var(--ink)]">Choose options</p>
+                <button
+                  type="button"
+                  onClick={() => setIsQuickAddOpen(false)}
+                  aria-label="Close quick add"
+                  className="flex h-7 w-7 items-center justify-center text-[var(--ink)] hover:bg-stone-100"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              {sizeOptions.length > 0 && colorOptions.length > 0 ? (
+                <>
+                  <label className="block text-[10px] font-semibold text-[var(--muted)]">
+                    Size
+                    <select
+                      value={quickAddSize}
+                      onChange={(event) => setQuickAddSize(event.target.value)}
+                      className="mt-1 h-9 w-full border border-[var(--line)] bg-white px-2 text-xs text-[var(--ink)]"
+                    >
+                      <option value="">Select size</option>
+                      {sizeOptions.map((option) => (
+                        <option key={option} value={option}>{option}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block text-[10px] font-semibold text-[var(--muted)]">
+                    Color
+                    <select
+                      value={quickAddColor}
+                      onChange={(event) => setQuickAddColor(event.target.value)}
+                      className="mt-1 h-9 w-full border border-[var(--line)] bg-white px-2 text-xs text-[var(--ink)]"
+                    >
+                      <option value="">Select color</option>
+                      {colorOptions.map((option) => (
+                        <option key={option} value={option}>{option}</option>
+                      ))}
+                    </select>
+                  </label>
+                  {quickAddSize && quickAddColor && quickAddStock <= 0 && (
+                    <p className="text-[10px] font-semibold text-red-600">
+                      This size and color are unavailable.
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleAddToCart}
+                    disabled={!quickAddStock}
+                    className="flex min-h-9 w-full items-center justify-center bg-[var(--ink)] px-3 text-xs font-bold text-white transition-colors hover:bg-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Add to cart
+                  </button>
+                </>
+              ) : (
+                <p className="text-[11px] leading-4 text-[var(--muted)]">
+                  Product options are unavailable here.{" "}
+                  <Link className="font-semibold text-[var(--ink)] underline" to={`/product/${id}`}>
+                    View product
+                  </Link>
+                </p>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="border-b border-[var(--line)] pb-4 pt-4">
@@ -106,7 +258,7 @@ const ProductItem = ({
         )}
 
         <p className="truncate text-[14px] font-semibold text-[var(--ink)] transition-colors group-hover:text-[var(--accent)]">
-          {name}
+          <Link to={`/product/${id}`}>{name}</Link>
         </p>
 
         {discount > 0 ? (
@@ -124,7 +276,7 @@ const ProductItem = ({
           </p>
         )}
       </div>
-    </Link>
+    </article>
   );
 };
 
