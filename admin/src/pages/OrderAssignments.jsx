@@ -720,7 +720,7 @@ const OrderAssignments = ({ token }) => {
                 className="mt-1 w-full rounded-lg border border-slate-200 p-3 text-sm font-normal"
               />
             </label>
-            <p className="text-[11px] text-slate-500">{activeManualAssignmentId ? "Available before distributor dispatch or NCM pickup creation. The stock reservation and any attached marketing card are reassigned together." : "This operation is audited. It will not fall back to another distributor if the selected hub lacks stock."}</p>
+            <p className="text-[11px] text-slate-500">{activeManualAssignmentId ? "Available before distributor dispatch or NCM pickup creation. Any attached marketing card returns to its existing distributor's available inventory; the new distributor must attach a replacement before handoff." : "This operation is audited. It will not fall back to another distributor if the selected hub lacks stock."}</p>
             <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
               <button type="button" onClick={() => setActiveManualOrder(null)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600">Cancel</button>
               <button

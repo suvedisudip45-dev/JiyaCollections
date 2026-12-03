@@ -43,6 +43,10 @@ store operation was inspected.
   and status. A unique `(cardId, benefitId)` constraint prevents duplicate
   redemption. `MarketingCardEvent` records lifecycle actions, and Admin and
   partner reporting expose card, scan, and redemption aggregates.
+- Before delivery handoff, Admin reassignment releases an attached card back to
+  `AVAILABLE` under its existing distributor ownership and removes the
+  card-to-order link. The destination distributor must attach one of its own
+  available cards before the reassigned order can proceed to handoff.
 
 ## Reporting semantics
 

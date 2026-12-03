@@ -1144,6 +1144,7 @@ const adminReassignOrder = async (req, res) => {
         where: { orderId: order.id },
         include: { card: true },
       });
+      const releasedMarketingCard = Boolean(attachedCard?.card);
       if (attachedCard?.card) {
         if (attachedCard.card.physicalStatus !== "ATTACHED") {
           throw Object.assign(new Error("The order's marketing card is not in the attached state. Resolve its card status before reassignment."), {
@@ -1151,38 +1152,37 @@ const adminReassignOrder = async (req, res) => {
             statusCode: 409,
           });
         }
-        await tx.marketingCardOrder.update({
-          where: { id: attachedCard.id },
-          data: { distributorId: selected.id },
+        const cardReleased = await tx.marketingCard.updateMany({
+          where: {
+            id: attachedCard.cardId,
+            physicalStatus: "ATTACHED",
+          },
+          data: {
+            physicalStatus: "AVAILABLE",
+            reservedAt: null,
+            attachedAt: null,
+          },
         });
-        if (attachedCard.card.assignedDistributorId === assignment.distributorId) {
-          const cardUpdated = await tx.marketingCard.updateMany({
-            where: {
-              id: attachedCard.cardId,
-              physicalStatus: "ATTACHED",
-              assignedDistributorId: assignment.distributorId,
-            },
-            data: { assignedDistributorId: selected.id },
+        if (cardReleased.count !== 1) {
+          throw Object.assign(new Error("The attached marketing card changed during reassignment. Refresh and retry."), {
+            code: "MARKETING_CARD_STATE_CONFLICT",
+            statusCode: 409,
           });
-          if (cardUpdated.count !== 1) {
-            throw Object.assign(new Error("The attached marketing card changed during reassignment. Refresh and retry."), {
-              code: "MARKETING_CARD_STATE_CONFLICT",
-              statusCode: 409,
-            });
-          }
         }
+        await tx.marketingCardOrder.delete({ where: { id: attachedCard.id } });
         await tx.marketingCardEvent.create({
           data: {
             cardId: attachedCard.cardId,
-            eventType: "CARD_ORDER_HUB_REASSIGNED",
+            eventType: "CARD_RELEASED_AFTER_ORDER_REASSIGNMENT",
             actorId: req.auth?.accountId || null,
             actorRole: "ADMIN",
             fromStatus: "ATTACHED",
-            toStatus: "ATTACHED",
+            toStatus: "AVAILABLE",
             referenceId: order.id,
             metadata: {
               fromDistributorId: assignment.distributorId,
               toDistributorId: selected.id,
+              reason,
             },
           },
         });
@@ -1208,16 +1208,21 @@ const adminReassignOrder = async (req, res) => {
         },
       }, { client: tx });
 
-      return tx.orderAssignment.findUnique({
+      const reassignedAssignment = await tx.orderAssignment.findUnique({
         where: { id: assignmentId },
         include: { distributor: { select: { id: true, name: true } } },
       });
+      return { assignment: reassignedAssignment, releasedMarketingCard };
     }, { isolationLevel: "Serializable" });
 
+    const distributorName = result.assignment.distributor?.name || "the selected distributor";
     return res.json({
       success: true,
-      message: `Order reassigned to ${result.distributor?.name || "the selected distributor"}.`,
-      assignment: result,
+      message: result.releasedMarketingCard
+        ? `Order reassigned to ${distributorName}. The previous marketing card is available in its existing distributor's inventory; attach a replacement before handoff.`
+        : `Order reassigned to ${distributorName}.`,
+      assignment: result.assignment,
+      marketingCardReleased: result.releasedMarketingCard,
     });
   } catch (error) {
     console.error("adminReassignOrder error:", error);

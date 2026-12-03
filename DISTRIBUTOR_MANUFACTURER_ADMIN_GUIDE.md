@@ -398,13 +398,16 @@ service-area districts remain managed separately.
   distributor and is recorded in the system audit outbox. This failed-order
   assignment action is unavailable after assignment, acceptance, cancellation,
   or delivery handoff.
-  Before a distributor accepts an order and before a delivery record exists,
-  Admins with `order:control` may reroute an existing distributor assignment.
-  The action requires a reason and transfers the exact reservation from the
-  source hub to the selected active hub atomically. A stock shortage,
-  reservation mismatch, or concurrent fulfillment change prevents the
-  reassignment; manufacturer assignments and orders already in fulfillment or
-  delivery are not eligible.
+  Admins with `order:control` may reroute an existing distributor assignment
+  from assignment through packing, before self-delivery dispatch or NCM carrier
+  handoff. The action requires a reason and transfers the exact reservation
+  from the source hub to the selected active hub atomically. Any marketing card
+  attached to the order is released to `AVAILABLE` under its existing
+  distributor ownership; the order loses that card link, and the newly assigned
+  hub must attach one of its own available cards before delivery handoff. A
+  stock shortage, reservation mismatch, or concurrent fulfillment change
+  prevents reassignment; manufacturer assignments and orders already dispatched
+  or handed to a carrier are not eligible.
 - Admins with `order:control` may advance an assignment to its next validated
   fulfillment stage from the order control history. Acceptance reuses the
   regular acceptance transaction and its manufacturer cost/production-layer
