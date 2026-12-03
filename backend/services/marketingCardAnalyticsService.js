@@ -265,7 +265,10 @@ const getAnalytics = async ({ partnerId, ownStore = false, ...inputFilters }, cl
     ...location,
   };
   const redemptionWhere = {
-    status: "REDEEMED",
+    OR: [
+      { status: "REDEEMED" },
+      { status: "SUSPENDED", suspendedFromStatus: "REDEEMED" },
+    ],
     card: {
       ...cards,
       ...(Object.keys(location).length ? { customerLinks: { some: location } } : {}),

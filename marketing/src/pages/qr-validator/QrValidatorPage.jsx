@@ -483,17 +483,23 @@ const QrValidatorPage = () => {
                 ) : (
                   <div className="space-y-3">
                     {result.benefits.map((b) => {
-                      const isRedeemed = b.status === "REDEEMED";
+                      const isSuspended = b.status === "SUSPENDED";
+                      const isExchangeLocked = b.status === "LOCKED_FOR_EXCHANGE" || result.isExchangeLocked;
+                      const isRedeemed = b.status === "REDEEMED" || (isSuspended && result.isRedeemed);
                       const isRejected = b.status === "REJECTED";
 
                       return (
                         <div
                           key={b.id}
                           className={`p-5 rounded-2xl border flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 transition-all ${
-                            isRejected
+                            isSuspended
+                              ? "bg-rose-50 border-rose-200 text-rose-800"
+                              : isRejected
                               ? "bg-rose-50 border-rose-200 text-rose-800"
                               : isRedeemed
                               ? "bg-amber-50 border-amber-200"
+                              : isExchangeLocked
+                              ? "bg-slate-100 border-slate-300"
                               : "bg-[var(--mp-surface-2)] border-[var(--mp-line)]"
                           }`}
                         >
@@ -502,14 +508,16 @@ const QrValidatorPage = () => {
                               <span className="text-base font-black text-[var(--mp-ink)]">{b.name}</span>
                               <span
                                 className={`px-2.5 py-0.5 rounded-full text-[10px] font-black tracking-wider uppercase ${
-                                  isRejected
+                                  isSuspended || isRejected
                                     ? "bg-rose-200 text-rose-900"
                                     : isRedeemed
                                     ? "bg-amber-200 text-amber-900"
+                                    : isExchangeLocked
+                                    ? "bg-slate-200 text-slate-800"
                                     : "bg-emerald-100 text-emerald-800"
                                 }`}
                               >
-                                {isRejected ? "REJECTED" : isRedeemed ? "ALREADY REDEEMED" : "AVAILABLE"}
+                                {isSuspended ? "SUSPENDED AFTER RETURN REQUEST" : isRejected ? "REJECTED" : isRedeemed ? "ALREADY REDEEMED" : isExchangeLocked ? "LOCKED DURING EXCHANGE" : "AVAILABLE"}
                               </span>
                             </div>
                             <p className="text-xs text-[var(--mp-ink-2)]">
@@ -523,7 +531,7 @@ const QrValidatorPage = () => {
                             {b.description && <p className="text-xs text-[var(--mp-muted)]">{b.description}</p>}
                           </div>
 
-                          {!isRedeemed && !isRejected && (
+                          {!isRedeemed && !isSuspended && !isExchangeLocked && !isRejected && (
                             <div className="flex items-center gap-2 flex-shrink-0">
                               <button
                                 onClick={() => setRejectModalOpen(true)}

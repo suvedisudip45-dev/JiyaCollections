@@ -3,6 +3,13 @@ import { expireCampaignCards } from "./marketingCardService.js";
 import { postMarketingCpaRedemptionAccounting } from "./accountingPostingEngine.js";
 import { getPagination, paginatedResponse } from "../utils/pagination.js";
 
+const HISTORICALLY_REDEEMED_WHERE = {
+  OR: [
+    { status: "REDEEMED" },
+    { status: "SUSPENDED", suspendedFromStatus: "REDEEMED" },
+  ],
+};
+
 /**
  * Partner-scoped read-only service functions.
  * All queries enforce WHERE partnerId = req.partnerId to ensure data isolation.
@@ -215,7 +222,7 @@ export const getPartnerCampaignDetail = async ({ partnerId, campaignId }) => {
       where: { card: { campaignId, partnerId }, status: "ACTIVE" },
     }),
     prisma.marketingBenefitRedemption.count({
-      where: { card: { campaignId, partnerId }, status: "REDEEMED" },
+      where: { card: { campaignId, partnerId }, ...HISTORICALLY_REDEEMED_WHERE },
     }),
   ]);
 
@@ -254,7 +261,7 @@ export const getPartnerCards = async ({ partnerId, campaignId, status, page = 1,
       include: {
         campaign: { select: { id: true, name: true, status: true, endsAt: true, cardExpiresAt: true, targetScopeType: true, targetProvince: true, targetDistrict: true } },
         customerLinks: { select: { id: true, status: true, linkedAt: true, activatedAt: true } },
-        benefitRedemptions: { select: { id: true, status: true, redeemedAt: true } },
+        benefitRedemptions: { select: { id: true, status: true, redeemedAt: true, suspendedFromStatus: true, suspendedAt: true } },
         assignedManufacturer: { select: { id: true, name: true, city: true } },
       },
     }),
@@ -283,7 +290,7 @@ export const getPartnerCardDetail = async ({ partnerId, cardId }) => {
       benefit: true,
       assignedManufacturer: { select: { id: true, name: true, city: true } },
       customerLinks: { select: { id: true, status: true, linkedAt: true, activatedAt: true } },
-      benefitRedemptions: { select: { id: true, benefitId: true, status: true, redeemedAt: true } },
+      benefitRedemptions: { select: { id: true, benefitId: true, status: true, redeemedAt: true, suspendedFromStatus: true, suspendedAt: true } },
       events: { orderBy: { createdAt: "asc" } },
     },
   });
@@ -309,7 +316,7 @@ export const getPartnerMetrics = async (partnerId) => {
       where: { card: { partnerId }, status: "ACTIVE" },
     }),
     prisma.marketingBenefitRedemption.count({
-      where: { card: { partnerId }, status: "REDEEMED" },
+      where: { card: { partnerId }, ...HISTORICALLY_REDEEMED_WHERE },
     }),
     prisma.marketingCampaign.count({ where: { marketingPartnerId: partnerId } }),
   ]);
@@ -389,7 +396,11 @@ export const validatePartnerQr = async ({ partnerId, cardCode }) => {
   const customerLink = card.customerLinks[0] || null;
   const isActivated = Boolean(customerLink && customerLink.status === "ACTIVE" && customerLink.activatedAt);
   const redemptions = card.benefitRedemptions || [];
-  const isRedeemed = redemptions.some((r) => r.status === "REDEEMED");
+  const isSuspended = redemptions.some((r) => r.status === "SUSPENDED");
+  const isExchangeLocked = Boolean(card.exchangeLockRequestId);
+  const isRedeemed = redemptions.some((r) => (
+    r.status === "REDEEMED" || (r.status === "SUSPENDED" && r.suspendedFromStatus === "REDEEMED")
+  ));
   const isRejected = redemptions.some((r) => r.status === "REJECTED");
   const hasBenefit = Boolean(card.hasBenefit && card.benefit);
 
@@ -439,8 +450,10 @@ export const validatePartnerQr = async ({ partnerId, cardCode }) => {
           value: card.benefit.value,
           terms: card.benefit.terms,
           expiresAt: expiryDate,
-          status: isRedeemed ? "REDEEMED" : isRejected ? "REJECTED" : card.benefit.status,
-          redeemedAt: redemptions.find((r) => r.status === "REDEEMED")?.redeemedAt || null,
+          status: isSuspended ? "SUSPENDED" : isExchangeLocked ? "LOCKED_FOR_EXCHANGE" : isRedeemed ? "REDEEMED" : isRejected ? "REJECTED" : card.benefit.status,
+          redeemedAt: redemptions.find((r) => (
+            r.status === "REDEEMED" || (r.status === "SUSPENDED" && r.suspendedFromStatus === "REDEEMED")
+          ))?.redeemedAt || null,
         },
       ]
     : [];
@@ -460,9 +473,15 @@ export const validatePartnerQr = async ({ partnerId, cardCode }) => {
     expiresAt: expiryDate,
     hasBenefit,
     isRedeemed,
+    isSuspended,
+    isExchangeLocked,
     isRejected,
     message: isCancelled
       ? "⚠️ This card has been CANCELLED (Damaged, Lost, or Invalidated). Redemption is blocked."
+      : isSuspended
+      ? "⚠️ This card reward is suspended while a customer return is being reviewed."
+      : isExchangeLocked
+      ? "ℹ️ This card is temporarily locked while an exchange is in progress."
       : isRejected
       ? "⚠️ This card has been marked as REJECTED / Suspicious."
       : isRedeemed
@@ -521,6 +540,9 @@ export const redeemPartnerBenefit = async (
     if (card.physicalStatus === "CANCELLED") {
       throw new Error("This card has been cancelled and cannot be redeemed.");
     }
+    if (card.exchangeLockRequestId) {
+      throw new Error("This card is temporarily locked while an exchange is in progress.");
+    }
     if (!card.hasBenefit || !card.benefit || card.benefitId !== benefitId) {
       throw new Error("This card does not carry any claimable benefit. Better luck next time!");
     }
@@ -529,10 +551,16 @@ export const redeemPartnerBenefit = async (
       throw new Error("Benefit is not active.");
     }
     const existing = await tx.marketingBenefitRedemption.findFirst({
-      where: { cardId: card.id, benefitId, status: "REDEEMED" },
+      where: { cardId: card.id, benefitId },
     });
-    if (existing) {
+    if (existing?.status === "SUSPENDED") {
+      throw new Error("This card reward is suspended while a customer return is being reviewed.");
+    }
+    if (existing?.status === "REDEEMED") {
       throw new Error("Benefit has already been redeemed for this card.");
+    }
+    if (existing) {
+      throw new Error("This card reward is unavailable and cannot be redeemed.");
     }
     const customerLink = card.customerLinks[0];
     if (!customerLink || customerLink.status !== "ACTIVE" || !customerLink.activatedAt) {

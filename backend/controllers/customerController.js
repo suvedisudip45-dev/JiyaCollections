@@ -719,7 +719,15 @@ export const getCustomerAdminProfile = async (req, res) => {
       prisma.customerLetterImage.count({ where: { userId } }),
       prisma.marketingCardCustomer.count({ where: { customerId: userId, status: { not: "CANCELLED" } } }),
       prisma.marketingBenefitRedemption.count({ where: { customerId: userId, status: "CLAIMED" } }),
-      prisma.marketingBenefitRedemption.count({ where: { customerId: userId, status: "REDEEMED" } }),
+      prisma.marketingBenefitRedemption.count({
+        where: {
+          customerId: userId,
+          OR: [
+            { status: "REDEEMED" },
+            { status: "SUSPENDED", suspendedFromStatus: "REDEEMED" },
+          ],
+        },
+      }),
     ]);
     const count = orderSummary._count._all;
     const minimumOrderDate = orderSummary._min.date == null ? null : Number(orderSummary._min.date);

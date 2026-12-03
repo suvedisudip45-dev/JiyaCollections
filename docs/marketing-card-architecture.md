@@ -40,9 +40,27 @@ store operation was inspected.
   the partner workflow. Benefits can also create a gift entitlement, which is
   fulfilled through the separate gift inventory workflow.
 - `MarketingBenefitRedemption` retains the customer/card/benefit relationship
-  and status. A unique `(cardId, benefitId)` constraint prevents duplicate
-  redemption. `MarketingCardEvent` records lifecycle actions, and Admin and
-  partner reporting expose card, scan, and redemption aggregates.
+  and status (`CLAIMED`, `REDEEMED`, `SUSPENDED`, or `CANCELLED`). A unique
+  `(cardId, benefitId)` constraint prevents duplicate redemption. Return
+  submission suspends only that card's reward and stores its prior status;
+  rejecting the request restores the prior state (or removes a suspension-only
+  row). When a return is accepted, an unpacked gift entitlement from that
+  reward is cancelled and its reserved stock is released; packed gifts remain
+  blocked from delivery for Admin handling. Partner-redemption history and
+  analytics retain rewards that were already provided before suspension.
+  `MarketingCardEvent` records these lifecycle actions, and Admin and partner
+  reporting expose card, scan, and redemption aggregates.
+- Admin return requests show the card's physical status and reward status. If a
+  marketing partner or Own Store already provided/applied the benefit, Admin
+  sees that before reviewing the return. Suspended rewards cannot be claimed at
+  Own Store checkout, reserved for another checkout as a gift, delivered as a
+  gift, or redeemed by the marketing partner.
+- Exchange requests keep the original card attached to the exchange and do not
+  require a replacement card. The card's reward state is not cancelled when the
+  return leg is picked up; its temporary exchange lock is released after
+  rejection or completion. Admin sees the physical and reward status captured
+  when the exchange was requested, including whether a partner benefit was
+  already provided.
 - Before delivery handoff, Admin reassignment releases an attached card back to
   `AVAILABLE` under its existing distributor ownership and removes the
   card-to-order link. The destination distributor must attach one of its own

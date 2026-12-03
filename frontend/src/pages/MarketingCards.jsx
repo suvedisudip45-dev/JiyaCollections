@@ -12,6 +12,7 @@ import {
   Clock,
   ShieldCheck,
   ArrowRight,
+  AlertTriangle,
 } from "lucide-react";
 import { ShopContext } from "../context/ShopContext";
 import { useContext } from "react";
@@ -578,6 +579,7 @@ const MarketingCards = () => {
                     {card.benefits.map((benefit) => {
                       const isRedeemed = benefit.status === "REDEEMED";
                       const isClaimed = benefit.status === "CLAIMED";
+                      const isSuspended = benefit.status === "SUSPENDED";
                       return (
                         <div key={benefit.id} className="rounded-xl border border-amber-200 bg-amber-50/50 p-4 space-y-2">
                           <div className="flex items-start justify-between gap-2">
@@ -595,7 +597,11 @@ const MarketingCards = () => {
                           )}
 
                           <div className="pt-2 border-t border-amber-100 space-y-1.5">
-                            {isRedeemed ? (
+                            {isSuspended ? (
+                              <p className="text-[11px] font-bold uppercase text-rose-700 flex items-center gap-1">
+                                <AlertTriangle size={13} /> Reward suspended while the return request is reviewed.
+                              </p>
+                            ) : isRedeemed ? (
                               <p className="text-[11px] font-bold uppercase text-emerald-700 flex items-center gap-1">
                                 <CheckCircle2 size={13} /> Redeemed in store on {benefit.redeemedAt ? new Date(benefit.redeemedAt).toLocaleDateString() : ""}
                               </p>

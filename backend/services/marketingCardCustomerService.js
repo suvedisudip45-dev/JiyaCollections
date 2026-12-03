@@ -279,7 +279,7 @@ const cardIncludeForCustomer = (customerId) => ({
     include: {
       benefit: {
         include: {
-          redemptions: { where: { customerId, status: { in: ["CLAIMED", "REDEEMED"] } }, orderBy: { redeemedAt: "desc" }, take: 1 },
+          redemptions: { where: { customerId, status: { in: ["CLAIMED", "REDEEMED", "SUSPENDED"] } }, orderBy: { redeemedAt: "desc" }, take: 1 },
         },
       },
       events: {
@@ -575,7 +575,7 @@ export const verifyCustomerQr = async ({ customerId, cardCode, token }) => {
       customerLinks: { take: 1, select: { id: true } },
       benefit: {
         include: {
-          redemptions: { where: { customerId, status: { in: ["CLAIMED", "REDEEMED"] } }, orderBy: { redeemedAt: "desc" }, take: 1 },
+          redemptions: { where: { customerId, status: { in: ["CLAIMED", "REDEEMED", "SUSPENDED"] } }, orderBy: { redeemedAt: "desc" }, take: 1 },
         },
       },
       partner: true,

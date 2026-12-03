@@ -179,6 +179,8 @@ const ExchangeRequestsPanel = ({ token }) => {
         const canResolveNcm = isNcmRoute && (request.status === "NCM_SUBMISSION_UNKNOWN" || (
           request.status === "SUBMITTING" && Date.now() - new Date(request.ncmSubmissionAttemptedAt || 0).getTime() >= 120000
         ));
+        const requestEvent = request.events?.find((event) => event.eventType === "REQUESTED");
+        const marketingCardReward = requestEvent?.metadata?.marketingCardReward;
 
         return (
           <article key={request.id} className="border border-slate-200 rounded-lg bg-white p-4 space-y-3">
@@ -207,6 +209,29 @@ const ExchangeRequestsPanel = ({ token }) => {
                     : "Verify the original delivery method. The backend will resolve the current order route during approval."}
               </p>
             </div>
+            {marketingCardReward && (
+              <div className={`rounded-md border p-3 text-xs ${marketingCardReward.partnerBenefitProvided || marketingCardReward.ownStoreBenefitApplied ? "border-amber-300 bg-amber-50 text-amber-950" : "border-slate-200 bg-slate-50 text-slate-800"}`}>
+                <p className="font-bold">Marketing card / reward status at exchange request</p>
+                <p className="mt-1">
+                  Card {marketingCardReward.cardCode || marketingCardReward.cardId} · Physical status: {readable(marketingCardReward.cardStatus)} · Reward: {marketingCardReward.benefitName || "No benefit"} · Status: {readable(marketingCardReward.rewardStatus)}
+                </p>
+                {marketingCardReward.exchangeLocked && <p className="mt-1">The reward is temporarily locked during this exchange and will be available again if it was not already used.</p>}
+                {marketingCardReward.partnerBenefitProvided && (
+                  <p className="mt-1 font-bold text-rose-800">The marketing partner already provided this benefit{marketingCardReward.benefitProvidedAt ? ` on ${formatDate(marketingCardReward.benefitProvidedAt)}` : ""}. The original card stays with the exchange; no new card is required.</p>
+                )}
+                {marketingCardReward.ownStoreBenefitApplied && (
+                  <p className="mt-1 font-semibold">
+                    {marketingCardReward.ownStoreRewardEntitlementStatus === "ASSIGNED"
+                      ? "The Own Store gift has already been assigned to another order."
+                      : "The Own Store reward was already applied at checkout"}
+                    {marketingCardReward.benefitProvidedAt ? ` on ${formatDate(marketingCardReward.benefitProvidedAt)}` : ""}. The original card stays with the exchange; no new card is required.
+                  </p>
+                )}
+                {!marketingCardReward.partnerBenefitProvided && !marketingCardReward.ownStoreBenefitApplied && (
+                  <p className="mt-1">The original card and reward stay with the exchange; no new card is required.</p>
+                )}
+              </div>
+            )}
             {awaitingDistributorSettlement && (
               <p className="rounded-md border border-amber-200 bg-amber-50 p-2 text-xs font-semibold text-amber-900">
               Approved; NCM submission is on hold until the distributor&apos;s exact-amount customer refund is verified.

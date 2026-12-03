@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { redeemPartnerBenefit } from "../services/marketingPartnerService.js";
 
-const makeHarness = ({ cpaRate = 25 } = {}) => {
+const makeHarness = ({ cpaRate = 25, existingRedemption = null, exchangeLockRequestId = null } = {}) => {
   const committed = { redemptions: [], events: [] };
   const card = {
     id: "card-1",
     cardCode: "CARD-1",
     partnerId: "partner-1",
     physicalStatus: "ATTACHED",
+    exchangeLockRequestId,
     hasBenefit: true,
     benefitId: "benefit-1",
     benefit: { id: "benefit-1", name: "Test reward", value: 100, status: "ACTIVE" },
@@ -25,7 +26,7 @@ const makeHarness = ({ cpaRate = 25 } = {}) => {
           findFirst: async () => card,
         },
         marketingBenefitRedemption: {
-          findFirst: async () => null,
+          findFirst: async () => existingRedemption,
           create: async ({ data }) => {
             const redemption = { id: "redemption-1", ...data, redeemedAt: new Date() };
             transactionState.redemptions.push(redemption);
@@ -103,6 +104,42 @@ test("marketing benefit redemption commits after required CPA accounting succeed
 
 test("zero-rate partner redemption snapshots the rate without invoking the CPA poster", async () => {
   const { client, committed } = makeHarness({ cpaRate: 0 });
+
+  test("suspended marketing-card rewards cannot be redeemed by the partner", async () => {
+    const { client } = makeHarness({
+      existingRedemption: {
+        id: "redemption-1",
+        status: "SUSPENDED",
+        suspendedFromStatus: "REDEEMED",
+      },
+    });
+
+    await assert.rejects(
+      redeemPartnerBenefit(request, {
+        client,
+        expireCards: async () => {},
+        postAccounting: async () => {
+          throw new Error("Suspended rewards must not post accounting.");
+        },
+      }),
+      /suspended while a customer return is being reviewed/,
+    );
+  });
+
+  test("marketing-card rewards cannot be redeemed while an exchange is open", async () => {
+    const { client } = makeHarness({ exchangeLockRequestId: "exchange-1" });
+
+    await assert.rejects(
+      redeemPartnerBenefit(request, {
+        client,
+        expireCards: async () => {},
+        postAccounting: async () => {
+          throw new Error("Locked rewards must not post accounting.");
+        },
+      }),
+      /temporarily locked while an exchange is in progress/,
+    );
+  });
 
   const result = await redeemPartnerBenefit(request, {
     client,

@@ -6,6 +6,7 @@ import { enqueueDeliveredSaleAccounting } from "./accountingOutboxService.js";
 import { consumeDistributorOrderInventory } from "./distributorOrderInventoryService.js";
 import { isDistributorLocalDeliveryEligible } from "./deliveryLocationService.js";
 import { resolveActiveRateCard } from "./distributorRateCardService.js";
+import { cancelUnfulfilledMarketingCardGiftForReturn } from "./giftService.js";
 import {
   accrueDistributorDeliveryEarning,
   accrueDistributorStockTransferEarning,
@@ -1184,6 +1185,10 @@ export const processSelfDeliveryReturn = async ({
         inspectionResult: hasDamagedItems ? "PARTIAL" : "RESTOCKABLE",
         inspectedAt: now,
       },
+    });
+    await cancelUnfulfilledMarketingCardGiftForReturn(tx, {
+      orderId: order.id,
+      returnId: customerReturn.id,
     });
     const inventoryAccountingJournalEntry = await postReturnInventoryAccounting({
       returnRecord: customerReturn,

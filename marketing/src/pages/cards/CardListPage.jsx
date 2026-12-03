@@ -202,7 +202,10 @@ const CardListPage = () => {
               <tbody className="divide-y divide-[var(--mp-line)] text-[var(--mp-ink)]">
                 {filteredCards.map((card) => {
                   const isActivated = card.customerLinks?.some((l) => l.status === "ACTIVE" || l.status === "LINKED");
-                  const isRedeemed = card.benefitRedemptions?.some((r) => r.status === "REDEEMED");
+                  const isSuspended = card.benefitRedemptions?.some((r) => r.status === "SUSPENDED");
+                  const isRedeemed = card.benefitRedemptions?.some((r) => (
+                    r.status === "REDEEMED" || (r.status === "SUSPENDED" && r.suspendedFromStatus === "REDEEMED")
+                  ));
 
                   return (
                     <tr key={card.id} className="hover:bg-[var(--mp-surface-2)] transition-colors">
@@ -250,7 +253,12 @@ const CardListPage = () => {
 
                       {/* Redemption */}
                       <td className="py-3.5 px-4" data-label="Redemption">
-                        {isRedeemed ? (
+                        {isSuspended ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 font-bold text-[10px]">
+                            <AlertCircle size={11} />
+                            Suspended
+                          </span>
+                        ) : isRedeemed ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-bold text-[10px]">
                             <Gift size={11} />
                             Redeemed

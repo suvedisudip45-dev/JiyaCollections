@@ -89,12 +89,26 @@ const getOrderAssignment = (client, orderId) => client.orderAssignment.findUniqu
   select: { distributorId: true },
 });
 
+const giftEntitlementSourceFilter = (sourceTypes) => {
+  if (!sourceTypes.includes("CARD")) return {};
+  if (!sourceTypes.includes("LOYALTY")) {
+    return { marketingBenefitRedemption: { is: { status: "CLAIMED" } } };
+  }
+  return {
+    OR: [
+      { sourceType: "LOYALTY" },
+      { sourceType: "CARD", marketingBenefitRedemption: { is: { status: "CLAIMED" } } },
+    ],
+  };
+};
+
 const getReservedGiftEntitlement = (client, order, sourceTypes = ["CARD"]) => client.giftRewardEntitlement.findFirst({
   where: {
     customerId: order.userId,
     sourceType: { in: sourceTypes },
     status: "RESERVED",
     checkoutGroupId: order.checkoutGroupId || order.id,
+    ...giftEntitlementSourceFilter(sourceTypes),
   },
   select: { id: true, rewardValue: true, sourceType: true, status: true },
 });
@@ -467,6 +481,7 @@ export const bindGiftRewardsToCheckout = async ({
     sourceType: { in: ["CARD", "LOYALTY"] },
     status: "PENDING",
     checkoutGroupId: null,
+    ...giftEntitlementSourceFilter(["CARD", "LOYALTY"]),
   };
   const pending = (preferredEntitlementId
     ? await client.giftRewardEntitlement.findFirst({
@@ -1523,6 +1538,19 @@ export const applyGiftDeliveryTransition = async (client, orderId, expectedManuf
   if (expectedManufacturerId && order.manufacturerId !== expectedManufacturerId) throw new Error("Order does not belong to this manufacturer.");
   if (order.giftStatus === "DELIVERED") return { order, updated: false, reason: "gift already delivered" };
   if (order.giftStatus !== "RESERVED") return { order, updated: false, reason: "gift was not reserved for packing" };
+  const entitlement = await client.giftRewardEntitlement.findUnique({
+    where: { orderId },
+    select: {
+      sourceType: true,
+      marketingBenefitRedemption: { select: { status: true } },
+    },
+  });
+  if (
+    entitlement?.sourceType === "CARD" &&
+    entitlement.marketingBenefitRedemption?.status !== "CLAIMED"
+  ) {
+    return { order, updated: false, reason: "marketing card reward is suspended or no longer claimable" };
+  }
 
   const assignment = order.assignedDistributorGiftInventoryId
     ? await getOrderAssignment(client, orderId)
@@ -1779,3 +1807,133 @@ export const onOrderReturned = async (
     returnStatus: giftReturned ? "restocked" : "lost",
   };
 }, { isolationLevel: "Serializable" });
+
+  export const cancelUnfulfilledMarketingCardGiftForReturn = async (client, { orderId, returnId }) => {
+    const cardOrder = await client.marketingCardOrder.findUnique({
+      where: { orderId },
+      select: { cardId: true },
+    });
+    if (!cardOrder) return { cancelled: false, reason: "order has no attached marketing card" };
+
+    const redemptions = await client.marketingBenefitRedemption.findMany({
+      where: {
+        cardId: cardOrder.cardId,
+        status: "SUSPENDED",
+        suspendedForReturnId: returnId,
+      },
+      select: {
+        giftRewardEntitlement: {
+          select: {
+            id: true,
+            status: true,
+            orderId: true,
+            order: {
+              select: {
+                id: true,
+                manufacturerId: true,
+                distributorId: true,
+                assignedGiftId: true,
+                assignedGiftInventoryId: true,
+                assignedDistributorGiftInventoryId: true,
+                giftStatus: true,
+                fulfillmentStatus: true,
+              },
+            },
+          },
+        },
+      },
+    });
+    const entitlement = redemptions
+      .map(({ giftRewardEntitlement }) => giftRewardEntitlement)
+      .find((candidate) => candidate && ["PENDING", "RESERVED", "ASSIGNED"].includes(candidate.status));
+    if (!entitlement) return { cancelled: false, reason: "no unfulfilled card gift entitlement" };
+
+    if (entitlement.status === "ASSIGNED" && entitlement.order) {
+      const assignedOrder = entitlement.order;
+      if (
+        assignedOrder.giftStatus !== "PENDING_PACKING" ||
+        isGiftPackingLocked(assignedOrder.fulfillmentStatus)
+      ) {
+        return { cancelled: false, reason: "assigned gift is already packed or otherwise locked" };
+      }
+
+      if (assignedOrder.assignedGiftId) {
+        if (assignedOrder.assignedDistributorGiftInventoryId) {
+          const distributorId = assignedOrder.distributorId ||
+            (await getOrderAssignment(client, assignedOrder.id))?.distributorId;
+          if (!distributorId) throw new Error("The distributor for the reserved card gift could not be resolved.");
+          const released = await client.distributorGiftInventory.updateMany({
+            where: {
+              id: assignedOrder.assignedDistributorGiftInventoryId,
+              distributorId,
+              quantityReserved: { gt: 0 },
+            },
+            data: { quantityReserved: { decrement: 1 }, quantityAvailable: { increment: 1 } },
+          });
+          if (released.count !== 1) throw new Error("Reserved distributor card gift stock could not be released.");
+          await client.distributorGiftMovementLog.create({
+            data: {
+              distributorId,
+              giftId: assignedOrder.assignedGiftId,
+              orderId: assignedOrder.id,
+              movementType: "RESTOCKED",
+              quantity: 1,
+              notes: `Card gift reservation released after customer return ${returnId} was accepted.`,
+            },
+          });
+        } else if (assignedOrder.assignedGiftInventoryId) {
+          const released = await client.manufacturerGiftInventory.updateMany({
+            where: { id: assignedOrder.assignedGiftInventoryId, quantityReserved: { gt: 0 } },
+            data: { quantityReserved: { decrement: 1 }, quantityAvailable: { increment: 1 } },
+          });
+          if (released.count !== 1) throw new Error("Reserved manufacturer card gift stock could not be released.");
+          await client.giftMovementLog.create({
+            data: {
+              manufacturerId: assignedOrder.manufacturerId,
+              giftId: assignedOrder.assignedGiftId,
+              orderId: assignedOrder.id,
+              movementType: "RESTOCKED",
+              quantity: 1,
+              notes: `Card gift reservation released after customer return ${returnId} was accepted.`,
+            },
+          });
+        } else {
+          throw new Error("Assigned card gift has no inventory reference; its reservation could not be released.");
+        }
+
+        const cleared = await client.order.updateMany({
+          where: {
+            id: assignedOrder.id,
+            assignedGiftId: assignedOrder.assignedGiftId,
+            giftStatus: "PENDING_PACKING",
+            fulfillmentStatus: { notIn: GIFT_PACKED_STATUSES },
+          },
+          data: {
+            assignedGiftId: null,
+            assignedGiftInventoryId: null,
+            assignedDistributorGiftInventoryId: null,
+            giftStatus: "NONE",
+          },
+        });
+        if (cleared.count !== 1) throw new Error("Card gift assignment changed while its reservation was being released.");
+      }
+    }
+
+    const cancelled = await client.giftRewardEntitlement.updateMany({
+      where: {
+        id: entitlement.id,
+        status: entitlement.status,
+        ...(entitlement.orderId ? { orderId: entitlement.orderId } : { orderId: null }),
+      },
+      data: {
+        status: "CANCELLED",
+        checkoutGroupId: null,
+        orderId: null,
+        giftId: null,
+        distributorGiftInventoryId: null,
+        assignedAt: null,
+      },
+    });
+    if (cancelled.count !== 1) throw new Error("Card gift entitlement changed while the return was being completed.");
+    return { cancelled: true, reason: "unfulfilled card gift entitlement cancelled" };
+  };

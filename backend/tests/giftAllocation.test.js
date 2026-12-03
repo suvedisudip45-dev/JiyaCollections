@@ -6,7 +6,9 @@ import {
   archiveGiftCatalog,
   archiveOrderValueGiftRule,
   assignGiftToDistributor,
+  cancelUnfulfilledMarketingCardGiftForReturn,
   cancelPendingAdminDistributorGiftAllocation,
+  applyGiftDeliveryTransition,
   autoAssignGiftForCheckout,
   bindGiftRewardsToCheckout,
   createGiftSkuFromName,
@@ -712,9 +714,71 @@ test("checkout reserves a pending card or loyalty gift entitlement", async () =>
     sourceType: { in: ["CARD", "LOYALTY"] },
     status: "PENDING",
     checkoutGroupId: null,
+    OR: [
+      { sourceType: "LOYALTY" },
+      { sourceType: "CARD", marketingBenefitRedemption: { is: { status: "CLAIMED" } } },
+    ],
   });
   assert.equal(calls.find(([type]) => type === "pending")[1].where.status, "PENDING");
   assert.equal(calls.find(([type]) => type === "reserve")[1].data.checkoutGroupId, "checkout-1");
+});
+
+test("suspended Own Store card gifts cannot be reserved for a new checkout", async () => {
+  let reservationQuery;
+  const client = {
+    giftRewardEntitlement: {
+      findFirst: async ({ where }) => {
+        reservationQuery = where;
+        return null;
+      },
+    },
+  };
+
+  const result = await bindGiftRewardsToCheckout({
+    client,
+    customerId: "customer-1",
+    orderId: "order-1",
+  });
+
+  assert.equal(result, null);
+  assert.deepEqual(reservationQuery.OR[1], {
+    sourceType: "CARD",
+    marketingBenefitRedemption: { is: { status: "CLAIMED" } },
+  });
+});
+
+test("a suspended Own Store card gift cannot be marked delivered", async () => {
+  let stockUpdates = 0;
+  const order = {
+    id: "order-1",
+    manufacturerId: "manufacturer-1",
+    distributorId: null,
+    assignedGiftId: "gift-1",
+    assignedGiftInventoryId: "gift-inventory-1",
+    assignedDistributorGiftInventoryId: null,
+    giftStatus: "RESERVED",
+  };
+  const client = {
+    order: { findUnique: async () => order },
+    giftRewardEntitlement: {
+      findUnique: async () => ({
+        sourceType: "CARD",
+        marketingBenefitRedemption: { status: "SUSPENDED" },
+      }),
+    },
+    manufacturerGiftInventory: {
+      updateMany: async () => {
+        stockUpdates += 1;
+        return { count: 1 };
+      },
+    },
+  };
+
+  const result = await applyGiftDeliveryTransition(client, order.id);
+
+  assert.equal(result.updated, false);
+  assert.match(result.reason, /suspended/);
+  assert.equal(stockUpdates, 0);
 });
 
 test("checkout reserves a selected loyalty reward before older queued gifts", async () => {
@@ -1209,6 +1273,85 @@ test("an intact returned gift is restocked in distributor inventory", async () =
   assert.equal(result.updated, true);
   assert.equal(events.find(([type]) => type === "stock")[1].data.quantityAvailable.increment, 1);
   assert.equal(events.find(([type]) => type === "movement")[1].movementType, "RESTOCKED");
+});
+
+test("accepted returns cancel unpacked card gifts and release their reserved stock", async () => {
+  const events = [];
+  const client = {
+    marketingCardOrder: { findUnique: async () => ({ cardId: "card-1" }) },
+    marketingBenefitRedemption: {
+      findMany: async () => [{
+        giftRewardEntitlement: {
+          id: "entitlement-1",
+          status: "ASSIGNED",
+          orderId: "gift-order-1",
+          order: {
+            id: "gift-order-1",
+            manufacturerId: "manufacturer-1",
+            distributorId: "distributor-1",
+            assignedGiftId: "gift-1",
+            assignedGiftInventoryId: null,
+            assignedDistributorGiftInventoryId: "stock-1",
+            giftStatus: "PENDING_PACKING",
+            fulfillmentStatus: "pending",
+          },
+        },
+      }],
+    },
+    orderAssignment: { findUnique: async () => ({ distributorId: "distributor-1" }) },
+    distributorGiftInventory: {
+      updateMany: async ({ data }) => { events.push(["stock", data]); return { count: 1 }; },
+    },
+    distributorGiftMovementLog: { create: async ({ data }) => { events.push(["movement", data]); return {}; } },
+    order: { updateMany: async ({ data }) => { events.push(["order", data]); return { count: 1 }; } },
+    giftRewardEntitlement: { updateMany: async ({ data }) => { events.push(["entitlement", data]); return { count: 1 }; } },
+  };
+
+  const result = await cancelUnfulfilledMarketingCardGiftForReturn(client, {
+    orderId: "original-order-1",
+    returnId: "return-1",
+  });
+
+  assert.equal(result.cancelled, true);
+  assert.deepEqual(events.find(([type]) => type === "stock")[1], {
+    quantityReserved: { decrement: 1 },
+    quantityAvailable: { increment: 1 },
+  });
+  assert.equal(events.find(([type]) => type === "movement")[1].movementType, "RESTOCKED");
+  assert.equal(events.find(([type]) => type === "order")[1].giftStatus, "NONE");
+  assert.equal(events.find(([type]) => type === "entitlement")[1].status, "CANCELLED");
+});
+
+test("accepted returns leave packed card gift assignments for Admin handling", async () => {
+  let stockUpdated = false;
+  const client = {
+    marketingCardOrder: { findUnique: async () => ({ cardId: "card-1" }) },
+    marketingBenefitRedemption: {
+      findMany: async () => [{
+        giftRewardEntitlement: {
+          id: "entitlement-1",
+          status: "ASSIGNED",
+          orderId: "gift-order-1",
+          order: {
+            id: "gift-order-1",
+            giftStatus: "RESERVED",
+            fulfillmentStatus: "packed",
+          },
+        },
+      }],
+    },
+    distributorGiftInventory: { updateMany: async () => { stockUpdated = true; return { count: 1 }; } },
+    giftRewardEntitlement: { updateMany: async () => { stockUpdated = true; return { count: 1 }; } },
+  };
+
+  const result = await cancelUnfulfilledMarketingCardGiftForReturn(client, {
+    orderId: "original-order-1",
+    returnId: "return-1",
+  });
+
+  assert.equal(result.cancelled, false);
+  assert.equal(result.reason, "assigned gift is already packed or otherwise locked");
+  assert.equal(stockUpdated, false);
 });
 
 test("claiming a card gift creates a pending exact-value entitlement for the customer's next order", async () => {

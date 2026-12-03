@@ -8,6 +8,11 @@ import { applyCollaborationReturnAdjustments } from "./collaborationSalesService
 import { recordSystemAudit } from "./auditService.js";
 import { resolveReturnExchangeRoute } from "./returnExchangeRouting.js";
 import {
+  restoreMarketingCardRewardAfterReturnRejection,
+  suspendMarketingCardRewardForReturn,
+} from "./marketingCardRewardSuspensionService.js";
+import { cancelUnfulfilledMarketingCardGiftForReturn } from "./giftService.js";
+import {
   buildNcmDistributorPickupRedirectPayload,
   NCM_DISTRIBUTOR_PICKUP_SELECT,
   redirectNcmReturnPickup,
@@ -283,6 +288,12 @@ export const createCustomerReturnRequest = async ({ orderId, customerId, adminId
         originalNcmOrderId: order.ncmOrderId,
       },
     });
+    const marketingCardReward = await suspendMarketingCardRewardForReturn({
+      client: tx,
+      orderId,
+      customerId: order.userId,
+      returnId: created.id,
+    });
     await addReturnEvent(tx, {
       returnId: created.id,
       eventType: autoApproval.shouldAutoApprove ? "AUTO_APPROVED_BY_POLICY" : "REQUESTED",
@@ -290,7 +301,14 @@ export const createCustomerReturnRequest = async ({ orderId, customerId, adminId
       actorId: autoApproval.shouldAutoApprove ? "SYSTEM_AUTO_POLICY" : (actorRole === "ADMIN" ? adminId : customerId),
       actorRole: autoApproval.shouldAutoApprove ? "SYSTEM" : actorRole,
       reason: autoApproval.shouldAutoApprove ? autoApproval.reason : normalizedReason,
-      metadata: { items: processedItems, originalNcmOrderId: order.ncmOrderId, deliveryRoute: order.deliveryRoute, distributorId: order.distributorId, autoApproval },
+      metadata: {
+        items: processedItems,
+        originalNcmOrderId: order.ncmOrderId,
+        deliveryRoute: order.deliveryRoute,
+        distributorId: order.distributorId,
+        autoApproval,
+        marketingCardReward,
+      },
       idempotencyKey: `RETURN:${created.id}:REQUESTED`,
     });
     if (actorRole === "CUSTOMER") {
@@ -888,6 +906,19 @@ export const decideCustomerReturnRequest = async ({ returnId, adminId, actorCont
       data: { lifecycleStatus: "REJECTED_BY_ADMIN", refundStatus: "REJECTED", adminReviewerId: adminId, adminNotes: decisionReason },
     });
     if (claimed.count !== 1) throw fail("This return request was reviewed by another admin.", "RETURN_ALREADY_REVIEWED", 409);
+    const requestEvent = await tx.customerReturnEvent.findFirst({
+      where: {
+        customerReturnId: returnId,
+        eventType: { in: ["REQUESTED", "AUTO_APPROVED_BY_POLICY"] },
+      },
+      orderBy: { occurredAt: "asc" },
+      select: { metadata: true },
+    });
+    await restoreMarketingCardRewardAfterReturnRejection({
+      client: tx,
+      rewardSnapshot: requestEvent?.metadata?.marketingCardReward,
+      returnId,
+    });
     await addReturnEvent(tx, {
       returnId,
       eventType: "REJECTED_BY_ADMIN",
@@ -1077,6 +1108,12 @@ export const inspectCustomerReturn = async ({ returnId, adminId, actorContext, r
 
     const now = new Date();
     const returnAccepted = inspection === "RESTOCKABLE" || inspection === "DAMAGED";
+    if (returnAccepted) {
+      await cancelUnfulfilledMarketingCardGiftForReturn(tx, {
+        orderId: current.orderId,
+        returnId: current.id,
+      });
+    }
     const nextStatus = returnAccepted ? "REFUND_PENDING" : "INSPECTED_FAILED";
     const updated = await tx.customerReturn.update({
       where: { id: current.id },

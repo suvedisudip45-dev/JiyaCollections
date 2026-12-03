@@ -97,6 +97,7 @@ test("marketing analytics counts unique scanners, campaign scans, future rewards
 
 test("partner analytics scopes queries to the authenticated partner and returns aggregate-only data", async () => {
   let scanQuery;
+  let redemptionQuery;
   const client = {
     marketingCardCustomer: {
       findMany: async ({ where }) => {
@@ -111,7 +112,10 @@ test("partner analytics scopes queries to the authenticated partner and returns 
       },
     },
     marketingBenefitRedemption: {
-      findMany: async () => [],
+      findMany: async ({ where }) => {
+        redemptionQuery = where;
+        return [];
+      },
     },
   };
 
@@ -125,6 +129,10 @@ test("partner analytics scopes queries to the authenticated partner and returns 
   assert.equal(scanQuery.card.partnerId, "partner-1");
   assert.equal(scanQuery.scannedDistrict, "Kathmandu");
   assert.equal(scanQuery.scannedAt.lt.toISOString(), "2026-12-03T18:15:00.000Z");
+  assert.deepEqual(redemptionQuery.OR, [
+    { status: "REDEEMED" },
+    { status: "SUSPENDED", suspendedFromStatus: "REDEEMED" },
+  ]);
   assert.equal(result.metrics.scannedCards, 1);
   assert.equal(result.metrics.uniqueScanners, 1);
   assert.equal(Object.hasOwn(result.metrics, "actualDiscountAmount"), false);

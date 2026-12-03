@@ -913,6 +913,7 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
         findMany: async () => [],
         update: async ({ data }) => Object.assign(updatedCustomerReturn, data),
       },
+      marketingCardOrder: { findUnique: async () => null },
       distributor: { findUnique: async () => ({ id: "dist-1", name: "Distributor One" }) },
       distributorDeliveryChargeNegotiation: {
         findFirst: async () => ({ id: "rate-1", deliveryCharge: 100, returnCharge: 50, vatRate: 13, vatInclusive: false }),

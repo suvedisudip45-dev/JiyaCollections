@@ -3932,9 +3932,13 @@ model MarketingBenefitRedemption {
   cardId                String
   benefitId             String
   customerId            String
-  status                String                 @default("REDEEMED") // REDEEMED | CANCELLED
+  status                String                 @default("REDEEMED") // CLAIMED | REDEEMED | SUSPENDED | CANCELLED
   claimedAt             DateTime?
   redeemedAt            DateTime?              @default(now())
+  suspendedFromStatus   String?                @db.VarChar(24)
+  suspendedAt           DateTime?
+  suspensionReason      String?                @db.VarChar(64)
+  suspendedForReturnId  String?                @db.VarChar(191)
   card                  MarketingCard          @relation(fields: [cardId], references: [id], onDelete: Restrict)
   benefit               MarketingBenefit       @relation(fields: [benefitId], references: [id], onDelete: Restrict)
   customer              User                   @relation(fields: [customerId], references: [id], onDelete: Restrict)
