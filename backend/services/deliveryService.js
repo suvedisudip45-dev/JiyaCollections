@@ -1209,7 +1209,7 @@ export const applyNcmStatus = async ({
       timestamp: payload.timestamp,
       source,
       actorId,
-      actorRole: source === "ADMIN_WEBHOOK_SIMULATION" ? "ADMIN" : "SYSTEM",
+      actorRole: "SYSTEM",
     });
     if (appliedReturnStatus) {
       results.push({ ncmId: trimmedId, customerReturn: true });

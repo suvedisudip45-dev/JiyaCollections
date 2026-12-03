@@ -147,20 +147,14 @@ lookups, or remaining backlog. Records requiring manual reconciliation are
 not automatically polled again. In production, the job rejects demo/test NCM
 hosts. Do not treat successful HTTP polling as proof of COD settlement.
 
-For a staging callback smoke test, use an externally reachable staging API URL
-and a dedicated unmatched synthetic order ID. `localhost` (including
-`http://localhost:4000`) is reachable only from the machine making the request;
-it is not a callback address NCM can reach from its infrastructure. The Admin
-Delivery Monitor simulator now calls an authenticated backend endpoint and is
-disabled by default. Enable `NCM_WEBHOOK_SIMULATOR_ENABLED=true` only in an
-isolated development/staging environment; if `NODE_ENV=production`, also set
-`APP_ENV=staging` explicitly. Never put `NCM_WEBHOOK_SECRET` in a `VITE_`
-variable or browser bundle. If a webhook secret was previously included in a
-deployed frontend build, rotate it and update the backend and NCM configuration.
-A simulator event is rejected when its numeric order ID is already linked to a
-customer delivery, stock transfer, return, or exchange. Use an unmatched
-synthetic ID. This tests receiver processing only; it does not prove that NCM is
-configured to deliver callbacks.
+For a staging callback smoke test, configure NCM to call an externally
+reachable staging API URL and verify the callback with the configured webhook
+secret. `localhost` (including `http://localhost:4000`) is reachable only from
+the machine making the request; it is not a callback address NCM can reach from
+its infrastructure. Admin has no webhook simulator; do not mock NCM events
+through an Admin endpoint. Never put `NCM_WEBHOOK_SECRET` in a `VITE_` variable
+or browser bundle. If a webhook secret was previously included in a deployed
+frontend build, rotate it and update the backend and NCM configuration.
 
 After each NCM remittance, reconcile locally linked orders, COD, carrier fees,
 and any open/partially resolved settlement variance against the carrier

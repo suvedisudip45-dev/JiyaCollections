@@ -228,13 +228,9 @@ both decisions require an investigation note. Confirming delivery uses the
 normal delivery, inventory, and accounting transaction, while confirming not
 delivered preserves the current state and records the decision.
 
-The Delivery Monitor webhook simulator sends events to an authenticated Admin
-API endpoint; it does not expose the NCM webhook secret in frontend settings.
-It is disabled unless `NCM_WEBHOOK_SIMULATOR_ENABLED=true` is set in an
-isolated development/staging backend. Its sample events are labeled as Admin
-simulations, and the backend rejects IDs already linked to a delivery, transfer,
-return, or exchange; use an unmatched synthetic order ID. They are not evidence
-of an NCM-originated callback.
+The Admin portal does not provide a way to simulate NCM webhook events. Delivery
+updates come from authenticated NCM callbacks or the supported carrier-status
+reconciliation flows.
 
 For bulk distributor stock transfers, the manufacturer view shows the end-to-end
 transfer stages (demand, admin approval, factory preparation, carrier custody,

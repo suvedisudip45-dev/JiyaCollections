@@ -119,7 +119,7 @@ It uses server-source middleware because P6-R3H mounted it on the route.
 
 Source:
 
-- `deliveryRoute.js` NCM webhook/simulation/sync paths
+- `deliveryRoute.js` NCM webhook/sync paths
 - `applyNcmStockTransferWebhook`
 - `dispatchShipmentStock`
 

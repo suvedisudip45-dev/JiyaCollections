@@ -19,7 +19,6 @@ import {
   Navigation,
 } from "lucide-react";
 import { backendUrl } from "../App";
-import NcmWebhookMockPanel from "../components/NcmWebhookMockPanel";
 import Pagination from "../components/Pagination";
 import { formatNprAmount } from "../utils/decimalDisplay";
 
@@ -242,8 +241,6 @@ const DeliveryMonitor = ({ token }) => {
           </button>
         </div>
       </div>
-
-      <NcmWebhookMockPanel />
 
       <div className="grid grid-cols-2 xl:grid-cols-5 gap-3">
         {[

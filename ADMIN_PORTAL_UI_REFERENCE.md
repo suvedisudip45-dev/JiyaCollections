@@ -199,7 +199,6 @@ The listed permissions gate both the route content and sidebar link; a route wit
 | `ShippingLabelModal` | One or batch 4×6 label preview/print; sender location form and up to five saved senders in local storage; batch preview navigation. |
 | `CustomerReturnRequestsPanel` | Embedded order-detail return request listing and review actions. |
 | `ExchangeRequestsPanel` | Embedded order-detail exchange request listing, create/review interactions. |
-| `NcmWebhookMockPanel` | Auxiliary NCM webhook mock panel; not a standalone routed page. |
 | `Customer360Panel` | CRM detail presentation for account/address, purchase metrics, orders and delivery/COD events, product/reviews, returns/exchanges, and account status controls. |
 | `Login` | Standalone multi-step login and 2FA form. |
 | `Navbar`, `Sidebar`, `Breadcrumbs` | Shared authenticated shell/navigation components. |
