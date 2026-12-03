@@ -15,6 +15,7 @@ const FiscalPeriods = ({ token }) => {
   const [loading, setLoading] = useState(true);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [closeChecklist, setCloseChecklist] = useState([]);
+  const [closeChecklistVersion, setCloseChecklistVersion] = useState(null);
   const [closeModal, setCloseModal] = useState(null);
   const [closeDraft, setCloseDraft] = useState([]);
   const [closeReason, setCloseReason] = useState("");
@@ -57,10 +58,17 @@ const FiscalPeriods = ({ token }) => {
     if (!token) return () => { active = false; };
     axios.get(`${backendUrl}/api/accounting/period-close-checklist`, { headers: { token } })
       .then((response) => {
-        if (!response.data?.success || !Array.isArray(response.data.checklist)) {
+        if (
+          !response.data?.success ||
+          !Array.isArray(response.data.checklist) ||
+          !Number.isSafeInteger(response.data.checklistVersion)
+        ) {
           throw new Error(response.data?.message || "Could not load the accounting close checklist.");
         }
-        if (active) setCloseChecklist(response.data.checklist);
+        if (active) {
+          setCloseChecklist(response.data.checklist);
+          setCloseChecklistVersion(response.data.checklistVersion);
+        }
       })
       .catch((error) => {
         console.error("Load accounting close checklist error:", error);
@@ -193,7 +201,7 @@ const FiscalPeriods = ({ token }) => {
       let body;
       if (closeModal.action === "submit") {
         endpoint = "/period-close/submit";
-        body = { periodId, checklist: closeDraft };
+        body = { periodId, checklist: closeDraft, checklistVersion: closeChecklistVersion };
       } else if (closeModal.action === "review-close") {
         endpoint = "/period-close/review";
         body = { periodId, decision, reason: closeReason };

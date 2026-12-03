@@ -55,7 +55,6 @@ import notificationRouter from "./routes/notificationRoute.js";
 import portalNotificationRouter from "./routes/portalNotificationRoute.js";
 import { adminGiftRouter, distributorGiftRouter } from "./routes/giftRoute.js";
 import sanitizeMiddleware from "./middleware/sanitize.js";
-import { ensureStandardChartOfAccounts } from "./services/accountingPostingEngine.js";
 import { startDeliveryAccountingOutboxWorker } from "./services/accountingOutboxService.js";
 import { startSystemAuditOutboxWorker } from "./services/auditService.js";
 import { syncAllProductsStock } from "./services/stockSyncService.js";
@@ -77,7 +76,6 @@ const startServer = async () => {
   const connected = await connectDB();
   if (!connected) throw new Error("Database connection is required before startup.");
   await connectCloudinary();
-  await ensureStandardChartOfAccounts();
   startSystemAuditOutboxWorker();
   startDeliveryAccountingOutboxWorker();
 

@@ -254,10 +254,12 @@ in one serializable transaction. Distributor allocation follows the commit and
 may remain pending; it is not part of that transaction.
 
 Accounting period close uses `/api/accounting/period-close/*` submit, review,
-and reopen routes with separate RBAC permissions. The service validates the
-monthly checklist and evidence references, prohibits self-review, changes
-period status only after approval, stores sequenced close events, and writes
-the system audit outbox in the same serializable transaction. Fiscal-year close
+and reopen routes with separate RBAC permissions. The standard checklist is
+seeded as a versioned database template; the checklist endpoint returns its
+version and items, and submissions pin that version in their immutable event
+snapshot. The service validates the selected template and evidence references,
+prohibits self-review, changes period status only after approval, stores
+sequenced close events, and writes the system audit outbox in the same serializable transaction. Fiscal-year close
 and reopen require the underlying monthly approvals and use transaction-scoped
 journal posting. The legacy `/toggle-period` endpoint now rejects direct status
 changes. `GET /api/accounting/period-close/:periodId/pack` exports a SHA-256
@@ -812,7 +814,7 @@ verification route, have been removed.
 ## 7. Operational Notes
 
 - The backend runs on port `4000` by default; the four independent Vite apps use local ports `5173`, `5174`, `5175`, and `5176` (Marketing). Distributor operations share the manufacturer app; no separate delivery portal exists.
-- `server.js` boots the application and also initializes the default accounting chart of accounts via `ensureStandardChartOfAccounts()`.
+- `server.js` does not seed accounting reference data during startup. Run the guarded `npm run db:seed` command to idempotently initialize the standard chart, mappings, and version-1 accounting close checklist template; the seed does not create a demo Marketing Partner account.
 - Delivered NCM and distributor self-delivery transitions enqueue a versioned, hashed `AccountingEvent` snapshot in the same transaction as the delivery update. The scheduled delivery-accounting worker claims due events with conditional updates, retries transient failures, and posts through the central journal engine; journal creation and event completion share a transaction. Accounting APIs expose unresolved event status so reports can warn that unposted sales are excluded from GL figures. The checked-in `0_init` baseline includes the event retry and claim fields. The historical ID `20261017000000_delivery_accounting_outbox_schedule` is absent from the repository; verify the target database independently rather than treating older “unapplied” notes as current migration status.
 - The Admin finance dashboard exposes a `postedAccounting` summary calculated from posted `JournalLine` rows, while operational cost detail remains a separate analytical view. Use posted journal totals for financial statements; display unresolved delivery-accounting outbox events as exclusions rather than treating them as posted.
 - General Ledger, Trial Balance, and posted Financial Statements responses include additive `reportBasis` metadata listing their posted/reversed journal statuses and stating that source completeness and subledger reconciliation are not established. The UI presents these limitations; the metadata is not evidence of persisted reconciliation.

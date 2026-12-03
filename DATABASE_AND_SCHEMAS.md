@@ -47,7 +47,7 @@ on its name, edit an already-deployed migration, or use `db push`, `db:sync`, or
 | Inventory | `InventorySku`, `InventoryLocation`, `InventoryBalance`, `InventoryLedgerEntry`, `DistributorStockReturn`, `DistributorStockReturnLine`, `DistributorStockReturnCollection`, `DistributorStockReturnCollectionLine`, `DistributorStockReturnInspection`, `DistributorStockReturnInspectionLine`, `DistributorStockReturnEvent`, `ManufacturerInventory`, `DistributorGiftInventory`, `ManufacturerGiftInventory`, `GiftMovementLog`, `DistributorGiftMovementLog`, `StockLog`, `InboundShipment` | distributor hub product stock uses the ledger; dead-stock retrieval custody and inspection are separate from customer returns and replenishment transfers; legacy manufacturer product/gift records remain distinct |
 | Marketing | `MarketingCampaign`, `MarketingCardBatch`, `MarketingCard`, `MarketingCardCustomer`, `MarketingBenefit`, `MarketingBenefitRedemption` | campaigns, cards, benefits |
 | Legacy collaboration history | `CollaborationProduct`, `CollaborationTermsVersion`, `CollaborationSale`, `CollaborationFeeInvoice`, `CollaborationFeeInvoiceLine`, `CollaborationFeeCreditApplication` | retained collaboration agreements, sales, invoices, and accounting history; new collaboration activity is disabled; verified partner credits can be offset against later invoices |
-| Finance & accounting | `FinancialAccount`, `TreasuryReconciliation`, `TreasuryReconciliationLine`, `Account`, `JournalEntry`, `JournalLine`, `FixedAsset`, `FixedAssetDepreciationRun`, `FixedAssetDepreciationEntry`, `AccountPayable`, `AccountReceivable`, `AccountingActionApproval`, `AccountingActionApprovalEvent`, `TaxConfiguration`, `VatRateVersion`, `CorporateTaxPolicyVersion`, `TaxFilingRecord`, `NepaliCalendarYear` | double-entry accounting, external bank/cash evidence snapshots, operational finance, separate fixed-asset financial/tax books, and sequenced maker-checker approval records; admin-defined BS year mappings link month lengths to a Gregorian Baisakh 1 date |
+| Finance & accounting | `FinancialAccount`, `TreasuryReconciliation`, `TreasuryReconciliationLine`, `Account`, `AccountingAccountMapping`, `AccountingPeriodCloseChecklistTemplate`, `AccountingPeriodCloseEvent`, `JournalEntry`, `JournalLine`, `FixedAsset`, `FixedAssetDepreciationRun`, `FixedAssetDepreciationEntry`, `AccountPayable`, `AccountReceivable`, `AccountingActionApproval`, `AccountingActionApprovalEvent`, `TaxConfiguration`, `VatRateVersion`, `CorporateTaxPolicyVersion`, `TaxFilingRecord`, `NepaliCalendarYear` | double-entry accounting, persisted standard account mappings, versioned close-checklist templates and event snapshots, external bank/cash evidence snapshots, operational finance, separate fixed-asset financial/tax books, and sequenced maker-checker approval records; admin-defined BS year mappings link month lengths to a Gregorian Baisakh 1 date |
 | Delivery / NCM | `NcmRequestAttempt`, `NcmWebhookEvent`, `NcmSupportTicket`, `NcmSettlementBatch`, `NcmSettlementBatchItem`, `NcmSettlementVarianceResolution`, `DeliveryOrder`, `DeliveryFinancialSettlement` | carrier submission, reconciliation, locally indexed NCM support tickets, carrier-fee settlement, bulk COD remittances, and evidenced variance resolution |
 | Access & notifications | `Notification`, `PortalNotification`, `NotificationAttempt`, `NotificationEvent`, `NotificationOutbox`, `AccessManagementAuditLog`, `SystemAuditLog`, `SystemAuditOutbox` | outbound messaging, role-scoped portal inbox, access governance, and cross-domain audit events |
 | Platform configuration | `PlatformFeatureConfig`, `StorefrontContentConfig`, `CustomerTermsAcceptance` | singleton admin-managed customer-facing content; optional HTTPS `logoImage` is shared by the storefront header/footer; `heroCarousel` stores four fixed portal slides and up to four optional Explore Shop slides; contact phone/email are optional and blank by default; customer Terms & Conditions acceptance remains versioned and auditable |
@@ -451,6 +451,7 @@ The schema includes a full accounting engine with:
 - `AccountingParty`
 - `AccountingDocument`
 - `AccountingAllocation`
+- `AccountingPeriodCloseChecklistTemplate`
 - `AccountingPeriodCloseEvent`
 - `CollaborationFeeCreditApplication`
 - `DistributorServiceEarning`
@@ -474,6 +475,16 @@ The schema includes a full accounting engine with:
 - `DirectIncome`
 - `FinancialCategory`
 - `SettlementReversion`
+
+The standard chart of accounts and accounting mappings are idempotently seeded
+into `Account` and `AccountingAccountMapping`; database rows are used at
+runtime, and existing account balances and configured mapping choices are
+preserved. Monthly close checklist definitions are stored as versioned
+`AccountingPeriodCloseChecklistTemplate` rows. Each close submission snapshots
+its template version and completed items into `AccountingPeriodCloseEvent`, so
+later checklist versions do not rewrite historical close evidence. Apply
+`20261203173000_accounting_close_checklist_templates` and run the approved seed
+procedure before enabling the versioned checklist API.
 
 `TreasuryReconciliation` stores a mapped bank/wallet CSV statement run or dated physical cash count, including its source filename/hash, account, period, creator, status, and immutable summary snapshot. Statement lines retain only mapped date, amount, description, reference, optional running balance, and exact auto-match links to `CashTransaction`. The API matches only unique same-day, same-signed-amount book transactions and, when supplied, an exact reference; ambiguous or unmatched rows remain exceptions. These records are evidence workpapers: they do not post journals, change `FinancialAccount.currentBalance`, or require independent review. The `20261130100000_treasury_reconciliations` migration must be applied and Prisma Client regenerated before deployment; creating the schema migration is not evidence that it has been applied.
 

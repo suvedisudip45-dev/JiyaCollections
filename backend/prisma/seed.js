@@ -3,6 +3,8 @@ import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import "dotenv/config";
 import { synchronizeSeededAccountRoles } from "../services/rbacSeedService.js";
+import { ensureStandardChartOfAccounts } from "../services/accountingPostingEngine.js";
+import { STANDARD_ACCOUNTING_PERIOD_CLOSE_CHECKLIST } from "../services/accountingPeriodCloseService.js";
 
 const prisma = new PrismaClient();
 
@@ -148,6 +150,18 @@ async function main() {
     throw new Error("ADMIN_EMAIL is required to seed the designated owner Admin account.");
   }
 
+  await ensureStandardChartOfAccounts(prisma);
+  await prisma.accountingPeriodCloseChecklistTemplate.upsert({
+    where: { version: 1 },
+    update: {},
+    create: {
+      version: 1,
+      name: "Standard monthly accounting close",
+      items: STANDARD_ACCOUNTING_PERIOD_CLOSE_CHECKLIST,
+      isActive: true,
+    },
+  });
+
   await prisma.platformFeatureConfig.upsert({
     where: { id: "default" },
     update: {},
@@ -239,52 +253,6 @@ async function main() {
   console.log(
     "⚠️  Remember to change the default password via the Admin Panel → Change Password."
   );
-
-  // 3. Seed Demo Marketing Partner
-  const partnerEmail = (process.env.PARTNER_SEED_EMAIL || "partner@aamaclothings.com").toLowerCase().trim();
-  const partnerPhone = "9800000000";
-  const partnerPassword = process.env.PARTNER_SEED_PASSWORD || "Partner@1234";
-  const hashedPartnerPassword = await bcrypt.hash(partnerPassword, salt);
-
-  let partnerAccount = await prisma.authAccount.findUnique({
-    where: { email: partnerEmail },
-  });
-
-  if (!partnerAccount) {
-    partnerAccount = await prisma.authAccount.create({
-      data: {
-        email: partnerEmail,
-        phone: partnerPhone,
-        passwordHash: hashedPartnerPassword,
-        role: "MARKETING_PARTNER",
-        status: "ACTIVE",
-        isEmailVerified: true,
-        isPhoneVerified: true,
-      },
-    });
-  }
-
-  const partner = await prisma.marketingPartner.upsert({
-    where: { email: partnerEmail },
-    update: {
-      accountId: partnerAccount.id,
-      name: "Aashrit Corner Marketing Partner",
-    },
-    create: {
-      accountId: partnerAccount.id,
-      code: "DEMO_PARTNER",
-      name: "Aashrit Corner Marketing Partner",
-      email: partnerEmail,
-      passwordHash: hashedPartnerPassword,
-      status: "ACTIVE",
-      description: "Official demo marketing partner for promotional campaigns.",
-      contactPhone: partnerPhone,
-      website: "https://aamaclothings.com",
-      address: "Kathmandu, Nepal",
-    },
-  });
-
-  console.log(`✅ Marketing Partner seeded: ${partner.email} (Code: ${partner.code})`);
 
   await seedRbac(adminEmail);
 

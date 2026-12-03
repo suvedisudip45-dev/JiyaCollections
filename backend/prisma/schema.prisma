@@ -2012,6 +2012,18 @@ model AccountingPeriod {
   @@unique([fiscalYearId, periodName])
 }
 
+model AccountingPeriodCloseChecklistTemplate {
+  id        String   @id @default(uuid())
+  version   Int      @unique
+  name      String   @db.VarChar(191)
+  items     Json
+  isActive  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([isActive, version])
+}
+
 model AccountingPeriodCloseEvent {
   id                 String           @id @default(uuid())
   accountingPeriodId String

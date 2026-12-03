@@ -1,6 +1,5 @@
 import { prisma } from "../config/db.js";
 import {
-  ensureStandardChartOfAccounts,
   ensureFiscalYearAndPeriod,
 } from "../services/accountingPostingEngine.js";
 import { getPagination, paginatedResponse } from "../utils/pagination.js";
@@ -89,8 +88,6 @@ const buildPostedLedgerReportBasis = ({ start, end }) => ({
 
 export const getChartOfAccounts = async (req, res) => {
   try {
-    await ensureStandardChartOfAccounts();
-
     const accounts = await prisma.account.findMany({
       include: {
         parentAccount: { select: { id: true, accountCode: true, accountName: true } },
@@ -1765,7 +1762,12 @@ const periodCloseErrorResponse = (res, error, defaultMessage) => {
 const requestIdempotencyKey = (req) => req.headers["idempotency-key"] || req.body?.idempotencyKey;
 
 export const getPeriodCloseChecklist = async (_req, res) => {
-  return res.json({ success: true, checklist: getAccountingPeriodCloseChecklist() });
+  try {
+    const checklist = await getAccountingPeriodCloseChecklist();
+    return res.json({ success: true, checklistVersion: checklist.version, checklist: checklist.items });
+  } catch (error) {
+    return periodCloseErrorResponse(res, error, "Unable to load accounting period close checklist.");
+  }
 };
 
 export const getPeriodClosePackController = async (req, res) => {
@@ -1785,6 +1787,7 @@ export const submitPeriodCloseController = async (req, res) => {
     const result = await submitAccountingPeriodClose({
       periodId: req.body?.periodId,
       checklist: req.body?.checklist,
+      checklistVersion: req.body?.checklistVersion,
       idempotencyKey: requestIdempotencyKey(req),
       actor: periodCloseActor(req),
     });
