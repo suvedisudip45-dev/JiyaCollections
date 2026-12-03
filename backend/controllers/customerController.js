@@ -568,7 +568,7 @@ export const getCustomerAdminAnalytics = async (req, res) => {
   }
 };
 
-// GET /api/customer/admin/search (Admin only; requires a search or explicit filter)
+// GET /api/customer/admin/search (Admin only; newest customer accounts first)
 export const searchAdminCustomers = async (req, res) => {
   try {
     const query = String(req.query.search || "").trim();
@@ -591,15 +591,6 @@ export const searchAdminCustomers = async (req, res) => {
     }
     const province = String(req.query.province || "").trim();
     const district = String(req.query.district || "").trim();
-    const hasDateFilter = dateRange.start !== null;
-    if (!query && !status && !province && !district && !hasDateFilter) {
-      return res.status(400).json({
-        success: false,
-        message: "Search by name or choose a customer filter before viewing records.",
-        code: "CUSTOMER_FILTER_REQUIRED",
-      });
-    }
-
     const pagination = getPagination(req.query);
     const conditions = [];
     if (query) {
@@ -622,7 +613,7 @@ export const searchAdminCustomers = async (req, res) => {
     if (dateRange.start) {
       conditions.push(Prisma.sql`a.createdAt >= ${dateRange.start} AND a.createdAt < ${dateRange.end}`);
     }
-    const whereCondition = Prisma.join(conditions, " AND ");
+    const whereCondition = conditions.length ? Prisma.join(conditions, " AND ") : Prisma.sql`1 = 1`;
 
     const [countRows, customers] = await Promise.all([
       prisma.$queryRaw(Prisma.sql`
@@ -663,7 +654,7 @@ export const searchAdminCustomers = async (req, res) => {
           GROUP BY customerId
         ) exchange_stats ON exchange_stats.customerId = u.id
         WHERE ${whereCondition}
-        ORDER BY order_stats.latestOrderDate IS NULL ASC, order_stats.latestOrderDate DESC, u.id ASC
+        ORDER BY a.createdAt DESC, u.id ASC
         LIMIT ${pagination.limit} OFFSET ${pagination.skip}
       `),
     ]);

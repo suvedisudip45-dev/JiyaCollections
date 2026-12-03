@@ -285,7 +285,7 @@ Design a polished, dependable back-office console for Aama Clothings, a Nepal-ba
 2. Use consistent page headers, filters, tables, forms, detail panels, dialogs, status chips, and feedback states across all modules.
 3. Keep high-risk actions visually distinct, show consequences and record context before confirmation, and never use color alone to convey status.
 4. Keep information architecture and all current page capabilities. Do not remove data fields, workflows, role gates, status steps, NCM/self-delivery distinction, print flows, or accounting records while redesigning.
-5. Do not automatically load customer lists on the CRM page. Customer information must remain search-first.
+5. Load the first page of customer records automatically, with newest customer accounts first and pagination; allow search and filters to narrow the list.
 6. Use Nepal context: `Rs` currency, Nepal provinces/districts, NPT timestamps, and clear English labels (preserve Nepali fields and text as data rather than translating or removing them).
 
 ### Recommended visual direction
