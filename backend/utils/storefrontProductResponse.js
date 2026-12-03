@@ -37,6 +37,7 @@ export const toStorefrontProduct = (product, { rating = 0, reviewCount = 0 } = {
   colors: product.colors,
   colorImages: product.colorImages,
   variants: product.variants,
+  lowStockAlert: Boolean(product.lowStockAlert),
   bestseller: Boolean(product.bestseller),
   newInStore: Boolean(product.newInStore),
   isUnisex: Boolean(product.isUnisex),

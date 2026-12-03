@@ -54,6 +54,7 @@ const List = ({ token }) => {
   const [editBestseller, setEditBestseller] = useState(false);
   const [editNewInStore, setEditNewInStore] = useState(false);
   const [editIsUnisex, setEditIsUnisex] = useState(false);
+  const [editLowStockAlert, setEditLowStockAlert] = useState(false);
   const [editPublished, setEditPublished] = useState(true);
 
   // Varieties in edit modal
@@ -225,6 +226,7 @@ const List = ({ token }) => {
     setEditBestseller(product.bestseller || false);
     setEditNewInStore(product.newInStore || false);
     setEditIsUnisex(Boolean(product.isUnisex || product.unisex || false));
+    setEditLowStockAlert(Boolean(product.lowStockAlert));
     setEditPublished(product.published !== undefined ? product.published : true);
 
     // Parse existing variants
@@ -480,6 +482,7 @@ const List = ({ token }) => {
       formData.append("bestseller", editBestseller);
       formData.append("newInStore", editNewInStore);
       formData.append("isUnisex", editIsUnisex);
+      formData.append("lowStockAlert", editLowStockAlert);
       formData.append("published", editPublished);
 
       const allSizes = [...new Set(editVariants.map((v) => v.size))];
@@ -998,6 +1001,21 @@ const List = ({ token }) => {
                     <div>
                       <span className="font-bold text-slate-900">Unisex Product</span>
                       <p className="text-[10px] text-slate-500">Displays unisex badge &amp; includes in universal searches.</p>
+                    </div>
+                  </label>
+
+                  <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/70 p-2.5">
+                    <input
+                      type="checkbox"
+                      checked={editLowStockAlert}
+                      onChange={(event) => setEditLowStockAlert(event.target.checked)}
+                      className="mt-0.5 h-4 w-4 accent-amber-600"
+                    />
+                    <div>
+                      <span className="font-bold text-slate-900">Show Low Stock Alert</span>
+                      <p className="text-[10px] text-slate-500">
+                        Storefront display only; out of stock takes priority.
+                      </p>
                     </div>
                   </label>
                 </div>

@@ -34,6 +34,7 @@ const ProductItem = ({
   reviewCount,
   bestseller,
   isUnisex,
+  lowStockAlert,
 }) => {
   const { products, currency, wishlist, toggleWishlist, addToCart, getMaxStock } =
     useContext(ShopContext);
@@ -53,7 +54,9 @@ const ProductItem = ({
     : Number(product?.stockQuantity ?? stockQuantity ?? 0);
 
   const isOutOfStock = effectiveStock <= 0;
-  const isLowStock = effectiveStock > 0 && effectiveStock < 10;
+  const isReallyLowStock = effectiveStock > 0 && effectiveStock < 10;
+  const isLowStock =
+    !isOutOfStock && (Boolean(product?.lowStockAlert ?? lowStockAlert) || isReallyLowStock);
   const numRating = Number(rating) || 0;
   const gallery = parseArray(image).length
     ? parseArray(image)
@@ -154,7 +157,7 @@ const ProductItem = ({
           </span>
         ) : isLowStock ? (
           <span className="absolute bottom-3 right-3 z-10 whitespace-nowrap bg-[var(--accent)] px-2.5 py-1 text-[9px] font-semibold uppercase tracking-[0.12em] text-white">
-            Only {effectiveStock} left
+            {isReallyLowStock ? `Low in stock · ${effectiveStock} left` : "Low in stock"}
           </span>
         ) : null)}
 

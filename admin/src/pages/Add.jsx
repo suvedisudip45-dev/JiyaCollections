@@ -49,6 +49,7 @@ const Add = ({ token }) => {
   const [price, setPrice] = useState("");
   const [discount, setDiscount] = useState("");
   const [lowStockThreshold, setLowStockThreshold] = useState("5");
+  const [lowStockAlert, setLowStockAlert] = useState(false);
   const [selectedCategories, setSelectedCategories] = useState(["Men"]);
   const [subCategory, setSubCategory] = useState("Topwear");
   const [bestseller, setBestSeller] = useState(false);
@@ -326,6 +327,7 @@ const Add = ({ token }) => {
       const computedStockQuantity = variants.reduce((sum, v) => sum + (Number(v.quantity) || 0), 0);
       formData.append("stockQuantity", computedStockQuantity);
       formData.append("lowStockThreshold", lowStockThreshold || 5);
+      formData.append("lowStockAlert", lowStockAlert);
 
       const allSizes = [...new Set(variants.map((v) => v.size))];
       const allColors = [...new Set(variants.map((v) => v.color))];
@@ -383,6 +385,7 @@ const Add = ({ token }) => {
         setPrice("");
         setDiscount("");
         setLowStockThreshold("5");
+        setLowStockAlert(false);
         setBestSeller(false);
         setNewInStore(false);
         setShowInNavigation(false);
@@ -793,6 +796,20 @@ const Add = ({ token }) => {
               placeholder="5"
               min="0"
             />
+            <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3">
+              <input
+                type="checkbox"
+                checked={lowStockAlert}
+                onChange={(e) => setLowStockAlert(e.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-amber-600"
+              />
+              <span>
+                <span className="block text-xs font-bold text-slate-800">Show Low Stock Alert</span>
+                <span className="mt-0.5 block text-[10px] leading-4 text-slate-600">
+                  Storefront display only; does not change quantity. Out of stock takes priority.
+                </span>
+              </span>
+            </label>
           </div>
         </div>
       </div>

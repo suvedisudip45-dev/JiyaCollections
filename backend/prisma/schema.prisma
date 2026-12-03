@@ -596,6 +596,7 @@ model Product {
   costPrice                        Float                                  @default(0)
   stockQuantity                    Int                                    @default(0)
   lowStockThreshold                Int                                    @default(5)
+  lowStockAlert                    Boolean                                @default(false)
   published                        Boolean                                @default(true)
   date                             BigInt
   createdAt                        DateTime                               @default(now())

@@ -522,8 +522,9 @@ const Product = () => {
     totalProductStock <= 0 ||
     (size && color && hasVariants ? currentVariantStock <= 0 : false);
 
+  const isReallyLowStock = currentVariantStock > 0 && currentVariantStock <= 5;
   const showLowStock =
-    !isOutOfStock && currentVariantStock > 0 && currentVariantStock <= 5;
+    !isOutOfStock && (Boolean(productData.lowStockAlert) || isReallyLowStock);
 
   const imageList = [...new Set(parseJsonArray(productData.image).filter(Boolean))];
   const sizeChart = getProductSizeChart(productData.description);
@@ -1200,8 +1201,14 @@ const Product = () => {
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-center gap-2 text-xs font-bold text-amber-900">
                 <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
                 <span>
-                  Hurry! Only {currentVariantStock} item
-                  {currentVariantStock > 1 ? "s" : ""} left in stock.
+                  {isReallyLowStock ? (
+                    <>
+                      Low in stock. Only {currentVariantStock} item
+                      {currentVariantStock > 1 ? "s" : ""} left.
+                    </>
+                  ) : (
+                    "Low in stock."
+                  )}
                 </span>
               </div>
             ) : (
