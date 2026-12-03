@@ -114,6 +114,11 @@ The listed permissions gate both the route content and sidebar link; a route wit
 | `/audit-history` | `access:audit_read` |
 | `/change-password`, `*` | No route-level permission gate; authentication shell is still required. |
 
+The configured `ADMIN_EMAIL` account is labeled **Primary Admin**. Admin user
+management hides its role-assignment and deactivate controls, and the backend
+rejects attempts to change its email, roles, or active status. Admin accounts
+have no hard-delete endpoint.
+
 ### Catalog, merchandising, and sales
 
 | Route / page | Screen content, components, forms, and actions | API calls |

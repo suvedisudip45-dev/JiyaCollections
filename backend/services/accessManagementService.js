@@ -96,6 +96,38 @@ const getUserStatus = (account, portal) => {
   return account.status;
 };
 
+const getConfiguredOwnerAdminEmail = () => {
+  const email = String(process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+  if (!email) {
+    throw createServiceError(
+      "ADMIN_EMAIL must be configured before changing Admin access.",
+      503,
+      "OWNER_ADMIN_CONFIG_REQUIRED",
+    );
+  }
+  return email;
+};
+
+const isConfiguredOwnerAdmin = (account) => {
+  const email = String(process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+  return Boolean(email) &&
+    account?.role === "ADMIN" &&
+    String(account.email || "").trim().toLowerCase() === email;
+};
+
+const assertNotConfiguredOwnerAdmin = (account) => {
+  if (
+    account?.role === "ADMIN" &&
+    String(account.email || "").trim().toLowerCase() === getConfiguredOwnerAdminEmail()
+  ) {
+    throw createServiceError(
+      "The configured primary Admin is protected from changes through Admin user management.",
+      403,
+      "OWNER_ADMIN_PROTECTED",
+    );
+  }
+};
+
 const serializeAccount = (account, portal) => {
   const profile = getProfile(account, portal);
   if (!profile) return null;
@@ -118,6 +150,7 @@ const serializeAccount = (account, portal) => {
     updatedAt: account.updatedAt,
     lastLoginAt: account.lastLoginAt,
     mustChangePassword: portal === "ADMIN" ? account.mustChangePassword : undefined,
+    ...(portal === "ADMIN" ? { isPrimaryAdmin: isConfiguredOwnerAdmin(account) } : {}),
     profileStatus: profile.status,
     contractStatus: profile.contractStatus,
     isInactiveProfile: profile.isInactiveProfile,
@@ -367,6 +400,9 @@ export const updatePortalUser = async ({ actorAccountId, actorContext, portal: r
 
   if (Object.hasOwn(input || {}, "email")) {
     const email = normalizeEmail(input.email);
+    if (portal === "ADMIN" && email !== String(existing.email || "").trim().toLowerCase()) {
+      assertNotConfiguredOwnerAdmin(existing);
+    }
     accountData.email = email;
     profileData.email = email;
   }
@@ -471,6 +507,7 @@ export const setPortalUserStatus = async ({ actorAccountId, actorContext, portal
   const portal = normalizePortal(rawPortal);
   assertNotSelf(actorAccountId, accountId);
   const existing = await getPortalAccount(client, portal, accountId);
+  if (portal === "ADMIN" && !active) assertNotConfiguredOwnerAdmin(existing);
   const nextStatus = active ? "ACTIVE" : "INACTIVE";
   if (existing.status === nextStatus && getUserStatus(existing, portal) === nextStatus) {
     return serializeAccount(existing, portal);
@@ -522,6 +559,7 @@ export const setPortalUserStatus = async ({ actorAccountId, actorContext, portal
 export const assignAdminUserRoles = async ({ actorAccountId, actorContext, accountId, roleIds }, { client = prisma } = {}) => {
   assertNotSelf(actorAccountId, accountId);
   const existing = await getPortalAccount(client, "ADMIN", accountId);
+  assertNotConfiguredOwnerAdmin(existing);
   await client.$transaction(async (tx) => {
     const roles = await getGrantableAdminRoles(tx, roleIds, actorAccountId);
     const hadFullAdminRole = await tx.authAccountRoleMapping.findFirst({

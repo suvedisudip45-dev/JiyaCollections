@@ -301,6 +301,7 @@ const AccessUsers = ({ token }) => {
                 <tr key={user.id} className="hover:bg-slate-50/70">
                   <td className="px-4 py-3.5">
                     <div className="font-semibold text-slate-900">{user.displayName}</div>
+                    {isAdminPortal && user.isPrimaryAdmin && <div className="mt-1 text-xs font-semibold text-emerald-700">Primary Admin</div>}
                     {user.mustChangePassword && <div className="mt-1 text-xs font-medium text-amber-700">Password change required</div>}
                   </td>
                   <td className="px-4 py-3.5 text-slate-600">
@@ -314,8 +315,8 @@ const AccessUsers = ({ token }) => {
                     <div className="flex justify-end gap-1">
                       <button type="button" title="View details" aria-label={`View ${user.displayName}`} onClick={() => openDetails(user)} className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><Eye size={16} /></button>
                       {can(portal.update) && !isSelf(user) && <button type="button" title="Edit account" aria-label={`Edit ${user.displayName}`} onClick={() => openEdit(user)} className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><Pencil size={16} /></button>}
-                      {mayAssignRoles && !isSelf(user) && <button type="button" title="Assign Admin roles" aria-label={`Assign roles to ${user.displayName}`} onClick={() => openRoles(user)} className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><ShieldCheck size={16} /></button>}
-                      {can(portal.deactivate) && !isSelf(user) && ["ACTIVE", "INACTIVE"].includes(user.status) && <button type="button" title={user.status === "ACTIVE" ? "Deactivate account" : "Activate account"} aria-label={`${user.status === "ACTIVE" ? "Deactivate" : "Activate"} ${user.displayName}`} onClick={() => toggleStatus(user)} className={`rounded-md p-2 ${user.status === "ACTIVE" ? "text-slate-500 hover:bg-red-50 hover:text-red-700" : "text-emerald-700 hover:bg-emerald-50"}`}>
+                      {mayAssignRoles && !isSelf(user) && !user.isPrimaryAdmin && <button type="button" title="Assign Admin roles" aria-label={`Assign roles to ${user.displayName}`} onClick={() => openRoles(user)} className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><ShieldCheck size={16} /></button>}
+                      {can(portal.deactivate) && !isSelf(user) && !(isAdminPortal && user.isPrimaryAdmin) && ["ACTIVE", "INACTIVE"].includes(user.status) && <button type="button" title={user.status === "ACTIVE" ? "Deactivate account" : "Activate account"} aria-label={`${user.status === "ACTIVE" ? "Deactivate" : "Activate"} ${user.displayName}`} onClick={() => toggleStatus(user)} className={`rounded-md p-2 ${user.status === "ACTIVE" ? "text-slate-500 hover:bg-red-50 hover:text-red-700" : "text-emerald-700 hover:bg-emerald-50"}`}>
                         {user.status === "ACTIVE" ? <UserRoundX size={16} /> : <UserRoundCog size={16} />}
                       </button>}
                     </div>

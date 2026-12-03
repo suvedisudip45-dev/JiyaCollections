@@ -219,7 +219,11 @@ async function main() {
     const adminAccountUpdates = {};
     if (!adminAccount.phone && adminPhone) {
       adminAccountUpdates.phone = adminPhone;
+    }
+    if (adminAccount.role !== "ADMIN") {
       adminAccountUpdates.role = "ADMIN";
+    }
+    if (adminAccount.status !== "ACTIVE") {
       adminAccountUpdates.status = "ACTIVE";
     }
     if (!adminAccount.passwordChangedAt && !adminAccount.mustChangePassword) {

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   createAdminUser,
+  assignAdminUserRoles,
   exportSystemAuditLogs,
   listPortalUsers,
   listSystemAuditLogs,
@@ -249,7 +250,14 @@ test("Admin roles cannot gain permissions assigned to another portal", async () 
   assert.equal(transactionStarted, false);
 });
 
-test("the last active full Admin cannot be deactivated", async () => {
+test("the last active full Admin cannot be deactivated", async (t) => {
+  const previousOwnerEmail = process.env.ADMIN_EMAIL;
+  process.env.ADMIN_EMAIL = "owner@example.com";
+  t.after(() => {
+    if (previousOwnerEmail === undefined) delete process.env.ADMIN_EMAIL;
+    else process.env.ADMIN_EMAIL = previousOwnerEmail;
+  });
+
   const calls = { updates: 0, audits: 0, isolationLevel: null };
   const admin = {
     id: "admin-1",
@@ -285,4 +293,70 @@ test("the last active full Admin cannot be deactivated", async () => {
   assert.equal(calls.isolationLevel, "Serializable");
   assert.equal(calls.updates, 0);
   assert.equal(calls.audits, 0);
+});
+
+test("the configured seeded Admin cannot be deactivated, reassigned, or have its email changed by another Admin", async (t) => {
+  const previousOwnerEmail = process.env.ADMIN_EMAIL;
+  process.env.ADMIN_EMAIL = "owner@example.com";
+  t.after(() => {
+    if (previousOwnerEmail === undefined) delete process.env.ADMIN_EMAIL;
+    else process.env.ADMIN_EMAIL = previousOwnerEmail;
+  });
+
+  const seededAdmin = {
+    id: "seeded-admin",
+    email: "OWNER@example.com",
+    phone: "9846000000",
+    role: "ADMIN",
+    status: "ACTIVE",
+    createdAt: new Date("2026-01-01T00:00:00Z"),
+    updatedAt: new Date("2026-01-01T00:00:00Z"),
+    lastLoginAt: null,
+    mustChangePassword: false,
+    adminProfile: {
+      displayName: "System Administrator",
+      firstName: "System",
+      lastName: "Administrator",
+      email: "OWNER@example.com",
+      phone: "9846000000",
+    },
+    roleMappings: [{ role: { id: "system-admin", code: "ADMIN", name: "Administrator" } }],
+  };
+  let transactionCount = 0;
+  const client = {
+    authAccount: { findFirst: async () => seededAdmin },
+    $transaction: async (callback) => {
+      transactionCount += 1;
+      return callback(client);
+    },
+  };
+  const expectProtected = (error) => error.statusCode === 403 && error.code === "OWNER_ADMIN_PROTECTED";
+
+  await assert.rejects(
+    setPortalUserStatus({
+      actorAccountId: "new-admin",
+      portal: "ADMIN",
+      accountId: seededAdmin.id,
+      active: false,
+    }, { client }),
+    expectProtected,
+  );
+  await assert.rejects(
+    assignAdminUserRoles({
+      actorAccountId: "new-admin",
+      accountId: seededAdmin.id,
+      roleIds: ["scoped-role"],
+    }, { client }),
+    expectProtected,
+  );
+  await assert.rejects(
+    updatePortalUser({
+      actorAccountId: "new-admin",
+      portal: "ADMIN",
+      accountId: seededAdmin.id,
+      input: { email: "changed@example.com" },
+    }, { client }),
+    expectProtected,
+  );
+  assert.equal(transactionCount, 0);
 });
