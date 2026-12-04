@@ -222,7 +222,12 @@ test("homepage carousel keeps four fixed portals and saves only explicitly added
   const heroCarousel = [
     ...DEFAULT_HERO_CAROUSEL.map((slide, index) => (
       index === 0
-        ? { ...slide, title: "The modern wardrobe", image: "https://res.cloudinary.com/store/men.jpg" }
+        ? {
+          ...slide,
+          title: "The modern wardrobe",
+          image: "https://res.cloudinary.com/store/men.jpg",
+          mobileImage: "https://res.cloudinary.com/store/men-mobile.jpg",
+        }
         : slide
     )),
     {
@@ -231,6 +236,7 @@ test("homepage carousel keeps four fixed portals and saves only explicitly added
       title: "Explore the edit",
       description: "A few considered favorites for every day.",
       image: "https://res.cloudinary.com/store/explore.jpg",
+      mobileImage: "https://res.cloudinary.com/store/explore-mobile.jpg",
     },
   ];
   const content = await updateStorefrontContent({
@@ -241,11 +247,13 @@ test("homepage carousel keeps four fixed portals and saves only explicitly added
   assert.equal(content.heroCarousel.length, 5);
   assert.equal(content.heroCarousel[0].title, "The modern wardrobe");
   assert.equal(content.heroCarousel[0].image, "https://res.cloudinary.com/store/men.jpg");
+  assert.equal(content.heroCarousel[0].mobileImage, "https://res.cloudinary.com/store/men-mobile.jpg");
   assert.deepEqual(
     content.heroCarousel.slice(0, 4).map((slide) => slide.id),
     DEFAULT_HERO_CAROUSEL.map((slide) => slide.id),
   );
   assert.equal(content.heroCarousel[4].id, "explore-1");
+  assert.equal(content.heroCarousel[4].mobileImage, "https://res.cloudinary.com/store/explore-mobile.jpg");
   assert.equal("price" in content.heroCarousel[2], false);
   assert.equal("discount" in content.heroCarousel[3], false);
   assert.equal(content.heroCarousel[4].custom, true);
@@ -254,6 +262,15 @@ test("homepage carousel keeps four fixed portals and saves only explicitly added
     updateStorefrontContent({
       ...DEFAULT_STOREFRONT_CONTENT,
       heroCarousel: DEFAULT_HERO_CAROUSEL.slice(0, 3),
+    }, client),
+    { code: "INVALID_STOREFRONT_CONTENT", status: 400 },
+  );
+  await assert.rejects(
+    updateStorefrontContent({
+      ...DEFAULT_STOREFRONT_CONTENT,
+      heroCarousel: DEFAULT_HERO_CAROUSEL.map((slide, index) => (
+        index === 0 ? { ...slide, mobileImage: "http://example.com/men-mobile.jpg" } : slide
+      )),
     }, client),
     { code: "INVALID_STOREFRONT_CONTENT", status: 400 },
   );
@@ -285,6 +302,22 @@ test("homepage carousel keeps four fixed portals and saves only explicitly added
 });
 
 test("legacy carousel rows are hidden unless Explore Shop content was customized", async () => {
+  const legacyFixedSlides = DEFAULT_HERO_CAROUSEL.map(({ id, title, description, image }) => ({
+    id,
+    title,
+    description,
+    image,
+  }));
+  const legacyFixedContent = await getStorefrontContent({
+    storefrontContentConfig: {
+      findUnique: async () => ({ heroCarousel: legacyFixedSlides }),
+    },
+  });
+  assert.deepEqual(
+    legacyFixedContent.heroCarousel.map((slide) => slide.mobileImage),
+    ["", "", "", ""],
+  );
+
   const legacySlides = [
     { id: "explore-1", title: "Quiet Confidence", description: "Timeless silhouettes that go further, without the fuss.", image: "" },
     { id: "explore-2", title: "Everyday, Elevated", description: "Easy-to-wear pieces with a polished finish.", image: "" },
@@ -316,4 +349,24 @@ test("legacy carousel rows are hidden unless Explore Shop content was customized
   assert.equal(customizedContent.heroCarousel.length, 5);
   assert.equal(customizedContent.heroCarousel[4].id, "explore-1");
   assert.equal(customizedContent.heroCarousel[4].custom, true);
+
+  const mobileImageOnly = await getStorefrontContent({
+    storefrontContentConfig: {
+      findUnique: async () => ({
+        heroCarousel: [
+          ...DEFAULT_HERO_CAROUSEL,
+          ...legacySlides.map((slide, index) => (
+            index === 0
+              ? { ...slide, mobileImage: "https://res.cloudinary.com/store/mobile-only.jpg" }
+              : slide
+          )),
+        ],
+      }),
+    },
+  });
+  assert.equal(mobileImageOnly.heroCarousel.length, 5);
+  assert.equal(
+    mobileImageOnly.heroCarousel[4].mobileImage,
+    "https://res.cloudinary.com/store/mobile-only.jpg",
+  );
 });

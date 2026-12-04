@@ -6,10 +6,10 @@ export const DEFAULT_STOREFRONT_CONTENT = {
   contactPhone: "",
   contactEmail: "",
   heroCarousel: [
-    { id: "shop-men", title: "Shop Men", description: "Refined essentials and easy layers, made for everyday confidence.", image: "" },
-    { id: "shop-women", title: "Shop Women", description: "Considered pieces and effortless fits, made to feel like you.", image: "" },
-    { id: "new-in-store", title: "New in Store", description: "Meet the latest arrivals: thoughtful style, easy to make your own.", image: "" },
-    { id: "featured-product", title: "Featured Product", description: "A considered design, selected to become a favorite in your rotation.", image: "" },
+    { id: "shop-men", title: "Shop Men", description: "Refined essentials and easy layers, made for everyday confidence.", image: "", mobileImage: "" },
+    { id: "shop-women", title: "Shop Women", description: "Considered pieces and effortless fits, made to feel like you.", image: "", mobileImage: "" },
+    { id: "new-in-store", title: "New in Store", description: "Meet the latest arrivals: thoughtful style, easy to make your own.", image: "", mobileImage: "" },
+    { id: "featured-product", title: "Featured Product", description: "A considered design, selected to become a favorite in your rotation.", image: "", mobileImage: "" },
   ],
   aboutPage: {
     image: "",

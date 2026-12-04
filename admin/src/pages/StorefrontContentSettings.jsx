@@ -10,7 +10,7 @@ const StorefrontContentSettings = ({ token }) => {
   const [saving, setSaving] = useState(false);
   const [uploadingTarget, setUploadingTarget] = useState(null);
   const fileInputs = useRef([]);
-  const carouselImageInputs = useRef([]);
+  const carouselImageInputs = useRef({});
   const aboutImageInput = useRef(null);
   const logoImageInput = useRef(null);
 
@@ -68,6 +68,7 @@ const StorefrontContentSettings = ({ token }) => {
             title: "Explore the Shop",
             description: "",
             image: "",
+            mobileImage: "",
           },
         ],
       };
@@ -180,8 +181,8 @@ const StorefrontContentSettings = ({ token }) => {
       } else if (target === "about") {
         if (aboutImageInput.current) aboutImageInput.current.value = "";
       } else if (target.startsWith("carousel-")) {
-        const index = Number(target.slice("carousel-".length));
-        if (carouselImageInputs.current[index]) carouselImageInputs.current[index].value = "";
+        const input = carouselImageInputs.current[target];
+        if (input) input.value = "";
       } else {
         const index = Number(target.split("-")[1]);
         if (fileInputs.current[index]) fileInputs.current[index].value = "";
@@ -290,7 +291,7 @@ const StorefrontContentSettings = ({ token }) => {
             <h2 className="text-base font-bold text-slate-900">Homepage carousel</h2>
             <p className="mt-1 max-w-2xl text-xs text-slate-500">
               The four destination portals are always shown. Add up to four optional Explore Shop slides; only slides added here appear.
-              New in Store and Featured Product never display price or discount.
+              New in Store and Featured Product never display price or discount. Desktop imagery is used at 768px and wider; mobile imagery is optional below 768px.
             </p>
           </div>
           <button
@@ -335,44 +336,79 @@ const StorefrontContentSettings = ({ token }) => {
                     )}
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-4">
-                  <div className="flex h-28 w-44 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
-                    {slide.image
-                      ? <img src={slide.image} alt={`${portalLabel} carousel preview`} className="h-full w-full object-cover" />
-                      : <span className="px-3 text-center text-xs text-slate-500">Using a catalog image until a custom image is uploaded</span>}
-                  </div>
-                  <div>
-                    <input
-                      ref={(element) => { carouselImageInputs.current[index] = element; }}
-                      type="file"
-                      accept="image/jpeg,.jfif,image/png,image/webp"
-                      className="sr-only"
-                      aria-label={`Choose image for ${portalLabel} carousel slide`}
-                      onChange={(event) => uploadImage(
-                        event.target.files?.[0],
-                        `carousel-${index}`,
-                        (imageUrl) => updateCarouselSlide(index, "image", imageUrl),
-                      )}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => carouselImageInputs.current[index]?.click()}
-                      disabled={uploadingTarget !== null}
-                      className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                    >
-                      {uploadingTarget === `carousel-${index}` ? "Uploading..." : slide.image ? "Update image" : "Upload image"}
-                    </button>
-                    {slide.image && (
-                      <button
-                        type="button"
-                        onClick={() => updateCarouselSlide(index, "image", "")}
-                        className="ml-2 text-xs font-semibold text-rose-600 hover:text-rose-700"
-                      >
-                        Use catalog image
-                      </button>
-                    )}
-                    <p className="mt-1 text-[11px] text-slate-500">JPG, PNG or WebP; up to 10 MB.</p>
-                  </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {[
+                    {
+                      field: "image",
+                      label: "Desktop / tablet image",
+                      target: `carousel-${index}-desktop`,
+                      preview: slide.image,
+                      hasCustomImage: Boolean(slide.image),
+                      previewFallback: "Using a catalog image until a desktop image is uploaded",
+                      clearLabel: "Use catalog image",
+                      dimensions: "Recommended: 1920 × 820 px",
+                      previewClass: "w-44",
+                    },
+                    {
+                      field: "mobileImage",
+                      label: "Mobile image (optional)",
+                      target: `carousel-${index}-mobile`,
+                      preview: slide.mobileImage || slide.image,
+                      hasCustomImage: Boolean(slide.mobileImage),
+                      previewFallback: slide.image
+                        ? "Uses the desktop image on mobile"
+                        : "Uses the catalog image on mobile",
+                      clearLabel: "Use desktop image on mobile",
+                      dimensions: "Recommended: 1080 × 1440 px",
+                      previewClass: "w-20",
+                    },
+                  ].map((imageOption) => (
+                    <div key={imageOption.field} className="space-y-2">
+                      <p className="text-xs font-semibold text-slate-700">{imageOption.label}</p>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <div className={`flex h-28 ${imageOption.previewClass} items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50`}>
+                          {imageOption.preview
+                            ? <img src={imageOption.preview} alt={`${portalLabel} ${imageOption.label.toLowerCase()} preview`} className="h-full w-full object-cover" />
+                            : <span className="px-2 text-center text-[10px] text-slate-500">{imageOption.previewFallback}</span>}
+                        </div>
+                        <div>
+                          <input
+                            ref={(element) => { carouselImageInputs.current[imageOption.target] = element; }}
+                            type="file"
+                            accept="image/jpeg,.jfif,image/png,image/webp"
+                            className="sr-only"
+                            aria-label={`Choose ${imageOption.label.toLowerCase()} for ${portalLabel} carousel slide`}
+                            onChange={(event) => uploadImage(
+                              event.target.files?.[0],
+                              imageOption.target,
+                              (imageUrl) => updateCarouselSlide(index, imageOption.field, imageUrl),
+                            )}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => carouselImageInputs.current[imageOption.target]?.click()}
+                            disabled={uploadingTarget !== null}
+                            className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            {uploadingTarget === imageOption.target
+                              ? "Uploading..."
+                              : imageOption.hasCustomImage ? "Update image" : "Upload image"}
+                          </button>
+                          {imageOption.hasCustomImage && (
+                            <button
+                              type="button"
+                              onClick={() => updateCarouselSlide(index, imageOption.field, "")}
+                              disabled={uploadingTarget !== null}
+                              className="mt-1 block text-left text-xs font-semibold text-rose-600 hover:text-rose-700 disabled:opacity-50"
+                            >
+                              {imageOption.clearLabel}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-slate-500">{imageOption.dimensions}; JPG, PNG or WebP; up to 10 MB.</p>
+                    </div>
+                  ))}
                 </div>
                 <label className="block text-sm font-semibold text-slate-700">
                   Heading

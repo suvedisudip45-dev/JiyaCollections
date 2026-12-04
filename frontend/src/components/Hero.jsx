@@ -108,13 +108,17 @@ const Hero = () => {
       className="relative mx-auto w-full max-w-[1440px] overflow-hidden bg-[#111210] text-white"
     >
       <div className="relative min-h-[520px] sm:min-h-[580px] lg:min-h-[620px]">
-        <img
-          key={`${activeSlide.id}-${activeIndex}`}
-          src={activeSlide.image}
-          alt=""
-          aria-hidden="true"
-          className="hero-carousel-image absolute inset-0 h-full w-full object-cover object-top"
-        />
+        <picture key={`${activeSlide.id}-${activeIndex}`} className="absolute inset-0">
+          {activeSlide.mobileImage && activeSlide.mobileImage !== activeSlide.image && (
+            <source media="(max-width: 767px)" srcSet={activeSlide.mobileImage} />
+          )}
+          <img
+            src={activeSlide.image}
+            alt=""
+            aria-hidden="true"
+            className="hero-carousel-image h-full w-full object-cover object-top"
+          />
+        </picture>
         <div className="absolute inset-0 bg-black/45" />
         <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/30 to-black/25" />
 

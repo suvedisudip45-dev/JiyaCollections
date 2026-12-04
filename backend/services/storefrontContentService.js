@@ -7,24 +7,28 @@ export const DEFAULT_HERO_CAROUSEL = Object.freeze([
     title: "Shop Men",
     description: "Refined essentials and easy layers, made for everyday confidence.",
     image: "",
+    mobileImage: "",
   },
   {
     id: "shop-women",
     title: "Shop Women",
     description: "Considered pieces and effortless fits, made to feel like you.",
     image: "",
+    mobileImage: "",
   },
   {
     id: "new-in-store",
     title: "New in Store",
     description: "Meet the latest arrivals: thoughtful style, easy to make your own.",
     image: "",
+    mobileImage: "",
   },
   {
     id: "featured-product",
     title: "Featured Product",
     description: "A considered design, selected to become a favorite in your rotation.",
     image: "",
+    mobileImage: "",
   },
 ].map((slide) => Object.freeze(slide)));
 
@@ -143,6 +147,7 @@ const normalizeHeroCarousel = (slides) => {
       title: typeof slide.title === "string" ? slide.title : defaultSlide.title,
       description: typeof slide.description === "string" ? slide.description : defaultSlide.description,
       image: typeof slide.image === "string" ? slide.image : defaultSlide.image,
+      mobileImage: typeof slide.mobileImage === "string" ? slide.mobileImage : defaultSlide.mobileImage,
     };
   });
   const exploreSlides = slides.slice(DEFAULT_HERO_CAROUSEL.length)
@@ -151,6 +156,7 @@ const normalizeHeroCarousel = (slides) => {
       if (slide.custom === true) return true;
       const legacyDefault = LEGACY_DEFAULT_EXPLORE_SLIDES[index];
       return (typeof slide.image === "string" && Boolean(slide.image.trim()))
+        || (typeof slide.mobileImage === "string" && Boolean(slide.mobileImage.trim()))
         || slide.title !== legacyDefault?.title
         || slide.description !== legacyDefault?.description;
     })
@@ -161,6 +167,7 @@ const normalizeHeroCarousel = (slides) => {
       title: typeof slide.title === "string" ? slide.title : `Explore Shop ${index + 1}`,
       description: typeof slide.description === "string" ? slide.description : "",
       image: typeof slide.image === "string" ? slide.image : "",
+      mobileImage: typeof slide.mobileImage === "string" ? slide.mobileImage : "",
     }));
   return [...fixedSlides, ...exploreSlides];
 };
@@ -388,17 +395,25 @@ const normalizeHeroCarouselForSave = (slides) => {
       throw error;
     }
     const image = requireText(slide.image ?? "", `Homepage carousel slide ${index + 1} image`, 2048);
-    if (image && !/^https:\/\//i.test(image)) {
-      const error = new Error(`Homepage carousel slide ${index + 1} image must use a secure URL.`);
-      error.status = 400;
-      error.code = "INVALID_STOREFRONT_CONTENT";
-      throw error;
+    const mobileImage = requireText(
+      slide.mobileImage ?? "",
+      `Homepage carousel slide ${index + 1} mobile image`,
+      2048,
+    );
+    for (const [label, value] of [["image", image], ["mobile image", mobileImage]]) {
+      if (value && !/^https:\/\//i.test(value)) {
+        const error = new Error(`Homepage carousel slide ${index + 1} ${label} must use a secure URL.`);
+        error.status = 400;
+        error.code = "INVALID_STOREFRONT_CONTENT";
+        throw error;
+      }
     }
     return {
       id: expectedId,
       title: requireText(slide.title, `Homepage carousel slide ${index + 1} title`, 80, false),
       description: requireText(slide.description, `Homepage carousel slide ${index + 1} description`, 240),
       image,
+      mobileImage,
       ...(custom ? { custom: true } : {}),
     };
   };
