@@ -1,4 +1,9 @@
 import { prisma } from "../config/db.js";
+import {
+  getVisibleStorefrontOfferProducts,
+  STOREFRONT_PRODUCT_CARD_SELECT,
+  toStorefrontProductCard,
+} from "../utils/storefrontProductResponse.js";
 
 const DEFAULT_THEME_COLOR = "#7c3aed";
 const DEFAULT_THEME_COLOR_SECONDARY = "#f59e0b";
@@ -19,16 +24,6 @@ const parseJsonArray = (val) => {
   return [];
 };
 
-// Helper: safely convert Prisma JSON field to plain array
-const toImageArray = (val) => {
-  if (!val) return [];
-  if (Array.isArray(val)) return val;
-  if (typeof val === "string") {
-    try { return JSON.parse(val); } catch { return []; }
-  }
-  return [];
-};
-
 // GET /api/offer/active - Public endpoint to get currently running festive/special offer
 const getActiveOffer = async (req, res) => {
   try {
@@ -42,14 +37,19 @@ const getActiveOffer = async (req, res) => {
         endDate: { gte: now },
       },
       orderBy: { createdAt: "desc" },
-    });
-
-    const toCustomerProduct = (p) => ({
-      ...p,
-      _id: p.id,
-      date: Number(p.date),
-      image: toImageArray(p.image),
-      categories: typeof p.category === "string" ? [p.category] : parseJsonArray(p.category),
+      select: {
+        id: true,
+        title: true,
+        subtitle: true,
+        badgeText: true,
+        themeColor: true,
+        themeColorSecondary: true,
+        bannerImage: true,
+        startDate: true,
+        endDate: true,
+        discount: true,
+        productIds: true,
+      },
     });
 
     if (activeCampaigns.length > 0) {
@@ -62,9 +62,13 @@ const getActiveOffer = async (req, res) => {
             published: true,
             id: { in: campaignProductIds },
           },
+          select: STOREFRONT_PRODUCT_CARD_SELECT,
         })
         : [];
-      const productsById = new Map(rawProducts.map((product) => [product.id, toCustomerProduct(product)]));
+      const productsById = new Map(rawProducts.map((product) => [
+        product.id,
+        toStorefrontProductCard(product),
+      ]));
       const activeOffers = activeCampaigns.map((campaign) => ({
         id: campaign.id,
         title: campaign.title,
@@ -76,9 +80,10 @@ const getActiveOffer = async (req, res) => {
         startDate: campaign.startDate,
         endDate: campaign.endDate,
         discount: campaign.discount,
-        products: parseJsonArray(campaign.productIds)
-          .map((productId) => productsById.get(productId))
-          .filter(Boolean),
+        products: getVisibleStorefrontOfferProducts(
+          parseJsonArray(campaign.productIds),
+          productsById,
+        ),
       }));
 
       return res.json({
@@ -91,8 +96,10 @@ const getActiveOffer = async (req, res) => {
     // If no campaign table entry, but individual products have special offers
     const rawProducts = await prisma.product.findMany({
       where: { published: true, isSpecialOffer: true },
+      take: 10,
+      select: STOREFRONT_PRODUCT_CARD_SELECT,
     });
-    const products = rawProducts.map(toCustomerProduct);
+    const products = rawProducts.map(toStorefrontProductCard);
     if (products.length === 0) {
       return res.json({ success: true, activeOffers: [], activeOffer: null });
     }

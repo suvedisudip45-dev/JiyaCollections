@@ -13,31 +13,12 @@ import {
   transliterateToNepali,
   parseStructuredDescription,
 } from "../utils/nepaliTransliteration.js";
-import { toStorefrontProduct } from "../utils/storefrontProductResponse.js";
+import {
+  STOREFRONT_PRODUCT_SELECT,
+  toStorefrontProduct,
+} from "../utils/storefrontProductResponse.js";
 import { parseProductVariants } from "../utils/productVariants.js";
 import { createStorefrontProductAnnouncement } from "../services/portalNotificationService.js";
-
-const STOREFRONT_PRODUCT_SELECT = {
-  id: true,
-  name: true,
-  nepaliName: true,
-  description: true,
-  price: true,
-  image: true,
-  category: true,
-  subCategory: true,
-  sizes: true,
-  colors: true,
-  colorImages: true,
-  variants: true,
-  lowStockAlert: true,
-  bestseller: true,
-  newInStore: true,
-  isUnisex: true,
-  discount: true,
-  stockQuantity: true,
-  date: true,
-};
 
 // Helper: safely convert Prisma JSON field to plain array
 const toImageArray = (val) => {
@@ -682,6 +663,7 @@ const toggleBestseller = async (req, res) => {
 // function to get bestsellers by category & subcategory
 const getSubcategoryBestsellers = async (req, res) => {
   try {
+    const isAdmin = req.auth?.role === "ADMIN";
     const { category, subcategory } = req.query;
     const whereCondition = {
       published: true,
@@ -699,15 +681,25 @@ const getSubcategoryBestsellers = async (req, res) => {
     const products = await prisma.product.findMany({
       where: whereCondition,
       orderBy: { date: "desc" },
+      ...(!isAdmin ? { select: STOREFRONT_PRODUCT_SELECT } : {}),
     });
 
-    const formatted = products.map((item) => ({
-      ...item,
-      _id: item.id,
-      date: Number(item.date),
-      image: toImageArray(item.image),
-      categories: normalizeCategories(item.category),
-    }));
+    const formatted = products.map((item) => {
+      if (!isAdmin) {
+        return {
+          ...toStorefrontProduct(item),
+          categories: normalizeCategories(item.category),
+        };
+      }
+
+      return {
+        ...item,
+        _id: item.id,
+        date: Number(item.date),
+        image: toImageArray(item.image),
+        categories: normalizeCategories(item.category),
+      };
+    });
 
     res.json({ success: true, products: formatted });
   } catch (error) {

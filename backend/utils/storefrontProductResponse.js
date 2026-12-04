@@ -1,4 +1,58 @@
-const toImageArray = (value) => {
+export const STOREFRONT_PRODUCT_SELECT = {
+  id: true,
+  name: true,
+  nepaliName: true,
+  description: true,
+  price: true,
+  image: true,
+  category: true,
+  subCategory: true,
+  sizes: true,
+  colors: true,
+  colorImages: true,
+  variants: true,
+  lowStockAlert: true,
+  bestseller: true,
+  newInStore: true,
+  isUnisex: true,
+  discount: true,
+  stockQuantity: true,
+  date: true,
+};
+
+export const STOREFRONT_PRODUCT_CARD_SELECT = {
+  id: true,
+  name: true,
+  price: true,
+  image: true,
+  variants: true,
+  bestseller: true,
+  newInStore: true,
+  discount: true,
+  stockQuantity: true,
+};
+
+export const getVisibleStorefrontOfferProducts = (productIds, productsById) =>
+  productIds
+    .map((productId) => productsById.get(productId))
+    .filter(Boolean)
+    .slice(0, 10);
+
+export const toStorefrontProductCard = (product) => ({
+  _id: product.id,
+  name: product.name,
+  price: Number(product.price),
+  image: toJsonArray(product.image),
+  variants: toJsonArray(product.variants).map((variant) => ({
+    quantity: variant?.quantity,
+  })),
+  bestseller: Boolean(product.bestseller),
+  newInStore: Boolean(product.newInStore),
+  discount: Number(product.discount || 0),
+  stockQuantity: Number(product.stockQuantity || 0),
+});
+
+const toJsonArray = (value) => {
   if (Array.isArray(value)) return value;
   if (typeof value !== "string") return [];
   try {
@@ -30,7 +84,7 @@ export const toStorefrontProduct = (product, { rating = 0, reviewCount = 0 } = {
   nepaliName: product.nepaliName || "",
   description: product.description,
   price: Number(product.price),
-  image: toImageArray(product.image),
+  image: toJsonArray(product.image),
   category: normalizeCategories(product.category).join(", "),
   subCategory: product.subCategory,
   sizes: product.sizes,

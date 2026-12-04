@@ -364,6 +364,7 @@ continues to reconcile already-recorded collaboration sales.
 - `POST /api/admin/location-discounts`
 - `POST /api/product/add`
 - `GET /api/product/list`
+- Public product-list/detail, best-seller, and active-offer product payloads use the allowlisted storefront product response rather than raw Prisma records. Active-offer responses include at most the ten products rendered per offer by the customer portal.
 - `POST /api/order/place`
 - `POST /api/order/:orderId/cancel`
 - `GET /api/admin/distributor-applications/coverage` and `PUT /api/admin/distributor-applications/:id/coverage`
