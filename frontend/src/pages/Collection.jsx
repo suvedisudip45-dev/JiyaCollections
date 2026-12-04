@@ -279,9 +279,9 @@ const Collection = () => {
             </div>
           </div>
         ) : (
-          <div className="relative py-12 px-4 sm:px-8 border-b border-[var(--line)] bg-[var(--paper)] text-center">
+          <div className="relative py-6 px-4 sm:py-8 sm:px-8 border-b border-[var(--line)] bg-[var(--paper)] text-center">
             {/* Breadcrumb for text banner */}
-            <div className="mb-4 flex items-center justify-center gap-1.5 text-[11px] font-semibold uppercase tracking-widest text-[var(--muted)]">
+            <div className="mb-2 flex items-center justify-center gap-1.5 text-[11px] font-semibold uppercase tracking-widest text-[var(--muted)]">
               <Link to="/" className="hover:text-[var(--ink)] underline transition-colors">
                 Home
               </Link>
@@ -342,7 +342,7 @@ const Collection = () => {
           </div>
       </div>
 
-      <div className="px-4 pt-8 sm:px-8">
+      <div className="px-4 pt-4 sm:px-8 sm:pt-6">
           {isLoading ? (
             <div className="grid grid-cols-2 gap-x-3 gap-y-8 sm:gap-x-5 md:grid-cols-3 lg:grid-cols-4 lg:gap-x-6">
               {[...Array(8)].map((_, i) => <div key={i} className="flex animate-pulse flex-col space-y-3"><div className="aspect-[3/4] w-full bg-stone-200" /><div className="h-4 w-3/4 bg-stone-200" /><div className="h-3 w-1/2 bg-stone-200" /></div>)}
