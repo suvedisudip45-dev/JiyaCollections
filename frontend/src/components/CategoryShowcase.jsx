@@ -163,13 +163,13 @@ const CategoryShowcase = () => {
               </div>
 
               {/* Category Filter Dropdown */}
-              <label className="flex items-center gap-2 self-end md:self-auto">
+              <label className="flex flex-wrap items-center gap-2 self-start md:self-auto">
                 <span className="eyebrow whitespace-nowrap">Browse by</span>
                 <select
                   value={currentTab}
                   onChange={(event) => handleTabChange(catName, event.target.value)}
                   aria-label={`Browse ${catName} products by`}
-                  className="min-w-36 border border-[#c9c6bc] bg-[#fffefa] px-2.5 py-1.5 text-[11px] font-semibold text-[#45463f] outline-none transition-colors focus:border-[#161714]"
+                  className="min-w-36 max-w-full border border-[#c9c6bc] bg-[#fffefa] px-2.5 py-1.5 text-[11px] font-semibold text-[#45463f] outline-none transition-colors focus:border-[#161714]"
                 >
                   <option value="combined">Curated Mix</option>
                   <option value="newest">New Arrivals</option>
