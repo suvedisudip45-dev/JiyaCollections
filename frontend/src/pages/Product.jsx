@@ -949,12 +949,6 @@ const Product = () => {
               {productData.name}
             </h1>
 
-            {productData.nepaliName && (
-              <p className="text-sm font-medium text-stone-500 mt-0.5">
-                {productData.nepaliName}
-              </p>
-            )}
-
             {/* Rating Summary & Quick Review Link */}
             <div className="flex items-center gap-2 mt-2.5">
               <div className="flex items-center gap-0.5">
@@ -996,13 +990,6 @@ const Product = () => {
             </div>
             {priceLocation && variantPriceStatus === "error" && <p className="mt-2 text-[11px] text-amber-700">Location price preview is unavailable; checkout will verify the final price.</p>}
           </div>
-
-          {/* Short Bio */}
-          {productBio && (
-            <p className="break-words text-sm text-gray-600 leading-relaxed line-clamp-3">
-              {productBio}
-            </p>
-          )}
 
           <hr className="border-stone-200" />
 
