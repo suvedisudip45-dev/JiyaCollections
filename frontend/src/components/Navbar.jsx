@@ -10,6 +10,7 @@ import NotificationBell from "./NotificationBell";
 const Navbar = () => {
   const [visible, setVisible] = useState(false);
   const [activeMobileCategory, setActiveMobileCategory] = useState("");
+  const [activeDesktopCategory, setActiveDesktopCategory] = useState("");
   const location = useLocation();
   const {
     setShowSearch,
@@ -94,16 +95,30 @@ const Navbar = () => {
       </Link>
 
       {/* Desktop Navigation Links */}
-      <ul className="hidden gap-7 text-[11px] font-bold uppercase tracking-[0.12em] text-[var(--muted)] lg:flex">
+      <ul className="hidden gap-4 text-[11px] font-bold uppercase tracking-[0.12em] text-[var(--muted)] xl:flex">
         {categoryLinks.map((group) => (
-          <li key={group.name} className="group relative">
+          <li
+            key={group.name}
+            className="relative"
+            onMouseEnter={() => setActiveDesktopCategory(group.name)}
+            onMouseLeave={() => setActiveDesktopCategory("")}
+            onFocus={() => setActiveDesktopCategory(group.name)}
+            onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget)) {
+                setActiveDesktopCategory("");
+              }
+            }}
+          >
             <NavLink
               to={`/shop?category=${encodeURIComponent(group.name)}`}
-              className="block py-2 transition-colors hover:text-[var(--ink)] focus:text-[var(--ink)]"
+              aria-expanded={activeDesktopCategory === group.name}
+              className="block whitespace-nowrap py-2 transition-colors hover:text-[var(--ink)] focus:text-[var(--ink)]"
             >
               {group.name.toUpperCase()}
             </NavLink>
-            <div className="invisible absolute left-1/2 top-full z-50 w-64 -translate-x-1/2 border border-[var(--line)] bg-[var(--white)] p-5 opacity-0 shadow-xl transition-all duration-200 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100">
+            <div className={`absolute left-1/2 top-full z-50 w-64 -translate-x-1/2 border border-[var(--line)] bg-[var(--white)] p-5 shadow-xl transition-all duration-200 ${
+              activeDesktopCategory === group.name ? "visible opacity-100" : "invisible opacity-0"
+            }`}>
               <Link to={`/shop?category=${encodeURIComponent(group.name)}`} className="mb-4 block border-b border-[var(--line)] pb-3 text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--ink)] hover:text-[var(--accent)]">
                 Shop {group.name}
               </Link>
@@ -120,9 +135,8 @@ const Navbar = () => {
             </div>
           </li>
         ))}
-        <NavLink to="/shop?category=Unisex" className="flex items-center gap-1 py-2 font-extrabold text-[var(--accent)] transition-colors hover:text-[var(--ink)]">
-          <span>Unisex</span>
-          <span className="rounded-sm bg-[var(--accent)]/10 px-1 text-[9px] font-bold text-[var(--accent)]">UNISEX</span>
+        <NavLink to="/shop?category=Unisex" className="whitespace-nowrap py-2 font-extrabold text-[var(--accent)] transition-colors hover:text-[var(--ink)]">
+          Unisex
         </NavLink>
         <NavLink to="/shop?featured=new" className="py-2 transition-colors hover:text-[var(--ink)]">New Arrivals</NavLink>
         <NavLink to="/shop?featured=bestseller" className="py-2 transition-colors hover:text-[var(--ink)]">Best Sellers</NavLink>
@@ -160,7 +174,7 @@ const Navbar = () => {
           <ShoppingBag size={20} strokeWidth={1.8} />
           <span className="cart-count">{getCartCount()}</span>
         </Link>
-        <button onClick={() => setVisible(true)} className="icon-button h-11 w-11 lg:hidden" aria-label="Open menu">
+        <button onClick={() => setVisible(true)} className="icon-button h-11 w-11 xl:hidden" aria-label="Open menu">
           <Menu size={21} strokeWidth={1.8} />
         </button>
       </div>
@@ -168,8 +182,8 @@ const Navbar = () => {
 
       </nav>
 
-      {visible && <div onClick={() => setVisible(false)} className="fixed inset-0 z-50 bg-black/45 lg:hidden" />}
-      <div className={`fixed right-0 top-0 z-[60] h-full overflow-y-auto bg-[var(--paper)] shadow-2xl transition-all duration-300 lg:hidden ${visible ? "w-full max-w-[390px]" : "pointer-events-none w-0 overflow-hidden"}`}>
+      {visible && <div onClick={() => setVisible(false)} className="fixed inset-0 z-50 bg-black/45 xl:hidden" />}
+      <div className={`fixed right-0 top-0 z-[60] h-full overflow-y-auto bg-[var(--paper)] shadow-2xl transition-all duration-300 xl:hidden ${visible ? "w-full max-w-[390px]" : "pointer-events-none w-0 overflow-hidden"}`}>
         <div className="flex items-center justify-between border-b border-[var(--line)] px-5 py-4">
           <button onClick={() => setVisible(false)} className="icon-button" aria-label="Close menu"><X size={27} strokeWidth={1.8} /></button>
           <button onClick={() => { setVisible(false); navigate(token ? "/profile" : "/login"); }} className="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.08em] text-[var(--ink)]">
