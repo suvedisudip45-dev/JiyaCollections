@@ -177,7 +177,6 @@ const Home = () => {
 
     return [
       {
-        tag: "COLLECTION 01",
         label: "Shop Men",
         subtitle: "Oversized Tees, Cargos & Street Layering",
         query: "Men",
@@ -186,7 +185,6 @@ const Home = () => {
           : [menSub?.image || assets.p_img11 || assets.hero_img],
       },
       {
-        tag: "COLLECTION 02",
         label: "Shop Women",
         subtitle: "Tanks, Fits, Crop Tees & Bottomwear",
         query: "Women",
@@ -195,7 +193,6 @@ const Home = () => {
           : [womenSub?.image || assets.p_img2 || assets.p_img1],
       },
       {
-        tag: "THE EDIT",
         label: "Everyday Essentials",
         subtitle: "All-Season Signatures & Timeless Basics",
         query: "",
@@ -238,11 +235,7 @@ const Home = () => {
               {/* Gradient Vignette Overlay */}
               <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/40 to-black/20 transition-opacity duration-300 group-hover:from-black/95 group-hover:via-black/50" />
 
-              {/* Top Tag Pill */}
-              <div className="relative z-10 flex items-center justify-between">
-                <span className="rounded-full bg-white/20 backdrop-blur-md px-3 py-1 text-[10px] font-extrabold uppercase tracking-widest text-white border border-white/20">
-                  {tile.tag}
-                </span>
+              <div className="relative z-10 flex items-center justify-end">
                 <div className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-black transition-transform duration-300 group-hover:scale-110 group-hover:bg-amber-400">
                   <ArrowUpRight
                     size={18}

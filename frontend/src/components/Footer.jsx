@@ -9,7 +9,7 @@ const Footer = () => {
   return (
     <footer className="mt-20 border-t border-[#d9d6cc] pt-8 text-sm sm:mt-24 sm:pt-10 lg:mt-28 lg:pt-12">
       <div className="storefront-section storefront-footer-content grid gap-8 pb-8 sm:grid-cols-2 sm:gap-10 sm:pb-10 lg:grid-cols-[2fr_1fr_1fr] lg:gap-12 lg:pb-12">
-        <div>
+        <div className="min-w-0">
           <img className="mb-4 w-32 sm:mb-5" src={storefrontContent?.logoImage || assets.logo} alt="Aashrit Corner" />
           {storefrontContent?.footerDescription?.trim() && (
             <p className="w-full max-w-md text-xs leading-6 text-[#77776e] sm:text-sm sm:leading-7">
@@ -17,7 +17,7 @@ const Footer = () => {
             </p>
           )}
         </div>
-        <div>
+        <div className="min-w-0">
           <p className="eyebrow mb-5">Company</p>
           <ul className="flex flex-col gap-3 text-[#77776e]">
             <li><Link to="/" className="transition-colors hover:text-[var(--ink)]">Home</Link></li>
@@ -26,11 +26,11 @@ const Footer = () => {
             <li><Link to="/contact" className="transition-colors hover:text-[var(--ink)]">Contact</Link></li>
           </ul>
         </div>
-        <div>
+        <div className="min-w-0">
           <p className="eyebrow mb-5">Get in touch</p>
           <ul className="flex flex-col gap-3 text-[#77776e]">
             {storefrontContent?.contactPhone && <li>{storefrontContent.contactPhone}</li>}
-            {storefrontContent?.contactEmail && <li>{storefrontContent.contactEmail}</li>}
+            {storefrontContent?.contactEmail && <li className="break-all sm:break-normal">{storefrontContent.contactEmail}</li>}
           </ul>
         </div>
       </div>
