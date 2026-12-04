@@ -1,5 +1,6 @@
 /* eslint-disable no-unused-vars */
-import React, { useContext, useEffect, useState } from "react";
+/* eslint-disable react/prop-types */
+import React, { useContext, useEffect, useMemo, useRef, useState } from "react";
 import Hero from "../components/Hero";
 import FestiveOfferSection from "../components/FestiveOfferSection";
 import CategoryShowcase from "../components/CategoryShowcase";
@@ -12,6 +13,104 @@ import { assets } from "../assets/assets";
 import axios from "axios";
 import SeoHead from "../components/SeoHead";
 import { getAbsoluteSiteUrl } from "../utils/seo";
+
+const CATEGORY_IMAGE_INTERVAL = 4000;
+const CATEGORY_IMAGE_TRANSITION = 700;
+
+const getProductCover = (product) => {
+  const image = product?.image;
+  if (Array.isArray(image)) {
+    return image.find((url) => typeof url === "string" && url.trim()) || "";
+  }
+  return typeof image === "string" ? image : "";
+};
+
+const shuffleImages = (images) => {
+  const shuffled = [...images];
+  for (let index = shuffled.length - 1; index > 0; index -= 1) {
+    const target = Math.floor(Math.random() * (index + 1));
+    [shuffled[index], shuffled[target]] = [shuffled[target], shuffled[index]];
+  }
+  return shuffled;
+};
+
+const getRecentCategoryImages = (products, categoryName) => shuffleImages(
+  products
+    .filter((product) =>
+      String(product.category || "")
+        .split(",")
+        .some((category) => category.trim().toLowerCase() === categoryName.toLowerCase())
+    )
+    .sort((first, second) => Number(second.date || 0) - Number(first.date || 0))
+    .map(getProductCover)
+    .filter(Boolean)
+    .slice(0, 5)
+);
+
+const CategoryImageCarousel = ({ images }) => {
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [previousIndex, setPreviousIndex] = useState(null);
+  const [isTransitioning, setIsTransitioning] = useState(false);
+  const activeIndexRef = useRef(0);
+
+  useEffect(() => {
+    activeIndexRef.current = 0;
+    setActiveIndex(0);
+    setPreviousIndex(null);
+    setIsTransitioning(false);
+
+    if (images.length < 2) return undefined;
+
+    let transitionFrame;
+    let transitionTimeout;
+    const interval = window.setInterval(() => {
+      const currentIndex = activeIndexRef.current;
+      const nextIndex = (currentIndex + 1) % images.length;
+      activeIndexRef.current = nextIndex;
+      setPreviousIndex(currentIndex);
+      setActiveIndex(nextIndex);
+      setIsTransitioning(false);
+      transitionFrame = window.requestAnimationFrame(() => {
+        setIsTransitioning(true);
+      });
+      transitionTimeout = window.setTimeout(() => {
+        setPreviousIndex(null);
+      }, CATEGORY_IMAGE_TRANSITION);
+    }, CATEGORY_IMAGE_INTERVAL);
+
+    return () => {
+      window.clearInterval(interval);
+      window.cancelAnimationFrame(transitionFrame);
+      window.clearTimeout(transitionTimeout);
+    };
+  }, [images]);
+
+  const imageClassName =
+    "absolute inset-0 h-full w-full object-cover object-center transition-[opacity,transform] duration-700 ease-in-out group-hover:scale-110";
+
+  return (
+    <div className="absolute inset-0">
+      <img
+        src={images[activeIndex]}
+        alt=""
+        aria-hidden="true"
+        className={`${imageClassName} ${
+          previousIndex !== null && !isTransitioning ? "opacity-0" : "opacity-100"
+        }`}
+      />
+      {previousIndex !== null && (
+        <img
+          src={images[previousIndex]}
+          alt=""
+          aria-hidden="true"
+          className={`${imageClassName} ${
+            isTransitioning ? "opacity-0" : "opacity-100"
+          }`}
+        />
+      )}
+    </div>
+  );
+};
 
 const Home = () => {
   const { products, backendUrl } = useContext(ShopContext);
@@ -66,40 +165,44 @@ const Home = () => {
     .sort((a, b) => Number(b.rating || 0) - Number(a.rating || 0));
   const fallbackArrivals = [...products].sort((a, b) => Number(b.date || 0) - Number(a.date || 0));
 
-  // Find sample images for Men and Women from products or subcategories
-  const menProduct = products.find((p) => String(p.category || "").includes("Men"));
-  const womenProduct = products.find((p) => String(p.category || "").includes("Women"));
+  const categoryTiles = useMemo(() => {
+    const menImages = getRecentCategoryImages(products, "Men");
+    const womenImages = getRecentCategoryImages(products, "Women");
+    const menSub = subcategories.find(
+      (subcategory) => subcategory.category?.name?.toLowerCase() === "men" && subcategory.image
+    );
+    const womenSub = subcategories.find(
+      (subcategory) => subcategory.category?.name?.toLowerCase() === "women" && subcategory.image
+    );
 
-  const menSub = subcategories.find((s) => s.category?.name?.toLowerCase() === "men" && s.image);
-  const womenSub = subcategories.find((s) => s.category?.name?.toLowerCase() === "women" && s.image);
-
-  const menImage = menSub?.image || menProduct?.image?.[0] || assets.p_img11 || assets.hero_img;
-  const womenImage = womenSub?.image || womenProduct?.image?.[0] || assets.p_img2 || assets.p_img1;
-  const essentialsImage = assets.p_img8 || assets.p_img14 || assets.hero_img;
-
-  const categoryTiles = [
-    {
-      tag: "COLLECTION 01",
-      label: "Shop Men",
-      subtitle: "Oversized Tees, Cargos & Street Layering",
-      query: "Men",
-      image: menImage,
-    },
-    {
-      tag: "COLLECTION 02",
-      label: "Shop Women",
-      subtitle: "Tanks, Fits, Crop Tees & Bottomwear",
-      query: "Women",
-      image: womenImage,
-    },
-    {
-      tag: "THE EDIT",
-      label: "Everyday Essentials",
-      subtitle: "All-Season Signatures & Timeless Basics",
-      query: "",
-      image: essentialsImage,
-    },
-  ];
+    return [
+      {
+        tag: "COLLECTION 01",
+        label: "Shop Men",
+        subtitle: "Oversized Tees, Cargos & Street Layering",
+        query: "Men",
+        images: menImages.length
+          ? menImages
+          : [menSub?.image || assets.p_img11 || assets.hero_img],
+      },
+      {
+        tag: "COLLECTION 02",
+        label: "Shop Women",
+        subtitle: "Tanks, Fits, Crop Tees & Bottomwear",
+        query: "Women",
+        images: womenImages.length
+          ? womenImages
+          : [womenSub?.image || assets.p_img2 || assets.p_img1],
+      },
+      {
+        tag: "THE EDIT",
+        label: "Everyday Essentials",
+        subtitle: "All-Season Signatures & Timeless Basics",
+        query: "",
+        images: [assets.p_img8 || assets.p_img14 || assets.hero_img],
+      },
+    ];
+  }, [products, subcategories]);
 
   return (
     <div className="overflow-hidden">
@@ -130,12 +233,7 @@ const Home = () => {
               to={tile.query ? `/shop?category=${tile.query}` : "/shop"}
               className="group relative flex h-[260px] flex-col justify-between overflow-hidden rounded-2xl p-5 shadow-md transition-all duration-300 hover:shadow-2xl sm:h-[340px] sm:p-6 md:h-[360px] lg:h-[400px]"
             >
-              {/* Background Image with Zoom */}
-              <img
-                src={tile.image}
-                alt={tile.label}
-                className="absolute inset-0 h-full w-full object-cover object-center transition-transform duration-700 ease-out group-hover:scale-110"
-              />
+              <CategoryImageCarousel images={tile.images} />
 
               {/* Gradient Vignette Overlay */}
               <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/40 to-black/20 transition-opacity duration-300 group-hover:from-black/95 group-hover:via-black/50" />

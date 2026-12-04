@@ -1,9 +1,12 @@
-const BestSellerBadge = () => (
+/* eslint-disable react/prop-types */
+const BestSellerBadge = ({ compact = false }) => (
   <span
     role="img"
     aria-label="Best seller"
     title="Best seller"
-    className="inline-flex h-12 w-10 flex-shrink-0 drop-shadow-sm"
+    className={`inline-flex aspect-[73/87] flex-shrink-0 drop-shadow-sm ${
+      compact ? "w-[clamp(1.25rem,6vw,1.625rem)]" : "w-[clamp(1.75rem,8vw,2.5rem)]"
+    }`}
   >
     <svg
       viewBox="0 0 146 174"

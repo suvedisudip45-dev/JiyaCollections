@@ -1,6 +1,6 @@
 /* eslint-disable no-unused-vars */
 /* eslint-disable react/prop-types */
-import React, { useContext } from "react";
+import React, { useContext, useLayoutEffect } from "react";
 import { Routes, Route, Navigate, Outlet, useLocation } from "react-router-dom";
 import Home from "./pages/Home";
 import Collection from "./pages/Collection";
@@ -40,7 +40,13 @@ const FeatureRoute = ({ enabled, children }) => {
 
 const App = () => {
   const { platformFeatures } = useContext(ShopContext);
-  const { pathname } = useLocation();
+  const location = useLocation();
+  const { pathname } = location;
+
+  useLayoutEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+  }, [location.key]);
+
   const privatePageNames = {
     "/cart": "Shopping cart",
     "/login": "Customer account",

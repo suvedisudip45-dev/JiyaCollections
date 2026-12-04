@@ -105,7 +105,7 @@ const Hero = () => {
     <section
       aria-label="Featured styles"
       aria-roledescription="carousel"
-      className="relative mx-auto w-full max-w-[1440px] overflow-hidden bg-[#111210] text-white"
+      className="relative mx-auto w-full max-w-[1440px] overflow-hidden bg-[#d6c9b6] text-white"
     >
       <div className="relative min-h-[520px] sm:min-h-[580px] lg:min-h-[620px]">
         <picture key={`${activeSlide.id}-${activeIndex}`} className="absolute inset-0">
@@ -119,76 +119,78 @@ const Hero = () => {
             className="hero-carousel-image h-full w-full object-cover object-top"
           />
         </picture>
-        <div className="absolute inset-0 bg-black/45" />
-        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/30 to-black/25" />
 
-        <div className="relative z-10 flex min-h-[520px] items-center justify-center px-5 pb-20 pt-14 text-center sm:min-h-[580px] sm:px-10 lg:min-h-[620px]">
+        <div className="relative z-10 flex min-h-[520px] items-end justify-center px-5 pb-20 pt-14 text-center sm:min-h-[580px] sm:px-10 lg:min-h-[620px]">
           <div key={`copy-${activeSlide.id}-${activeIndex}`} className="hero-carousel-copy mx-auto max-w-4xl">
-            <p className="flex items-center justify-center gap-3 text-[10px] font-extrabold uppercase tracking-[0.2em] text-amber-300 sm:text-xs">
-              <span className="h-px w-8 bg-amber-300" />
-              Aashrit Corner
-              <span className="h-px w-8 bg-amber-300" />
-            </p>
-
-            <h1 className="mt-5 text-balance font-serif text-4xl font-medium leading-[1.05] tracking-[0.01em] text-white drop-shadow-lg sm:text-6xl lg:text-7xl">
+            <h1 className="text-balance font-display text-4xl font-bold uppercase leading-[1.02] tracking-[0.015em] text-white drop-shadow-lg sm:text-6xl lg:text-7xl">
               {activeSlide.title}
             </h1>
-            <p className="mx-auto mt-4 max-w-xl text-sm font-medium text-white/85 drop-shadow sm:text-base">
+            <p className="mx-auto mt-3 max-w-xl text-sm font-medium leading-6 text-white drop-shadow-md sm:text-base">
               {activeSlide.description}
             </p>
 
-            <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
               <Link
                 to={activeSlide.href}
-                className="inline-flex min-h-11 items-center gap-2 rounded-md bg-white px-6 py-3 text-xs font-semibold tracking-[0.06em] text-black transition-colors hover:bg-amber-300 sm:text-sm"
+                className="inline-flex min-h-11 items-center gap-2 rounded-md border border-white bg-white px-6 py-3 text-xs font-semibold uppercase tracking-[0.08em] text-[#211f1a] transition-colors hover:border-[#f0ece4] hover:bg-[#f0ece4] sm:text-sm"
               >
-                {activeSlide.actionLabel} <ArrowRight size={15} aria-hidden="true" />
+                {activeSlide.actionLabel}
+                <ArrowRight size={15} aria-hidden="true" />
               </Link>
             </div>
           </div>
+          {slides.length > 1 && (
+            <div
+              role="group"
+              className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2.5"
+              aria-label="Choose featured slide"
+            >
+              {slides.map((slide, index) => (
+                <button
+                  key={slide.id}
+                  type="button"
+                  onClick={() => showSlide(index)}
+                  aria-label={`Show slide ${index + 1}: ${slide.title || slide.id}`}
+                  aria-current={index === activeIndex ? "true" : undefined}
+                  className="relative flex h-6 w-6 items-center justify-center rounded-full transition-transform hover:scale-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-white"
+                >
+                  {index === activeIndex && (
+                    <svg
+                      className="absolute inset-0 -rotate-90"
+                      viewBox="0 0 24 24"
+                      aria-hidden="true"
+                    >
+                      <circle
+                        cx="12"
+                        cy="12"
+                        r="9.5"
+                        fill="none"
+                        stroke="rgba(255,255,255,0.35)"
+                        strokeWidth="1.5"
+                      />
+                      <circle
+                        cx="12"
+                        cy="12"
+                        r="9.5"
+                        fill="none"
+                        stroke="white"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                        className="hero-carousel-progress"
+                        style={{ "--hero-carousel-duration": `${HERO_SLIDE_DURATION}ms` }}
+                      />
+                    </svg>
+                  )}
+                  <span
+                    className={`relative h-2.5 w-2.5 rounded-full ${
+                      index === activeIndex ? "bg-white" : "bg-white/55"
+                    }`}
+                  />
+                </button>
+              ))}
+            </div>
+          )}
         </div>
-
-        {slides.length > 1 && (
-          <div className="absolute bottom-5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2.5" aria-label="Choose featured slide">
-            {slides.map((slide, index) => (
-              <button
-                key={slide.id}
-                type="button"
-                onClick={() => showSlide(index)}
-                aria-label={`Show slide ${index + 1}: ${slide.name}`}
-                aria-current={index === activeIndex ? "true" : undefined}
-                className="relative flex h-5 w-5 items-center justify-center rounded-full transition-transform hover:scale-110 focus-visible:outline-white"
-              >
-                <svg className="absolute inset-0 -rotate-90" viewBox="0 0 24 24" aria-hidden="true">
-                  {index === activeIndex && (
-                    <circle
-                      cx="12"
-                      cy="12"
-                      r="9.5"
-                      fill="none"
-                      stroke="rgba(255,255,255,0.55)"
-                      strokeWidth="1.5"
-                    />
-                  )}
-                  {index === activeIndex && (
-                    <circle
-                      cx="12"
-                      cy="12"
-                      r="9.5"
-                      fill="none"
-                      stroke="white"
-                      strokeWidth="1.5"
-                      strokeLinecap="round"
-                      className="hero-carousel-progress"
-                      style={{ "--hero-carousel-duration": `${HERO_SLIDE_DURATION}ms` }}
-                    />
-                  )}
-                </svg>
-                <span className={`relative rounded-full ${index === activeIndex ? "h-1 w-1 bg-white" : "h-2.5 w-2.5 bg-white/55"}`} />
-              </button>
-            ))}
-          </div>
-        )}
       </div>
     </section>
   );

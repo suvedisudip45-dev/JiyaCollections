@@ -121,13 +121,6 @@ const CategoryShowcase = () => {
     setActiveCategoryTabs((prev) => ({ ...prev, [catName]: tab }));
   };
 
-  const scrollToCategory = (catName) => {
-    const el = document.getElementById(`category-${catName.toLowerCase().replace(/\s+/g, "-")}`);
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
-  };
-
   // Filter out categories with zero products
   const activeCategories = categories.filter((cat) => {
     const prods = products.filter((p) => {
@@ -139,39 +132,10 @@ const CategoryShowcase = () => {
 
   return (
     <div className="storefront-section my-10 space-y-12 sm:my-12 sm:space-y-14 lg:my-14 lg:space-y-16">
-      {/* Quick Category Navigation Bar */}
-      {activeCategories.length > 1 && (
-        <div className="flex flex-col items-center gap-3 pt-2">
-          <p className="text-xs uppercase tracking-widest font-semibold text-gray-400">
-            BROWSE BY CATEGORY
-          </p>
-          <div className="flex flex-wrap justify-center gap-2 max-w-2xl">
-            {activeCategories.map((cat) => {
-              const count = products.filter((p) =>
-                getProductCategories(p).some((c) => c.toLowerCase() === cat.toLowerCase())
-              ).length;
-              return (
-                <button
-                  key={cat}
-                  onClick={() => scrollToCategory(cat)}
-                  className="px-4 py-1.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 hover:bg-black hover:text-white transition-all duration-200 border border-gray-200 shadow-2xs cursor-pointer"
-                >
-                  <span>{cat}</span>
-                  <span className="ml-1.5 opacity-60 text-[10px]">({count})</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
       {/* Render Each Category Section */}
       {activeCategories.map((catName) => {
         const currentTab = activeCategoryTabs[catName] || "combined";
         const displayProducts = getCategoryProducts(catName, currentTab);
-        const allCategoryProductsCount = products.filter((p) =>
-          getProductCategories(p).some((c) => c.toLowerCase() === catName.toLowerCase())
-        ).length;
 
         const catSlug = catName.toLowerCase().replace(/\s+/g, "-");
 
@@ -231,6 +195,7 @@ const CategoryShowcase = () => {
                     reviewCount={item.reviewCount}
                     newInStore={item.newInStore}
                     bestseller={item.bestseller}
+                    compactBestsellerBadge
                   />
                 ))}
               </div>
@@ -246,7 +211,7 @@ const CategoryShowcase = () => {
                 to="/shop"
                 className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-gray-700 hover:text-black transition-colors"
               >
-                <span>View all {allCategoryProductsCount} items in {catName}</span>
+                <span>View all in {catName}</span>
                 <span className="text-base leading-none">→</span>
               </Link>
             </div>

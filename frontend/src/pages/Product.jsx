@@ -538,7 +538,6 @@ const Product = () => {
     : displayDiscount > 0
       ? Math.round(Number(productData.price) * (1 - displayDiscount / 100))
       : Number(productData.price || 0);
-  const savings = displayDiscount > 0 ? Number(productData.price) - finalPrice : 0;
   const isWishlisted = wishlist.includes(productData._id || productData.id);
   const productCanonicalPath = `/product/${encodeURIComponent(productData._id || productData.id || productId)}`;
   const productCanonicalUrl = getAbsoluteSiteUrl(productCanonicalPath);
@@ -989,15 +988,10 @@ const Product = () => {
                 {finalPrice.toLocaleString()}
               </span>
               {productData.discount > 0 && (
-                <>
-                  <span className="text-lg text-gray-400 line-through font-medium">
-                    {currency}
-                    {productData.price.toLocaleString()}
-                  </span>
-                  <span className="text-xs font-bold text-[#d85b3f] bg-[#d85b3f]/10 border border-[#d85b3f]/20 px-2.5 py-1 rounded-full">
-                    {currentVariantPrice?.discountSource === "LOCATION" ? `Local ${currentVariantPrice.locationDiscountPercentage}% OFF` : `Save ${currency}${savings.toLocaleString()} (${displayDiscount}% OFF)`}
-                  </span>
-                </>
+                <span className="text-lg text-gray-400 line-through font-medium">
+                  {currency}
+                  {productData.price.toLocaleString()}
+                </span>
               )}
             </div>
             {priceLocation && variantPriceStatus === "error" && <p className="mt-2 text-[11px] text-amber-700">Location price preview is unavailable; checkout will verify the final price.</p>}

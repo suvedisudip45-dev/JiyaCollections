@@ -6,6 +6,11 @@
   animation: hero-carousel-copy-enter 650ms ease-out both;
 }
 
+.hero-carousel-copy h1,
+.hero-carousel-copy p {
+  text-shadow: 0 2px 5px rgba(0, 0, 0, 0.65);
+}
+
 .hero-carousel-progress {
   stroke-dasharray: 59.69;
   stroke-dashoffset: 59.69;
@@ -14,8 +19,8 @@
 
 @keyframes hero-carousel-image-enter {
   from {
-    opacity: 0.6;
-    transform: scale(1.025);
+    opacity: 1;
+    transform: scale(1.015);
   }
   to {
     opacity: 1;

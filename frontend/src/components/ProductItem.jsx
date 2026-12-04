@@ -34,6 +34,7 @@ const ProductItem = ({
   rating,
   reviewCount,
   bestseller,
+  compactBestsellerBadge = false,
   isUnisex,
   lowStockAlert,
 }) => {
@@ -134,7 +135,7 @@ const ProductItem = ({
           type="button"
           onClick={handleWishlistToggle}
           aria-label={`${isWishlisted ? "Remove" : "Add"} ${name} ${isWishlisted ? "from" : "to"} wishlist`}
-          className={`absolute right-3 top-3 z-10 flex h-11 w-11 items-center justify-center bg-transparent transition-colors hover:bg-transparent hover:text-red-600 ${
+          className={`absolute right-2 top-0 z-10 flex h-11 w-11 items-center justify-center bg-transparent transition-colors hover:bg-transparent hover:text-red-600 ${
             isWishlisted ? "text-red-600" : "text-[var(--ink)]"
           }`}
         >
@@ -148,25 +149,40 @@ const ProductItem = ({
 
         {!isQuickAddOpen && bestseller && (
           <div className="absolute left-2 top-2 z-10">
-            <BestSellerBadge />
+            <BestSellerBadge compact={compactBestsellerBadge} />
           </div>
         )}
 
-        {!isQuickAddOpen && discount > 0 && (
-          <span className="absolute bottom-3 left-3 z-10 whitespace-nowrap bg-[var(--accent)] px-2.5 py-1 text-[9px] font-bold tracking-[0.12em] text-white">
+        {!isQuickAddOpen && isOutOfStock && discount > 0 && (
+          <div className="absolute inset-x-2 bottom-2 z-10 flex items-center justify-between gap-1">
+            <span className="whitespace-nowrap bg-[var(--accent)] px-1 py-1 text-[clamp(7px,1.8vw,9px)] font-bold text-white shadow-sm">
+              Save {discount}%
+            </span>
+            <span className="whitespace-nowrap rounded-sm border border-white/80 bg-[#9f3b2b] px-1 py-1 text-[clamp(7px,1.8vw,9px)] font-bold uppercase tracking-[0.04em] text-white shadow-sm">
+              OUT OF STOCK
+            </span>
+          </div>
+        )}
+
+        {!isQuickAddOpen && !isOutOfStock && discount > 0 && (
+          <span
+            className="absolute bottom-3 left-3 z-10 whitespace-nowrap bg-[var(--accent)] px-2.5 py-1 text-[9px] font-bold tracking-[0.08em] text-white shadow-sm"
+          >
             Save {discount}%
           </span>
         )}
 
-        {!isQuickAddOpen && (isOutOfStock ? (
-          <span className="absolute bottom-3 right-3 z-10 whitespace-nowrap bg-[var(--ink)]/90 px-2.5 py-1 text-[9px] font-semibold uppercase tracking-[0.12em] text-white">
+        {!isQuickAddOpen && isOutOfStock && discount <= 0 && (
+          <span className="absolute bottom-2 right-2 z-10 whitespace-nowrap rounded-sm border border-white/80 bg-[#9f3b2b] px-2 py-1 text-[clamp(8px,2.2vw,10px)] font-bold uppercase tracking-[0.08em] text-white shadow-sm">
             OUT OF STOCK
           </span>
-        ) : isLowStock ? (
+        )}
+
+        {!isQuickAddOpen && !isOutOfStock && isLowStock && (
           <span className="absolute bottom-3 right-3 z-10 whitespace-nowrap bg-[var(--accent)] px-2.5 py-1 text-[9px] font-semibold uppercase tracking-[0.12em] text-white">
             {isReallyLowStock ? `Low in stock · ${effectiveStock} left` : "Low in stock"}
           </span>
-        ) : null)}
+        )}
 
         {!isOutOfStock && !isQuickAddOpen && (
           <button

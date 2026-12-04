@@ -1,0 +1,95 @@
+[    3999ms] [LOG] pixel Window @ https://www.bonkerscorner.com/web-pixels@9f42d0f0w691f1cc1p4e742213m993a529c/custom/web-pixel-116162924@1/sandbox/modern/:31
+[    4396ms] [WARNING] In a sandboxed environment, addEventListener may not behave as expected. @ https://www.bonkerscorner.com/web-pixels@9f42d0f0w691f1cc1p4e742213m993a529c/custom/web-pixel-205848940@1/sandbox/modern/:7
+[    4499ms] [INFO] Clear-Site-Data header on 'https://www.bonkerscorner.com/cart/update.js': Cleared data types: "prefetchCache", "prerenderCache". @ https://www.bonkerscorner.com/:11742
+[    4783ms] [ERROR] Failed to load resource: the server responded with a status of 403 () @ https://cdn-cookieyes.com/client_data/6e67947b573e417edd24a9e5/script.js:1
+[    5167ms] [INFO] Clear-Site-Data header on 'https://www.bonkerscorner.com/cart/update.js': Cleared data types: "prefetchCache", "prerenderCache". @ https://www.bonkerscorner.com/:1
+[    5912ms] [WARNING] "default export" is deprecated, please use "named LDClient export" @ https://cdn.alby.com/apps/launcher/embed.js?brandId=a4e3f3bc-7716-4469-8c3a-c53a11b47c84:60
+[    6138ms] [WARNING] The PerformanceObserver does not support buffered flag with the entryTypes argument. @ :1
+[    6293ms] [WARNING] "default export" is deprecated, please use "named LDClient export" @ https://cdn.alby.com/apps/launcher/embed.js?brandId=a4e3f3bc-7716-4469-8c3a-c53a11b47c84:60
+[    6436ms] [ERROR] [Insights] Cannot read properties of null (reading 'map') @ https://collect-api.rebid.co/tracker/liliput.min.js:5619
+[    6456ms] [LOG] [Insights] Helper methods available at window.helpers @ :1
+[    6531ms] [LOG] Insights initialized @ :2
+[    6531ms] [LOG] {track: , triggerWidgets: , onScroll: , onRouteChange: , onClick: } @ :2
+[    6575ms] [WARNING] [Meta Pixel] - Invalid parameter format for currency. Please refer https://developers.facebook.com/docs/meta-pixel/reference/ for valid parameter specifications. @ https://connect.facebook.net/en_US/fbevents.js:206
+[    8793ms] [WARNING] [Meta Pixel] - Duplicate Pixel ID: 2593512067625611. @ https://connect.facebook.net/en_US/fbevents.js:206
+[    8793ms] [WARNING] [Meta Pixel] - You are sending a non-standard event 'PageScroll25'. The preferred way to send these events is using trackCustom. See 'https://developers.facebook.com/docs/ads-for-websites/pixel-events/#events' for more information. @ https://connect.facebook.net/en_US/fbevents.js:206
+[   13030ms] [WARNING] [Meta Pixel] - You are sending a non-standard event 'PageScroll50'. The preferred way to send these events is using trackCustom. See 'https://developers.facebook.com/docs/ads-for-websites/pixel-events/#events' for more information. @ https://connect.facebook.net/en_US/fbevents.js:206
+[   69138ms] [INFO] Widget connected @ https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1
+[   69138ms] [TABLE] {Merchant ID: 19g6ilu19m0fh, Time Stamp: 1796380972929, User Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWeb…KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36, Language: en-US} @ https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1
+[   69435ms] [ERROR] Access to fetch at 'https://api-gw.gokwik.io/v3/experiment/api/experiments?merchant_id=19g6ilu19m0fh' from origin 'https://www.bonkerscorner.com' has been blocked by CORS policy: Response to preflight request doesn't pass access control check: No 'Access-Control-Allow-Origin' header is present on the requested resource. @ https://www.bonkerscorner.com/:1
+[   69436ms] [ERROR] Failed to load resource: net::ERR_FAILED @ https://api-gw.gokwik.io/v3/experiment/api/experiments?merchant_id=19g6ilu19m0fh:1
+[   69437ms] [ERROR] TypeError: Failed to fetch
+    at window2.fetch (https://www.bonkerscorner.com/cdn/shopifycloud/storefront/assets/shop_events_listener-819172a8.js:1:7379)
+    at https://www.bonkerscorner.com/cdn/wpm/b9f42d0f0w691f1cc1p4e742213m993a529cm.js:1:93806
+    at sagepilotCartAwareFetch (https://app.sagepilot.ai/chat-widget.js:888:34)
+    at o (https://static.snapmint.in/scripts/snapmint.min.js:1:104579)
+    at i (https://pdp.gokwik.co/kwikpass/plugin/build/kp-merchant-v2.js:1:91664)
+    at window.fetch (https://www.bonkerscorner.com/:875:34)
+    at globalThis.fetch (https://cdn.gokwik.co/flg/v1/frontline-guardian.min.js:1:13500)
+    at window.fetch (https://www.bonkerscorner.com/:11057:29)
+    at N8 (https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1:70647)
+    at L2.getExperiments (https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1:72439) @ https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1
+[   70583ms] [LOG] Error fetching product data: https://www.bonkerscorner.com/.json SyntaxError: Unexpected token '<', "<!doctype "... is not valid JSON @ https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1
+[   71084ms] [LOG] Error fetching product data: https://www.bonkerscorner.com//index.json SyntaxError: Unexpected token '<', "<!doctype "... is not valid JSON @ https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1
+[   71084ms] [ERROR] Error: Could not fetch product data
+    at Q8.buildTemporaryCart (https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1:76542)
+    at async Q8.getTemporaryCart (https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1:75988)
+    at async Y8.loadOffers (https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1:78030) @ https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1
+[   71084ms] [ERROR] Error: Could not create temporary cart
+    at Q8.buildTemporaryCart (https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1:77231)
+    at async Q8.getTemporaryCart (https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1:75988)
+    at async Y8.loadOffers (https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1:78030) @ https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1
+[   76868ms] [LOG] {metadata: undefined, source: Object, context: Object, profile: null, device: Object} @ https://collect-api.rebid.co/tracker/liliput.min.js:5826
+[   77274ms] [WARNING] No image gallery element found @ https://asset.fwcdn3.com/js/module/integrations/shopify.js:50
+[   77399ms] [LOG] pixel Window @ https://www.bonkerscorner.com/web-pixels@9f42d0f0w691f1cc1p4e742213m993a529c/custom/web-pixel-116162924@1/sandbox/modern/products/bonkers-retro-league-cap:31
+[   77431ms] [INFO] Widget connected @ https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1
+[   77432ms] [TABLE] {Merchant ID: 19g6ilu19m0fh, Time Stamp: 1796380981222, User Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWeb…KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36, Language: en-US} @ https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1
+[   77506ms] [ERROR] Access to fetch at 'https://api-gw.gokwik.io/v3/experiment/api/experiments?merchant_id=19g6ilu19m0fh' from origin 'https://www.bonkerscorner.com' has been blocked by CORS policy: Response to preflight request doesn't pass access control check: No 'Access-Control-Allow-Origin' header is present on the requested resource. @ https://www.bonkerscorner.com/products/bonkers-retro-league-cap:7856
+[   77506ms] [ERROR] Failed to load resource: net::ERR_FAILED @ https://api-gw.gokwik.io/v3/experiment/api/experiments?merchant_id=19g6ilu19m0fh:1
+[   77506ms] [ERROR] TypeError: Failed to fetch
+    at https://www.bonkerscorner.com/cdn/wpm/b9f42d0f0w691f1cc1p4e742213m993a529cm.js:1:93806
+    at window2.fetch (https://www.bonkerscorner.com/cdn/shopifycloud/storefront/assets/shop_events_listener-819172a8.js:1:7379)
+    at N8 (https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1:70647)
+    at L2.getExperiments (https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1:72439)
+    at or.getAllExperiments (https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1:565722)
+    at https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1:601528
+    at _2 (https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1:14685)
+    at https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1:30418
+    at W4 (https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1:12091)
+    at b3 (https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1:12848) @ https://offer-widget.gokwik.co/offer-widget/offer-widget.js:1
+[   77572ms] [WARNING] In a sandboxed environment, addEventListener may not behave as expected. @ https://www.bonkerscorner.com/web-pixels@9f42d0f0w691f1cc1p4e742213m993a529c/custom/web-pixel-205848940@1/sandbox/modern/products/bonkers-retro-league-cap:7
+[   77672ms] [LOG] [div#Slide-template--27687203799404__main-product-56070179979628.product-images__slide.product-image…, div#Slide-template--27687203799404__main-product-56070180045164.product-images__slide.product-image…, div#Slide-template--27687203799404__main-product-56070180045164.product-images__slide.product-image…, div#Slide-template--27687203799404__main-product-56070180012396.product-images__slide.product-image…, div#Slide-template--27687203799404__main-product-56070179946860.product-images__slide.product-image…] @ https://www.bonkerscorner.com/cdn/shop/t/279/assets/custom.js?v=166229399689537687421780292357:1
+[   78458ms] [INFO] Clear-Site-Data header on 'https://www.bonkerscorner.com/cart/update.js': Cleared data types: "prefetchCache", "prerenderCache". @ https://www.bonkerscorner.com/products/bonkers-retro-league-cap:1
+[   78963ms] [ERROR] Failed to load resource: the server responded with a status of 403 () @ https://cdn-cookieyes.com/client_data/6e67947b573e417edd24a9e5/script.js:1
+[   78981ms] [WARNING] "default export" is deprecated, please use "named LDClient export" @ https://cdn.alby.com/apps/launcher/embed.js?brandId=a4e3f3bc-7716-4469-8c3a-c53a11b47c84:60
+[   79155ms] [INFO] Clear-Site-Data header on 'https://www.bonkerscorner.com/cart/update.js': Cleared data types: "prefetchCache", "prerenderCache". @ https://www.bonkerscorner.com/products/bonkers-retro-league-cap:1
+[   79206ms] [WARNING] Cannot load consent-tracking-api via Shopify.loadFeatures API @ :7
+[   79206ms] [WARNING] Cannot load consent-tracking-api via Shopify.loadFeatures API @ :7
+[   79676ms] [WARNING] [Meta Pixel] - Invalid parameter format for currency. Please refer https://developers.facebook.com/docs/meta-pixel/reference/ for valid parameter specifications. @ https://connect.facebook.net/en_US/fbevents.js:206
+[   80084ms] [LOG] Insights initialized @ :2
+[   80084ms] [LOG] {track: , triggerWidgets: , onScroll: , onRouteChange: , onClick: } @ :2
+[   80269ms] [ERROR] [Insights] Cannot read properties of null (reading 'map') @ https://collect-api.rebid.co/tracker/liliput.min.js:5619
+[   80291ms] [LOG] [Insights] Helper methods available at window.helpers @ :1
+[   80369ms] [WARNING] "default export" is deprecated, please use "named LDClient export" @ https://cdn.alby.com/apps/launcher/embed.js?brandId=a4e3f3bc-7716-4469-8c3a-c53a11b47c84:60
+[   85143ms] [WARNING] [Meta Pixel] - Duplicate Pixel ID: 2593512067625611. @ https://connect.facebook.net/en_US/fbevents.js:206
+[   85143ms] [WARNING] [Meta Pixel] - You are sending a non-standard event 'PageScroll25'. The preferred way to send these events is using trackCustom. See 'https://developers.facebook.com/docs/ads-for-websites/pixel-events/#events' for more information. @ https://connect.facebook.net/en_US/fbevents.js:206
+[   90361ms] [WARNING] [Meta Pixel] - You are sending a non-standard event 'PageScroll50'. The preferred way to send these events is using trackCustom. See 'https://developers.facebook.com/docs/ads-for-websites/pixel-events/#events' for more information. @ https://connect.facebook.net/en_US/fbevents.js:206
+[ 1555607ms] [LOG] {metadata: undefined, source: Object, context: Object, profile: null, device: Object} @ https://collect-api.rebid.co/tracker/liliput.min.js:5826
+[ 1556284ms] [LOG] pixel Window @ https://www.bonkerscorner.com/web-pixels@9f42d0f0w691f1cc1p4e742213m993a529c/custom/web-pixel-116162924@1/sandbox/modern/:31
+[ 1556424ms] [WARNING] In a sandboxed environment, addEventListener may not behave as expected. @ https://www.bonkerscorner.com/web-pixels@9f42d0f0w691f1cc1p4e742213m993a529c/custom/web-pixel-205848940@1/sandbox/modern/:7
+[ 1557773ms] [INFO] Clear-Site-Data header on 'https://www.bonkerscorner.com/cart/update.js': Cleared data types: "prefetchCache", "prerenderCache". @ https://www.bonkerscorner.com/:1
+[ 1558015ms] [ERROR] Failed to load resource: the server responded with a status of 403 () @ chrome-error://chromewebdata/:1
+[ 1558198ms] [ERROR] Failed to load resource: the server responded with a status of 403 () @ https://cdn-cookieyes.com/client_data/6e67947b573e417edd24a9e5/script.js:1
+[ 1558460ms] [ERROR] Framing 'https://shop.app/' violates the following Content Security Policy directive: "frame-ancestors 'self' https://shop.app https://shop.com https://admin.shopify.com". The request has been blocked.
+ @ :1
+[ 1558483ms] [WARNING] "default export" is deprecated, please use "named LDClient export" @ https://cdn.alby.com/apps/launcher/embed.js?brandId=a4e3f3bc-7716-4469-8c3a-c53a11b47c84:60
+[ 1558588ms] [INFO] Clear-Site-Data header on 'https://www.bonkerscorner.com/cart/update.js': Cleared data types: "prefetchCache", "prerenderCache". @ https://www.bonkerscorner.com/:1
+[ 1559053ms] [LOG] Insights initialized @ :2
+[ 1559053ms] [LOG] {track: , triggerWidgets: , onScroll: , onRouteChange: , onClick: } @ :2
+[ 1559115ms] [INFO] Clear-Site-Data header on 'https://www.bonkerscorner.com/cart/update.js': Cleared data types: "prefetchCache", "prerenderCache". @ https://www.bonkerscorner.com/:1
+[ 1559162ms] [ERROR] [Insights] Cannot read properties of null (reading 'map') @ https://collect-api.rebid.co/tracker/liliput.min.js:5619
+[ 1559194ms] [LOG] [Insights] Helper methods available at window.helpers @ :1
+[ 1559570ms] [WARNING] [Meta Pixel] - Duplicate Pixel ID: 2593512067625611. @ https://connect.facebook.net/en_US/fbevents.js:206
+[ 1559570ms] [WARNING] [Meta Pixel] - You are sending a non-standard event 'PageScroll25'. The preferred way to send these events is using trackCustom. See 'https://developers.facebook.com/docs/ads-for-websites/pixel-events/#events' for more information. @ https://connect.facebook.net/en_US/fbevents.js:206
+[ 1559595ms] [WARNING] [Meta Pixel] - Invalid parameter format for currency. Please refer https://developers.facebook.com/docs/meta-pixel/reference/ for valid parameter specifications. @ https://connect.facebook.net/en_US/fbevents.js:206
+[ 1560444ms] [WARNING] "default export" is deprecated, please use "named LDClient export" @ https://cdn.alby.com/apps/launcher/embed.js?brandId=a4e3f3bc-7716-4469-8c3a-c53a11b47c84:60
