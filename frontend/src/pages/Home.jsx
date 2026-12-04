@@ -7,7 +7,6 @@ import CategoryShowcase from "../components/CategoryShowcase";
 import OurPolicy from "../components/OurPolicy";
 import ProductRail from "../components/ProductRail";
 import { Link } from "react-router-dom";
-import { ArrowUpRight } from "lucide-react";
 import { ShopContext } from "../context/ShopContext";
 import { assets } from "../assets/assets";
 import axios from "axios";
@@ -235,17 +234,8 @@ const Home = () => {
               {/* Gradient Vignette Overlay */}
               <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/40 to-black/20 transition-opacity duration-300 group-hover:from-black/95 group-hover:via-black/50" />
 
-              <div className="relative z-10 flex items-center justify-end">
-                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-black transition-transform duration-300 group-hover:scale-110 group-hover:bg-amber-400">
-                  <ArrowUpRight
-                    size={18}
-                    className="transition-transform duration-300 group-hover:-translate-y-0.5 group-hover:translate-x-0.5"
-                  />
-                </div>
-              </div>
-
               {/* Bottom Details */}
-              <div className="relative z-10 space-y-1.5 text-white">
+              <div className="relative z-10 mt-auto space-y-1.5 text-white">
                 <h3 className="text-2xl sm:text-3xl font-black uppercase tracking-tight drop-shadow-sm">
                   {tile.label}
                 </h3>
