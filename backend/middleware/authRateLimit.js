@@ -4,6 +4,9 @@ import { recordSystemAudit } from "../services/auditService.js";
 import { logger } from "../utils/logger.js";
 import { TOO_MANY_REQUESTS_MESSAGE } from "../utils/rateLimitMessage.js";
 
+const MAX_BUCKETS_PER_MAP = 10_000;
+const MAX_AUDITED_BLOCKS = 10_000;
+
 const parsePositiveInteger = (env, name, fallback, maximum) => {
   const value = Number(env[name] || fallback);
   if (!Number.isSafeInteger(value) || value < 1 || value > maximum) {
@@ -58,9 +61,13 @@ export const createAuthRateLimiters = (options = {}) => {
     passwordResetRequestIpBucketSize = 10,
     passwordResetVerifyIpBucketSize = 10,
     passwordResetCompleteIpBucketSize = 10,
+    maxBucketsPerMap = MAX_BUCKETS_PER_MAP,
     now = Date.now,
     auditRecorder = recordSystemAudit,
   } = options;
+  if (!Number.isSafeInteger(maxBucketsPerMap) || maxBucketsPerMap < 1) {
+    throw new Error("maxBucketsPerMap must be a positive safe integer.");
+  }
   const buckets = {
     username: new Map(),
     loginIp: new Map(),
@@ -70,37 +77,24 @@ export const createAuthRateLimiters = (options = {}) => {
     passwordResetCompleteIp: new Map(),
   };
   const auditedBlocks = new Map();
-  let nextCleanupAt = 0;
-
-  const cleanupExpired = (currentTime) => {
-    if (currentTime < nextCleanupAt) return;
-    for (const bucketMap of Object.values(buckets)) {
-      for (const [key, bucket] of bucketMap) {
-        if (bucket.resetAt <= currentTime) bucketMap.delete(key);
-      }
-    }
-    for (const [key, expiresAt] of auditedBlocks) {
-      if (expiresAt <= currentTime) auditedBlocks.delete(key);
-    }
-    nextCleanupAt = currentTime + Math.min(windowMs, 60_000);
-  };
 
   const consume = (bucketMap, key, limit, currentTime) => {
     const bucketKey = hashKey(key);
     let bucket = bucketMap.get(bucketKey);
     if (!bucket || bucket.resetAt <= currentTime) {
+      if (!bucket && bucketMap.size >= maxBucketsPerMap) {
+        const oldestKey = bucketMap.keys().next().value;
+        if (oldestKey !== undefined) bucketMap.delete(oldestKey);
+      }
       bucket = { count: 0, resetAt: currentTime + windowMs };
       bucketMap.set(bucketKey, bucket);
     }
 
     if (bucket.count >= limit) {
-      return {
-        limited: true,
-        retryAfter: Math.max(1, Math.ceil((bucket.resetAt - currentTime) / 1000)),
-      };
+      return Math.max(1, Math.ceil((bucket.resetAt - currentTime) / 1000));
     }
     bucket.count += 1;
-    return { limited: false, retryAfter: 0 };
+    return 0;
   };
 
   const resetLoginBuckets = ({ identifiers = [], portal, ipAddress = "" }) => {
@@ -120,9 +114,14 @@ export const createAuthRateLimiters = (options = {}) => {
     const ipAddress = getClientIp(req);
     const identifier = getLoginIdentifier(req.body);
     const dedupeKey = hashKey(`${code}:${portal}:${ipAddress}:${identifier}`);
-    if (!auditedBlocks.has(dedupeKey)) {
-      auditedBlocks.set(dedupeKey, now() + windowMs);
-      if (auditedBlocks.size > 10_000) auditedBlocks.delete(auditedBlocks.keys().next().value);
+    const currentTime = now();
+    const expiresAt = auditedBlocks.get(dedupeKey);
+    if (expiresAt === undefined || expiresAt <= currentTime) {
+      if (expiresAt !== undefined) auditedBlocks.delete(dedupeKey);
+      if (auditedBlocks.size >= MAX_AUDITED_BLOCKS) {
+        auditedBlocks.delete(auditedBlocks.keys().next().value);
+      }
+      auditedBlocks.set(dedupeKey, currentTime + windowMs);
       void Promise.resolve(auditRecorder({
         portalSource: portal,
         ipAddress,
@@ -151,50 +150,44 @@ export const createAuthRateLimiters = (options = {}) => {
 
   const login = (req, res, next, fixedPortal = null) => {
     const currentTime = now();
-    cleanupExpired(currentTime);
 
     const identifier = getLoginIdentifier(req.body);
     const ip = getClientIp(req);
     const portal = normalizePortal(fixedPortal || getRequestedPortal(req.body));
     req.authRateLimitContext = { identifier, ipAddress: ip, portal };
-    const results = [];
+    let retryAfter = 0;
     if (identifier) {
-      results.push(consume(
+      retryAfter = consume(
         buckets.username,
         `username:${portal}:${identifier}`,
         loginUsernameBucketSize,
         currentTime,
-      ));
+      );
     }
-    results.push(consume(buckets.loginIp, `login-ip:${portal}:${ip}`, loginIpBucketSize, currentTime));
-
-    const blocked = results.filter(({ limited }) => limited);
-    if (blocked.length) {
-      return reject(req, res, "LOGIN_RATE_LIMITED", Math.max(...blocked.map(({ retryAfter }) => retryAfter)), portal);
-    }
+    retryAfter = Math.max(
+      retryAfter,
+      consume(buckets.loginIp, `login-ip:${portal}:${ip}`, loginIpBucketSize, currentTime),
+    );
+    if (retryAfter) return reject(req, res, "LOGIN_RATE_LIMITED", retryAfter, portal);
     return next();
   };
 
   const publicRegistration = (req, res, next) => {
     if (hasAuthorizationCredential(req)) return next("route");
 
-    const currentTime = now();
-    cleanupExpired(currentTime);
-    const result = consume(
+    const retryAfter = consume(
       buckets.registerIp,
       `register-ip:${getClientIp(req)}`,
       publicRegisterIpBucketSize,
-      currentTime,
+      now(),
     );
-    if (result.limited) return reject(req, res, "PUBLIC_REGISTRATION_RATE_LIMITED", result.retryAfter, "PUBLIC");
+    if (retryAfter) return reject(req, res, "PUBLIC_REGISTRATION_RATE_LIMITED", retryAfter, "PUBLIC");
     return next();
   };
 
   const makePasswordResetLimiter = (bucket, limit, code) => (req, res, next) => {
-    const currentTime = now();
-    cleanupExpired(currentTime);
-    const result = consume(bucket, `password-reset:${getClientIp(req)}`, limit, currentTime);
-    if (result.limited) return reject(req, res, code, result.retryAfter, "PASSWORD_RESET");
+    const retryAfter = consume(bucket, `password-reset:${getClientIp(req)}`, limit, now());
+    if (retryAfter) return reject(req, res, code, retryAfter, "PASSWORD_RESET");
     return next();
   };
 

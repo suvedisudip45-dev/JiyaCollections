@@ -5,6 +5,14 @@
 [build.environment]
   SECRETS_SCAN_OMIT_KEYS = "VITE_AES_KEY,VITE_AES_IV,VITE_HMAC_SECRET"
 
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Strict-Transport-Security = "max-age=31536000"
+    X-Content-Type-Options = "nosniff"
+    X-Frame-Options = "DENY"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+
 # SPA redirect — required for React Router to work on page refresh / direct URL access
 [[redirects]]
   from = "/*"
