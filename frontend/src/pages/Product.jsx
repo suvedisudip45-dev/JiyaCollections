@@ -7,6 +7,7 @@ import RelatedProducts from "../components/RelatedProducts";
 import ReviewSection from "../components/ReviewSection";
 import StructuredDescriptionContent from "../components/StructuredDescriptionContent";
 import SeoHead from "../components/SeoHead";
+import BestSellerBadge from "../components/BestSellerBadge";
 import { cleanSeoText, getAbsoluteSiteUrl } from "../utils/seo";
 import { toast } from "react-toastify";
 import {
@@ -20,7 +21,6 @@ import {
   X,
   Check,
   Info,
-  Sparkles,
 } from "lucide-react";
 
 const parseJsonArray = (value) => {
@@ -697,21 +697,7 @@ const Product = () => {
             {/* Floating overlay badges on mobile (positioned absolutely over the carousel) */}
             <div className="pointer-events-none absolute top-3 left-3 z-20 flex flex-col items-start gap-1.5">
               {productData.bestseller && (
-                <span className="bg-black/90 backdrop-blur-md text-white text-[10px] font-bold uppercase tracking-widest px-3 py-1 rounded-full shadow-sm flex items-center gap-1">
-                  <Sparkles size={11} className="text-amber-400" />
-                  Bestseller
-                </span>
-              )}
-              {color && (
-                <span className="bg-white/95 backdrop-blur-md text-gray-900 border border-stone-200/90 text-[11px] font-bold px-3 py-1 rounded-full shadow-sm flex items-center gap-1.5">
-                  {getColorHex(color) && (
-                    <span
-                      className="w-2.5 h-2.5 rounded-full border border-black/20"
-                      style={{ backgroundColor: getColorHex(color) }}
-                    />
-                  )}
-                  {color}
-                </span>
+                <BestSellerBadge />
               )}
             </div>
 
@@ -835,21 +821,7 @@ const Product = () => {
               {/* Top-Left Floating Tag Cluster */}
               <div className="absolute top-4 left-4 z-20 flex flex-col items-start gap-1.5 pointer-events-none">
                 {productData.bestseller && (
-                  <span className="bg-black/90 backdrop-blur-md text-white text-[10px] font-bold uppercase tracking-widest px-3 py-1 rounded-full shadow-sm flex items-center gap-1">
-                    <Sparkles size={11} className="text-amber-400" />
-                    Bestseller
-                  </span>
-                )}
-                {color && (
-                  <span className="bg-white/95 backdrop-blur-md text-gray-900 border border-stone-200/90 text-[11px] font-bold px-3 py-1 rounded-full shadow-sm flex items-center gap-1.5">
-                    {getColorHex(color) && (
-                      <span
-                        className="w-2.5 h-2.5 rounded-full border border-black/20"
-                        style={{ backgroundColor: getColorHex(color) }}
-                      />
-                    )}
-                    {color}
-                  </span>
+                  <BestSellerBadge />
                 )}
               </div>
 

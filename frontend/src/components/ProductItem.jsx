@@ -4,6 +4,7 @@ import React, { useContext, useState } from "react";
 import { ShopContext } from "../context/ShopContext";
 import { Link } from "react-router-dom";
 import { Heart, ShoppingBag, X } from "lucide-react";
+import BestSellerBadge from "./BestSellerBadge";
 
 const parseArray = (value) => {
   if (Array.isArray(value)) return value;
@@ -45,6 +46,7 @@ const ProductItem = ({
   const product = products.find(
     (item) => String(item._id || item.id) === String(id)
   );
+  const isWishlisted = wishlist.includes(id);
   const finalPrice = discount > 0 ? Math.round(price * (1 - discount / 100)) : price;
 
   const parsedVariants = parseArray(product?.variants ?? variants);
@@ -131,17 +133,22 @@ const ProductItem = ({
         <button
           type="button"
           onClick={handleWishlistToggle}
-          aria-label={`${wishlist.includes(id) ? "Remove" : "Add"} ${name} ${wishlist.includes(id) ? "from" : "to"} wishlist`}
-          className="absolute right-3 top-3 z-10 flex h-11 w-11 items-center justify-center bg-white/95 text-[var(--ink)] transition-colors hover:bg-[var(--accent)] hover:text-white"
+          aria-label={`${isWishlisted ? "Remove" : "Add"} ${name} ${isWishlisted ? "from" : "to"} wishlist`}
+          className={`absolute right-3 top-3 z-10 flex h-11 w-11 items-center justify-center bg-transparent transition-colors hover:bg-transparent hover:text-red-600 ${
+            isWishlisted ? "text-red-600" : "text-[var(--ink)]"
+          }`}
         >
-          <Heart size={17} strokeWidth={1.8} fill={wishlist.includes(id) ? "currentColor" : "none"} />
+          <Heart
+            size={20}
+            strokeWidth={1.8}
+            fill={isWishlisted ? "currentColor" : "none"}
+            className="transition-colors hover:fill-red-600"
+          />
         </button>
 
         {!isQuickAddOpen && bestseller && (
           <div className="absolute left-2 top-2 z-10">
-            <span className="bg-[var(--ink)]/95 px-2.5 py-1 text-[9px] font-bold uppercase tracking-[0.16em] text-white shadow-2xs">
-              Bestseller
-            </span>
+            <BestSellerBadge />
           </div>
         )}
 
