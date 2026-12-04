@@ -9,6 +9,7 @@ const StorefrontContentSettings = ({ token }) => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [uploadingTarget, setUploadingTarget] = useState(null);
+  const [logoHasChanges, setLogoHasChanges] = useState(false);
   const fileInputs = useRef([]);
   const carouselImageInputs = useRef({});
   const aboutImageInput = useRef(null);
@@ -198,6 +199,7 @@ const StorefrontContentSettings = ({ token }) => {
       const response = await axios.put(`${backendUrl}/api/storefront-content`, content, { headers: { token } });
       if (!response.data?.success) throw new Error(response.data?.message || "Unable to save storefront content.");
       setContent(response.data.content);
+      setLogoHasChanges(false);
       toast.success("Storefront content saved.");
     } catch (error) {
       toast.error(error.response?.data?.message || error.message || "Unable to save storefront content.");
@@ -238,7 +240,10 @@ const StorefrontContentSettings = ({ token }) => {
               onChange={(event) => uploadImage(
                 event.target.files?.[0],
                 "logo",
-                (imageUrl) => updateAnnouncement("logoImage", imageUrl),
+                (imageUrl) => {
+                  updateAnnouncement("logoImage", imageUrl);
+                  setLogoHasChanges(true);
+                },
               )}
             />
             <button
@@ -252,10 +257,22 @@ const StorefrontContentSettings = ({ token }) => {
             {content.logoImage && (
               <button
                 type="button"
-                onClick={() => updateAnnouncement("logoImage", "")}
+                onClick={() => {
+                  updateAnnouncement("logoImage", "");
+                  setLogoHasChanges(true);
+                }}
                 className="ml-2 text-xs font-semibold text-rose-600 hover:text-rose-700"
               >
                 Use default logo
+              </button>
+            )}
+            {logoHasChanges && (
+              <button
+                type="submit"
+                disabled={saving || uploadingTarget !== null}
+                className="mt-2 block rounded-lg bg-slate-950 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {saving ? "Saving..." : "Save storefront content"}
               </button>
             )}
             <p className="mt-1 text-[11px] text-slate-500">JPG, PNG or WebP; up to 10 MB. Save storefront content to publish the change.</p>
