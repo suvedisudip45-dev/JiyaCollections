@@ -78,6 +78,7 @@ Admin product reports require the ADMIN role and `product:sales_analytics_read`.
 3. Business mutations that support transactional auditing enqueue `SystemAuditOutbox` rows with the business write. The background worker persists them idempotently in `SystemAuditLog`.
 4. Authorized administrators use `/api/admin/access/audit-logs` and its export endpoint. The UI supports pagination, filters, event details, and CSV export.
 5. RBAC seeding requires `ADMIN_EMAIL` to identify the designated owner account: only that active Admin receives the built-in broad `ADMIN` role. Other Admin accounts retain custom Admin role mappings, while any mapping to the built-in full role is deactivated and audited. Review role assignments and back up existing data before running the updated seed in a deployed environment.
+6. Admin account creation, profile updates, role assignment, and activation/deactivation are restricted by the access-management service to the account matching `ADMIN_EMAIL`. The Admin UI hides these controls for other Admins; server-side checks remain authoritative.
 
 ### Portal notification inbox
 
@@ -88,9 +89,10 @@ List, unread-count, and mark-read queries bind both recipient account ID and
 active role from `req.auth`; a notification cannot be read or changed by another
 account or by switching to another workspace on a dual-role account. Admin
 fan-out resolves active Admin role mappings server-side. Order notifications
-are routed to relevant customer and fulfillment participants; product
-announcements are inserted only for active customer accounts. This in-app
-inbox is separate from outbound SMS/email payloads and worker delivery.
+are routed to relevant customer and fulfillment participants. Product
+announcements are stored once and exposed in the customer workspace; read
+receipts are scoped to the authenticated customer account. This in-app inbox is
+separate from outbound SMS/email payloads and worker delivery.
 
 Multipart uploads are restricted by endpoint: product, profile, storefront,
 category, bundle, customer-letter, and delivery/payment-evidence fields accept

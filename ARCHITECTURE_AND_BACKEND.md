@@ -60,8 +60,10 @@ first with cursor pagination, and scopes read/count/update operations to both
 values from authenticated context. Order placement, assignment, fulfillment,
 delivery, cancellation, and return/exchange changes notify relevant customers,
 assigned workspaces or drivers, and Admins where appropriate. Publishing a
-product inserts one deduplicated announcement per active customer account in a
-single database statement. `portal_notifications:read` and
+product stores one shared announcement; customer feed requests merge it with
+personal notifications, and a per-customer read receipt is written only when
+that customer opens it. This avoids creating one notification row per customer.
+`portal_notifications:read` and
 `portal_notifications:mark_read` are seeded for supported roles.
 
 ## 2. Backend Directory Layout
@@ -680,7 +682,7 @@ The schema includes:
 
 Authorization is enforced through a centralized `authorize` middleware that resolves account permissions from the RBAC service and checks required permission strings such as `product:create`, `order:list_admin`, `delivery:admin_list`, `access:roles_read`, and `marketing_card:admin_manage`.
 
-The built-in broad `ADMIN` role is synchronized by the seed for the active account identified by the required `ADMIN_EMAIL`; active role mappings for other Admin accounts are deactivated while their custom mappings remain. Seeding restores the configured owner account's `ADMIN` role and active status without resetting its password. The configured owner cannot be deactivated, reassigned Admin roles, or have its email changed through Admin user management, and there is no hard-delete route for Admin accounts. The seed fails closed if the configured owner is missing or inactive, and records role changes in both access-management audit history and the system audit outbox. Review existing Admin assignments and back up the database before running this seed in an established environment. Custom roles cannot receive the `all:function` authorization bypass.
+The built-in broad `ADMIN` role is synchronized by the seed for the active account identified by the required `ADMIN_EMAIL`; active role mappings for other Admin accounts are deactivated while their custom mappings remain. Seeding restores the configured owner account's `ADMIN` role and active status without resetting its password. Only that configured primary Admin can create Admin accounts, edit Admin profiles, assign Admin roles, or change Admin account status; the backend enforces this in addition to the UI restriction. The configured owner cannot be edited, reassigned Admin roles, or deactivated through Admin user management, and there is no hard-delete route for Admin accounts. The seed fails closed if the configured owner is missing or inactive, and records role changes in both access-management audit history and the system audit outbox. Review existing Admin assignments and back up the database before running this seed in an established environment. Custom roles cannot receive the `all:function` authorization bypass.
 
 The Admin UI additionally gates individual category, offer, review, and journal-reversal actions by their matching permission. These controls are only UX; backend route authorization remains authoritative. Generic journal reversal requires an authenticated actor and a reason and is restricted to `MANUAL_JOURNAL` entries, so source-backed transactions must use their originating correction workflow.
 

@@ -45,6 +45,7 @@ model AuthAccount {
   sessions                 AuthSession[]
   roleMappings             AuthAccountRoleMapping[]
   portalNotifications      PortalNotification[]
+  storefrontAnnouncementReads StorefrontAnnouncementRead[]
   accessManagementEvents   AccessManagementAuditLog[] @relation("AccessManagementActor")
   accessManagementTargets  AccessManagementAuditLog[] @relation("AccessManagementTarget")
 
@@ -317,6 +318,28 @@ model PortalNotification {
   @@unique([recipientAccountId, recipientRole, dedupeKey], map: "PortalNotification_recipient_role_dedupe_key")
   @@index([recipientAccountId, recipientRole, createdAt, id], map: "PortalNotification_recipient_role_created_id_idx")
   @@index([recipientAccountId, recipientRole, isRead, createdAt], map: "PortalNotification_recipient_role_read_created_idx")
+}
+
+model StorefrontAnnouncement {
+  id        String                      @id @default(uuid()) @db.VarChar(36)
+  productId String                      @unique @db.VarChar(191)
+  title     String                      @db.VarChar(160)
+  message   String                      @db.VarChar(500)
+  createdAt DateTime                    @default(now())
+  reads     StorefrontAnnouncementRead[]
+
+  @@index([createdAt, id])
+}
+
+model StorefrontAnnouncementRead {
+  announcementId     String                @db.VarChar(36)
+  recipientAccountId String                @db.VarChar(191)
+  readAt              DateTime              @default(now())
+  announcement        StorefrontAnnouncement @relation(fields: [announcementId], references: [id], onDelete: Cascade)
+  recipient           AuthAccount           @relation(fields: [recipientAccountId], references: [id], onDelete: Cascade)
+
+  @@id([announcementId, recipientAccountId])
+  @@index([recipientAccountId, announcementId])
 }
 
 model NotificationAttempt {

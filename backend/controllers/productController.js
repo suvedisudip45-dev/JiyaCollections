@@ -15,7 +15,7 @@ import {
 } from "../utils/nepaliTransliteration.js";
 import { toStorefrontProduct } from "../utils/storefrontProductResponse.js";
 import { parseProductVariants } from "../utils/productVariants.js";
-import { createStorefrontProductNotifications } from "../services/portalNotificationService.js";
+import { createStorefrontProductAnnouncement } from "../services/portalNotificationService.js";
 
 const STOREFRONT_PRODUCT_SELECT = {
   id: true,
@@ -352,7 +352,7 @@ const addProduct = async (req, res) => {
       }
 
       if (newProduct.published) {
-        await createStorefrontProductNotifications(tx, {
+        await createStorefrontProductAnnouncement(tx, {
           productId: newProduct.id,
           productName: newProduct.name,
         });
@@ -637,7 +637,7 @@ const togglePublish = async (req, res) => {
         data: { published: existingProduct.collaborationLink ? false : !existingProduct.published },
       });
       if (!existingProduct.published && product.published) {
-        await createStorefrontProductNotifications(tx, {
+        await createStorefrontProductAnnouncement(tx, {
           productId: product.id,
           productName: product.name,
         });

@@ -61,6 +61,7 @@ const AccessUsers = ({ token }) => {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
+  const [isPrimaryAdmin, setIsPrimaryAdmin] = useState(false);
   const [dialog, setDialog] = useState(null);
   const [form, setForm] = useState(emptyForm);
   const [selectedRoleIds, setSelectedRoleIds] = useState([]);
@@ -68,9 +69,9 @@ const AccessUsers = ({ token }) => {
 
   const portal = PORTALS.find(({ key }) => key === portalKey) || PORTALS[0];
   const isAdminPortal = portal.key === "ADMIN";
-  const mayCreateAdmin = isAdminPortal && can("access:admin_users_create") && can("access:admin_users_assign_roles") && can("access:roles_read");
-  const mayAssignRoles = isAdminPortal && can("access:admin_users_assign_roles") && can("access:roles_read");
   const actorAccountId = account?.id;
+  const mayCreateAdmin = isAdminPortal && isPrimaryAdmin && can("access:admin_users_create") && can("access:admin_users_assign_roles") && can("access:roles_read");
+  const mayAssignRoles = isAdminPortal && isPrimaryAdmin && can("access:admin_users_assign_roles") && can("access:roles_read");
   const closeDialog = () => {
     setDialog(null);
     setForm(emptyForm);
@@ -83,6 +84,23 @@ const AccessUsers = ({ token }) => {
       setPortalKey(readablePortals[0]?.key || "ADMIN");
     }
   }, [readablePortals, portalKey]);
+
+  useEffect(() => {
+    let current = true;
+    setIsPrimaryAdmin(false);
+    if (!token || !actorAccountId || !can("access:admin_users_read")) {
+      return () => { current = false; };
+    }
+
+    axios.get(`${backendUrl}/api/admin/access/users/admin/${encodeURIComponent(actorAccountId)}`, {
+      headers: { token },
+    }).then((response) => {
+      if (current) setIsPrimaryAdmin(response.data?.user?.isPrimaryAdmin === true);
+    }).catch((requestError) => {
+      if (current) toast.error(errorMessage(requestError, "Could not verify primary Admin access."));
+    });
+    return () => { current = false; };
+  }, [token, actorAccountId, can]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -257,7 +275,7 @@ const AccessUsers = ({ token }) => {
 
       {isAdminPortal && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-          The built-in Administrator role has broad platform access and is reserved for the configured owner account. Assign scoped custom roles to other Admin users.
+          Only the configured primary Admin can create or edit Admin accounts, assign their roles, or change their status. The built-in Administrator role is reserved for the configured owner account; assign scoped custom roles to other Admin users.
         </div>
       )}
 
@@ -314,9 +332,9 @@ const AccessUsers = ({ token }) => {
                   <td className="px-4 py-3.5">
                     <div className="flex justify-end gap-1">
                       <button type="button" title="View details" aria-label={`View ${user.displayName}`} onClick={() => openDetails(user)} className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><Eye size={16} /></button>
-                      {can(portal.update) && !isSelf(user) && <button type="button" title="Edit account" aria-label={`Edit ${user.displayName}`} onClick={() => openEdit(user)} className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><Pencil size={16} /></button>}
+                      {can(portal.update) && (!isAdminPortal || isPrimaryAdmin) && !isSelf(user) && <button type="button" title="Edit account" aria-label={`Edit ${user.displayName}`} onClick={() => openEdit(user)} className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><Pencil size={16} /></button>}
                       {mayAssignRoles && !isSelf(user) && !user.isPrimaryAdmin && <button type="button" title="Assign Admin roles" aria-label={`Assign roles to ${user.displayName}`} onClick={() => openRoles(user)} className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><ShieldCheck size={16} /></button>}
-                      {can(portal.deactivate) && !isSelf(user) && !(isAdminPortal && user.isPrimaryAdmin) && ["ACTIVE", "INACTIVE"].includes(user.status) && <button type="button" title={user.status === "ACTIVE" ? "Deactivate account" : "Activate account"} aria-label={`${user.status === "ACTIVE" ? "Deactivate" : "Activate"} ${user.displayName}`} onClick={() => toggleStatus(user)} className={`rounded-md p-2 ${user.status === "ACTIVE" ? "text-slate-500 hover:bg-red-50 hover:text-red-700" : "text-emerald-700 hover:bg-emerald-50"}`}>
+                      {can(portal.deactivate) && (!isAdminPortal || isPrimaryAdmin) && !isSelf(user) && !(isAdminPortal && user.isPrimaryAdmin) && ["ACTIVE", "INACTIVE"].includes(user.status) && <button type="button" title={user.status === "ACTIVE" ? "Deactivate account" : "Activate account"} aria-label={`${user.status === "ACTIVE" ? "Deactivate" : "Activate"} ${user.displayName}`} onClick={() => toggleStatus(user)} className={`rounded-md p-2 ${user.status === "ACTIVE" ? "text-slate-500 hover:bg-red-50 hover:text-red-700" : "text-emerald-700 hover:bg-emerald-50"}`}>
                         {user.status === "ACTIVE" ? <UserRoundX size={16} /> : <UserRoundCog size={16} />}
                       </button>}
                     </div>

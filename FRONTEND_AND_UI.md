@@ -276,9 +276,14 @@ its left.
 
 The customer storefront places the authenticated customer's bell in the responsive
 top navigation. It shows order lifecycle updates and new-product announcements
-for active customer accounts. The Marketing Partner header also provides the
-account-scoped inbox. Both use the same unread badge, newest-first ten-item scroll
-pagination, and mark-read behavior; neither renders for logged-out visitors.
+for active customer accounts. Product announcements are shared records merged
+into the customer feed; opening one records a read receipt for that customer
+without generating a notification row for every customer at publish time. The
+Marketing Partner header also provides the account-scoped inbox. Both use the
+same unread badge, newest-first ten-item scroll pagination, and mark-read
+behavior; neither renders for logged-out visitors. The storefront refreshes its
+unread badge on load, when returning to a visible tab, when opening the inbox,
+and after marking an item read instead of polling continuously.
 
 ### Admin routes and modules
 

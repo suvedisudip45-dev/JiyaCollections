@@ -4,8 +4,9 @@ import {
   createAdminPortalNotifications,
   createPortalNotification,
   createPortalNotificationForProfile,
-  createStorefrontProductNotifications,
+  createStorefrontProductAnnouncement,
   decodePortalNotificationCursor,
+  encodePortalNotificationCursor,
   getPortalNotificationUnreadCount,
   listPortalNotifications,
   markPortalNotificationRead,
@@ -133,32 +134,122 @@ test("profile notifications support customer, driver, and marketing accounts wit
   }));
 });
 
-test("new product announcements are inserted in one parameterized active-customer query", async () => {
-  let query;
-  let values;
-  const count = await createStorefrontProductNotifications({
-    $executeRaw: async (strings, ...parameters) => {
-      query = strings.join("?");
-      values = parameters;
-      return 4;
+test("new product announcements create one shared announcement and avoid legacy duplicates", async () => {
+  let createArgs;
+  const client = {
+    portalNotification: {
+      findFirst: async () => null,
     },
-  }, {
+    storefrontAnnouncement: {
+      createMany: async (args) => {
+        createArgs = args;
+        return { count: 1 };
+      },
+    },
+  };
+  const count = await createStorefrontProductAnnouncement(client, {
     productId: "product-1",
     productName: "Everyday shirt",
   });
 
-  assert.equal(count, 4);
-  assert.match(query, /INSERT INTO `PortalNotification`/);
-  assert.match(query, /INNER JOIN `AuthAccountRoleMapping`/);
-  assert.match(query, /`status` = 'ACTIVE'/);
-  assert.match(query, /`isDisabled` = 0/);
-  assert.match(query, /CONCAT\('\/product\/', \?\)/);
-  assert.match(query, /ON DUPLICATE KEY UPDATE/);
-  assert.deepEqual(values, [
-    "Everyday shirt is now available in the store.",
-    "product-1",
-    "product-1",
-    "product-1",
+  assert.equal(count, 1);
+  assert.equal(createArgs.skipDuplicates, true);
+  assert.deepEqual(createArgs.data, [{
+    productId: "product-1",
+    title: "New product available",
+    message: "Everyday shirt is now available in the store.",
+  }]);
+
+  client.portalNotification.findFirst = async () => ({ id: "legacy-notification" });
+  assert.equal(await createStorefrontProductAnnouncement(client, {
+    productId: "legacy-product",
+    productName: "Legacy product",
+  }), 0);
+});
+
+test("customer notification pages merge shared announcements with account notifications", async () => {
+  const createdAt = new Date(Date.UTC(2026, 0, 1));
+  let portalQuery;
+  let announcementQuery;
+  const result = await listPortalNotifications({
+    client: {
+      portalNotification: {
+        findMany: async (args) => {
+          portalQuery = args;
+          return [{
+            id: "00000000-0000-0000-0000-000000000003",
+            createdAt: new Date(createdAt.getTime() + 1000),
+            href: "/orders/1",
+            isRead: false,
+          }];
+        },
+      },
+      storefrontAnnouncement: {
+        findMany: async (args) => {
+          announcementQuery = args;
+          return [{
+            id: "00000000-0000-0000-0000-000000000002",
+            productId: "product-1",
+            title: "New product available",
+            message: "Everyday shirt is now available in the store.",
+            createdAt,
+            reads: [{ readAt: createdAt }],
+          }];
+        },
+      },
+    },
+    recipientAccountId: "account-1",
+    recipientRole: "CUSTOMER",
+  });
+
+  assert.deepEqual(result.notifications.map(({ id }) => id), [
+    "00000000-0000-0000-0000-000000000003",
+    "product-announcement:00000000-0000-0000-0000-000000000002",
+  ]);
+  assert.equal(result.notifications[1].isRead, true);
+  assert.equal(result.notifications[1].href, "/product/product-1");
+  assert.equal(portalQuery.where.recipientAccountId, "account-1");
+  assert.equal(announcementQuery.include.reads.where.recipientAccountId, "account-1");
+});
+
+test("notification cursors preserve ordering when personal and shared items share a timestamp and ID", async () => {
+  const createdAt = new Date(Date.UTC(2026, 0, 1));
+  const cursorId = "00000000-0000-0000-0000-000000000002";
+  let portalQuery;
+  let announcementQuery;
+
+  await listPortalNotifications({
+    client: {
+      portalNotification: {
+        findMany: async (args) => {
+          portalQuery = args;
+          return [];
+        },
+      },
+      storefrontAnnouncement: {
+        findMany: async (args) => {
+          announcementQuery = args;
+          return [];
+        },
+      },
+    },
+    recipientAccountId: "account-1",
+    recipientRole: "CUSTOMER",
+    cursor: encodePortalNotificationCursor({
+      createdAt,
+      id: cursorId,
+      sourceType: "PRODUCT_ANNOUNCEMENT",
+    }),
+  });
+
+  assert.deepEqual(portalQuery.where.OR, [
+    { createdAt: { lt: createdAt } },
+    { createdAt, id: { lt: cursorId } },
+    { createdAt, id: cursorId },
+  ]);
+  assert.deepEqual(announcementQuery.where.OR, [
+    { createdAt: { lt: createdAt } },
+    { createdAt, id: { lt: cursorId } },
   ]);
 });
 
@@ -192,6 +283,7 @@ test("notification pages are capped at ten and scoped by account and role", asyn
   assert.deepEqual(decodePortalNotificationCursor(result.nextCursor), {
     createdAt: rows[9].createdAt,
     id: rows[9].id,
+    sourceType: "PORTAL",
   });
 });
 
@@ -237,4 +329,63 @@ test("unread count and read updates remain scoped to the current account and rol
   );
   assert.equal(updateQuery.recipientAccountId, "account-1");
   assert.equal(updateQuery.recipientRole, "MANUFACTURER");
+});
+
+test("customer unread count includes unread shared announcements without recipient fan-out", async () => {
+  let announcementCountQuery;
+  const count = await getPortalNotificationUnreadCount({
+    client: {
+      portalNotification: {
+        count: async () => 2,
+      },
+      storefrontAnnouncement: {
+        count: async ({ where }) => {
+          announcementCountQuery = where;
+          return 3;
+        },
+      },
+    },
+    recipientAccountId: "account-1",
+    recipientRole: "CUSTOMER",
+  });
+
+  assert.equal(count, 5);
+  assert.deepEqual(announcementCountQuery, {
+    reads: { none: { recipientAccountId: "account-1" } },
+  });
+});
+
+test("reading a shared product announcement creates only the current customer's receipt", async () => {
+  let readArgs;
+  const createdAt = new Date(Date.UTC(2026, 0, 1));
+  const result = await markPortalNotificationRead({
+    client: {
+      storefrontAnnouncement: {
+        findUnique: async ({ where }) => ({
+          id: where.id,
+          productId: "product-1",
+          title: "New product available",
+          message: "Everyday shirt is now available in the store.",
+          createdAt,
+          reads: [],
+        }),
+      },
+      storefrontAnnouncementRead: {
+        createMany: async (args) => {
+          readArgs = args;
+          return { count: 1 };
+        },
+      },
+    },
+    recipientAccountId: "account-1",
+    recipientRole: "CUSTOMER",
+    notificationId: "product-announcement:announcement-1",
+  });
+
+  assert.deepEqual(readArgs.data, [{
+    announcementId: "announcement-1",
+    recipientAccountId: "account-1",
+  }]);
+  assert.equal(result.changed, true);
+  assert.equal(result.notification.isRead, true);
 });

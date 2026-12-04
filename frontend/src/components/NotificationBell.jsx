@@ -31,10 +31,14 @@ const NotificationBell = () => {
   const rootRef = useRef(null);
   const requestId = useRef(0);
   const countRequestId = useRef(0);
+  const lastCountRefreshAt = useRef(0);
   const loadingRef = useRef(false);
 
-  const refreshUnreadCount = useCallback(async () => {
+  const refreshUnreadCount = useCallback(async ({ force = false } = {}) => {
     if (!token) return;
+    const now = Date.now();
+    if (!force && now - lastCountRefreshAt.current < 30000) return;
+    lastCountRefreshAt.current = now;
     const currentRequestId = ++countRequestId.current;
     try {
       const response = await axios.get(`${backendUrl}/api/portal-notifications/unread-count`, {
@@ -45,6 +49,7 @@ const NotificationBell = () => {
         setUnreadCount(Number(response.data.count) || 0);
       }
     } catch (error) {
+      if (currentRequestId === countRequestId.current) lastCountRefreshAt.current = 0;
       console.error("Unable to refresh customer notification count.", error);
     }
   }, [backendUrl, token]);
@@ -96,12 +101,18 @@ const NotificationBell = () => {
       setUnreadCount(0);
       setNotifications([]);
       setOpen(false);
+      lastCountRefreshAt.current = 0;
       return undefined;
     }
-    void refreshUnreadCount();
-    const timer = window.setInterval(refreshUnreadCount, 30000);
+    void refreshUnreadCount({ force: true });
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") void refreshUnreadCount();
+    };
+    window.addEventListener("focus", refreshWhenVisible);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
     return () => {
-      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshWhenVisible);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
       countRequestId.current += 1;
       requestId.current += 1;
       loadingRef.current = false;
@@ -133,7 +144,7 @@ const NotificationBell = () => {
     }
     setOpen(true);
     void loadPage(null, true);
-    void refreshUnreadCount();
+    void refreshUnreadCount({ force: true });
   };
 
   const openNotification = async (notification) => {
@@ -148,7 +159,7 @@ const NotificationBell = () => {
           item.id === notification.id ? { ...item, isRead: true } : item
         ));
         if (response.data.changed) setUnreadCount((current) => Math.max(0, current - 1));
-        void refreshUnreadCount();
+        void refreshUnreadCount({ force: true });
       }
       closeMenu();
       if (notification.href?.startsWith("/") && !notification.href.startsWith("//")) {

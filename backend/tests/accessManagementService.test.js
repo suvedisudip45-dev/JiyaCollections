@@ -194,13 +194,25 @@ test("deactivation revokes sessions and audits without deleting the account", as
   assert.equal(calls.systemAudits[0].data.event.action, "CUSTOMER_USER_DEACTIVATED");
 });
 
-test("Admin account creation rejects roles scoped to another portal", async () => {
+test("Admin account creation rejects roles scoped to another portal for the primary Admin", async (t) => {
   let accountCreates = 0;
+  const previousOwnerEmail = process.env.ADMIN_EMAIL;
+  process.env.ADMIN_EMAIL = "owner@example.com";
+  t.after(() => {
+    if (previousOwnerEmail === undefined) delete process.env.ADMIN_EMAIL;
+    else process.env.ADMIN_EMAIL = previousOwnerEmail;
+  });
+
   const tx = {
     role: { findMany: async () => [] },
     authAccount: { create: async () => { accountCreates += 1; } },
   };
-  const client = { $transaction: async (callback) => callback(tx) };
+  const client = {
+    authAccount: {
+      findUnique: async () => ({ id: "owner-1", email: "owner@example.com", role: "ADMIN" }),
+    },
+    $transaction: async (callback) => callback(tx),
+  };
 
   await assert.rejects(
     createAdminUser({
@@ -218,6 +230,57 @@ test("Admin account creation rejects roles scoped to another portal", async () =
     (error) => error.statusCode === 400 && error.code === "INVALID_ROLE"
   );
   assert.equal(accountCreates, 0);
+});
+
+test("only the configured primary Admin can create or modify Admin accounts", async (t) => {
+  const previousOwnerEmail = process.env.ADMIN_EMAIL;
+  process.env.ADMIN_EMAIL = "owner@example.com";
+  t.after(() => {
+    if (previousOwnerEmail === undefined) delete process.env.ADMIN_EMAIL;
+    else process.env.ADMIN_EMAIL = previousOwnerEmail;
+  });
+
+  const client = {
+    authAccount: {
+      findUnique: async ({ where }) => ({
+        id: where.id,
+        email: "staff-admin@example.com",
+        role: "ADMIN",
+      }),
+    },
+  };
+  const denied = (error) => error.statusCode === 403 && error.code === "PRIMARY_ADMIN_REQUIRED";
+
+  await assert.rejects(
+    createAdminUser({ actorAccountId: "staff-admin", input: {} }, { client }),
+    denied,
+  );
+  await assert.rejects(
+    updatePortalUser({
+      actorAccountId: "staff-admin",
+      portal: "ADMIN",
+      accountId: "target-admin",
+      input: { displayName: "Changed" },
+    }, { client }),
+    denied,
+  );
+  await assert.rejects(
+    setPortalUserStatus({
+      actorAccountId: "staff-admin",
+      portal: "ADMIN",
+      accountId: "target-admin",
+      active: false,
+    }, { client }),
+    denied,
+  );
+  await assert.rejects(
+    assignAdminUserRoles({
+      actorAccountId: "staff-admin",
+      accountId: "target-admin",
+      roleIds: ["role-1"],
+    }, { client }),
+    denied,
+  );
 });
 
 test("Admin roles cannot gain permissions assigned to another portal", async () => {
@@ -274,7 +337,9 @@ test("the last active full Admin cannot be deactivated", async (t) => {
   const client = {
     authAccount: {
       findFirst: async () => admin,
-      findUnique: async () => ({ roleMappings: [{ id: "mapping-1" }] }),
+      findUnique: async ({ where }) => where.id === "owner-admin"
+        ? { id: "owner-admin", email: "owner@example.com", role: "ADMIN" }
+        : { roleMappings: [{ id: "mapping-1" }] },
       count: async () => 1,
       update: async () => { calls.updates += 1; },
     },
@@ -287,7 +352,7 @@ test("the last active full Admin cannot be deactivated", async (t) => {
   };
 
   await assert.rejects(
-    setPortalUserStatus({ actorAccountId: "admin-2", portal: "ADMIN", accountId: "admin-1", active: false }, { client }),
+    setPortalUserStatus({ actorAccountId: "owner-admin", portal: "ADMIN", accountId: "admin-1", active: false }, { client }),
     (error) => error.statusCode === 409 && error.code === "LAST_ADMIN_PROTECTED"
   );
   assert.equal(calls.isolationLevel, "Serializable");
@@ -295,7 +360,7 @@ test("the last active full Admin cannot be deactivated", async (t) => {
   assert.equal(calls.audits, 0);
 });
 
-test("the configured seeded Admin cannot be deactivated, reassigned, or have its email changed by another Admin", async (t) => {
+test("non-primary Admins cannot change the configured primary Admin account", async (t) => {
   const previousOwnerEmail = process.env.ADMIN_EMAIL;
   process.env.ADMIN_EMAIL = "owner@example.com";
   t.after(() => {
@@ -324,13 +389,20 @@ test("the configured seeded Admin cannot be deactivated, reassigned, or have its
   };
   let transactionCount = 0;
   const client = {
-    authAccount: { findFirst: async () => seededAdmin },
+    authAccount: {
+      findFirst: async () => seededAdmin,
+      findUnique: async ({ where }) => ({
+        id: where.id,
+        email: "other-admin@example.com",
+        role: "ADMIN",
+      }),
+    },
     $transaction: async (callback) => {
       transactionCount += 1;
       return callback(client);
     },
   };
-  const expectProtected = (error) => error.statusCode === 403 && error.code === "OWNER_ADMIN_PROTECTED";
+  const expectProtected = (error) => error.statusCode === 403 && error.code === "PRIMARY_ADMIN_REQUIRED";
 
   await assert.rejects(
     setPortalUserStatus({
