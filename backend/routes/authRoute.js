@@ -1,6 +1,7 @@
 import express from "express";
 import {
   login,
+  getPasswordEncryptionPublicKey,
   refresh,
   getMe,
   switchWorkspace,
@@ -35,6 +36,7 @@ import {
 const authRouter = express.Router();
 
 // Public Authentication Endpoints
+authRouter.get("/password-encryption-key", getPasswordEncryptionPublicKey);
 authRouter.post("/login", loginRateLimit, resetLoginRateLimitOnSuccess, login);
 authRouter.post("/refresh", refresh);
 authRouter.post("/workspace", authenticate, switchWorkspace);

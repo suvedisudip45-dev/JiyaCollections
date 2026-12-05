@@ -1026,11 +1026,23 @@ attach eligible cards to orders. Card states include `GENERATED`, `ASSIGNED`, `R
 endpoints handle linking/scanning/redeeming; they are downstream of admin's
 campaign/card setup.
 
+The Admin Marketing Cards page also maintains one editable preferred campaign
+per product. At order attachment, active preferred campaigns with received
+distributor stock take priority; if multiple matched products have stock, the
+campaign is selected randomly. Product preferences override the preferred
+campaign's minimum-order and geographic targeting rules. Otherwise the existing
+eligible campaign pool is used. Cards within a campaign are attached in ascending
+serial order. Distributors may refresh an attachment before delivery handoff; the prior valid card returns
+to available inventory for other orders, but the same order cannot cycle back to
+a card previously released by refresh. Card changes are locked once handoff begins.
+
 Admin API prefix: `/api/marketing-cards/admin/*`; key operations include
 `GET/POST /partners`, `PATCH /partners/:partnerId/approve`,
 `GET/POST /campaigns`, `POST /batches`, `POST /assignments`,
 `POST /own-store/assignments`, `GET /cards`, `POST /cards/invalidate`, and
-`GET /metrics` or `/stats`. Most require `marketing_card:admin_manage`;
+`GET /metrics` or `/stats`. Product preferences use
+`GET /admin/product-campaign-rules`, `GET /admin/product-options`, and
+`PUT /admin/product-campaign-rules/:productId`. Most require `marketing_card:admin_manage`;
 own-store campaign/assignment routes use `marketing_card:own_store_manage` or
 `marketing_card:custom_assign`.
 
@@ -1042,6 +1054,7 @@ Distributor operations include:
 - `POST /api/marketing-cards/distributor/orders/:orderId/attach`
 
 All require `marketing_card:distributor_manage` and distributor context.
+Send `{ "refresh": true }` to replace an attached card before handoff.
 Marketing-card assignment and receipt use the related assignment/receipt tables,
 and card/order attachment is unique per card and per order. The old
 manufacturer-owned routes are no longer mounted; legacy records remain intact.

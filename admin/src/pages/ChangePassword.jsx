@@ -3,23 +3,7 @@ import { useState } from "react";
 import axios from "axios";
 import { toast } from "react-toastify";
 import { backendUrl } from "../App";
-import CryptoJS from "crypto-js";
-
-// Encrypt a plaintext password with AES-256-CBC using a random IV
-const encryptPassword = (plaintext) => {
-  const keyHex = import.meta.env.VITE_AES_KEY;
-  const key = CryptoJS.enc.Hex.parse(keyHex);
-  const iv = CryptoJS.lib.WordArray.random(16);
-  const encrypted = CryptoJS.AES.encrypt(plaintext, key, {
-    iv,
-    mode: CryptoJS.mode.CBC,
-    padding: CryptoJS.pad.Pkcs7,
-  });
-  return {
-    encryptedPassword: encrypted.ciphertext.toString(CryptoJS.enc.Base64),
-    iv: iv.toString(CryptoJS.enc.Hex),
-  };
-};
+import { encryptPassword, getPasswordPolicyError } from "../utils/passwordEncryption";
 
 const ChangePassword = ({ token, forced = false, onPasswordChanged }) => {
   const [currentPassword, setCurrentPassword] = useState("");
@@ -54,8 +38,9 @@ const ChangePassword = ({ token, forced = false, onPasswordChanged }) => {
       toast.error("All fields are required");
       return;
     }
-    if (newPassword.length < 8) {
-      toast.error("New password must be at least 8 characters");
+    const policyError = getPasswordPolicyError(newPassword);
+    if (policyError) {
+      toast.error(policyError);
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -70,19 +55,16 @@ const ChangePassword = ({ token, forced = false, onPasswordChanged }) => {
     try {
       setLoading(true);
 
-      // AES-encrypt both current and new passwords
-      const { encryptedPassword: currentEncryptedPassword, iv: currentIv } =
-        encryptPassword(currentPassword);
-      const { encryptedPassword: newEncryptedPassword, iv: newIv } =
-        encryptPassword(newPassword);
+      const [currentPasswordEnvelope, newPasswordEnvelope] = await Promise.all([
+        encryptPassword(currentPassword, "PASSWORD_CHANGE_CURRENT", backendUrl),
+        encryptPassword(newPassword, "PASSWORD_CHANGE_NEW", backendUrl),
+      ]);
 
       const response = await axios.post(
         backendUrl + "/api/user/admin/change-password",
         {
-          currentEncryptedPassword,
-          currentIv,
-          newEncryptedPassword,
-          newIv,
+          currentPasswordEnvelope,
+          newPasswordEnvelope,
         },
         { headers: { token } }
       );
@@ -244,8 +226,9 @@ const ChangePassword = ({ token, forced = false, onPasswordChanged }) => {
           {[
             { check: newPassword.length >= 8, text: "At least 8 characters" },
             { check: /[A-Z]/.test(newPassword), text: "One uppercase letter" },
+            { check: /[a-z]/.test(newPassword), text: "One lowercase letter" },
             { check: /[0-9]/.test(newPassword), text: "One number" },
-            { check: /[^A-Za-z0-9]/.test(newPassword), text: "One special character (recommended)" },
+            { check: /[^A-Za-z0-9]/.test(newPassword), text: "One special character" },
           ].map(({ check, text }) => (
             <div key={text} className="flex items-center gap-1.5">
               <span className={check && newPassword ? "text-emerald-500" : "text-slate-300"}>

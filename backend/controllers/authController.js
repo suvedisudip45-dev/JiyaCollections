@@ -37,6 +37,33 @@ import {
   setRefreshCookie,
 } from "../utils/refreshCookie.js";
 import { logger } from "../utils/logger.js";
+import { getPasswordEncryptionKey, decryptPasswordEnvelope } from "../utils/passwordEncryption.js";
+import { validateStrongPassword } from "../utils/passwordPolicy.js";
+
+const PASSWORD_ENCRYPTED_PORTALS = new Set([
+  "ADMIN",
+  "MANUFACTURER",
+  "DISTRIBUTOR",
+  "DRIVER",
+  "MARKETING_PARTNER",
+]);
+
+export const getPasswordEncryptionPublicKey = (req, res) => {
+  try {
+    res.set("Cache-Control", "no-store");
+    return res.json({ success: true, ...getPasswordEncryptionKey() });
+  } catch (error) {
+    logger.error("Password encryption key is unavailable.", {
+      correlationId: req.correlationId || null,
+      errorCode: error.code || "PASSWORD_ENCRYPTION_NOT_CONFIGURED",
+    });
+    return res.status(error.statusCode || 503).json({
+      success: false,
+      message: "Password encryption is temporarily unavailable.",
+      code: error.code || "PASSWORD_ENCRYPTION_NOT_CONFIGURED",
+    });
+  }
+};
 
 /**
  * Unified Login Endpoint
@@ -57,17 +84,21 @@ export const login = async (req, res) => {
       });
     }
 
+    const portalHint = resolveTargetPortal(portal || targetPortal);
     let password;
     try {
-      password = resolvePassword(req.body);
+      password = resolvePassword(req.body, {
+        expectedPurpose: "AUTH_LOGIN",
+        requireEnvelope: PASSWORD_ENCRYPTED_PORTALS.has(portalHint),
+      });
     } catch (err) {
-      return res.status(400).json({
+      return res.status(err.statusCode || 400).json({
         success: false,
-        message: err.message || "Password is required.",
+        message: err.message || "Encrypted password is required.",
+        code: err.code,
       });
     }
 
-    const portalHint = resolveTargetPortal(portal || targetPortal);
     const authResult = await authenticateAccount({
       identifier: loginIdentifier,
       password,
@@ -268,12 +299,24 @@ export const verifyPasswordResetOtp = async (req, res) => {
 
 export const resetPasswordWithTfaToken = async (req, res) => {
   try {
+    const portal = String(req.body?.portal || "").trim().toUpperCase();
+    const encryptedPortals = new Set(["ADMIN", "MANUFACTURER", "DISTRIBUTOR", "DRIVER", "MARKETING_PARTNER"]);
+    const newPassword = encryptedPortals.has(portal)
+      ? decryptPasswordEnvelope(req.body?.newPasswordEnvelope, { expectedPurpose: "PASSWORD_RESET_NEW" })
+      : req.body?.newPassword;
+    const confirmPassword = encryptedPortals.has(portal)
+      ? decryptPasswordEnvelope(req.body?.confirmPasswordEnvelope, { expectedPurpose: "PASSWORD_RESET_CONFIRM" })
+      : req.body?.confirmPassword;
+    if (encryptedPortals.has(portal)) {
+      const policyError = validateStrongPassword(newPassword);
+      if (policyError) return res.status(400).json({ success: false, message: policyError });
+    }
     const result = await completePasswordReset({
       challengeId: req.body?.challengeId,
       tfaToken: req.body?.tfaToken,
-      newPassword: req.body?.newPassword,
-      confirmPassword: req.body?.confirmPassword,
-      portal: req.body?.portal,
+      newPassword,
+      confirmPassword,
+      portal,
       ...passwordResetRequestContext(req),
     });
     return res.json({
@@ -483,7 +526,12 @@ export const logout = async (req, res) => {
 export const changePassword = async (req, res) => {
   try {
     const { accountId } = req.auth;
-    const { currentPassword, newPassword } = req.body;
+    const currentPassword = decryptPasswordEnvelope(req.body?.currentPasswordEnvelope, {
+      expectedPurpose: "PASSWORD_CHANGE_CURRENT",
+    });
+    const newPassword = decryptPasswordEnvelope(req.body?.newPasswordEnvelope, {
+      expectedPurpose: "PASSWORD_CHANGE_NEW",
+    });
 
     if (!currentPassword || !newPassword) {
       return res.status(400).json({
@@ -492,14 +540,23 @@ export const changePassword = async (req, res) => {
       });
     }
 
-    if (String(newPassword).length < 8) {
+    const policyError = validateStrongPassword(newPassword);
+    if (policyError) {
       return res.status(400).json({
         success: false,
-        message: "New password must be at least 8 characters long.",
+        message: policyError,
       });
     }
 
-    const account = await prisma.authAccount.findUnique({ where: { id: accountId } });
+    const account = await prisma.authAccount.findUnique({
+      where: { id: accountId },
+      include: {
+        customerProfile: { select: { id: true } },
+        adminProfile: { select: { id: true } },
+        manufacturerProfile: { select: { id: true } },
+        marketingPartnerProfile: { select: { id: true } },
+      },
+    });
     if (!account) {
       return res.status(404).json({ success: false, message: "Account not found." });
     }
@@ -508,17 +565,37 @@ export const changePassword = async (req, res) => {
     if (!isMatch) {
       return res.status(400).json({ success: false, message: "Incorrect current password." });
     }
+    if (currentPassword === newPassword) {
+      return res.status(400).json({ success: false, message: "New password must be different from the current password." });
+    }
 
     const salt = await bcrypt.genSalt(10);
     const newHash = await bcrypt.hash(newPassword, salt);
 
-    await prisma.authAccount.update({
-      where: { id: accountId },
-      data: {
-        passwordHash: newHash,
-        passwordChangedAt: new Date(),
-        mustChangePassword: false,
-      },
+    await prisma.$transaction(async (tx) => {
+      await tx.authAccount.update({
+        where: { id: accountId },
+        data: {
+          passwordHash: newHash,
+          passwordChangedAt: new Date(),
+          mustChangePassword: false,
+        },
+      });
+      if (account.customerProfile) {
+        await tx.user.update({ where: { id: account.customerProfile.id }, data: { password: newHash } });
+      }
+      if (account.adminProfile) {
+        await tx.admin.update({ where: { id: account.adminProfile.id }, data: { password: newHash } });
+      }
+      if (account.manufacturerProfile) {
+        await tx.manufacturer.update({ where: { id: account.manufacturerProfile.id }, data: { password: newHash } });
+      }
+      if (account.marketingPartnerProfile) {
+        await tx.marketingPartner.update({
+          where: { id: account.marketingPartnerProfile.id },
+          data: { passwordHash: newHash },
+        });
+      }
     });
 
     await logAuthEvent({
@@ -534,7 +611,12 @@ export const changePassword = async (req, res) => {
 
     return res.json({ success: true, message: "Password changed successfully." });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    const statusCode = error.statusCode || (error.code === "INVALID_PASSWORD_ENVELOPE" ? 400 : 500);
+    return res.status(statusCode).json({
+      success: false,
+      message: statusCode >= 500 ? "Password could not be changed." : error.message,
+      code: error.code,
+    });
   }
 };
 

@@ -33,6 +33,7 @@ const DistributorFinanceDashboard = lazy(() => import("./pages/DistributorFinanc
 const DistributorOperations = lazy(() => import("./pages/DistributorOperations"));
 const DistributorPaperBills = lazy(() => import("./pages/DistributorPaperBills"));
 const DriverDeliveries = lazy(() => import("./pages/DriverDeliveries"));
+const ChangePassword = lazy(() => import("./pages/ChangePassword"));
 
 installAuthInterceptor();
 
@@ -90,6 +91,7 @@ const MainLayout = () => {
 
                 {/* ── Shared (Pickup Profile works for both roles) ────────── */}
                 <Route path="/pickup-profile" element={["MANUFACTURER", "DISTRIBUTOR"].includes(activeWorkspace) ? <PickupProfile /> : <Navigate to="/" replace />} />
+                <Route path="/change-password" element={["MANUFACTURER", "DISTRIBUTOR"].includes(activeWorkspace) ? <ChangePassword /> : <Navigate to="/" replace />} />
 
                 {/* ── Distributor Portal Routes ───────────────────────────── */}
                 <Route path="/distributor" element={activeWorkspace === "DISTRIBUTOR" ? <DistributorHome /> : <Navigate to="/" replace />} />

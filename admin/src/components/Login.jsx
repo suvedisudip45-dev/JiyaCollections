@@ -4,22 +4,10 @@ import React, { useEffect, useState } from "react";
 import axios from "axios";
 import { backendUrl } from "../App";
 import { toast } from "react-toastify";
-import CryptoJS from "crypto-js";
 import { storeAuthTokens } from "../auth/tokenStorage";
+import { encryptPassword } from "../utils/passwordEncryption";
 
 const formatCountdown = (seconds) => `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
-
-const encryptValue = (plaintext) => {
-  const keyHex = import.meta.env.VITE_AES_KEY;
-  const key = CryptoJS.enc.Hex.parse(keyHex);
-  const iv = CryptoJS.enc.Hex.parse(import.meta.env.VITE_AES_IV);
-  const encrypted = CryptoJS.AES.encrypt(plaintext, key, {
-    iv,
-    mode: CryptoJS.mode.CBC,
-    padding: CryptoJS.pad.Pkcs7,
-  });
-  return encrypted.ciphertext.toString(CryptoJS.enc.Base64);
-};
 
 const Login = ({ setToken }) => {
   const [email, setEmail] = useState("");
@@ -49,10 +37,11 @@ const Login = ({ setToken }) => {
     setLoading(true);
     try {
       if (step === "credentials") {
+        const passwordEnvelope = await encryptPassword(password, "AUTH_LOGIN", backendUrl);
         const response = await axios.post(backendUrl + "/api/auth/login", {
           email: email.trim().toLowerCase(),
-          targetPortal: encryptValue("ADMIN"),
-          encryptedPassword: encryptValue(password),
+          targetPortal: "ADMIN",
+          passwordEnvelope,
         }, { withCredentials: true });
         if (response.data.requiresTwoFactor) {
           setChallenge(response.data);

@@ -22,8 +22,11 @@ import {
   partnerCardAnalytics,
   adminInvalidate,
   adminListCampaigns,
+  adminListMarketingCampaignProductRules,
   adminListPartners,
   adminGetLocations,
+  adminSearchMarketingCampaignProducts,
+  adminSetMarketingCampaignProductRule,
   distributorAttachCardToOrder,
   distributorListCards,
   distributorBulkUpdateCards,
@@ -66,6 +69,9 @@ marketingCardRouter.get("/admin/partners", authenticate, authorize("marketing_ca
 marketingCardRouter.get("/admin/partners/:partnerId/analytics", authenticate, authorize("marketing_card:analytics_read"), adminGetMarketingPartnerDetail);
 marketingCardRouter.patch("/admin/partners/:partnerId/approve", authenticate, authorize("marketing_card:admin_manage"), adminApprovePartner);
 marketingCardRouter.get("/admin/campaigns", authenticate, authorize("marketing_card:admin_manage"), adminListCampaigns);
+marketingCardRouter.get("/admin/product-options", authenticate, authorize("marketing_card:admin_manage"), adminSearchMarketingCampaignProducts);
+marketingCardRouter.get("/admin/product-campaign-rules", authenticate, authorize("marketing_card:admin_manage"), adminListMarketingCampaignProductRules);
+marketingCardRouter.put("/admin/product-campaign-rules/:productId", authenticate, authorize("marketing_card:admin_manage"), adminSetMarketingCampaignProductRule);
 marketingCardRouter.post("/admin/campaign-media", authenticate, authorize("marketing_card:admin_manage"), ...secureCampaignMediaUpload, adminUploadCampaignMedia);
 marketingCardRouter.post("/admin/campaigns", authenticate, authorize("marketing_card:admin_manage"), adminCreateCampaign);
 marketingCardRouter.post("/admin/own-store/campaigns", authenticate, authorize("marketing_card:own_store_manage"), adminCreateOwnStoreCampaign);

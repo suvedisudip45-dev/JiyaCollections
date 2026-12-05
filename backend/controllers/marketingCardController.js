@@ -13,12 +13,15 @@ import {
   listAdminCards,
   getCardMetrics,
   listCampaigns,
+  listMarketingCampaignProductRules,
   listPartners,
   getLocationMappingsService,
   getDistributorInventory,
   receiveCardAsDistributor,
   bulkUpdateDistributorCards,
   regenerateMarketingCardQrTokens,
+  searchMarketingCampaignProducts,
+  setMarketingCampaignProductRule,
 } from "../services/marketingCardService.js";
 import { getAdminMarketingPartnerDetail } from "../services/marketingPartnerService.js";
 import {
@@ -37,7 +40,7 @@ import {
 const sendError = (res, error) => {
   const status = error.code === "MARKETING_CARD_FORBIDDEN" ? 403
     : error.code === "MARKETING_CARD_SCAN_LIMIT" ? 429
-      : error.code === "MARKETING_CARD_REQUIRED" || error.code === "MARKETING_CARD_NOT_ELIGIBLE" || error.code === "MARKETING_CARD_ALREADY_SCANNED" || error.code === "MARKETING_CARD_EXCHANGE_LOCKED" || error.code === "MARKETING_CARD_REWARD_INVALID" || error.code === "MARKETING_CARD_REWARD_REDEEMED" ? 409
+      : error.code === "MARKETING_CARD_REQUIRED" || error.code === "MARKETING_CARD_NOT_ELIGIBLE" || error.code === "MARKETING_CARD_ALREADY_SCANNED" || error.code === "MARKETING_CARD_EXCHANGE_LOCKED" || error.code === "MARKETING_CARD_REFRESH_LOCKED" || error.code === "MARKETING_CARD_REWARD_INVALID" || error.code === "MARKETING_CARD_REWARD_REDEEMED" ? 409
         : 400;
   return res.status(status).json({
     success: false,
@@ -84,6 +87,33 @@ export const adminApprovePartner = async (req, res) => {
 
 export const adminListCampaigns = async (_req, res) => {
   try { return res.json({ success: true, campaigns: await listCampaigns() }); } catch (error) { return sendError(res, error); }
+};
+
+export const adminSearchMarketingCampaignProducts = async (req, res) => {
+  try {
+    const products = await searchMarketingCampaignProducts({ search: req.query.search });
+    return res.json({ success: true, products });
+  } catch (error) { return sendError(res, error); }
+};
+
+export const adminListMarketingCampaignProductRules = async (_req, res) => {
+  try {
+    const rules = await listMarketingCampaignProductRules();
+    return res.json({ success: true, rules });
+  } catch (error) { return sendError(res, error); }
+};
+
+export const adminSetMarketingCampaignProductRule = async (req, res) => {
+  if (!Object.prototype.hasOwnProperty.call(req.body || {}, "campaignId")) {
+    return res.status(400).json({ success: false, message: "campaignId is required; use null to remove the product rule." });
+  }
+  try {
+    const rule = await setMarketingCampaignProductRule({
+      productId: req.params.productId,
+      campaignId: req.body.campaignId,
+    });
+    return res.json({ success: true, rule, message: rule ? "Product campaign updated." : "Product campaign rule removed." });
+  } catch (error) { return sendError(res, error); }
 };
 
 export const adminCreateCampaign = async (req, res) => {
@@ -228,6 +258,7 @@ export const distributorAttachCardToOrder = async (req, res) => {
     const card = await attachRandomCardToOrder({
       orderId: req.params.orderId,
       distributorId: req.distributorId,
+      refreshExisting: req.body?.refresh === true,
     });
     return res.json({ success: true, card });
   } catch (error) { return sendError(res, error); }

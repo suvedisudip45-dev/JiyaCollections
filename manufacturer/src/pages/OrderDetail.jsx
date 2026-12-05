@@ -23,6 +23,7 @@ import {
   CheckSquare,
   Square,
   Sparkles,
+  RefreshCw,
 } from "lucide-react";
 import { useManufacturer } from "../context/ManufacturerContext";
 import StatusBadge from "../components/StatusBadge";
@@ -289,11 +290,15 @@ const OrderDetail = () => {
     if (!marketingCardsEnabled || !assignment?.order?.id || marketingCardLoading) return;
     setMarketingCardLoading(true);
     try {
-      const res = await axios.post(`${backendUrl}/api/marketing-cards/distributor/orders/${assignment.order.id}/attach`, {}, { headers: { token } });
+      const res = await axios.post(
+        `${backendUrl}/api/marketing-cards/distributor/orders/${assignment.order.id}/attach`,
+        { refresh: Boolean(marketingCard) },
+        { headers: { token } },
+      );
       if (!res.data.success) throw new Error(res.data.message);
       setMarketingCard(res.data.card);
       setChecklist((previous) => ({ ...previous, marketingCard: true, marketingCardId: res.data.card?.card?.cardCode || res.data.card?.cardCode || "attached" }));
-      toast.success("Marketing card attached to this order.");
+      toast.success(marketingCard ? "Marketing card refreshed." : "Marketing card attached to this order.");
     } catch (error) {
       toast.error(error.response?.data?.message || error.message || "Unable to attach a marketing card.");
     } finally {
@@ -760,8 +765,9 @@ const OrderDetail = () => {
                 <p className="text-xs font-black uppercase tracking-wider text-slate-900">Marketing card required</p>
                 <p className="mt-1 text-xs text-slate-600">Use one card from your confirmed inventory before packaging handoff.</p>
                 {marketingCard && <p className="mt-2 font-mono text-xs font-bold text-emerald-800">Attached: {marketingCard.card?.cardCode || marketingCard.cardCode}</p>}
+                {marketingCard?.card?.campaign?.name && <p className="mt-1 text-[11px] font-semibold text-emerald-800">Campaign: {marketingCard.card.campaign.name}</p>}
               </div>
-              {!marketingCard && !isDispatchLocked && <button type="button" onClick={handleAttachMarketingCard} disabled={marketingCardLoading} className="shrink-0 rounded-xl bg-slate-950 px-3 py-2 text-[11px] font-bold text-white disabled:opacity-50">{marketingCardLoading ? "Attaching..." : "Attach random card"}</button>}
+              {!isDispatchLocked && <button type="button" onClick={handleAttachMarketingCard} disabled={marketingCardLoading} className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-950 px-3 py-2 text-[11px] font-bold text-white disabled:opacity-50">{marketingCard && <RefreshCw className="h-3.5 w-3.5" />}{marketingCardLoading ? (marketingCard ? "Refreshing..." : "Attaching...") : marketingCard ? "Refresh card" : "Attach campaign card"}</button>}
             </div>
           </div>
         )}
@@ -1723,6 +1729,7 @@ const OrderDetail = () => {
         onClose={() => setChecklistModalOpen(false)}
         onConfirm={handleChecklistConfirm}
         isDistributor={isDistributor}
+        allowMarketingCardRefresh={!isDispatchLocked}
         platformFeatures={{ loyaltyEnabled, marketingCardsEnabled, lettersEnabled }}
       />
     </div>

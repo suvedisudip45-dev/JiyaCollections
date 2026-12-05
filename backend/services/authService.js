@@ -14,6 +14,7 @@ import { normalizeRefreshPortal } from "../utils/refreshCookie.js";
 import { hasMfaEvidence, isMfaEnforced } from "../security/mfaPolicy.js";
 import { recordSystemAudit } from "./auditService.js";
 import { logger } from "../utils/logger.js";
+import { decryptPasswordEnvelope } from "../utils/passwordEncryption.js";
 
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
@@ -36,7 +37,22 @@ export const normalizeIdentifier = (rawIdentifier) => {
 /**
  * Safe password resolution (decrypts AES-256 payload if present, or accepts plain string)
  */
-export const resolvePassword = (body = {}) => {
+export const resolvePassword = (
+  body = {},
+  { expectedPurpose, requireEnvelope = false } = {},
+) => {
+  if (body.passwordEnvelope) {
+    try {
+      return decryptPasswordEnvelope(body.passwordEnvelope, { expectedPurpose });
+    } catch (error) {
+      if (error?.code === "PASSWORD_ENCRYPTION_NOT_CONFIGURED") throw error;
+      throw new Error("Invalid encrypted credentials.");
+    }
+  }
+  if (requireEnvelope) {
+    throw new Error("Encrypted credentials are required.");
+  }
+
   const { password, encryptedPassword } = body;
   if (encryptedPassword) {
     try {

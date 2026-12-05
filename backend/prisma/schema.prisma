@@ -633,6 +633,7 @@ model Product {
   manufacturerProductionCostLayers ManufacturerInventoryCostLayer[]
   inventorySkus                    InventorySku[]
   deliveryChargeNegotiations       DistributorDeliveryChargeNegotiation[]
+  marketingCampaignRule            MarketingCampaignProductRule?
 
   @@index([published])
   @@index([category])
@@ -3791,10 +3792,22 @@ model MarketingCampaign {
   batches             MarketingCardBatch[]
   cards               MarketingCard[]
   benefits            MarketingBenefit[]
+  productRules        MarketingCampaignProductRule[]
   settlements         MarketingPartnerSettlement[]
 
   @@index([marketingPartnerId, status])
   @@index([targetScopeType, targetProvince, targetDistrict], map: "MktCampaign_scope_province_district_idx")
+}
+
+model MarketingCampaignProductRule {
+  productId  String            @id
+  campaignId String
+  createdAt  DateTime          @default(now())
+  updatedAt  DateTime          @updatedAt
+  product    Product           @relation(fields: [productId], references: [id], onDelete: Cascade)
+  campaign   MarketingCampaign @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+
+  @@index([campaignId])
 }
 
 model MarketingCardBatch {
@@ -3821,6 +3834,7 @@ model MarketingCard {
   isPublic               Boolean                      @default(false)
   campaignId             String
   batchId                String
+  serialNumber           Int                          @default(0)
   assignedManufacturerId String?
   assignedDistributorId  String?
   hasBenefit             Boolean                      @default(false)
@@ -3848,6 +3862,7 @@ model MarketingCard {
   benefitRedemptions     MarketingBenefitRedemption[]
 
   @@index([campaignId, physicalStatus])
+  @@index([campaignId, physicalStatus, serialNumber])
   @@index([partnerId, campaignId, physicalStatus])
   @@index([assignedManufacturerId, physicalStatus])
   @@index([assignedDistributorId, physicalStatus])
@@ -3988,6 +4003,7 @@ model MarketingCardEvent {
 
   @@index([cardId, createdAt])
   @@index([eventType, createdAt])
+  @@index([referenceId, eventType, cardId])
 }
 
 model MarketingPartnerSettlement {

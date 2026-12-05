@@ -1,4 +1,5 @@
 import bcrypt from "bcryptjs";
+import { validateStrongPassword } from "../utils/passwordPolicy.js";
 import validator from "validator";
 import { prisma } from "../config/db.js";
 import { ALL_FUNCTION_PERMISSION, hasPermission, invalidatePermissionCache, resolveAccountPermissions } from "./rbacService.js";
@@ -359,7 +360,8 @@ export const createAdminUser = async ({ actorAccountId, actorContext, input }, {
   if (!displayName || !firstName || !lastName) {
     throw createServiceError("Display name, first name, and last name are required.", 400, "ADMIN_NAME_REQUIRED");
   }
-  if (password.length < 8) throw createServiceError("Initial password must be at least 8 characters.", 400, "WEAK_PASSWORD");
+  const passwordPolicyError = validateStrongPassword(password);
+  if (passwordPolicyError) throw createServiceError(passwordPolicyError, 400, "WEAK_PASSWORD");
 
   return client.$transaction(async (tx) => {
     const roles = await getGrantableAdminRoles(tx, input.roleIds, actorAccountId);

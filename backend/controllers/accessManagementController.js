@@ -17,6 +17,7 @@ import {
   updatePortalUser,
 } from "../services/accessManagementService.js";
 import { recordSystemAudit } from "../services/auditService.js";
+import { decryptPasswordEnvelope } from "../utils/passwordEncryption.js";
 
 const actorContextFromRequest = (req) => ({
   actorId: req.auth?.accountId,
@@ -116,10 +117,13 @@ export const setMarketingPartnerUserStatus = setUserStatus("MARKETING_PARTNER");
 
 export const createAdmin = async (req, res) => {
   try {
+    const password = decryptPasswordEnvelope(req.body?.passwordEnvelope, {
+      expectedPurpose: "ADMIN_USER_CREATE",
+    });
     const result = await createAdminUser({
       actorAccountId: req.auth.accountId,
       actorContext: actorContextFromRequest(req),
-      input: req.body,
+      input: { ...req.body, password },
     });
     return res.status(201).json({ success: true, ...result });
   } catch (error) {

@@ -6,6 +6,7 @@ import { toast } from "react-toastify";
 import Pagination from "../components/Pagination";
 import { backendUrl } from "../App";
 import { usePermissions } from "../auth/PermissionsContext";
+import { encryptPassword } from "../utils/passwordEncryption";
 
 const PORTALS = [
   { key: "ADMIN", path: "admin", label: "Admin", read: "access:admin_users_read", update: "access:admin_users_update", deactivate: "access:admin_users_deactivate" },
@@ -191,8 +192,14 @@ const AccessUsers = ({ token }) => {
     setSaving(true);
     try {
       if (dialog.type === "create") {
+        const passwordEnvelope = await encryptPassword(form.password, "ADMIN_USER_CREATE", backendUrl);
         await axios.post(`${backendUrl}/api/admin/access/users/admin`, {
-          ...form,
+          displayName: form.displayName,
+          firstName: form.firstName,
+          lastName: form.lastName,
+          contactNumber: form.contactNumber,
+          email: form.email,
+          passwordEnvelope,
           roleIds: selectedRoleIds,
         }, { headers: { token } });
         toast.success("Admin account created. The user must change the initial password after signing in.");
@@ -380,7 +387,7 @@ const AccessUsers = ({ token }) => {
               </>}
               <label className="text-xs font-semibold text-slate-600">Email address<input required type="email" autoComplete="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900" /></label>
               <label className="text-xs font-semibold text-slate-600">Contact number<input value={form.contactNumber} onChange={(event) => setForm({ ...form, contactNumber: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900" /></label>
-              {dialog.type === "create" && <label className="text-xs font-semibold text-slate-600 sm:col-span-2">Initial password<input required minLength={8} type="password" autoComplete="new-password" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900" /><span className="mt-1 block font-normal text-slate-500">The new Admin must replace this password at first sign-in.</span></label>}
+              {dialog.type === "create" && <label className="text-xs font-semibold text-slate-600 sm:col-span-2">Initial password<input required minLength={8} type="password" autoComplete="new-password" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900" /><span className="mt-1 block font-normal text-slate-500">Use at least 8 characters with uppercase and lowercase letters, a number, and a special character. The new Admin must replace this password at first sign-in.</span></label>}
             </div>
             {dialog.type === "create" && <RoleChoices roles={roles} selected={selectedRoleIds} onToggle={toggleRole} />}
             <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">

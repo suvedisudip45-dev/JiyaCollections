@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from "react";
 import axios from "axios";
-import CryptoJS from "crypto-js";
 import { toast } from "react-toastify";
 import { ArrowLeft, Factory, Lock, Mail, ArrowRight, Shield, ShieldCheck, UserPlus, MapPin, Building, Phone, Calendar, Clock, RotateCcw, MailCheck, RefreshCw, Smartphone } from "lucide-react";
 import { useManufacturer } from "../context/ManufacturerContext";
@@ -8,17 +7,7 @@ import { getDistrictsForProvince, useLocationLookups } from "../utils/locationLo
 import { storeAuthTokens } from "../auth/tokenStorage";
 import PasswordResetFlow from "../components/PasswordResetFlow";
 import OtpInput from "../components/OtpInput";
-
-const encryptValue = (plaintext) => {
-  const key = CryptoJS.enc.Hex.parse(import.meta.env.VITE_AES_KEY);
-  const iv = CryptoJS.enc.Hex.parse(import.meta.env.VITE_AES_IV);
-  const encrypted = CryptoJS.AES.encrypt(plaintext, key, {
-    iv,
-    mode: CryptoJS.mode.CBC,
-    padding: CryptoJS.pad.Pkcs7,
-  });
-  return encrypted.ciphertext.toString(CryptoJS.enc.Base64);
-};
+import { encryptPassword, getPasswordPolicyError } from "../utils/passwordEncryption";
 
 const isValidNepalMobileNumber = (value = "") => {
   const digits = String(value || "").replace(/\D/g, "");
@@ -242,10 +231,11 @@ const Login = () => {
     setLoading(true);
     try {
       if (loginStep === "credentials") {
+        const passwordEnvelope = await encryptPassword(password, "AUTH_LOGIN", backendUrl);
         const response = await axios.post(`${backendUrl}/api/auth/login`, {
           email: email.trim().toLowerCase(),
-          targetPortal: encryptValue(loginPortal),
-          encryptedPassword: encryptValue(password),
+          targetPortal: loginPortal,
+          passwordEnvelope,
         }, { withCredentials: true });
         if (response.data.requiresTwoFactor) {
           setChallenge(response.data);
@@ -328,8 +318,9 @@ const Login = () => {
       toast.error("Please enter a valid email address");
       return;
     }
-    if (!registerForm.password || registerForm.password.length < 8) {
-      toast.error("Password must be at least 8 characters");
+    const manufacturerPasswordError = getPasswordPolicyError(registerForm.password);
+    if (manufacturerPasswordError) {
+      toast.error(manufacturerPasswordError);
       return;
     }
     if (!registerForm.province || !registerForm.district || !registerForm.city) {
@@ -359,6 +350,8 @@ const Login = () => {
 
       const payload = {
         ...registerForm,
+        passwordEnvelope: await encryptPassword(registerForm.password, "MANUFACTURER_SIGNUP", backendUrl),
+        password: undefined,
         name: registerForm.businessName,
         phone: registerForm.phone.replace(/[^0-9]/g, "").replace(/^0+/, "").replace(/^977/, ""),
         pickupContactPhone: registerForm.pickupContactPhone ? registerForm.pickupContactPhone.replace(/[^0-9]/g, "").replace(/^0+/, "").replace(/^977/, "") : "",
@@ -400,8 +393,9 @@ const Login = () => {
       toast.error("Please enter a valid email address.");
       return;
     }
-    if (distributorForm.password.length < 8) {
-      toast.error("Password must be at least 8 characters.");
+    const distributorPasswordError = getPasswordPolicyError(distributorForm.password);
+    if (distributorPasswordError) {
+      toast.error(distributorPasswordError);
       return;
     }
     if (!isValidNepalMobileNumber(distributorForm.phone)) {
@@ -413,6 +407,8 @@ const Login = () => {
     try {
       const response = await axios.post(`${backendUrl}/api/distributor/register`, {
         ...distributorForm,
+        passwordEnvelope: await encryptPassword(distributorForm.password, "DISTRIBUTOR_SIGNUP", backendUrl),
+        password: undefined,
         name: distributorForm.name.trim(),
         email: distributorForm.email.trim().toLowerCase(),
         phone: distributorForm.phone.replace(/[^0-9]/g, "").replace(/^0+/, "").replace(/^977/, ""),
@@ -482,6 +478,7 @@ const Login = () => {
                 </label>
                 <label className="block text-xs font-semibold text-slate-300">Secure Password *
                   <input required type="password" minLength={8} value={distributorForm.password} onChange={(event) => setDistributorForm((prev) => ({ ...prev, password: event.target.value }))} className="mt-1.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-sm text-white" />
+                  <span className="mt-1 block text-[11px] font-normal text-slate-400">At least 8 characters with uppercase and lowercase letters, a number, and a special character.</span>
                 </label>
               </div>
             </section>
@@ -667,11 +664,13 @@ const Login = () => {
                     <input
                       type="password"
                       required
+                      minLength={8}
                       placeholder="••••••••"
                       value={registerForm.password}
                       onChange={(e) => setRegisterForm({ ...registerForm, password: e.target.value })}
                       className="w-full bg-slate-950/80 border border-slate-800 rounded-xl px-4 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition-colors"
                     />
+                    <p className="mt-1 text-[11px] text-slate-400">At least 8 characters with uppercase and lowercase letters, a number, and a special character.</p>
                   </div>
                 </div>
               </div>

@@ -118,7 +118,7 @@ The backend mounts the following major route groups in `backend/server.js`:
 | `/api/manufacturer-inventory` | Manufacturer stock and inventory adjustments |
 | `/api/assignment` and `/api/order-assignment` | Assignment flow |
 | `/api/delivery` and `/api/delivery-job` | Delivery lifecycle, NCM webhooks, settlements |
-| `/api/marketing-cards` | Marketing card lifecycle, partner/customer operations, and Own Store campaigns |
+| `/api/marketing-cards` | Marketing card lifecycle, partner/customer operations, Own Store campaigns, Admin product-to-campaign preferences, and distributor pre-handoff card refresh |
 | `/api/features` | Public feature flags and admin-only platform feature updates |
 | `/api/storefront-content` | Public storefront announcement, shared header/footer logo, card, footer, About, and terms content with permission-protected admin updates/image uploads |
 | `/webhooks`, `/api/ncm-webhook` | Delivery/NCM webhook receivers |
@@ -709,6 +709,7 @@ Own Store percentage discounts may set an optional `MarketingBenefit.maxDiscount
 - Privileged-portal MFA is enabled by default and controlled by the backend `MFA_ENABLED` environment variable (`true` or `false`). When enabled, `isMfaEnforced()` and token validation require MFA across login, refresh, workspace switching, and authentication middleware. When explicitly disabled, privileged portals use password-only authentication and MFA challenge endpoints are unavailable. Notification configuration does not change the MFA policy; with MFA enabled, unavailable notification delivery prevents privileged sign-in.
 - The code supports admin two-factor challenges and portal-specific authentication flows.
 - Password-change enforcement is active for admin accounts with `mustChangePassword`.
+- Admin, Manufacturer/Distributor, and Marketing Partner password changes use purpose-bound RSA-OAEP-256 + AES-256-GCM envelopes, require the current password, reject password reuse, and enforce an 8-character minimum with uppercase, lowercase, number, and special-character requirements. Configure `PASSWORD_ENCRYPTION_PRIVATE_KEY` as a backend-only RSA PKCS#8 private key of at least 3072 bits; production and non-loopback environments must use HTTPS. The envelope is transport protection, not a replacement for TLS or browser/XSS controls.
 
 ### Password recovery
 

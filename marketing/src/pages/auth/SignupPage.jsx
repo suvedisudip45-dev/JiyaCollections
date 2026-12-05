@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { AlertCircle, BadgeCheck, CheckCircle2, Loader2 } from "lucide-react";
 import { authApi } from "../../api/auth";
 import { getErrorMessage } from "../../api/client";
+import { getPasswordPolicyError } from "../../api/passwordEncryption";
 
 const SignupPage = () => {
   const navigate = useNavigate();
@@ -20,7 +21,8 @@ const SignupPage = () => {
     event.preventDefault();
     setError("");
     if (!form.name.trim() || !form.email.trim() || !form.password) return setError("Business name, email, and password are required.");
-    if (form.password.length < 8) return setError("Password must be at least 8 characters.");
+    const policyError = getPasswordPolicyError(form.password);
+    if (policyError) return setError(policyError);
     if (form.password !== form.confirmPassword) return setError("Passwords do not match.");
 
     setLoading(true);
@@ -79,6 +81,7 @@ const SignupPage = () => {
                   <div>
                     <label className="block text-sm font-semibold text-[var(--mp-ink)] mb-1.5" htmlFor="partner-password">Password</label>
                     <input id="partner-password" type="password" value={form.password} onChange={(event) => updateField("password", event.target.value)} className="w-full rounded-xl border border-[var(--mp-line)] px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500" required minLength={8} />
+                    <p className="mt-1 text-[11px] text-[var(--mp-muted)]">Use at least 8 characters with uppercase and lowercase letters, a number, and a special character.</p>
                   </div>
                   <div>
                     <label className="block text-sm font-semibold text-[var(--mp-ink)] mb-1.5" htmlFor="partner-confirm-password">Confirm Password</label>

@@ -21,7 +21,7 @@ const DISTRIBUTOR_REQUIRED_CHECKS = [
   ["packagingMaterialsVerified", "Packaging materials and seal verified"],
 ];
 
-const FulfillmentChecklistModal = ({ isOpen, assignment, checklist, benefits = {}, giftOptions, giftOptionsLoading = false, giftOptionsError = "", onRetryGiftOptions, marketingCard, marketingCardLoading = false, onAttachMarketingCard, currency = "Rs ", onClose, onConfirm, busy = false, isDistributor = false, platformFeatures = { lettersEnabled: true, marketingCardsEnabled: true, loyaltyEnabled: true } }) => {
+const FulfillmentChecklistModal = ({ isOpen, assignment, checklist, benefits = {}, giftOptions, giftOptionsLoading = false, giftOptionsError = "", onRetryGiftOptions, marketingCard, marketingCardLoading = false, onAttachMarketingCard, allowMarketingCardRefresh = true, currency = "Rs ", onClose, onConfirm, busy = false, isDistributor = false, platformFeatures = { lettersEnabled: true, marketingCardsEnabled: true, loyaltyEnabled: true } }) => {
   const [draft, setDraft] = useState(checklist);
   const [error, setError] = useState("");
   const [paperBillRequested, setPaperBillRequested] = useState(null);
@@ -223,15 +223,16 @@ const FulfillmentChecklistModal = ({ isOpen, assignment, checklist, benefits = {
                 <span className="min-w-0 flex-1">
                   Marketing partner card attached
                   {isMarketingCardAttached && <span className="mt-0.5 block font-mono text-[10px]">{attachedCardCode}</span>}
+                  {isMarketingCardAttached && marketingCard?.card?.campaign?.name && <span className="mt-0.5 block text-[10px]">Campaign: {marketingCard.card.campaign.name}</span>}
                 </span>
-                {!isMarketingCardAttached && onAttachMarketingCard && (
+                {onAttachMarketingCard && allowMarketingCardRefresh && (
                   <button
                     type="button"
                     onClick={onAttachMarketingCard}
-                    disabled={busy || marketingCardLoading}
+                    disabled={busy || marketingCardLoading || !allowMarketingCardRefresh}
                     className="rounded-lg bg-slate-950 px-3 py-2 text-[10px] font-bold text-white disabled:opacity-50"
                   >
-                    {marketingCardLoading ? "Attaching..." : "Attach card"}
+                    {marketingCardLoading ? (isMarketingCardAttached ? "Refreshing..." : "Attaching...") : isMarketingCardAttached ? "Refresh card" : "Attach card"}
                   </button>
                 )}
               </div>

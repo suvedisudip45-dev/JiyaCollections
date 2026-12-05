@@ -1,45 +1,25 @@
 import { prisma } from "../config/db.js";
 import bcrypt from "bcryptjs";
-import { decryptAES } from "../utils/crypto.js";
+import { decryptPasswordEnvelope } from "../utils/passwordEncryption.js";
+import { validateStrongPassword } from "../utils/passwordPolicy.js";
 import { logAuthEvent } from "../services/authService.js";
 
 /**
  * POST /api/user/admin/change-password
  * Protected by authAdmin middleware.
- * Body: { currentEncryptedPassword, currentIv, newEncryptedPassword, newIv }
+ * Body: authenticated AES-GCM password envelopes
  */
 const adminChangePassword = async (req, res) => {
   try {
     const { accountId, profileId } = req.auth;
-    const {
-      currentEncryptedPassword,
-      currentIv,
-      newEncryptedPassword,
-      newIv,
-    } = req.body;
-
-    if (
-      !currentEncryptedPassword ||
-      !currentIv ||
-      !newEncryptedPassword ||
-      !newIv
-    ) {
-      return res.json({
-        success: false,
-        message: "All password fields are required",
-      });
-    }
-
-    // Decrypt incoming AES-encrypted passwords
-    const currentPassword = decryptAES(currentEncryptedPassword, currentIv);
-    const newPassword = decryptAES(newEncryptedPassword, newIv);
-
-    if (!newPassword || newPassword.length < 8) {
-      return res.json({
-        success: false,
-        message: "New password must be at least 8 characters",
-      });
-    }
+    const currentPassword = decryptPasswordEnvelope(req.body?.currentPasswordEnvelope, {
+      expectedPurpose: "PASSWORD_CHANGE_CURRENT",
+    });
+    const newPassword = decryptPasswordEnvelope(req.body?.newPasswordEnvelope, {
+      expectedPurpose: "PASSWORD_CHANGE_NEW",
+    });
+    const policyError = validateStrongPassword(newPassword);
+    if (policyError) return res.status(400).json({ success: false, message: policyError });
 
     const [account, admin] = await Promise.all([
       prisma.authAccount.findUnique({ where: { id: accountId } }),
@@ -63,9 +43,15 @@ const adminChangePassword = async (req, res) => {
         status: "FAILED",
         failureReason: "INVALID_CURRENT_PASSWORD",
       });
-      return res.json({
+      return res.status(400).json({
         success: false,
         message: "Current password is incorrect",
+      });
+    }
+    if (currentPassword === newPassword) {
+      return res.status(400).json({
+        success: false,
+        message: "New password must be different from the current password.",
       });
     }
 
@@ -73,12 +59,13 @@ const adminChangePassword = async (req, res) => {
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(newPassword, salt);
 
+    const now = new Date();
     await prisma.$transaction([
       prisma.authAccount.update({
         where: { id: account.id },
         data: {
           passwordHash: hashedPassword,
-          passwordChangedAt: new Date(),
+          passwordChangedAt: now,
           mustChangePassword: false,
         },
       }),
@@ -101,8 +88,12 @@ const adminChangePassword = async (req, res) => {
     });
     res.json({ success: true, message: "Password changed successfully" });
   } catch (error) {
-    console.log(error);
-    res.json({ success: false, message: error.message });
+    const statusCode = error.statusCode || (error.code === "INVALID_PASSWORD_ENVELOPE" ? 400 : 500);
+    res.status(statusCode).json({
+      success: false,
+      message: statusCode >= 500 ? "Password could not be changed." : error.message,
+      code: error.code,
+    });
   }
 };
 

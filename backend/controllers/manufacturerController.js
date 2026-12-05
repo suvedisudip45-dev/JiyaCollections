@@ -9,7 +9,9 @@ import { isValidMobileNumber, normalizePhoneNumber } from "../utils/socialCustom
 import { getPagination, paginatedResponse } from "../utils/pagination.js";
 import { serializeRegistrationResponse } from "../dtos/registrationDto.js";
 import { assignAccountRole } from "../services/rbacService.js";
-import { setRefreshCookie } from "../utils/refreshCookie.js";
+import { login as unifiedLogin } from "./authController.js";
+import { decryptPasswordEnvelope } from "../utils/passwordEncryption.js";
+import { validateStrongPassword } from "../utils/passwordPolicy.js";
 import {
   invalidateLocationLookupCache,
   validateNcmLocationSelection,
@@ -89,38 +91,8 @@ const syncNcmBranches = async (req, res) => {
 
 // ─── LOGIN ───────────────────────────────────────────────────────────────────
 const loginManufacturer = async (req, res) => {
-  const ipAddress = req.ip || req.headers["x-forwarded-for"] || "";
-  const userAgent = req.headers["user-agent"] || "";
-  try {
-    const { email, password, identifier } = req.body;
-    const loginIdentifier = identifier || email;
-    if (!loginIdentifier || !password)
-      return res.json({ success: false, message: "Email and password required" });
-
-    const { authenticateAccount } = await import("../services/authService.js");
-    const authResult = await authenticateAccount({
-      identifier: loginIdentifier,
-      password,
-      targetPortal: "MANUFACTURER",
-      ipAddress,
-      userAgent,
-      correlationId: req.correlationId || null,
-    });
-
-    const safeManufacturer = { ...authResult.profile };
-    safeManufacturer.businessName = safeManufacturer.name || "";
-    setRefreshCookie(res, "MANUFACTURER", authResult.refreshToken, authResult.refreshTokenExpiresAt);
-    res.json({
-      success: true,
-      token: authResult.accessToken,
-      accessToken: authResult.accessToken,
-      refreshTokenExpiresAt: authResult.refreshTokenExpiresAt,
-      manufacturer: safeManufacturer,
-    });
-  } catch (error) {
-    console.error("loginManufacturer error:", error);
-    res.json({ success: false, message: error.message || "Invalid credentials" });
-  }
+  req.body = { ...(req.body || {}), portal: "MANUFACTURER", targetPortal: "MANUFACTURER" };
+  return unifiedLogin(req, res);
 };
 
 // ─── GET PROFILE ─────────────────────────────────────────────────────────────
@@ -167,7 +139,7 @@ const registerManufacturer = async (req, res) => {
       taxIdType,
       taxIdNumber,
       email,
-      password,
+      passwordEnvelope,
       phone,
       city,
       ncmPickupBranch,
@@ -186,6 +158,13 @@ const registerManufacturer = async (req, res) => {
       contractEnd,
       agreementNotes,
     } = req.body;
+    const password = decryptPasswordEnvelope(passwordEnvelope, {
+      expectedPurpose: "ADMIN_MANUFACTURER_CREATE",
+    });
+    const passwordPolicyError = validateStrongPassword(password);
+    if (passwordPolicyError) {
+      return res.status(400).json({ success: false, message: passwordPolicyError });
+    }
 
     const mfgName = (name || businessName || "").trim();
     if (!mfgName || !email || !password || !phone || !city) {
@@ -292,7 +271,11 @@ const registerManufacturer = async (req, res) => {
         res.json(serializeRegistrationResponse("Manufacturer registered successfully"));
   } catch (error) {
     console.error("registerManufacturer error:", error);
-    res.json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.statusCode ? error.message : "Unable to register manufacturer.",
+      code: error.code,
+    });
   }
 };
 
@@ -304,7 +287,7 @@ const registerManufacturerSelf = async (req, res) => {
       taxIdType,
       taxIdNumber,
       email,
-      password,
+      passwordEnvelope,
       phone,
       city,
       ncmPickupBranch,
@@ -323,6 +306,13 @@ const registerManufacturerSelf = async (req, res) => {
       contractEnd,
       agreementNotes,
     } = req.body;
+    const password = decryptPasswordEnvelope(passwordEnvelope, {
+      expectedPurpose: "MANUFACTURER_SIGNUP",
+    });
+    const passwordPolicyError = validateStrongPassword(password);
+    if (passwordPolicyError) {
+      return res.status(400).json({ success: false, message: passwordPolicyError });
+    }
 
     const mfgName = (name || businessName || "").trim();
     if (!mfgName || !email || !password || !phone || !city || !pickupAddress) {
@@ -423,7 +413,11 @@ const registerManufacturerSelf = async (req, res) => {
         res.json(serializeRegistrationResponse("Manufacturer registration submitted successfully. Admin review is required before your account becomes active."));
   } catch (error) {
     console.error("registerManufacturerSelf error:", error);
-    res.json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.statusCode ? error.message : "Unable to submit manufacturer registration.",
+      code: error.code,
+    });
   }
 };
 
