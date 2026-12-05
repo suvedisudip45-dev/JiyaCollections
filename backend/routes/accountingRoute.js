@@ -11,6 +11,7 @@ import {
   getTrialBalanceReport,
   getRealtimeFinancialStatements,
   getSubledgerReconciliation,
+  getCustomerReceivableCoverage,
   getCollaborationFeeCreditApplications,
   postCollaborationFeeCreditApplication,
   getFiscalYearsAndPeriods,
@@ -50,6 +51,7 @@ accountingRouter.get("/general-ledger/:accountId", authenticate, authorize("acco
 accountingRouter.get("/trial-balance", authenticate, authorize("accounting:trial_balance_read"), getTrialBalanceReport);
 accountingRouter.get("/financial-statements", authenticate, authorize("accounting:statements_read"), getRealtimeFinancialStatements);
 accountingRouter.get("/subledger-reconciliation", authenticate, authorize("accounting:subledger_read"), getSubledgerReconciliation);
+accountingRouter.get("/customer-receivable-coverage", authenticate, authorize("accounting:subledger_read"), getCustomerReceivableCoverage);
 accountingRouter.get("/collaboration-fee-credit-applications", authenticate, authorize("accounting:subledger_read"), getCollaborationFeeCreditApplications);
 accountingRouter.post("/collaboration-fee-credit-applications", authenticate, authorize("finance:receivable_collect"), postCollaborationFeeCreditApplication);
 

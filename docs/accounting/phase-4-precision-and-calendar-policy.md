@@ -676,3 +676,13 @@ Targeted Admin ESLint reported three `react/prop-types` errors at existing compo
 
 **R16: PARTIAL. P4.2: INCOMPLETE. Phase 4: INCOMPLETE. P4.3: NOT STARTED.** No new rounding policy or historical conversion was introduced.
 
+## 30. P4.2-R17 distributor settlement mutation Decimal increment (2026-11-17)
+
+- `backend/services/distributorFinanceService.js`: settlement request amounts are parsed and retained as Prisma Decimal values. Request caps, verified earning-document totals, initiated payout availability, request/AP remaining balances, Treasury sufficiency, allocation remainder, partial paid totals, full-payment status, and idempotent retry matching now use exact Decimal comparisons instead of JavaScript `Number` and epsilon thresholds. The existing transactional boundaries, serializable updates, optimistic concurrency guards, and payout idempotency keys remain in place.
+- The distributor statement keeps its current numeric summary fields and adds `summary.exactAmounts` decimal strings for settlement snapshots and exact request writes. Legacy payable settlement-history entries now serialize amount fields as decimal strings; the Admin history formatter already supports string amounts. Monetary values posted to Prisma and payment-accounting callbacks remain Decimal objects.
+- Input compatibility remains unchanged for standard string and numeric amounts. Numeric inputs at or above Rs. 10,000,000,000,000 are rejected with `INVALID_AMOUNT`; callers must send those larger values as decimal strings to preserve cents. Inputs remain positive and limited to two decimal places.
+- Added a regression test that settles a Rs. 100,000,000,000,000.01 payable through an exact partial amount and a final one-cent payment, and verifies a changed-cent idempotent retry is rejected. `node --test tests/distributorSelfDeliveryAndFinance.test.js` passed **31/31** with mocked Prisma clients/synthetic data.
+- No live database, historical balance, journal, or payout persistence check was performed. Decimal service tests do not establish atomicity or source-to-GL reconciliation against deployed data.
+
+**R17: IMPLEMENTED / SERVICE-TESTED; P4.2: INCOMPLETE. Phase 4: INCOMPLETE. P4.3: NOT STARTED.** Customer statement coverage, legacy distributor-rate estimates, broader source-to-GL completeness, and persisted/historical validation remain open.
+

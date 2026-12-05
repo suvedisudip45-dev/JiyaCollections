@@ -16,11 +16,11 @@ This plan unifies the original security/audit findings and the operational/data-
 
 | ID | Category | Severity | Issue Summary | Exact Code / Schema Location | Target Architectural Fix |
 |---|---|---|---|---|---|
-| **I-1** | Production & Inventory | **High** | Production completion debits company inventory and recognizes manufacturer AP before delivery. | `completeProduction()` in `manufacturerProductionController.js` (lines 693–727) | Remove GL posting from production completion; record cost layer only; recognize inventory/COGS at delivery (consignment). |
+| **I-1** | Production & Inventory | **Policy resolved** | Older documentation called accepted-production inventory/payable premature. The owner selected recognition at Admin acceptance of actual good production on 2026-12-04. | `completeProduction()` and `postManufacturerProductionAccounting()` | Retain accepted-production inventory/payable posting; delivery relieves inventory to COGS. Verify quantities, return reversals, source links, and no duplicate payable. |
 | **I-2** | Payout Evidence | **High** | Payout status marks records "paid" immediately without verified bank transfer evidence or lifecycle tracking. | `payManufacturerSettlement()` & `executeAdminDistributorSettlement()` | Implement multi-state payment lifecycle: transfer reference is *evidence*, requiring reconciliation to confirm settlement. |
-| **I-3** | Internal Controls | **High** | Manufacturer self-reported production counts drive inventory and payable without an Admin acceptance gate. | `completeProduction()` in `manufacturerProductionController.js` | Introduce Admin Acceptance & QA Gate (`ACCEPT_PRODUCTION`) before stock enters available inventory. |
+| **I-3** | Internal Controls | **Review** | Production completion now follows a post-production QA/Admin decision; preserve this gate and verify only accepted good units are received and posted. | Production review path in `manufacturerProductionController.js` | Keep the accepted-count gate inside the atomic inventory receipt, production completion, and payable journal transaction. |
 | **I-4** | Subledger Integrity | **Med-High** | Distributor settlements split between subledger-backed and unverified legacy AP creation. | `submitDistributorSettlementRequest()` in `distributorFinanceService.js` | Enforce subledger document backing; replace raw amount AP creation with verified claim documents. |
-| **I-5** | Document Lineage | **Medium** | Manufacturer payables are calculated from aggregate GL lines rather than discrete, bill-level accounting documents. | `getManufacturerSettlementSummary()` in `manufacturerSettlementService.js` | Generate discrete `AccountingDocument` (BILL) per completed production batch at customer delivery. |
+| **I-5** | Document Lineage | **Medium** | Manufacturer summaries combine accepted-production/delivery documents, legacy GL lines, and settlement-request data; the full 2160 control is not reconciled. | `getManufacturerSettlementSummary()` and accounting control coverage | Reconcile accepted-production bills, delivery-recognized legacy costs, local freight, return credits, and settled allocations without double counting. |
 | **I-6** | Treasury Controls | **Medium** | Treasury currency validation missing; payout accounts default to arbitrary bank GL mappings. | `treasuryAccountingService.js` & `accountingPostingEngine.js` | Enforce currency matching (NPR) and explicit GL account code mapping for CASH, BANK, and WALLET accounts. |
 | **I-7** | Data Precision & State Split | **High** | `FinancialAccount.currentBalance`, `CashTransaction.amount`, `AccountPayable`, and `AccountReceivable` store `Float` balances while GL uses `Decimal(18, 4)`. Independently mutable balances diverge. | `schema.prisma` lines 1029, 1049, 1441–1443, 1465–1467 | Additive migration to `Decimal(18, 4)`; deprecate manual balance updates; derive real-time balances from immutable ledger entries. |
 | **I-8** | Entity Attribution | **Medium** | Manufacturer settlement summaries match lines by supplier name string fallback and calculate completed payments only from settlement requests. | `manufacturerSettlementService.js` lines 7–10, 117 | Eliminate name-string matching (require strict `partyId` / `supplierId`); compute completed payments from subledger allocations and linked cash transactions. |
@@ -36,7 +36,7 @@ This plan unifies the original security/audit findings and the operational/data-
 Every proposed code and schema modification must adhere to these non-negotiable principles:
 
 1. **Posted Journals are Immutable:** A posted `JournalEntry` and `JournalLine` can never be edited or deleted. Corrections are strictly posted as linked reversal entries (`REVERSAL`).
-2. **Consignment Inventory Model:** Goods produced by manufacturers remain manufacturer-owned consignment inventory. Merchandise inventory asset (Account `1140`) and Manufacturer Payable (Account `2160`) are recognized **only upon delivery to customer**, never at production completion.
+2. **Accepted Production Recognition:** On Admin acceptance, recognize accepted good units as company inventory (1140) and the matching manufacturer payable (2160). At delivery, move the allocated accepted cost from inventory to COGS; do not recognize the same payable a second time. This owner decision (2026-12-04) supersedes the older consignment-until-delivery proposal.
 3. **Decimal Precision Throughout:** All monetary figures, exchange rates, and transaction balances must be stored and computed using `Prisma.Decimal` or arbitrary-precision math. JavaScript IEEE 754 `Number` floating point math is prohibited for monetary storage.
 4. **Subledger-to-GL Lineage:** Every operational transaction (cash movement, bill, invoice, credit note) must possess a 1-to-1 or 1-to-many link to an `AccountingDocument`, `AccountingEvent`, and balanced `JournalEntry`.
 5. **Separation of Evidence and Proof:** A bank reference number entered by an operator is *payment evidence*. It transitions a payout to `INITIATED`. Final settlement (`SETTLED`) requires bank confirmation or reconciliation against an uploaded bank statement / statement line.
@@ -87,55 +87,17 @@ Iteration A: Remove Premature Inventory Debit (I-1)
 
 ---
 
-### Iteration A — Remove Premature Inventory Debit at Production Completion (I-1)
+### Iteration A — Accepted Production Inventory And Payable Recognition (I-1)
 
-**Target:** Eliminate premature balance sheet expansion (inventory debit & payable credit) when a manufacturer marks a production batch complete.  
-**Files Affected:**
-- `backend/controllers/manufacturerProductionController.js` (function `completeProduction`)
-- `backend/services/inventoryCostService.js`
-- `backend/tests/manufacturerProductionCompletion.test.js` (new)
+**Policy decision:** On 2026-12-04, the owner selected recognition at Admin acceptance of actual good production. Do not remove the production journal or defer the same payable to customer delivery.
 
-#### Analysis & Code Change
-Currently, `completeProduction()` executes:
-```javascript
-// Lines 694-727 in manufacturerProductionController.js
-await postJournalEntry({
-  mappingKey: "INVENTORY", // Debits 1140 Merchandise Inventory
-  creditAccount: "MANUFACTURER_PAYABLE", // Credits 2160
-  amount: productionCogs,
-  ...
-});
-```
-This violates the consignment model where the manufacturer retains title until delivery to end consumers.
+**Current implementation:** `completeProduction()` records good units through the inventory-ledger receipt path and calls `postManufacturerProductionAccounting()` using the accepted cost and tax snapshots within the completion transaction. Delivery accounting relieves the accepted inventory layer to COGS.
 
-#### Implementation Steps
-1. In `completeProduction()`, remove the call to `postJournalEntry()`.
-2. Retain `ManufacturerInventory` quantity updates and `receiveCompletedProductionLine()` cost-layer creation.
-3. Record a durable, non-posting `AccountingEvent`:
-   ```javascript
-   await tx.accountingEvent.create({
-     data: {
-       idempotencyKey: `MANUFACTURER_PRODUCTION:${request.id}`,
-       sourceType: "MANUFACTURER_PRODUCTION",
-       sourceId: request.id,
-       eventType: "PRODUCTION_COMPLETED_COST_LAYER",
-       status: "POSTED",
-       payload: {
-         productionQuantity,
-         unitCost: fullyLoadedUnitCogs.toFixed(4),
-         manufacturerId: request.manufacturerId,
-         productId: request.productId
-       }
-     }
-   });
-   ```
-4. Delivery path (`postDeliveredOrderAccounting`) remains the sole recognized trigger for DR COGS (Account `5100`) and CR Manufacturer Payable (Account `2160`).
-
-#### Exit Gate Tests
-- [ ] Production completion increases `ManufacturerInventory` without creating any `JournalEntry` or `JournalLine`.
-- [ ] GL Account `1140` and `2160` remain unchanged after production completion.
-- [ ] Delivery of an order containing consignment stock correctly debits COGS and credits Manufacturer Payable based on recorded cost layers.
-- [ ] Unit test `manufacturerProductionCompletion.test.js` passes with 100% assertions.
+**Regression gates:**
+- [ ] Rejected or unaccepted production creates no inventory receipt or manufacturer payable.
+- [ ] Accepted production posts inventory, eligible input VAT, manufacturer payable, and accepted good quantity atomically and idempotently.
+- [ ] Delivery consumes the matching accepted layer and does not create a duplicate manufacturer payable.
+- [ ] Confirmed customer/manufacturer return reversals tie to the original accepted layer and payable.
 
 ---
 
@@ -248,7 +210,7 @@ model PayoutTransaction {
 
 ---
 
-### Iteration D — Bill-Level Manufacturer Payables & Subledger Allocation (I-5)
+### Iteration D — Accepted Production Bills & Subledger Allocation (I-5)
 
 **Target:** Transition manufacturer payables from ad-hoc GL aggregations to discrete, bill-level `AccountingDocument` entities.  
 **Files Affected:**
@@ -258,17 +220,18 @@ model PayoutTransaction {
 - `backend/tests/manufacturerBillLevelPayable.test.js` (new)
 
 #### Implementation Steps
-1. Upon delivery of goods (in `postDeliveredOrderAccounting`):
+1. At accepted production (in `postManufacturerProductionAccounting`):
    - Create an `AccountingDocument` of type `BILL` with `side: "PAYABLE"`:
-     - `documentNumber`: `BILL-MFG-{ORDER_ID}-{LINE_ID}`
+     - `documentNumber`: stable production-request reference
      - `partyId`: Manufacturer accounting party ID
-     - `originalAmount`: Cost layer amount for the delivered units
+     - `originalAmount`: Accepted good-unit production amount
      - `remainingAmount`: Original amount
      - `status`: `OPEN`
-2. Update `allocateManufacturerPaymentToDocuments()`:
+2. Keep delivery-recognized legacy costs documented separately and prevent them from duplicating accepted-production bills.
+3. Update `allocateManufacturerPaymentToDocuments()`:
    - When a payout is settled, allocate the payment amount FIFO against outstanding `BILL` documents.
    - Record an `AccountingAllocation` linking payment `JournalEntry` and the `AccountingDocument`.
-3. In `getManufacturerSettlementSummary()`, read outstanding balances directly from `AccountingDocument` aggregates rather than parsing raw GL lines.
+4. In `getManufacturerSettlementSummary()`, distinguish document-backed accepted production from historical GL-only costs and disclose unreconciled credits/payments.
 
 #### Exit Gate Tests
 - [ ] Every delivered customer order with consignment items generates a discrete `BILL` document.
@@ -590,7 +553,7 @@ node --test \
 
 | Iteration | Description | Primary Owner | Reviewer | Status |
 |---|---|---|---|---|
-| **Iteration A** | Remove Premature Inventory Debit | Backend Engineer | Lead Architect | ◻ Ready |
+| **Iteration A** | Accepted Production Recognition | Backend Engineer | Lead Architect | Policy confirmed; regression verification pending |
 | **Iteration B** | Admin Acceptance & QA Gate | Backend Engineer | Operations Lead | ◻ Ready |
 | **Iteration C** | Payment Lifecycle FSM & Evidence | Backend Engineer | Compliance Officer | ◻ Ready |
 | **Iteration D** | Bill-Level Manufacturer Payables | Backend Engineer | Lead Architect | ◻ Ready |

@@ -9,10 +9,10 @@ Replace manufacturer-entered on-hand quantity changes with an auditable producti
 1. The manufacturer inventory API lists published products and their configured variants.
 2. Before this workflow, the manufacturer could directly submit absolute quantities per size/color and a proposed product cost. The API calculated quantity deltas, upserted `ManufacturerInventory`, wrote `ManufacturerInventoryMovement` rows, and synchronized aggregate product stock. The API now rejects quantity increases through this route; non-increasing stock corrections and cost proposals remain available.
 3. The stock update does not create a production request, approval, cost lot, payable, or payment event.
-4. Manufacturer COGS is currently snapshotted from the approved manufacturer/product cost when an order is accepted. On successful delivery, `postDeliveredOrderAccounting` debits COGS and credits the manufacturer payable. A confirmed delivery return reverses the existing sale/COGS/payable posting.
+4. Admin acceptance of completed production snapshots approved cost and posts inventory plus manufacturer payable. Successful delivery debits COGS and credits inventory for those accepted-production layers; it must not accrue the same payable again. Legacy/unlayered units can retain the delivery-accrued payable path. Customer returns reverse sales and the applicable COGS/inventory amounts; they do not reverse accepted-production payable unless a separate supplier-return event is approved and linked.
 5. `payManufacturer` settles the posted payable in full or in part, checks treasury funds, supports a `DISCOUNT` or `FINE` adjustment, records a cash transaction, updates the generic payable, and posts supplier-payment accounting.
 
-The legacy payable trigger was the delivered sale, not the inventory quantity update. The production workflow adds the missing production-receipt trigger without changing legacy inventory or order history.
+The legacy payable trigger was the delivered sale, not the inventory quantity update. The production workflow adds the accepted-production inventory/payable trigger for new batches without rewriting legacy inventory or order history.
 
 ## Confirmed business rules
 

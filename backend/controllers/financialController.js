@@ -3025,8 +3025,6 @@ export const getPayablesAndReceivables = async (req, res) => {
       accounts,
       manufacturers,
       orders,
-      products,
-      manufacturerInventories,
       ncmSettlements,
       supplierCashOutflows,
       recentSettlementTransactions,
@@ -3073,12 +3071,6 @@ export const getPayablesAndReceivables = async (req, res) => {
           items: true,
           deliveryOrder: { select: { manufacturerId: true, state: true } },
         },
-      }),
-      prisma.product.findMany({
-        select: { id: true, costPrice: true },
-      }),
-      prisma.manufacturerInventory.findMany({
-        select: { manufacturerId: true, productId: true, agreedCostPrice: true, proposedCostPrice: true },
       }),
       prisma.deliveryFinancialSettlement.findMany({
         where: { settlementState: { notIn: ["SETTLED", "CANCELLED"] } },
@@ -3365,8 +3357,6 @@ export const getPayablesAndReceivables = async (req, res) => {
       receivables,
       manufacturers,
       orders,
-      products,
-      manufacturerInventories,
       supplierCashOutflows,
       distributorSettlementRequests: subledgerSettlementRequests,
       distributorEarningDocuments: reservedEarningDocuments,
@@ -3386,6 +3376,7 @@ export const getPayablesAndReceivables = async (req, res) => {
       data: {
         payables: reportedPayables,
         receivables: reportedReceivables,
+        partySourceExceptions: partyReport.partySourceExceptions,
         accounts,
         recentTransactions: (recentSettlementTransactions || []).map((tx) => ({
           id: tx.id,
@@ -4645,7 +4636,7 @@ export const collectReceivable = async (req, res) => {
           where: { referenceType: "MANUFACTURER_DIRECT", referenceId: directManufacturerId },
         });
       })();
-      const [manufacturer, orders, products, manufacturerInventories, sourceReceivable] = await Promise.all([
+      const [manufacturer, orders, sourceReceivable] = await Promise.all([
         client.manufacturer.findUnique({ where: { id: directManufacturerId } }),
         client.order.findMany({
           where: {
@@ -4655,19 +4646,13 @@ export const collectReceivable = async (req, res) => {
           },
           include: { deliveryOrder: { select: { manufacturerId: true } } },
         }),
-        client.product.findMany({ select: { id: true, costPrice: true } }),
-        client.manufacturerInventory.findMany({
-          where: { manufacturerId: directManufacturerId },
-          select: { manufacturerId: true, productId: true, agreedCostPrice: true, proposedCostPrice: true },
-        }),
         sourceReceivablePromise,
       ]);
       if (!manufacturer) return null;
       const totalAmount = calculateManufacturerDirectReceivableTotal({
         manufacturerId: directManufacturerId,
         orders,
-        products,
-        manufacturerInventories,
+        requireCostSnapshots: true,
       });
       const receivedAmount = sourceReceivable?.receivedAmount || "0";
       if (compareDecimals(receivedAmount, totalAmount) > 0) {

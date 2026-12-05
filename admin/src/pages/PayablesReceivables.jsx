@@ -786,6 +786,22 @@ const PayablesReceivables = ({ token }) => {
         </div>
       </div>
 
+      {data?.partySourceExceptions?.length > 0 && (
+        <section className="rounded-xl border border-rose-300 bg-rose-50 p-4">
+          <h2 className="text-sm font-bold text-rose-950">Manufacturer balances need source review</h2>
+          <p className="mt-1 text-[11px] text-rose-800">
+            Accepted cost snapshots are missing for these historical orders. They are excluded from synthesized balances; do not settle from an estimate.
+          </p>
+          <ul className="mt-2 space-y-1 text-[11px] text-rose-800">
+            {data.partySourceExceptions.map((exception) => (
+              <li key={`${exception.manufacturerId}-${exception.status}`}>
+                {exception.manufacturerName}: {exception.status.replaceAll("_", " ")}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {initiatedPayouts.length > 0 && (
         <section className="rounded-xl border border-amber-300 bg-amber-50 p-4">
           <div className="mb-3">
@@ -1330,6 +1346,7 @@ const PayablesReceivables = ({ token }) => {
                   <div className="space-y-2.5">
                     {openP.map(p=>{
                       const over=typeof p.isOverdue==="boolean" ? p.isOverdue : isOverdue(p.dueDate);
+                      const requiresPartySourceReview=p.isPartyBalance&&p.sourceConsistencyStatus==="MISSING_COST_SNAPSHOT";
                       const hasPaidAmount=p.isExpenseLinked||p.isPartyBalance
                         ? compareDecimalStrings(p.paidAmount || "0", "0") > 0
                         : p.paidAmount > 0;
@@ -1351,6 +1368,7 @@ const PayablesReceivables = ({ token }) => {
                                 <StatusBadge status={p.status}/><PriorityBadge priority={p.priority}/>
                                 {over&&<span className="text-[10px] font-bold text-red-600 bg-red-100 px-2 py-0.5 rounded-full animate-pulse">OVERDUE</span>}
                                 {p.isExpenseLinked&&p.sourceConsistencyStatus!=="MATCH"&&<span className="text-[10px] font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full">SOURCE LINK NEEDS REVIEW</span>}
+                                {p.isPartyBalance&&p.sourceConsistencyStatus==="MISSING_COST_SNAPSHOT"&&<span className="text-[10px] font-bold text-rose-700 bg-rose-100 px-2 py-0.5 rounded-full">COST SNAPSHOT MISSING</span>}
                               </div>
                               <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] text-slate-500">
                                 <span>To: <b className="text-slate-700">{p.payeeName}</b></span>
@@ -1380,7 +1398,9 @@ const PayablesReceivables = ({ token }) => {
                               <div className="text-right"><p className="text-base font-black text-red-700">{fmt(p.remainingBalance)}</p>{totalDiffersFromRemaining&&<p className="text-[10px] text-slate-400">of {fmt(p.totalAmount)}</p>}</div>
                               {canSettlePayable&&<div className="flex flex-col gap-1.5">
                                 {p.isAccountingDocument&&p.latestPayoutStatus==="SETTLED"&&p.latestPayoutId&&<button onClick={()=>{setShowRevert({type:"MARKETING_CPA_PAYABLE",recordId:p.id,payoutId:p.latestPayoutId,title:p.title,amount:p.latestPayoutAmount,partyName:p.payeeName});setRevertReason("");setCorrectionMode("RETURNED_FUNDS");setEvidenceReference("");}} className="px-3 py-1.5 bg-amber-100 text-amber-700 text-[10px] font-bold rounded-lg hover:bg-amber-200 whitespace-nowrap">↩ Return Latest Payment</button>}
-                                <button onClick={()=>{setShowSettle(p);setSForm({amount:String(p.remainingBalance),fromAccountId:accounts[0]?.id||"",notes:"",externalPaymentReference:"",bankEvidenceReference:"",failureReason:"",payoutId:"",partial:false,adjustmentType:"NONE",adjustmentAmount:""});}} className="px-3.5 py-2 bg-slate-900 text-white text-[11px] font-bold rounded-xl hover:bg-slate-700 whitespace-nowrap shadow-sm">💳 Pay Now</button>
+                                {requiresPartySourceReview
+                                  ? <span className="max-w-40 text-right text-[10px] text-rose-700">Payment blocked: accepted cost snapshot missing</span>
+                                  : <button onClick={()=>{setShowSettle(p);setSForm({amount:String(p.remainingBalance),fromAccountId:accounts[0]?.id||"",notes:"",externalPaymentReference:"",bankEvidenceReference:"",failureReason:"",payoutId:"",partial:false,adjustmentType:"NONE",adjustmentAmount:""});}} className="px-3.5 py-2 bg-slate-900 text-white text-[11px] font-bold rounded-xl hover:bg-slate-700 whitespace-nowrap shadow-sm">💳 Pay Now</button>}
                               </div>}
                             </div>
                           </div>
@@ -1456,6 +1476,7 @@ const PayablesReceivables = ({ token }) => {
                                 <span className="text-base">{ICON_MAP[r.category]||"💰"}</span>
                                 <p className="text-sm font-bold text-slate-900 truncate">{r.title}</p>
                                 <StatusBadge status={r.status}/>
+                                {r.isPartyBalance&&r.sourceConsistencyStatus==="MISSING_COST_SNAPSHOT"&&<span className="text-[10px] font-bold text-rose-700 bg-rose-100 px-2 py-0.5 rounded-full">COST SNAPSHOT MISSING</span>}
                                 {over&&<span className="text-[10px] font-bold text-amber-600 bg-amber-100 px-2 py-0.5 rounded-full">OVERDUE</span>}
                               </div>
                               <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] text-slate-500">

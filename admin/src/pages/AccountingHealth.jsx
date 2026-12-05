@@ -8,6 +8,13 @@ import AccountingPostingStatusBanner from "../components/AccountingPostingStatus
 import { usePermissions } from "../auth/PermissionsContext";
 import { compareDecimalStrings, formatNprAmount } from "../utils/decimalDisplay";
 
+const CoverageMetric = ({ label, value }) => (
+  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+    <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">{label}</p>
+    <p className="mt-1 break-words text-sm font-black text-slate-900">{value}</p>
+  </div>
+);
+
 const ManufacturerPayableReconciliationSection = ({ title, sourceLabel, reconciliation = {} }) => {
   const rows = reconciliation.sources || [];
 
@@ -73,6 +80,9 @@ const ManufacturerPayableReconciliationSection = ({ title, sourceLabel, reconcil
 
 const AccountingHealth = ({ token }) => {
   const [reconciliation, setReconciliation] = useState(null);
+  const [customerReceivableCoverage, setCustomerReceivableCoverage] = useState(null);
+  const [customerReceivableCoverageLoading, setCustomerReceivableCoverageLoading] = useState(true);
+  const [customerReceivableCoverageError, setCustomerReceivableCoverageError] = useState("");
   const [trialBalanceData, setTrialBalanceData] = useState(null);
   const [financialStatements, setFinancialStatements] = useState(null);
   const [collaborationFeeCredits, setCollaborationFeeCredits] = useState([]);
@@ -91,6 +101,8 @@ const AccountingHealth = ({ token }) => {
   const fetchHealthData = useCallback(async () => {
     try {
       setLoading(true);
+      setCustomerReceivableCoverageLoading(true);
+      setCustomerReceivableCoverageError("");
       const [recRes, tbRes, stmtRes] = await Promise.all([
         axios.get(`${backendUrl}/api/accounting/subledger-reconciliation`, { headers: { token } }),
         axios.get(`${backendUrl}/api/accounting/trial-balance`, { headers: { token } }),
@@ -105,6 +117,24 @@ const AccountingHealth = ({ token }) => {
       }
       if (stmtRes.data.success) {
         setFinancialStatements(stmtRes.data);
+      }
+      try {
+        const customerArRes = await axios.get(
+          `${backendUrl}/api/accounting/customer-receivable-coverage`,
+          { headers: { token } },
+        );
+        if (!customerArRes.data.success || !customerArRes.data.coverage) {
+          throw new Error(customerArRes.data.message || "Customer receivable coverage was unavailable.");
+        }
+        setCustomerReceivableCoverage(customerArRes.data.coverage);
+      } catch (error) {
+        console.error("Failed to load customer receivable coverage", error);
+        setCustomerReceivableCoverage(null);
+        setCustomerReceivableCoverageError(
+          error.response?.data?.message || error.message || "Unable to load customer receivable coverage.",
+        );
+      } finally {
+        setCustomerReceivableCoverageLoading(false);
       }
       try {
         const creditRes = await axios.get(`${backendUrl}/api/accounting/collaboration-fee-credit-applications`, { headers: { token } });
@@ -122,6 +152,10 @@ const AccountingHealth = ({ token }) => {
     } catch (err) {
       console.error(err);
       toast.error("Failed to compile accounting reconciliation health data");
+      setCustomerReceivableCoverageLoading(false);
+      setCustomerReceivableCoverageError(
+        err.response?.data?.message || err.message || "Unable to load customer receivable coverage.",
+      );
     } finally {
       setLoading(false);
     }
@@ -200,6 +234,12 @@ const AccountingHealth = ({ token }) => {
   const partySubledgers = reconciliation?.partySubledgers || [];
   const generalLedgerBalances = reconciliation?.generalLedgerBalances || {};
   const generalLedgerAccountRows = generalLedgerBalances.accounts || [];
+  const customerArCoverage = customerReceivableCoverage || {};
+  const customerArCoverageSummary = customerArCoverage.summary || {};
+  const customerArSourceExceptions = customerArCoverage.sourceDocumentExceptions || [];
+  const customerArDocumentExceptions = customerArCoverage.documentIntegrityExceptions || [];
+  const customerArPartyExceptions = customerArCoverage.partyBalanceExceptions || [];
+  const legacyCustomerArExamples = customerArCoverage.legacyReceivables?.examples || [];
   const controlCoverage = reconciliation?.accountingControlCoverage || {};
   const controlCoverageRows = controlCoverage.controls || [];
   const ncmCarrierFees = reconciliation?.ncmCarrierFeeReconciliation || {};
@@ -735,9 +775,9 @@ const AccountingHealth = ({ token }) => {
 
       <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
         <div className="border-b border-slate-100 px-5 py-4">
-          <h2 className="text-sm font-bold text-slate-900">Distributor &amp; NCM Party Subledgers</h2>
+          <h2 className="text-sm font-bold text-slate-900">Party Subledgers (Source-Scoped)</h2>
           <p className="mt-1 text-xs text-slate-500">
-            Open source documents compared with their mapped control accounts. Historical/unmatched balances remain flagged for reconciliation.
+            Known customer, manufacturer, distributor, and NCM documents compared with GL control balances. These source-scoped comparisons do not establish full account reconciliation.
           </p>
         </div>
         <div className="overflow-x-auto">
@@ -749,7 +789,7 @@ const AccountingHealth = ({ token }) => {
                 <th className="px-5 py-3 text-right font-semibold">Open documents</th>
                 <th className="px-5 py-3 text-right font-semibold">Subledger</th>
                 <th className="px-5 py-3 text-right font-semibold">GL</th>
-                <th className="px-5 py-3 text-right font-semibold">Variance</th>
+                <th className="px-5 py-3 text-right font-semibold">Scope difference</th>
                 <th className="px-5 py-3 text-right font-semibold">Status</th>
               </tr>
             </thead>
@@ -761,12 +801,12 @@ const AccountingHealth = ({ token }) => {
                   <td className="px-5 py-3 text-right">{Number(row.documentCount || 0).toLocaleString()}</td>
                   <td className="px-5 py-3 text-right font-mono">Rs {Number(row.subledgerTotal || 0).toLocaleString()}</td>
                   <td className="px-5 py-3 text-right font-mono">Rs {Number(row.glControlBalance || 0).toLocaleString()}</td>
-                  <td className={`px-5 py-3 text-right font-mono ${Number(row.variance || 0) === 0 ? "text-emerald-700" : "text-rose-700"}`}>
+                  <td className={`px-5 py-3 text-right font-mono ${row.isSourceScopedMatch ? "text-emerald-700" : "text-rose-700"}`}>
                     Rs {Number(row.variance || 0).toLocaleString()}
                   </td>
                   <td className="px-5 py-3 text-right">
-                    <span className={`rounded-full px-2 py-1 text-[10px] font-bold ${row.isReconciled ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
-                      {row.isReconciled ? "MATCH" : "REVIEW"}
+                    <span className={`rounded-full px-2 py-1 text-[10px] font-bold ${row.isSourceScopedMatch ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
+                      {row.isSourceScopedMatch ? "SCOPE MATCH" : "REVIEW"}
                     </span>
                   </td>
                 </tr>
@@ -779,6 +819,152 @@ const AccountingHealth = ({ token }) => {
             </tbody>
           </table>
         </div>
+      </section>
+
+      <section className="overflow-hidden rounded-2xl border border-sky-200 bg-white shadow-xs">
+        <div className="border-b border-sky-100 px-5 py-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Customer Receivable Source Coverage</h2>
+              <p className="mt-1 max-w-4xl text-xs leading-5 text-slate-600">
+                Compares customer-party NPR receivable documents with party-tagged 1130 journal activity and checks posted delivery-sale receivables against direct-order invoices. Legacy AccountReceivable records are shown separately and are not matched by payer name.
+              </p>
+            </div>
+            <span className="rounded-full bg-amber-100 px-2.5 py-1 text-[10px] font-bold text-amber-900">
+              PARTIAL · NOT FULLY RECONCILED
+            </span>
+          </div>
+        </div>
+        {customerReceivableCoverageLoading ? (
+          <p className="p-5 text-sm text-slate-500">Loading customer receivable coverage…</p>
+        ) : customerReceivableCoverageError ? (
+          <p role="alert" className="m-5 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+            {customerReceivableCoverageError}
+          </p>
+        ) : customerReceivableCoverage ? (
+          <>
+            <div className="grid grid-cols-2 gap-3 border-b border-slate-100 px-5 py-4 md:grid-cols-5">
+              <CoverageMetric label="Customer document open" value={`Rs ${formatNprAmount(customerArCoverageSummary.customerDocumentOpenBalance || "0")}`} />
+              <CoverageMetric label="Customer-tagged 1130" value={`Rs ${formatNprAmount(customerArCoverageSummary.customerPartyGlBalance || "0")}`} />
+              <CoverageMetric label="Customer scoped variance" value={`Rs ${formatNprAmount(customerArCoverageSummary.customerPartyGlVariance || "0")}`} />
+              <CoverageMetric label="1130 vs posted journals" value={customerArCoverageSummary.controlToPostedJournalVariance == null
+                ? "Control account missing"
+                : `Rs ${formatNprAmount(customerArCoverageSummary.controlToPostedJournalVariance)}`}
+              />
+              <CoverageMetric label="Legacy customer-category AR (separate)" value={`Rs ${formatNprAmount(customerArCoverageSummary.legacyCustomerReceivableOpen || "0")}`} />
+            </div>
+            <div className="space-y-5 p-5">
+          <div className="grid gap-3 text-xs text-slate-600 sm:grid-cols-2 lg:grid-cols-4">
+            <p>Customer parties compared: <b>{Number(customerArCoverageSummary.customerPartyCount || 0).toLocaleString()}</b>; party variances: <b>{Number(customerArCoverageSummary.partyVarianceCount || 0).toLocaleString()}</b>.</p>
+            <p>Posted delivery sources: <b>{Number(customerArCoverageSummary.postedDeliverySaleCustomerSourceCount || 0).toLocaleString()}</b>; linked invoice matches: <b>{Number(customerArCoverageSummary.matchedDeliverySaleInvoiceCount || 0).toLocaleString()}</b>.</p>
+            <p>Source exceptions: <b>{Number(customerArCoverageSummary.deliverySaleSourceExceptionCount || 0).toLocaleString()}</b>; document/allocation exceptions: <b>{Number(customerArCoverageSummary.customerDocumentIntegrityExceptionCount || 0).toLocaleString()}</b>.</p>
+            <p>Legacy CUSTOMER_RECEIVABLE-category rows: <b>{Number(customerArCoverageSummary.legacyCustomerReceivableCount || 0).toLocaleString()}</b>, NPR {formatNprAmount(customerArCoverageSummary.legacyCustomerReceivableOpen || "0")} open; unlinked to customer parties and excludes MANUFACTURER_DIRECT rows.</p>
+          </div>
+
+          {customerArSourceExceptions.length > 0 && (
+            <div className="overflow-hidden rounded-xl border border-amber-200">
+              <h3 className="bg-amber-50 px-4 py-2 text-xs font-bold text-amber-900">Delivery journal / invoice exceptions</h3>
+              <div className="max-h-72 overflow-auto">
+                <table className="min-w-full text-left text-xs">
+                  <thead className="sticky top-0 bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
+                    <tr><th className="px-4 py-2">Issue</th><th className="px-4 py-2">Customer ID</th><th className="px-4 py-2">Order source</th><th className="px-4 py-2">Details</th></tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {customerArSourceExceptions.map((exception, index) => (
+                      <tr key={`${exception.code}-${exception.sourceId || exception.documentId || index}`} className="text-slate-700">
+                        <td className="px-4 py-2 font-semibold">{exception.code}</td>
+                        <td className="px-4 py-2 font-mono">{exception.customerId || "—"}</td>
+                        <td className="px-4 py-2 font-mono">{exception.sourceId || "—"}</td>
+                        <td className="px-4 py-2">{exception.message}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {customerArCoverageSummary.deliverySaleSourceExceptionCount > customerArSourceExceptions.length && (
+                <p className="px-4 py-2 text-[10px] text-slate-500">Showing the first {customerArSourceExceptions.length} exceptions.</p>
+              )}
+            </div>
+          )}
+
+          {customerArPartyExceptions.length > 0 && (
+            <div className="overflow-hidden rounded-xl border border-rose-200">
+              <h3 className="bg-rose-50 px-4 py-2 text-xs font-bold text-rose-900">Customer party / 1130 variances</h3>
+              <div className="max-h-72 overflow-auto">
+                <table className="min-w-full text-left text-xs">
+                  <thead className="sticky top-0 bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
+                    <tr><th className="px-4 py-2">Customer</th><th className="px-4 py-2 text-right">Documents</th><th className="px-4 py-2 text-right">Open documents</th><th className="px-4 py-2 text-right">1130 balance</th><th className="px-4 py-2 text-right">Variance</th></tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {customerArPartyExceptions.map((exception) => (
+                      <tr key={exception.partyId} className="text-slate-700">
+                        <td className="px-4 py-2"><p className="font-semibold">{exception.displayName || "Customer"}</p><p className="font-mono text-[10px] text-slate-500">{exception.customerId}</p></td>
+                        <td className="px-4 py-2 text-right">{Number(exception.documentCount || 0).toLocaleString()}</td>
+                        <td className="px-4 py-2 text-right font-mono">Rs {formatNprAmount(exception.documentBalance)}</td>
+                        <td className="px-4 py-2 text-right font-mono">Rs {formatNprAmount(exception.glBalance)}</td>
+                        <td className="px-4 py-2 text-right font-mono font-bold text-rose-700">Rs {formatNprAmount(exception.variance)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {customerArCoverageSummary.partyVarianceCount > customerArPartyExceptions.length && (
+                <p className="px-4 py-2 text-[10px] text-slate-500">Showing the first {customerArPartyExceptions.length} customer variances.</p>
+              )}
+            </div>
+          )}
+
+          {customerArDocumentExceptions.length > 0 && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 p-4">
+              <h3 className="text-xs font-bold text-rose-900">Document/allocation integrity exceptions</h3>
+              <ul className="mt-2 max-h-48 space-y-1 overflow-auto text-xs text-rose-800">
+                {customerArDocumentExceptions.map((exception, index) => (
+                  <li key={`${exception.code}-${exception.documentId || index}`}>
+                    <b>{exception.code}</b> · {exception.customerId || "Unknown customer"} · {exception.documentId || "—"} · {exception.message}
+                  </li>
+                ))}
+              </ul>
+              {customerArCoverageSummary.customerDocumentIntegrityExceptionCount > customerArDocumentExceptions.length && (
+                <p className="mt-2 text-[10px] text-rose-700">Showing the first {customerArDocumentExceptions.length} exceptions.</p>
+              )}
+            </div>
+          )}
+
+          {legacyCustomerArExamples.length > 0 && (
+            <div className="overflow-hidden rounded-xl border border-slate-200">
+              <h3 className="bg-slate-50 px-4 py-2 text-xs font-bold text-slate-700">Legacy customer-category receivables — unlinked examples</h3>
+              <div className="max-h-60 overflow-auto">
+                <table className="min-w-full text-left text-xs">
+                  <thead className="sticky top-0 bg-white text-[10px] uppercase tracking-wide text-slate-500">
+                    <tr><th className="px-4 py-2">Record</th><th className="px-4 py-2">Reference type</th><th className="px-4 py-2">Stable order reference</th><th className="px-4 py-2 text-right">Open</th><th className="px-4 py-2">Status</th></tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {legacyCustomerArExamples.map((receivable) => (
+                      <tr key={receivable.id} className="text-slate-700">
+                        <td className="px-4 py-2 font-mono">{receivable.id}</td>
+                        <td className="px-4 py-2">{receivable.referenceType || "—"}</td>
+                        <td className="px-4 py-2 font-mono">{receivable.referenceId || "—"}</td>
+                        <td className="px-4 py-2 text-right font-mono">Rs {formatNprAmount(receivable.remainingBalance)}</td>
+                        <td className="px-4 py-2">{receivable.status}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {customerArCoverage.legacyReceivables?.examplesTruncated && (
+                <p className="px-4 py-2 text-[10px] text-slate-500">Showing the first {legacyCustomerArExamples.length} legacy rows; aggregate totals include all matching rows.</p>
+              )}
+            </div>
+          )}
+
+          {(customerArCoverage.limitations || []).map((limitation) => (
+            <p key={limitation} className="text-[10px] leading-4 text-slate-500">{limitation}</p>
+          ))}
+            </div>
+          </>
+        ) : (
+          <p className="p-5 text-sm text-slate-500">Customer receivable coverage is unavailable.</p>
+        )}
       </section>
 
       <ManufacturerPayableReconciliationSection

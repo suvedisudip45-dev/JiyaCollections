@@ -209,8 +209,8 @@ test("delivery earning excludes new per-delivery incentives and snapshots the ap
         account: { findUnique: async () => ({ accountName: "Distributor Payable", currentBalance: "20.00" }) },
         accountingDocument: {
           findMany: async () => [
-            { documentType: "BILL", remainingAmount: "50.00" },
-            { documentType: "CREDIT_NOTE", remainingAmount: "30.00" },
+            { side: "PAYABLE", sourceType: "DISTRIBUTOR_SERVICE_EARNING", documentType: "BILL", remainingAmount: "50.00" },
+            { side: "PAYABLE", sourceType: "DISTRIBUTOR_SERVICE_EARNING_REVERSAL", documentType: "CREDIT_NOTE", remainingAmount: "30.00" },
           ],
         },
       },
@@ -218,7 +218,8 @@ test("delivery earning excludes new per-delivery incentives and snapshots the ap
 
     assert.equal(result.subledgerTotal, "20.00");
     assert.equal(result.variance, "0.00");
-    assert.equal(result.isBalanced, true);
+    assert.equal(result.isSourceScopedMatch, true);
+    assert.equal(result.isBalanced, null);
   });
 
   assert.equal(result.incentiveAmount.toString(), "0");

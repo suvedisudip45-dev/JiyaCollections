@@ -11,7 +11,7 @@ The repository has two overlapping generations of stock and cost data:
 - **Current quantity/ledger path:** `InventoryBalance` is the current SKU/location quantity; `InventoryLedgerEntry` is the auditable movement history. Newer distributor receipt, reservation, fulfillment, damage/loss and production flows use these records.
 - **Legacy/parallel paths:** `Product.stockQuantity`, `ManufacturerInventory`, and `StockLog` remain active in selected route/service/report paths. They are not equivalent to the canonical ledger.
 - **Cost evidence:** Production flows create costed production layers and selected distributor fulfillment consumes FIFO layers. Some reports and legacy paths fall back to `Product.costPrice`, which is not an immutable per-unit receipt/issue layer.
-- **Ownership:** Platform-owned distributor stock and manufacturer-consigned stock have distinct accounting. Manufacturer-held stock subject to a consignment policy is not company inventory merely because a portal displays quantity. For stock transferred to distributors, P5-R14 confirms that Aama owns the inventory and the distributor is a custodian.
+- **Ownership/accounting:** Accepted manufacturer production is recognized as platform inventory with a manufacturer payable under the owner decision of 2026-12-04; the legal title/contract basis still requires evidence review. For stock transferred to distributors, P5-R14 confirms that Aama owns the inventory and the distributor is a custodian.
 
 **PROPOSED INTERNAL POLICY:** Define a single authoritative balance by SKU, location, owner, condition and as-of cutoff. Every change is an immutable ledger movement with source, actor, reference, idempotency key and, where valued, cost-layer provenance. Legacy quantity/cost models remain projections or historical evidence until a verified migration and reconciliation; do not make them co-equal sources.
 
@@ -47,7 +47,7 @@ At a matching time/location/owner/condition cutoff, compare:
 2. SKU/location/owner ledger movement totals agree to `InventoryBalance` and the selected legacy projection, with every difference enumerated.
 3. Issued units map to delivered sale/fulfillment source lines and consumed cost layers; no layer is consumed twice or below available quantity.
 4. COGS journal amount equals the sum of supported issue costs; inventory control changes agree with the same source movements.
-5. Manufacturer consignment issues map to approved manufacturer cost/payable rather than platform-owned inventory asset reduction.
+5. Accepted production receipts debit platform inventory and credit manufacturer payable; delivery issues the accepted layer to COGS. Verify the same units and cost are not recognized twice.
 6. Stock transfer outflow equals in-transit plus accepted destination plus damaged/missing evidence; do not recognize the same units twice.
 7. Return/restock movements match physical receipt/inspection and original issue provenance; rejected/damaged quantities do not inflate saleable balances.
 8. Every discrepancy, uncosted issue, negative balance, fallback cost, missing layer, manual adjustment and out-of-period posting appears as an exception.
@@ -91,9 +91,9 @@ Selected production/distributor paths use FIFO; that is not an approved or compl
 
 ## P5-R14 distributor ownership clarification (2026-11-17)
 
-The user-confirmed policy is that stock transferred to distributors remains owned by Aama Clothings; the distributor is a custodian. This policy applies to distributor-held inventory and supersedes any interpretation of manufacturer consignment as continuing after transfer to a distributor. Dispatch and distributor receipt are custody/location events, not wholesale sale or ownership transfer.
+The user-confirmed policy is that stock transferred to distributors remains owned by Aama Clothings; the distributor is a custodian. The 2026-12-04 owner decision additionally sets accepted-production inventory/payable recognition and delivery-time COGS for manufacturer production. It sets accounting timing and does not by itself establish legal title. Dispatch and distributor receipt are custody/location events, not wholesale sale or ownership transfer.
 
-This does not independently establish legal title for manufacturer-held stock before dispatch, resolve the production-completion-versus-delivery accounting discrepancy, or assign distributor responsibility for damage, loss, shortage, or disputed counts. Keep those conclusions separate; do not create a distributor receivable/expense or a cost-layer/GL adjustment without approved evidence and policy. See [P5-R14](./32-inventory-ownership-and-canonical-movement-reconciliation.md).
+This does not independently establish legal title for manufacturer-held stock before dispatch or assign distributor responsibility for damage, loss, shortage, or disputed counts. Physical quantities, historical balances, and complete source-to-GL coverage remain unverified. Keep those conclusions separate; do not create a distributor receivable/expense or a cost-layer/GL adjustment without approved evidence and policy. See [P5-R14](./32-inventory-ownership-and-canonical-movement-reconciliation.md).
 
 ## P5-R10 supplier-return inventory and cost evidence (2026-11-18)
 

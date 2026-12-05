@@ -13,6 +13,10 @@ import {
 } from "../services/nepaliFiscalCalendar.js";
 import { getDeliveryAccountingOutboxStatus } from "../services/accountingOutboxService.js";
 import { buildPartySubledgerReconciliation } from "../services/partySubledgerReconciliationService.js";
+import {
+  ACCOUNTING_CONTROL_DOCUMENT_SCOPES,
+  getAccountingDocumentSourceTypes,
+} from "../services/accountingControlDocumentScopes.js";
 import { isLegacyPerOrderDeliveryExpenseEntry } from "../services/accountingRecognitionPolicy.js";
 import { buildDirectCashFlowStatement } from "../services/accountingCashFlowService.js";
 import {
@@ -42,6 +46,7 @@ import { buildFixedAssetReconciliation } from "../services/fixedAssetReconciliat
 import { buildInventoryValuationReconciliation } from "../services/inventoryValuationReconciliationService.js";
 import { loadPlatformInventoryValuationSources } from "../services/inventoryValuationSourceService.js";
 import { buildAccountingDocumentIntegrityReconciliation } from "../services/accountingDocumentIntegrityReconciliationService.js";
+import { getCustomerReceivableCoverage as loadCustomerReceivableCoverage } from "../services/customerReceivableCoverageService.js";
 import {
   createAccountingPeriodClosePack,
   getAccountingPeriodCloseChecklist,
@@ -1087,7 +1092,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
 
 export const getSubledgerReconciliation = async (req, res) => {
   try {
-    const partyControlCodes = ["1170", "1190", "2180", "2190"];
+    const partyControlCodes = ACCOUNTING_CONTROL_DOCUMENT_SCOPES.map((scope) => scope.accountCode);
     const [
       arAccount,
       apAccount,
@@ -1127,10 +1132,10 @@ export const getSubledgerReconciliation = async (req, res) => {
       }),
       getDeliveryAccountingOutboxStatus(),
       prisma.accountingDocument.groupBy({
-        by: ["side", "sourceType"],
+        by: ["side", "sourceType", "documentType"],
         where: {
           status: { in: ["OPEN", "PARTIALLY_PAID"] },
-          sourceType: { in: ["NCM_COD_SALE", "DISTRIBUTOR_COD_SALE", "NCM_CARRIER_FEE", "DISTRIBUTOR_DELIVERY_EARNING"] },
+          sourceType: { in: getAccountingDocumentSourceTypes() },
         },
         _sum: { remainingAmount: true },
         _count: { _all: true },
@@ -1546,7 +1551,7 @@ export const getSubledgerReconciliation = async (req, res) => {
         "Legacy AR/AP-to-control checks remain partial. The document-integrity panel checks AccountingDocument arithmetic and allocation links, but does not establish source-event completeness or map every document to a GL control.",
         "COD, gateway, settlement clearing, legacy delivery accruals, opening balances, and other receivable/payable sources remain incomplete or source-scoped.",
         "Marketing CPA redemption-event, journal, and bill matching is source-scoped below; historical rates, legacy settlements, payouts, and the full 2170 control remain unresolved.",
-        "Party-level checks below cover only the listed NCM and distributor sources; carrier-fee accrual, bill, allocation, and remittance clearing is checked separately below, while historical and other-party documents remain incomplete.",
+        "Party-level source checks below include configured customer, manufacturer, distributor, and NCM documents. They exclude unmatched legacy balances and do not establish full control-account reconciliation.",
         "Delivery-sale accounting events are tracked below; other source events without journals are not yet exhaustively reconciled.",
         "GL balances are compared with journal-derived balances; any opening balance not represented by a posted journal remains unresolved.",
         `${accountingControlCoverage.unreconciledCount} configured balance-sheet control accounts do not yet have complete operational subledger reconciliation.`,
@@ -1557,7 +1562,7 @@ export const getSubledgerReconciliation = async (req, res) => {
           "Legacy AR/AP-to-control checks remain partial. The document-integrity panel checks AccountingDocument arithmetic and allocation links, but does not establish source-event completeness or map every document to a GL control.",
           "COD, gateway, settlement clearing, legacy delivery accruals, opening balances, and other receivable/payable sources remain incomplete or source-scoped.",
           "Marketing CPA journal-to-bill matching is source-scoped below; missing accruals, legacy settlements, payouts, and the full 2170 control remain unresolved.",
-          "Party-level checks below cover only the listed NCM and distributor sources; carrier-fee accrual, bill, allocation, and remittance clearing is checked separately below, while historical and other-party documents remain incomplete.",
+          "Party-level source checks below include configured customer, manufacturer, distributor, and NCM documents. They exclude unmatched legacy balances and do not establish full control-account reconciliation.",
           "Delivery-sale accounting events are tracked below; other source events without journals are not yet exhaustively reconciled.",
           "GL balances are compared with journal-derived balances; any opening balance not represented by a posted journal remains unresolved.",
           `${accountingControlCoverage.unreconciledCount} configured balance-sheet control accounts do not yet have complete operational subledger reconciliation.`,
@@ -1601,6 +1606,20 @@ export const getSubledgerReconciliation = async (req, res) => {
   } catch (error) {
     console.error("Get Subledger Reconciliation Error:", error);
     res.json({ success: false, message: error.message });
+  }
+};
+
+export const getCustomerReceivableCoverage = async (_req, res) => {
+  try {
+    const coverage = await loadCustomerReceivableCoverage();
+    return res.json({ success: true, coverage });
+  } catch (error) {
+    console.error("Get Customer Receivable Coverage Error:", error);
+    return res.status(500).json({
+      success: false,
+      code: "CUSTOMER_RECEIVABLE_COVERAGE_FAILED",
+      message: "Unable to compile customer receivable coverage.",
+    });
   }
 };
 

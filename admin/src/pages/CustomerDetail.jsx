@@ -1,5 +1,5 @@
 /* eslint-disable react/prop-types */
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import { useNavigate, useParams } from "react-router-dom";
 import { backendUrl, currency } from "../App";
@@ -11,6 +11,13 @@ import Customer360Panel from "../components/Customer360Panel";
 const pageLimit = 10;
 const dateText = (value) => (value ? new Date(value).toLocaleString() : "—");
 const amountText = (value) => `${currency}${Number(value || 0).toLocaleString()}`;
+const statementAmountText = (value) => {
+  const amount = String(value ?? "0.00");
+  const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(amount);
+  if (!match) return `${currency}${amount}`;
+  const [, sign, integer, fraction = "00"] = match;
+  return `${currency}${sign}${integer.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${fraction}`;
+};
 
 const Metric = ({ label, value }) => (
   <div className="rounded-xl border border-slate-200 bg-white p-4">
@@ -125,6 +132,9 @@ const CustomerDetail = ({ token }) => {
   const navigate = useNavigate();
   const { can } = usePermissions();
   const [profile, setProfile] = useState(null);
+  const [financialStatement, setFinancialStatement] = useState(null);
+  const [financialStatementLoading, setFinancialStatementLoading] = useState(true);
+  const [financialStatementError, setFinancialStatementError] = useState("");
   const [loading, setLoading] = useState(true);
   const [savingStatus, setSavingStatus] = useState(false);
   const [ordersOpen, setOrdersOpen] = useState(false);
@@ -159,6 +169,33 @@ const CustomerDetail = ({ token }) => {
   useEffect(() => {
     loadProfile();
   }, [loadProfile]);
+
+  const loadFinancialStatement = useCallback(async () => {
+    setFinancialStatementLoading(true);
+    setFinancialStatementError("");
+    try {
+      const response = await axios.get(
+        `${backendUrl}/api/customer/details/${customerId}/financial-statement`,
+        { headers: { token } },
+      );
+      if (!response.data?.success) {
+        throw new Error(response.data?.message || "Unable to load the customer financial statement.");
+      }
+      setFinancialStatement(response.data);
+    } catch (error) {
+      console.error(error);
+      setFinancialStatement(null);
+      setFinancialStatementError(
+        error.response?.data?.message || error.message || "Unable to load the customer financial statement.",
+      );
+    } finally {
+      setFinancialStatementLoading(false);
+    }
+  }, [customerId, token]);
+
+  useEffect(() => {
+    loadFinancialStatement();
+  }, [loadFinancialStatement]);
 
   const loadLetters = useCallback(async (requestedPage = letterPage) => {
     setLettersLoading(true);
@@ -347,6 +384,112 @@ const CustomerDetail = ({ token }) => {
           <Metric label="Rewards claimed" value={metrics.marketingRewardsClaimed ?? 0} />
           <Metric label="Rewards used" value={metrics.marketingRewardsUsed ?? 0} />
         </div>
+      </section>
+
+      <section className="rounded-2xl border border-sky-200 bg-white p-5 sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-[0.14em] text-sky-700">Customer finance</p>
+            <h2 className="mt-1 text-lg font-black text-slate-900">Linked receivable statement</h2>
+            <p className="mt-1 max-w-3xl text-xs leading-5 text-slate-600">
+              This is a partial NPR statement of linked invoices, debit notes, credit notes, and allocations—not a complete customer balance or external bank reconciliation.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={loadFinancialStatement}
+            disabled={financialStatementLoading}
+            className="rounded-lg border border-sky-200 px-3 py-2 text-xs font-bold text-sky-800 hover:bg-sky-50 disabled:opacity-50"
+          >
+            {financialStatementLoading ? "Loading…" : "Refresh"}
+          </button>
+        </div>
+        {financialStatementLoading ? (
+          <p className="mt-5 text-sm text-slate-500">Loading linked receivable activity…</p>
+        ) : financialStatementError ? (
+          <p role="alert" className="mt-5 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+            {financialStatementError}
+          </p>
+        ) : financialStatement ? (
+          <div className="mt-4 space-y-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className={`rounded-full px-3 py-1.5 text-xs font-bold ${
+                financialStatement.integrityStatus === "INTERNAL_BALANCES_MATCH"
+                  ? "bg-emerald-100 text-emerald-800"
+                  : "bg-amber-100 text-amber-900"
+              }`}>
+                {String(financialStatement.integrityStatus || "UNKNOWN").replace(/_/g, " ")}
+              </span>
+              <span className="text-xs text-slate-500">Full reconciliation: not established</span>
+            </div>
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+              <Metric label="Invoices & debit notes" value={statementAmountText(financialStatement.summary.invoiceDebitNoteTotal)} />
+              <Metric label="Credit notes" value={statementAmountText(financialStatement.summary.creditNoteTotal)} />
+              <Metric label="Open document balance" value={statementAmountText(financialStatement.summary.documentOpenBalance)} />
+              <Metric label="Running balance" value={statementAmountText(financialStatement.summary.runningClosingBalance)} />
+              <Metric label="Internal variance" value={statementAmountText(financialStatement.summary.variance)} />
+            </div>
+            <p className="text-xs text-slate-500">
+              Positive balance means linked receivable due; negative balance means linked credits exceed those receivables. Amounts are NPR.
+            </p>
+            <ul className="space-y-1 rounded-xl bg-amber-50 p-3 text-xs leading-5 text-amber-900">
+              {(financialStatement.warnings || []).map((warning) => <li key={warning}>{warning}</li>)}
+            </ul>
+            {(financialStatement.sourceExceptions || []).length > 0 && (
+              <ul className="space-y-1 rounded-xl border border-red-200 bg-red-50 p-3 text-xs leading-5 text-red-800">
+                {financialStatement.sourceExceptions.map((exception, index) => (
+                  <li key={`${exception.code}-${exception.documentId || exception.cashTransactionId || index}`}>
+                    <b>{exception.code}:</b> {exception.message}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {financialStatement.transactions?.length ? (
+              <div className="overflow-x-auto rounded-xl border border-slate-200">
+                <table className="min-w-[760px] w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
+                    <tr>
+                      <th className="px-3 py-2">Date / activity</th>
+                      <th className="px-3 py-2">Reference</th>
+                      <th className="px-3 py-2">Documents</th>
+                      <th className="px-3 py-2 text-right">Debit</th>
+                      <th className="px-3 py-2 text-right">Credit</th>
+                      <th className="px-3 py-2 text-right">Balance</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {financialStatement.transactions.map((transaction) => (
+                      <Fragment key={transaction.id}>
+                        <tr className="text-slate-700">
+                          <td className="px-3 py-2">
+                            <p>{dateText(transaction.date)}</p>
+                            <p className="mt-0.5 font-semibold text-slate-900">{String(transaction.eventType || "").replace(/_/g, " ")}</p>
+                          </td>
+                          <td className="px-3 py-2">{transaction.reference || "—"}</td>
+                          <td className="px-3 py-2">{transaction.documentNumbers?.join(", ") || "—"}</td>
+                          <td className="px-3 py-2 text-right">{statementAmountText(transaction.debit)}</td>
+                          <td className="px-3 py-2 text-right">{statementAmountText(transaction.credit)}</td>
+                          <td className="px-3 py-2 text-right font-bold">{statementAmountText(transaction.runningBalance)}</td>
+                        </tr>
+                        {transaction.cashReceivedAmount != null && (
+                          <tr className="bg-slate-50">
+                            <td colSpan={6} className="px-3 pb-2 text-slate-500">
+                              Recorded cash received {statementAmountText(transaction.cashReceivedAmount)} · applied to documents {statementAmountText(transaction.allocationAmount)}
+                              {transaction.tenderMethod ? ` · ${transaction.tenderMethod}` : ""}
+                              {transaction.referenceStatus === "USER_SUPPLIED_UNVERIFIED" ? " · reference not independently verified" : ""}
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-500">No supported linked receivable activity was found.</p>
+            )}
+          </div>
+        ) : null}
       </section>
 
       <section className="rounded-2xl border border-amber-200 bg-amber-50/50 p-5 sm:p-6">

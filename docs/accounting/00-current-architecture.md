@@ -110,18 +110,18 @@ Current poster functions cover sales/order, customer payment, inbound shipment, 
 9. **Manufacturer COGS/direct-sale margin:** approved cost prices live per manufacturer/product. New direct manufacturer sales use approved COGS without a commission rate; existing posted commission journals remain as historical accounting records.
 10. **Marketing Partner:** campaign `cpaRate` and `MarketingPartnerSettlement` capture settlement facts/status, but no GL or party-subledger posting was found.
 
-## User-Required Manufacturer COGS Rule
+## User-Required Manufacturer Production And COGS Rule
 
-Target rule provided for this project:
+Current rule confirmed by the owner on 2026-12-04:
 
-> Only when a product/order is delivered and not returned to the manufacturer should the mutually agreed COGS be shown as payable for admin and receivable for that specific manufacturer.
+> On Admin acceptance of completed production, recognize only accepted good units as company inventory and recognize the matching manufacturer payable using the immutable approved cost snapshot. At customer delivery, recognize COGS and relieve inventory for the allocated units. A confirmed manufacturer return reverses the linked amounts.
 
-Accounting interpretation: one posted manufacturer-party payable in the company books appears as the matching receivable in that manufacturer's statement; this is one underlying obligation, not two independently posted amounts.
+Accounting interpretation: one posted manufacturer-party payable in the company books appears as the matching receivable in that manufacturer's statement; this is one underlying obligation, not two independently posted amounts. The September 2026 consignment-until-delivery wording below is superseded for manufacturer production.
 
-### Owner decisions received (2026-09-28)
+### Owner decisions received (2026-09-28; manufacturer recognition updated 2026-12-04)
 
-- Manufacturer-supplied inventory is manufacturer-owned consignment stock until sale/delivery; do not treat it as company-owned inventory on hub receipt.
-- Recognize the agreed COGS/payable at NCM `DELIVERED`; if the customer product is subsequently returned to the manufacturer, reverse all linked sales/VAT/customer-settlement and manufacturer COGS/payable entries. Restock only after manufacturer receipt/inspection. The COGS basis is admin-approved agreed cost, not proposed cost, snapshotted at manufacturer acceptance.
+- **Superseded on 2026-12-04:** manufacturer-held production remains consigned until delivery, with payable/COGS recognized only at NCM `DELIVERED`.
+- Recognize company inventory and manufacturer payable when post-production QA/Admin acceptance confirms actual good units, using the admin-approved agreed cost snapshotted at acceptance. At delivery, recognize COGS and relieve inventory for the delivered cost-layer quantity. A confirmed manufacturer return reverses linked sales/VAT/customer-settlement and manufacturer cost/payable entries; restock only after receipt/inspection.
 - Agreed COGS is VAT-inclusive at the current 13% rate. Claim input VAT only when a valid manufacturer tax invoice is recorded; otherwise treat gross cost as cost. Rates must be configurable/effective-dated rather than constants.
 - Customer-facing prices are VAT-inclusive. Recognize customer sales revenue and VAT on delivery. Preserve separate gross COD receivable and carrier-fee payable to NCM until bank settlement is confirmed.
 - **Superseded by the owner on 2026-10-28:** remove manufacturer commission proposals, rates, future calculations, and schema fields. Direct manufacturer sale margin is calculated from sales less approved COGS. Preserve previously posted commission journals and the legacy return-reversal path.

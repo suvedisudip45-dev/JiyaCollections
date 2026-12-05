@@ -1266,6 +1266,50 @@ test("6. Distributor Financial Statement calculates earnings, VAT breakdown, and
   assert.equal(statementWithoutVat.summary.netPayableBalance, 310); // 430 - 100 paid - 20 pending
 });
 
+test("distributor statement rounds VAT with Decimal arithmetic", async (t) => {
+  const assignments = [{
+    id: "assignment-decimal",
+    orderId: "order-decimal",
+    deliveryType: "SELF_DELIVERY",
+    status: "delivered",
+    deliveredAt: new Date("2026-01-01T00:00:00.000Z"),
+  }];
+  const orders = [{
+    id: "order-decimal",
+    orderType: "CUSTOMER",
+    directOrderType: null,
+    amount: "1.50",
+    paymentMethod: "PREPAID",
+  }];
+
+  stubMethod(t, prisma.distributor, "findUnique", async () => ({ id: "dist-1", name: "Test Distributor" }));
+  stubMethod(t, prisma.orderAssignment, "findMany", async ({ where }) =>
+    where.status.in.includes("delivered") ? assignments : []);
+  stubMethod(t, prisma.order, "findMany", async ({ where }) =>
+    where.orderType === "DIRECT_DISTRIBUTOR" ? [] : orders);
+  stubMethod(t, prisma.deliveryOrder, "findMany", async () => []);
+  stubMethod(t, prisma.distributorServiceEarning, "findMany", async () => []);
+  stubMethod(t, prisma.distributorBonusPlan, "findMany", async () => []);
+  stubMethod(t, prisma.distributorSettlementRequest, "findMany", async () => []);
+  stubMethod(t, prisma.distributorDeliveryChargeNegotiation, "findFirst", async () => ({
+    id: "rate-card-decimal",
+    deliveryCharge: "1.50",
+    returnCharge: "0.00",
+    commissionRate: "0.00",
+    vatRate: "1.00",
+    status: "APPROVED",
+  }));
+
+  const statement = await getDistributorFinancialStatement({
+    distributorId: "dist-1",
+    withVat: true,
+  });
+
+  assert.equal(statement.summary.vatAmount, 0.02);
+  assert.equal(statement.summary.totalWithVat, 1.52);
+  assert.equal(statement.summary.netPayableBalance, 1.52);
+});
+
 test("7. submitDistributorSettlementRequest creates pending request and guards against exceeding balance", async (t) => {
   const mockDistributor = { id: "dist-1", name: "Kathmandu Hub", city: "Kathmandu", status: "ACTIVE", isActive: true };
   const delivered = [
@@ -1342,8 +1386,8 @@ test("7. submitDistributorSettlementRequest creates pending request and guards a
     },
   });
   assert.equal(res.success, true);
-  assert.equal(res.settlementRequest.amount, 100);
-  assert.equal(res.settlementRequest.vatAmount, 0);
+  assert.equal(res.settlementRequest.amount.toFixed(2), "100.00");
+  assert.equal(res.settlementRequest.vatAmount.toFixed(2), "0.00");
   assert.equal(res.settlementRequest.status, "PENDING");
   assert.equal(res.settlementRequest.metadata.settlementBasis, "LEGACY_EARNINGS_RECONCILIATION_REQUIRED");
   assert.equal(res.settlementRequest.metadata.statementSnapshot.vatMode, "WITHOUT_VAT");
@@ -1814,19 +1858,19 @@ test("8. executeAdminDistributorSettlement records partial and final payout agai
     assert.equal(paymentJournalArguments.payableAccountCode, "2190");
     assert.equal(paymentJournalArguments.accountingPartyId, "party-1");
     assert.equal(paymentJournalArguments.cashAccountId, "gl-bank");
-    assert.equal(cashTransactions.get("settlement-subledger-payment-1").amount, 120);
+    assert.equal(cashTransactions.get("settlement-subledger-payment-1").amount.toFixed(2), "120.00");
     assert.equal(allocations.size, 2);
   });
 
   assert.equal(res.success, true);
   assert.equal(res.settlement.status, "PARTIALLY_PAID");
-  assert.equal(res.settlement.paidAmount, 40);
+  assert.equal(res.settlement.paidAmount.toFixed(2), "40.00");
   assert.equal(res.settlement.externalPaymentReference, "BANK-TRANSFER-001");
   assert.equal(res.payable.remainingBalance, 60);
   assert.equal(res.codExposureWarning.code, "UNREMITTED_COD_OUTSTANDING");
   assert.equal(res.codExposureWarning.outstandingReceivable, "250.00");
   assert.equal(res.requiresCodRemittanceReview, true);
-  assert.equal(cashTransactions.get("settlement-payment-1").amount, 40);
+  assert.equal(cashTransactions.get("settlement-payment-1").amount.toFixed(2), "40.00");
 
   const replay = await executeAdminDistributorSettlement({
     settlementId: "set-req-1",
@@ -1839,7 +1883,7 @@ test("8. executeAdminDistributorSettlement records partial and final payout agai
     },
   });
   assert.equal(replay.isReplay, true);
-  assert.equal(replay.settlement.paidAmount, 40);
+  assert.equal(replay.settlement.paidAmount.toFixed(2), "40.00");
   assert.equal(cashTxCount, 1);
   assert.equal(cashTransactions.get("settlement-payment-1").externalPaymentReference, "BANK-TRANSFER-001");
   await assert.rejects(
@@ -1886,7 +1930,7 @@ test("8. executeAdminDistributorSettlement records partial and final payout agai
 
   assert.equal(finalRes.success, true);
   assert.equal(finalRes.settlement.status, "SETTLED");
-  assert.equal(finalRes.settlement.paidAmount, 100);
+  assert.equal(finalRes.settlement.paidAmount.toFixed(2), "100.00");
   assert.equal(finalRes.payable.remainingBalance, 0);
   assert.equal(accountDeducted, 100);
   assert.equal(currentBalance, 49900);
@@ -1894,4 +1938,118 @@ test("8. executeAdminDistributorSettlement records partial and final payout agai
   assert.equal(payableUpdated, true);
   assert.equal(paymentAccountingKeys.length, 2);
   assert.notEqual(paymentAccountingKeys[0], paymentAccountingKeys[1]);
+});
+
+test("distributor settlement preserves cents in large amounts, partial payouts, and idempotent retries", async () => {
+  let settlement = {
+    id: "large-settlement",
+    distributorId: "dist-1",
+    amount: new Prisma.Decimal("100000000000000.01"),
+    paidAmount: new Prisma.Decimal("0.00"),
+    status: "PENDING",
+    metadata: { accountPayableId: "large-payable" },
+    distributor: { id: "dist-1", name: "Kathmandu Hub" },
+  };
+  let payable = {
+    id: "large-payable",
+    referenceType: "DISTRIBUTOR_SETTLEMENT",
+    referenceId: "large-settlement",
+    totalAmount: new Prisma.Decimal("100000000000000.01"),
+    paidAmount: new Prisma.Decimal("0.00"),
+    remainingBalance: new Prisma.Decimal("100000000000000.01"),
+    settlementHistory: [],
+  };
+  const cashTransactions = new Map();
+  const treasuryDecrements = [];
+  const tx = {
+    distributorSettlementRequest: {
+      findUnique: async () => settlement,
+      update: async ({ data }) => {
+        settlement = { ...settlement, ...data };
+        return settlement;
+      },
+    },
+    accountPayable: {
+      findUnique: async () => payable,
+      update: async ({ data }) => {
+        payable = { ...payable, ...data };
+        return payable;
+      },
+    },
+    financialAccount: {
+      findUnique: async () => ({
+        id: "fa-large",
+        accountName: "Operating Bank",
+        accountType: "BANK",
+        currentBalance: new Prisma.Decimal("100000000000001.00"),
+      }),
+      update: async ({ data }) => {
+        treasuryDecrements.push(data.currentBalance.decrement);
+        return {};
+      },
+    },
+    cashTransaction: {
+      findUnique: async ({ where }) => cashTransactions.get(where.idempotencyKey) || null,
+      create: async ({ data }) => {
+        const transaction = { id: `cash-${cashTransactions.size + 1}`, ...data };
+        cashTransactions.set(data.idempotencyKey, transaction);
+        return transaction;
+      },
+    },
+  };
+  const client = { $transaction: async (callback) => callback(tx) };
+  const sharedOptions = {
+    settlementId: "large-settlement",
+    financialAccountId: "fa-large",
+    externalPaymentReference: "BANK-LARGE-001",
+    client,
+    validatePayoutAccount: async () => ({ id: "gl-bank", accountCode: "1120" }),
+    loadCashPosition: async () => ({
+      outstandingReceivable: "0.00",
+      pendingRemittance: "0.00",
+      availableToRemit: "0.00",
+    }),
+    postPaymentAccounting: async () => {},
+    writeAudit: async () => {},
+  };
+
+  const partial = await executeAdminDistributorSettlement({
+    ...sharedOptions,
+    amount: "100000000000000.00",
+    idempotencyKey: "large-payment-1",
+  });
+  assert.equal(partial.settlement.status, "PARTIALLY_PAID");
+  assert.equal(partial.settlement.paidAmount.toFixed(2), "100000000000000.00");
+  assert.equal(payable.remainingBalance.toFixed(2), "0.01");
+  assert.equal(cashTransactions.get("large-payment-1").amount.toFixed(2), "100000000000000.00");
+  assert.equal(payable.settlementHistory[0].amount, "100000000000000.00");
+  assert.equal(treasuryDecrements[0].toFixed(2), "100000000000000.00");
+
+  const finalPayment = await executeAdminDistributorSettlement({
+    ...sharedOptions,
+    amount: "0.01",
+    idempotencyKey: "large-payment-2",
+    externalPaymentReference: "BANK-LARGE-002",
+  });
+  assert.equal(finalPayment.settlement.status, "SETTLED");
+  assert.equal(finalPayment.settlement.paidAmount.toFixed(2), "100000000000000.01");
+  assert.equal(payable.remainingBalance.toFixed(2), "0.00");
+  assert.equal(treasuryDecrements[1].toFixed(2), "0.01");
+
+  await assert.rejects(
+    executeAdminDistributorSettlement({
+      ...sharedOptions,
+      amount: "100000000000000.01",
+      idempotencyKey: "large-payment-1",
+    }),
+    { code: "IDEMPOTENCY_KEY_REUSED" },
+  );
+  await assert.rejects(
+    executeAdminDistributorSettlement({
+      ...sharedOptions,
+      amount: 100000000000000.01,
+      idempotencyKey: "large-payment-3",
+    }),
+    { code: "INVALID_AMOUNT" },
+  );
 });

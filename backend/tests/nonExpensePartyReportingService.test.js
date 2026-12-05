@@ -12,32 +12,35 @@ const manufacturer = (overrides = {}) => ({
   ...overrides,
 });
 
-test("direct manufacturer collection source total shares the report's Decimal margin calculation", () => {
+test("direct manufacturer collection uses accepted order costs instead of mutable current prices", () => {
   const total = calculateManufacturerDirectReceivableTotal({
     manufacturerId: "mfg-1",
-    products: [{ id: "product-1", costPrice: "4.00" }],
-    manufacturerInventories: [{
-      manufacturerId: "mfg-1",
-      productId: "product-1",
-      agreedCostPrice: "4.00",
-      proposedCostPrice: null,
-    }],
     orders: [
       {
         id: "direct-1",
+        status: "Delivered",
         manufacturerId: "mfg-1",
         orderType: "DIRECT_MANUFACTURER",
         directOrderType: "PHONE_ORDER",
         amount: "10.02",
-        items: [{ productId: "product-1", quantity: 1 }],
+        items: [{
+          productId: "product-1",
+          quantity: 1,
+          agreedUnitCogsVatInclusiveAtAcceptance: "4.00",
+        }],
       },
       {
         id: "direct-2",
+        status: "Delivered",
         manufacturerId: "mfg-1",
         orderType: "DIRECT_MANUFACTURER",
         directOrderType: "HUB_VISIT",
         amount: "20.03",
-        items: [{ productId: "product-1", quantity: 2 }],
+        items: [{
+          productId: "product-1",
+          quantity: 2,
+          agreedUnitCogsVatInclusiveAtAcceptance: "4.00",
+        }],
       },
     ],
   });
@@ -45,32 +48,112 @@ test("direct manufacturer collection source total shares the report's Decimal ma
   assert.equal(total.toFixed(2), "18.05");
 });
 
+test("direct manufacturer receivable excludes undelivered sales and blocks collection without cost snapshots", () => {
+  const orders = [
+    {
+      id: "delivered",
+      status: "Delivered",
+      manufacturerId: "mfg-1",
+      orderType: "DIRECT_MANUFACTURER",
+      directOrderType: "PHONE_ORDER",
+      amount: "20.00",
+      items: [{
+        productId: "product-1",
+        quantity: 1,
+        agreedUnitCogsVatInclusiveAtAcceptance: "8.00",
+      }],
+    },
+    {
+      id: "not-delivered",
+      status: "Order Placed",
+      fulfillmentStatus: "accepted",
+      manufacturerId: "mfg-1",
+      orderType: "DIRECT_MANUFACTURER",
+      directOrderType: "PHONE_ORDER",
+      amount: "50.00",
+      items: [{
+        productId: "product-1",
+        quantity: 1,
+        agreedUnitCogsVatInclusiveAtAcceptance: "5.00",
+      }],
+    },
+  ];
+
+  assert.equal(calculateManufacturerDirectReceivableTotal({
+    manufacturerId: "mfg-1",
+    orders,
+  }).toFixed(2), "12.00");
+
+  assert.throws(() => calculateManufacturerDirectReceivableTotal({
+    manufacturerId: "mfg-1",
+    orders: [{
+      ...orders[0],
+      items: [{ productId: "product-1", quantity: 1, costPrice: "5.00" }],
+    }],
+  }), { code: "MANUFACTURER_COST_SNAPSHOT_REQUIRED", statusCode: 409 });
+});
+
+test("direct manufacturer collection ignores other manufacturers' incomplete orders", () => {
+  const total = calculateManufacturerDirectReceivableTotal({
+    manufacturerId: "mfg-1",
+    orders: [
+      {
+        id: "target-order",
+        status: "Delivered",
+        manufacturerId: "mfg-1",
+        orderType: "DIRECT_MANUFACTURER",
+        directOrderType: "PHONE_ORDER",
+        amount: "20.00",
+        items: [{
+          productId: "product-1",
+          quantity: 1,
+          agreedUnitCogsVatInclusiveAtAcceptance: "8.00",
+        }],
+      },
+      {
+        id: "other-manufacturer-order",
+        status: "Delivered",
+        manufacturerId: "mfg-2",
+        orderType: "DIRECT_MANUFACTURER",
+        directOrderType: "PHONE_ORDER",
+        amount: "30.00",
+        items: [{ productId: "product-2", quantity: 1 }],
+      },
+    ],
+  });
+
+  assert.equal(total.toFixed(2), "12.00");
+});
+
 test("manufacturer payable and receivable synthesis uses Decimal totals and reuses stored sources", () => {
   const report = buildNonExpensePartyReport({
     asOfDate: new Date("2026-03-20T18:14:59.999Z"),
     manufacturers: [manufacturer()],
-    products: [
-      { id: "product-1", costPrice: "12.35" },
-      { id: "product-2", costPrice: "4.10" },
-    ],
-    manufacturerInventories: [
-      { manufacturerId: "mfg-1", productId: "product-1", agreedCostPrice: "12.35", proposedCostPrice: "99.99" },
-    ],
     orders: [
       {
         id: "direct-order",
+        status: "Delivered",
         manufacturerId: "mfg-1",
         orderType: "DIRECT_MANUFACTURER",
         directOrderType: "PHONE_ORDER",
         amount: 80,
-        items: [{ productId: "product-1", quantity: 2 }],
+        items: [{
+          productId: "product-1",
+          quantity: 2,
+          agreedUnitCogsVatInclusiveAtAcceptance: "12.35",
+        }],
       },
       {
         id: "storefront-order",
+        status: "Delivered",
         manufacturerId: "mfg-1",
         orderType: "CUSTOMER",
         amount: 100,
-        items: [{ productId: "product-2", quantity: 2 }],
+        items: [{
+          productId: "product-2",
+          quantity: 2,
+          agreedUnitCogsVatInclusiveAtAcceptance: "4.10",
+        }],
       },
     ],
     supplierCashOutflows: [
@@ -123,6 +206,7 @@ test("manufacturer payable and receivable synthesis uses Decimal totals and reus
   assert.equal(report.payables[0].status, "PARTIALLY_PAID");
   assert.equal(report.payables[0].isPartyBalance, true);
   assert.equal(report.payables[0].isOverdue, false);
+  assert.equal(report.payables[0].sourceConsistencyStatus, "SOURCE_SNAPSHOT");
   assert.equal(report.payables[1].isExpenseLinked, true);
   assert.equal(report.payables[1].sourceConsistencyStatus, "MATCH");
   assert.equal(report.payables[1].isOverdue, false);
@@ -133,6 +217,8 @@ test("manufacturer payable and receivable synthesis uses Decimal totals and reus
   assert.equal(report.receivables[0].remainingBalance, "50.00");
   assert.equal(report.receivables[0].status, "PARTIALLY_RECEIVED");
   assert.equal(report.receivables[0].isOverdue, false);
+  assert.equal(report.receivables[0].sourceConsistencyStatus, "SOURCE_SNAPSHOT");
+  assert.deepEqual(report.partySourceExceptions, []);
 
   const metrics = summarizePayablesAndReceivables({
     payables: report.payables,
@@ -146,6 +232,59 @@ test("manufacturer payable and receivable synthesis uses Decimal totals and reus
   assert.equal(metrics.totalLiquidCash, "20.00");
   assert.equal(metrics.netPayablePressure, "6.90");
   assert.equal(metrics.canCoverAllPayablesNow, false);
+});
+
+test("empty order sources do not overwrite stored manufacturer payable or receivable balances", () => {
+  const report = buildNonExpensePartyReport({
+    manufacturers: [manufacturer()],
+    payables: [{
+      id: "stored-payable",
+      referenceType: "MANUFACTURER_COGS",
+      referenceId: "mfg-1",
+      totalAmount: "25.00",
+      paidAmount: "5.00",
+      creditAppliedAmount: "0.00",
+      remainingBalance: "20.00",
+      status: "PARTIALLY_PAID",
+    }],
+    receivables: [{
+      id: "stored-receivable",
+      referenceType: "MANUFACTURER_DIRECT",
+      referenceId: "mfg-1",
+      totalAmount: "15.00",
+      receivedAmount: "5.00",
+      remainingBalance: "10.00",
+      status: "PARTIALLY_RECEIVED",
+    }],
+  });
+
+  assert.equal(report.payables[0].totalAmount, "25.00");
+  assert.equal(report.payables[0].remainingBalance, "20.00");
+  assert.equal(report.receivables[0].totalAmount, "15.00");
+  assert.equal(report.receivables[0].remainingBalance, "10.00");
+});
+
+test("missing accepted costs are excluded from party balances and returned as explicit exceptions", () => {
+  const report = buildNonExpensePartyReport({
+    manufacturers: [manufacturer()],
+    orders: [{
+      id: "legacy-order",
+      status: "Delivered",
+      manufacturerId: "mfg-1",
+      orderType: "DIRECT_MANUFACTURER",
+      directOrderType: "PHONE_ORDER",
+      amount: "20.00",
+      items: [{ productId: "product-1", quantity: 1 }],
+    }],
+  });
+
+  assert.equal(report.payables.length, 0);
+  assert.equal(report.receivables.length, 0);
+  assert.deepEqual(report.partySourceExceptions, [{
+    manufacturerId: "mfg-1",
+    manufacturerName: "Manufacturer One",
+    status: "MISSING_COST_SNAPSHOT",
+  }]);
 });
 
 test("distributor settlement payable is capped by its linked earning documents without duplicate rows", () => {
@@ -194,6 +333,32 @@ test("distributor settlement payable is capped by its linked earning documents w
       remainingBalance: "4.00",
       status: "PARTIALLY_PAID",
     }],
+  });
+
+  test("accepted-production layers are not synthesized as a second manufacturer payable at delivery", () => {
+    const report = buildNonExpensePartyReport({
+      manufacturers: [manufacturer()],
+      orders: [{
+        id: "mixed-cost-order",
+        manufacturerId: "mfg-1",
+        orderType: "CUSTOMER",
+        status: "Delivered",
+        items: [{
+          quantity: 3,
+          productionCostAllocations: [{
+            quantity: 2,
+            unitCogs: "12.50",
+            manufacturerPayableRecognizedAtProduction: true,
+          }],
+          legacyCostQuantity: 1,
+          legacyUnitCogsVatInclusiveAtAcceptance: "3.00",
+        }],
+      }],
+    });
+
+    assert.equal(report.payables.length, 1);
+    assert.equal(report.payables[0].totalAmount, "3.00");
+    assert.equal(report.payables[0].sourceConsistencyStatus, "SOURCE_SNAPSHOT");
   });
 
   const request = report.payables.find(({ id }) => id === "request-1");
@@ -325,11 +490,15 @@ test("large manufacturer balances serialize as exact decimal strings", () => {
   const amount = "999999999999999999.99";
   const report = buildNonExpensePartyReport({
     manufacturers: [manufacturer()],
-    products: [{ id: "expensive-product", costPrice: amount }],
     orders: [{
       id: "large-order",
+      status: "Delivered",
       manufacturerId: "mfg-1",
-      items: [{ productId: "expensive-product", quantity: 1 }],
+      items: [{
+        productId: "expensive-product",
+        quantity: 1,
+        agreedUnitCogsVatInclusiveAtAcceptance: amount,
+      }],
     }],
     payables: [],
     receivables: [],
@@ -343,11 +512,15 @@ test("large manufacturer balances serialize as exact decimal strings", () => {
 test("manufacturer settlement inputs are quantized before calculating the remainder", () => {
   const report = buildNonExpensePartyReport({
     manufacturers: [manufacturer()],
-    products: [{ id: "product-1", costPrice: "1.00" }],
     orders: [{
       id: "order-1",
+      status: "Delivered",
       manufacturerId: "mfg-1",
-      items: [{ productId: "product-1", quantity: 1 }],
+      items: [{
+        productId: "product-1",
+        quantity: 1,
+        agreedUnitCogsVatInclusiveAtAcceptance: "1.00",
+      }],
     }],
     supplierCashOutflows: [{ referenceId: "mfg-1", amount: "0.994" }],
     payables: [],

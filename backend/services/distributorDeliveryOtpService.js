@@ -4,7 +4,10 @@ import { createNotificationInTransaction } from "../notifications/notificationSe
 import { loadNotificationConfig } from "../notifications/config.js";
 import { encryptNotificationText } from "../utils/secureNotificationPayload.js";
 import { accountingDecimal, quantizeNprAmount } from "./accountingDecimal.js";
-import { pricingSnapshotAmounts } from "./checkoutPricingService.js";
+import {
+  effectiveOrderPricingSnapshot,
+  pricingSnapshotAmounts,
+} from "./checkoutPricingService.js";
 import { generateSecureOtp, loadOtpConfig } from "./otpService.js";
 import { TOO_MANY_REQUESTS_MESSAGE } from "../utils/rateLimitMessage.js";
 
@@ -30,14 +33,17 @@ const parseAddress = (address) => {
 
 export const formatCollectionAmount = (order) => {
   try {
-    const amount = accountingDecimal(
-      pricingSnapshotAmounts(order).finalPayableTotal,
-      "Order amount",
-    );
-    if (amount.isNegative()) {
+    const pricingSnapshot = effectiveOrderPricingSnapshot(order);
+    const pricingAmounts = pricingSnapshotAmounts(order);
+    const amount = accountingDecimal(pricingAmounts.finalPayableTotal, "Order amount");
+    const deliveryFee = pricingSnapshot
+      ? accountingDecimal("0")
+      : accountingDecimal(pricingAmounts.deliveryFee || "0", "Legacy delivery fee");
+    const collectionTotal = amount.plus(deliveryFee);
+    if (collectionTotal.isNegative()) {
       throw fail("The order collection amount is invalid.", 409, "INVALID_COLLECTION_AMOUNT");
     }
-    return quantizeNprAmount(amount).toFixed(2);
+    return quantizeNprAmount(collectionTotal).toFixed(2);
   } catch (error) {
     if (error?.code === "INVALID_COLLECTION_AMOUNT") throw error;
     throw fail("The order collection amount is invalid.", 409, "INVALID_COLLECTION_AMOUNT");

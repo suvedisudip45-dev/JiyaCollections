@@ -353,9 +353,13 @@ The system intentionally blocks or warns on these patterns:
 
 ### 9.1 AP and AR are document-ledger based
 
-The system is designed so that actual open payables and receivables reconcile to control accounts. Manufacturer production bills are created when delivered goods trigger payable recognition; manufacturer payments allocate to those open bills. A confirmed return creates a supplier credit note only when the original delivery bill exists. Older manufacturer journals remain a legacy balance until reconciled.
+The system is designed so that actual open payables and receivables reconcile to control accounts. Accepted good production creates a manufacturer bill when Admin accepts the receipt; delivery recognizes COGS and relieves inventory. Manufacturer payments allocate to open bills. Legacy delivery-accrued manufacturer payables retain a separate compatibility path, including credit notes only when the original delivery bill exists. Older manufacturer journals remain a legacy balance until reconciled.
+
+The Admin party-payables report never values historical manufacturer orders from current product or manufacturer prices. It derives legacy delivery-accrued balances and direct-manufacturer margins only from order/production cost snapshots. An order with incomplete cost evidence is excluded from synthesized balances and reported as a source exception; direct-manufacturer collection also rejects missing snapshots. Do not treat stored or legacy party balances as reconciled solely because the report displays them.
 
 New distributor settlement requests do not create an AP from the amount requested. Requests backed by distributor earning documents are linked to those documents. Requests without matching earning documents are marked for reconciliation and cannot be paid until historical earnings are backfilled/reconciled. Pre-existing request-accrual AP records remain on the compatibility path pending controlled migration.
+
+Distributor settlement caps, payable/document balances, Treasury sufficiency, partial-payment totals, and idempotent retry amounts are compared and written with Decimal arithmetic at currency precision. Settlement snapshots retain exact decimal-string amounts while the existing numeric statement fields remain available for portal compatibility. For amounts of Rs. 10,000,000,000,000 or more, submit the amount as a decimal string so cents are not lost before the API receives the value.
 
 ### 9.2 Safe patterns
 
@@ -457,7 +461,7 @@ Requests marked `LEGACY_EARNINGS_RECONCILIATION_REQUIRED` are not payable until 
 - `REJECT` closes an unsupported unpaid request and requires review notes.
 - Both decisions are audited. This endpoint does not backfill or create earning records. If historical delivery earnings are missing from the subledger, investigate and backfill them from verified source records before reconciling; never infer or fabricate an earning amount.
 
-Open supplier credit notes are reported separately from gross manufacturer bills. An Admin with `finance:payable_settle` may apply a confirmed manufacturer return credit to the matching delivery bill for the same manufacturer and order. The workflow requires an existing posted `DELIVERY_RETURN` payable reversal, a positive amount within both open balances, and a reason note. It updates the two document balances, stores paired allocations against the existing return journal, and writes an audit event; it does not post another journal for the return. The action is idempotent and a retry with the same key and payload returns the prior application.
+Open supplier credit notes are reported separately from gross manufacturer bills. An Admin with `finance:payable_settle` may apply a confirmed manufacturer return credit to the matching legacy delivery bill for the same manufacturer and order. Accepted-production inventory/payable is recognized before delivery; a customer return of accepted-production units does not itself reverse the manufacturer's payable. The credit-application workflow requires an existing posted `DELIVERY_RETURN` payable reversal, a positive amount within both open balances, and a reason note. It updates the two document balances, stores paired allocations against the existing return journal, and writes an audit event; it does not post another journal for the return. The action is idempotent and a retry with the same key and payload returns the prior application.
 
 Do not apply credits across manufacturers, currencies, or orders. Do not apply a credit when the return journal or original bill is missing. The additive `SupplierCreditApplication` migration must be applied and verified in an isolated database before enabling this workflow in a deployed environment.
 

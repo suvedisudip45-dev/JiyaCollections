@@ -47,9 +47,14 @@ const createSubledgerHarness = () => {
       findMany: async ({ where, orderBy }) => {
         let list = [...documents.values()].filter((d) => {
           if (where.partyId && d.partyId !== where.partyId) return false;
-          if (where.side && d.side !== where.side) return false;
           if (where.status?.in && !where.status.in.includes(d.status)) return false;
           if (where.id?.in && !where.id.in.includes(d.id)) return false;
+          if (where.OR && !where.OR.some((source) =>
+            source.side === d.side &&
+            source.sourceType === d.sourceType &&
+            (!source.documentType || source.documentType === d.documentType) &&
+            (!source.party?.is?.partyType || source.party.is.partyType === d.party?.partyType)
+          )) return false;
           return true;
         });
 
@@ -259,7 +264,7 @@ test("reconcileSubledgerToControl verifies balance against GL control account an
     documentNumber: "BILL-A",
     partyId: "mfg-1",
     side: "PAYABLE",
-    sourceType: "PO",
+    sourceType: "MANUFACTURER_PRODUCTION",
     sourceId: "po-a",
     amount: "7500.00",
   }, { client });
@@ -269,7 +274,7 @@ test("reconcileSubledgerToControl verifies balance against GL control account an
     documentNumber: "BILL-B",
     partyId: "mfg-1",
     side: "PAYABLE",
-    sourceType: "PO",
+    sourceType: "MANUFACTURER_PRODUCTION",
     sourceId: "po-b",
     amount: "2500.00",
   }, { client });
@@ -282,10 +287,58 @@ test("reconcileSubledgerToControl verifies balance against GL control account an
     accountCode: "2160",
   }, { client });
 
-  assert.equal(reconciliation.isBalanced, true);
+  assert.equal(reconciliation.isBalanced, null);
+  assert.equal(reconciliation.isSourceScopedMatch, true);
+  assert.equal(reconciliation.coverageStatus, "SOURCE_SCOPED");
   assert.equal(reconciliation.glBalance, "10000.00");
   assert.equal(reconciliation.subledgerTotal, "10000.00");
   assert.equal(reconciliation.variance, "0.00");
+});
+
+test("reconcileSubledgerToControl excludes other parties' sources and nets manufacturer return credits", async () => {
+  const { client, parties, accounts } = createSubledgerHarness();
+  parties.set("mfg-1", { id: "mfg-1", displayName: "Manufacturer", partyType: "MANUFACTURER" });
+  parties.set("dist-1", { id: "dist-1", displayName: "Distributor", partyType: "DISTRIBUTOR" });
+  accounts.get("2160").currentBalance = new Prisma.Decimal("65.00");
+
+  await createAccountingDocument({
+    documentType: "BILL",
+    documentNumber: "MFG-BILL",
+    partyId: "mfg-1",
+    side: "PAYABLE",
+    sourceType: "MANUFACTURER_PRODUCTION",
+    sourceId: "production-1",
+    amount: "75.00",
+  }, { client });
+  await createAccountingDocument({
+    documentType: "CREDIT_NOTE",
+    documentNumber: "MFG-RETURN-CREDIT",
+    partyId: "mfg-1",
+    side: "RECEIVABLE",
+    sourceType: "MANUFACTURER_DELIVERY_RETURN",
+    sourceId: "return-1",
+    amount: "10.00",
+  }, { client });
+  await createAccountingDocument({
+    documentType: "BILL",
+    documentNumber: "DIST-EARNING",
+    partyId: "dist-1",
+    side: "PAYABLE",
+    sourceType: "DISTRIBUTOR_SERVICE_EARNING",
+    sourceId: "earning-1",
+    amount: "900.00",
+  }, { client });
+
+  const reconciliation = await reconcileSubledgerToControl({
+    side: "PAYABLE",
+    accountCode: "2160",
+    partyType: "MANUFACTURER",
+  }, { client });
+
+  assert.equal(reconciliation.openDocumentCount, 2);
+  assert.equal(reconciliation.subledgerTotal, "65.00");
+  assert.equal(reconciliation.isSourceScopedMatch, true);
+  assert.equal(reconciliation.isBalanced, null);
 });
 
 test("manufacturer credit application reduces credit and linked bill without posting a second journal", async () => {

@@ -63,15 +63,44 @@ const ensureNoActiveUnifiedSettlementRequest = async (client, distributorId) => 
 };
 
 const parseMoney = (value, label) => {
-  if ((typeof value !== "number" && typeof value !== "string") || !/^\d{1,18}(?:\.\d{1,2})?$/.test(String(value).trim())) {
+  if (
+    (typeof value !== "number" && typeof value !== "string") ||
+    (typeof value === "number" && Math.abs(value) >= 1e13) ||
+    !/^\d{1,18}(?:\.\d{1,2})?$/.test(String(value).trim())
+  ) {
+    if (typeof value === "number" && Math.abs(value) >= 1e13) {
+      throw fail(`${label} must be provided as a decimal string for large amounts to preserve cents.`, 400, "INVALID_AMOUNT");
+    }
     throw fail(`${label} must be a positive amount with no more than two decimal places.`, 400, "INVALID_AMOUNT");
   }
-  const amount = Number(value);
-  if (!Number.isFinite(amount) || amount <= 0) {
+  let amount;
+  try {
+    amount = new Prisma.Decimal(String(value).trim());
+  } catch {
     throw fail(`${label} must be a positive amount with no more than two decimal places.`, 400, "INVALID_AMOUNT");
   }
-  return Number(amount.toFixed(2));
+  if (!amount.isFinite() || amount.lessThanOrEqualTo(0)) {
+    throw fail(`${label} must be a positive amount with no more than two decimal places.`, 400, "INVALID_AMOUNT");
+  }
+  return roundMoney(amount);
 };
+
+const decimalAmount = (value, label) => {
+  let amount;
+  try {
+    amount = new Prisma.Decimal(String(value ?? 0));
+  } catch {
+    throw fail(`${label} must be a valid decimal amount.`, 500, "INVALID_STORED_AMOUNT");
+  }
+  if (!amount.isFinite()) {
+    throw fail(`${label} must be a finite decimal amount.`, 500, "INVALID_STORED_AMOUNT");
+  }
+  return amount;
+};
+
+const roundMoney = (amount) => amount.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+const moneyNumber = (amount) => Number(roundMoney(amount).toFixed(2));
+const zeroAmount = () => new Prisma.Decimal(0);
 
 const validateOptionalText = (value, label, maxLength) => {
   if (value !== null && value !== undefined && typeof value !== "string") {
@@ -282,7 +311,7 @@ export const initiateAdminDistributorSettlement = async ({
       new Prisma.Decimal(0),
       Prisma.Decimal.min(requestAvailable, documentAvailable),
     );
-    if (new Prisma.Decimal(String(settleAmount)).greaterThan(availableAmount)) {
+    if (settleAmount.greaterThan(availableAmount)) {
       throw fail("Payout exceeds the unreserved, verified distributor payable.", 409, "PAYOUT_EXCEEDS_PAYABLE");
     }
     const account = await tx.financialAccount.findUnique({ where: { id: financialAccountId } });
@@ -443,8 +472,11 @@ export const getDistributorFinancialStatement = async ({
     if (!assignment) continue;
     const items = parseJSON(order.items, []);
     const saleBaseAmount = items.reduce(
-      (sum, item) => sum + Number(item.price || 0) * Number(item.quantity || 0),
-      0,
+      (sum, item) => sum.plus(
+        decimalAmount(item.price, "Hub sale unit price")
+          .mul(decimalAmount(item.quantity, "Hub sale quantity")),
+      ),
+      zeroAmount(),
     );
     await accrueDistributorCounterSaleEarning({
       distributorId,
@@ -491,7 +523,7 @@ export const getDistributorFinancialStatement = async ({
 
   // Calculate earnings and transactions
   const rateCard = await resolveActiveRateCard({ distributorId, client });
-  const vatRate = Number(rateCard.vatRate ?? 0);
+  const vatRate = decimalAmount(rateCard.vatRate, "Distributor VAT rate");
   const serviceEarnings = client.distributorServiceEarning
     ? await client.distributorServiceEarning.findMany({
         where: {
@@ -517,20 +549,20 @@ export const getDistributorFinancialStatement = async ({
   const counterSaleEarnings = serviceEarnings.filter((earning) => earning.serviceType === "COUNTER_SALE");
   const counterSaleReversals = serviceEarnings.filter((earning) => earning.serviceType === "COUNTER_SALE_REVERSAL");
 
-  let grossDeliveryEarnings = 0;
-  let earnedIncentives = 0;
-  let adminDiscountsApplied = 0;
-  let returnFeesEarned = 0;
-  let exchangeFeesEarned = 0;
-  let stockTransferFeesEarned = 0;
-  let counterSaleEarningsTotal = 0;
-  let counterSaleReturnsTotal = 0;
-  let snapshottedDeliverySubtotal = 0;
-  let snapshottedServiceSubtotal = 0;
-  let snapshottedVatAmount = 0;
-  let legacyReturnFees = 0;
-  let legacyReturnVatAmount = 0;
-  let earnedBonuses = 0;
+  let grossDeliveryEarnings = zeroAmount();
+  let earnedIncentives = zeroAmount();
+  let adminDiscountsApplied = zeroAmount();
+  let returnFeesEarned = zeroAmount();
+  let exchangeFeesEarned = zeroAmount();
+  let stockTransferFeesEarned = zeroAmount();
+  let counterSaleEarningsTotal = zeroAmount();
+  let counterSaleReturnsTotal = zeroAmount();
+  let snapshottedDeliverySubtotal = zeroAmount();
+  let snapshottedServiceSubtotal = zeroAmount();
+  let snapshottedVatAmount = zeroAmount();
+  let legacyReturnFees = zeroAmount();
+  let legacyReturnVatAmount = zeroAmount();
+  let earnedBonuses = zeroAmount();
   const itemizedTransactions = [];
 
   // Itemize deliveries
@@ -538,27 +570,27 @@ export const getDistributorFinancialStatement = async ({
     const order = orderMap.get(assignment.orderId);
     const earning = earningByAssignment.get(assignment.id);
     if (earning) {
-      const deliveryCharge = Number(earning.deliveryCharge);
-      const bonus = Number(earning.incentiveAmount);
-      const commission = Number(earning.commissionAmount);
-      const vatAmount = Number(earning.vatAmount);
-      const netEarning = Number(earning.payableAmount);
-      grossDeliveryEarnings += deliveryCharge;
-      earnedIncentives += bonus;
-      adminDiscountsApplied += commission;
-      snapshottedDeliverySubtotal += deliveryCharge + bonus - commission;
-      snapshottedVatAmount += vatAmount;
+      const deliveryCharge = decimalAmount(earning.deliveryCharge, "Delivery earning");
+      const bonus = decimalAmount(earning.incentiveAmount, "Delivery incentive");
+      const commission = decimalAmount(earning.commissionAmount, "Delivery commission");
+      const vatAmount = decimalAmount(earning.vatAmount, "Delivery VAT");
+      const netEarning = decimalAmount(earning.payableAmount, "Delivery payable");
+      grossDeliveryEarnings = grossDeliveryEarnings.plus(deliveryCharge);
+      earnedIncentives = earnedIncentives.plus(bonus);
+      adminDiscountsApplied = adminDiscountsApplied.plus(commission);
+      snapshottedDeliverySubtotal = snapshottedDeliverySubtotal.plus(deliveryCharge).plus(bonus).minus(commission);
+      snapshottedVatAmount = snapshottedVatAmount.plus(vatAmount);
       itemizedTransactions.push({
         id: `tx-del-${earning.id}`,
         type: "DELIVERY",
         referenceId: earning.orderId,
         date: earning.effectiveAt,
         description: `Self-delivery completed for Order ${earning.orderId.slice(0, 8)}`,
-        grossAmount: deliveryCharge,
-        incentiveAmount: bonus,
-        discountChargeAmount: commission,
-        netAmount: netEarning,
-        orderAmount: order ? Number(order.amount) : 0,
+        grossAmount: moneyNumber(deliveryCharge),
+        incentiveAmount: moneyNumber(bonus),
+        discountChargeAmount: moneyNumber(commission),
+        netAmount: moneyNumber(netEarning),
+        orderAmount: order ? moneyNumber(decimalAmount(order.amount, "Order amount")) : 0,
         paymentMethod: order ? order.paymentMethod : "COD",
         rateCardId: earning.rateCardId,
         earningId: earning.id,
@@ -571,16 +603,17 @@ export const getDistributorFinancialStatement = async ({
       continue;
     }
 
-    const deliveryCharge = Number(rateCard.deliveryCharge || 0);
-    const bonus = 0;
-    const commission = (rateCard.commissionRate > 0 && rateCard.commissionRate <= 100)
-      ? (deliveryCharge * (rateCard.commissionRate / 100))
-      : Number(rateCard.commissionRate || 0);
-    const netEarning = deliveryCharge + bonus - commission;
+    const deliveryCharge = decimalAmount(rateCard.deliveryCharge, "Legacy delivery charge");
+    const bonus = zeroAmount();
+    const commissionRate = decimalAmount(rateCard.commissionRate, "Legacy delivery commission rate");
+    const commission = commissionRate.greaterThan(0) && commissionRate.lessThanOrEqualTo(100)
+      ? deliveryCharge.mul(commissionRate).div(100)
+      : commissionRate;
+    const netEarning = deliveryCharge.plus(bonus).minus(commission);
 
-    grossDeliveryEarnings += deliveryCharge;
-    earnedIncentives += bonus;
-    adminDiscountsApplied += commission;
+    grossDeliveryEarnings = grossDeliveryEarnings.plus(deliveryCharge);
+    earnedIncentives = earnedIncentives.plus(bonus);
+    adminDiscountsApplied = adminDiscountsApplied.plus(commission);
 
     itemizedTransactions.push({
       id: `tx-del-${assignment.id}`,
@@ -588,11 +621,11 @@ export const getDistributorFinancialStatement = async ({
       referenceId: assignment.orderId,
       date: assignment.deliveredAt || assignment.assignedAt,
       description: `Self-delivery completed for Order ${assignment.orderId.slice(0, 8)}`,
-      grossAmount: Number(deliveryCharge.toFixed(2)),
-      incentiveAmount: Number(bonus.toFixed(2)),
-      discountChargeAmount: Number(commission.toFixed(2)),
-      netAmount: Number(netEarning.toFixed(2)),
-      orderAmount: order ? Number(order.amount) : 0,
+      grossAmount: moneyNumber(deliveryCharge),
+      incentiveAmount: moneyNumber(bonus),
+      discountChargeAmount: moneyNumber(commission),
+      netAmount: moneyNumber(netEarning),
+      orderAmount: order ? moneyNumber(decimalAmount(order.amount, "Order amount")) : 0,
       paymentMethod: order ? order.paymentMethod : "COD",
       isRateSnapshotted: false,
       assignmentId: assignment.id,
@@ -602,8 +635,8 @@ export const getDistributorFinancialStatement = async ({
   for (const bonus of bonusPreview.periods) {
     const bonusDate = new Date(bonus.periodEnd);
     if ((dateFilter.gte && bonusDate < dateFilter.gte) || (dateFilter.lte && bonusDate > dateFilter.lte)) continue;
-    const amount = Number(bonus.bonusAmount);
-    earnedBonuses += amount;
+    const amount = decimalAmount(bonus.bonusAmount, "Distributor bonus");
+    earnedBonuses = earnedBonuses.plus(amount);
     itemizedTransactions.push({
       id: `tx-bonus-${bonus.earningId || bonus.period}`,
       type: "BONUS",
@@ -613,11 +646,11 @@ export const getDistributorFinancialStatement = async ({
       eligibleDeliveryCount: bonus.eligibleDeliveryCount,
       earnedTiers: bonus.earnedTiers,
       tiers: bonus.tiers,
-      grossAmount: amount,
+      grossAmount: moneyNumber(amount),
       incentiveAmount: 0,
-      bonusAmount: amount,
+      bonusAmount: moneyNumber(amount),
       discountChargeAmount: 0,
-      netAmount: amount,
+      netAmount: moneyNumber(amount),
       status: bonus.accrued ? "ACCRUED" : "ELIGIBLE_PENDING_ACCRUAL",
       earningId: bonus.earningId,
       accountingDocumentId: bonus.accountingDocumentId,
@@ -631,15 +664,20 @@ export const getDistributorFinancialStatement = async ({
     const returnRateCard = earning
       ? null
       : await resolveActiveRateCard({ distributorId, effectiveAt: effectiveAt || new Date(), client });
-    const returnFee = Number(earning?.otherCharges ?? returnRateCard?.returnCharge ?? 0);
-    returnFeesEarned += returnFee;
+    const returnFee = decimalAmount(earning?.otherCharges ?? returnRateCard?.returnCharge, "Distributor return charge");
+    returnFeesEarned = returnFeesEarned.plus(returnFee);
     if (earning) {
-      snapshottedServiceSubtotal += returnFee;
-      snapshottedVatAmount += Number(earning.vatAmount || 0);
+      snapshottedServiceSubtotal = snapshottedServiceSubtotal.plus(returnFee);
+      snapshottedVatAmount = snapshottedVatAmount.plus(decimalAmount(earning.vatAmount, "Return VAT"));
     } else {
-      legacyReturnFees += returnFee;
-      legacyReturnVatAmount += returnFee * Number(returnRateCard?.vatRate ?? vatRate) / 100;
+      const returnVatRate = decimalAmount(returnRateCard?.vatRate ?? vatRate, "Return VAT rate");
+      legacyReturnFees = legacyReturnFees.plus(returnFee);
+      legacyReturnVatAmount = legacyReturnVatAmount.plus(returnFee.mul(returnVatRate).div(100));
     }
+    const payableAmount = earning
+      ? decimalAmount(earning.payableAmount, "Return payable")
+      : returnFee;
+    const vatAmount = earning ? decimalAmount(earning.vatAmount, "Return VAT") : zeroAmount();
 
     itemizedTransactions.push({
       id: `tx-ret-${earning?.id || assignment.id}`,
@@ -647,11 +685,11 @@ export const getDistributorFinancialStatement = async ({
       referenceId: assignment.orderId,
       date: earning?.effectiveAt || effectiveAt,
       description: `Customer return QA processed for Order ${assignment.orderId.slice(0, 8)}`,
-      grossAmount: Number(returnFee.toFixed(2)),
+      grossAmount: moneyNumber(returnFee),
       incentiveAmount: 0,
       discountChargeAmount: 0,
-      netAmount: Number(earning?.payableAmount ?? returnFee),
-      vatAmount: Number(earning?.vatAmount || 0),
+      netAmount: moneyNumber(payableAmount),
+      vatAmount: moneyNumber(vatAmount),
       orderAmount: 0,
       paymentMethod: "N/A",
       earningId: earning?.id,
@@ -664,21 +702,23 @@ export const getDistributorFinancialStatement = async ({
   }
 
   for (const earning of exchangeEarnings) {
-    const exchangeFee = Number(earning.otherCharges || 0);
-    exchangeFeesEarned += exchangeFee;
-    snapshottedServiceSubtotal += exchangeFee;
-    snapshottedVatAmount += Number(earning.vatAmount || 0);
+    const exchangeFee = decimalAmount(earning.otherCharges, "Distributor exchange charge");
+    const payableAmount = decimalAmount(earning.payableAmount, "Exchange payable");
+    const vatAmount = decimalAmount(earning.vatAmount, "Exchange VAT");
+    exchangeFeesEarned = exchangeFeesEarned.plus(exchangeFee);
+    snapshottedServiceSubtotal = snapshottedServiceSubtotal.plus(exchangeFee);
+    snapshottedVatAmount = snapshottedVatAmount.plus(vatAmount);
     itemizedTransactions.push({
       id: `tx-exchange-${earning.id}`,
       type: "EXCHANGE",
       referenceId: earning.orderId,
       date: earning.effectiveAt,
       description: `Distributor exchange completed for Order ${earning.orderId.slice(0, 8)}`,
-      grossAmount: Number(exchangeFee.toFixed(2)),
+      grossAmount: moneyNumber(exchangeFee),
       incentiveAmount: 0,
       discountChargeAmount: 0,
-      netAmount: Number(earning.payableAmount),
-      vatAmount: Number(earning.vatAmount || 0),
+      netAmount: moneyNumber(payableAmount),
+      vatAmount: moneyNumber(vatAmount),
       orderAmount: 0,
       paymentMethod: "N/A",
       earningId: earning.id,
@@ -690,11 +730,13 @@ export const getDistributorFinancialStatement = async ({
   }
 
   for (const earning of stockTransferEarnings) {
-    const transferFee = Number(earning.otherCharges || 0);
+    const transferFee = decimalAmount(earning.otherCharges, "Distributor stock-transfer charge");
     const deliveredQuantity = Number(earning.snapshot?.quantity || 0);
-    stockTransferFeesEarned += transferFee;
-    snapshottedServiceSubtotal += transferFee;
-    snapshottedVatAmount += Number(earning.vatAmount || 0);
+    const payableAmount = decimalAmount(earning.payableAmount, "Stock-transfer payable");
+    const vatAmount = decimalAmount(earning.vatAmount, "Stock-transfer VAT");
+    stockTransferFeesEarned = stockTransferFeesEarned.plus(transferFee);
+    snapshottedServiceSubtotal = snapshottedServiceSubtotal.plus(transferFee);
+    snapshottedVatAmount = snapshottedVatAmount.plus(vatAmount);
     itemizedTransactions.push({
       id: `tx-stock-transfer-${earning.id}`,
       type: "STOCK_TRANSFER",
@@ -703,13 +745,13 @@ export const getDistributorFinancialStatement = async ({
       description: deliveredQuantity > 0
         ? `Stock-transfer compensation for ${deliveredQuantity} delivered product unit(s) · Order ${earning.orderId.slice(0, 8)}`
         : `Historical stock-transfer compensation · Order ${earning.orderId.slice(0, 8)}`,
-      grossAmount: Number(transferFee.toFixed(2)),
+      grossAmount: moneyNumber(transferFee),
       quantity: deliveredQuantity || undefined,
-      unitCharge: Number(earning.snapshot?.unitCharge || 0),
+      unitCharge: moneyNumber(decimalAmount(earning.snapshot?.unitCharge, "Stock-transfer unit charge")),
       incentiveAmount: 0,
       discountChargeAmount: 0,
-      netAmount: Number(earning.payableAmount),
-      vatAmount: Number(earning.vatAmount || 0),
+      netAmount: moneyNumber(payableAmount),
+      vatAmount: moneyNumber(vatAmount),
       orderAmount: 0,
       paymentMethod: "N/A",
       earningId: earning.id,
@@ -722,19 +764,19 @@ export const getDistributorFinancialStatement = async ({
   }
 
   for (const earning of counterSaleEarnings) {
-    const amount = Number(earning.payableAmount || 0);
-    counterSaleEarningsTotal += amount;
-    snapshottedServiceSubtotal += amount;
+    const amount = decimalAmount(earning.payableAmount, "Counter-sale payable");
+    counterSaleEarningsTotal = counterSaleEarningsTotal.plus(amount);
+    snapshottedServiceSubtotal = snapshottedServiceSubtotal.plus(amount);
     itemizedTransactions.push({
       id: `tx-counter-sale-${earning.id}`,
       type: "COUNTER_SALE",
       referenceId: earning.orderId,
       date: earning.effectiveAt,
       description: `Hub counter sale earning for Order ${earning.orderId.slice(0, 8)}`,
-      grossAmount: Number(earning.otherCharges || 0),
+      grossAmount: moneyNumber(decimalAmount(earning.otherCharges, "Counter-sale gross amount")),
       incentiveAmount: 0,
       discountChargeAmount: 0,
-      netAmount: amount,
+      netAmount: moneyNumber(amount),
       earningId: earning.id,
       assignmentId: earning.assignmentId,
       accountingDocumentId: earning.accountingDocumentId,
@@ -745,19 +787,19 @@ export const getDistributorFinancialStatement = async ({
   }
 
   for (const earning of counterSaleReversals) {
-    const amount = Number(earning.payableAmount || 0);
-    counterSaleReturnsTotal += Math.abs(amount);
-    snapshottedServiceSubtotal += amount;
+    const amount = decimalAmount(earning.payableAmount, "Counter-sale reversal");
+    counterSaleReturnsTotal = counterSaleReturnsTotal.plus(amount.abs());
+    snapshottedServiceSubtotal = snapshottedServiceSubtotal.plus(amount);
     itemizedTransactions.push({
       id: `tx-counter-sale-return-${earning.id}`,
       type: "COUNTER_SALE_REVERSAL",
       referenceId: earning.orderId,
       date: earning.effectiveAt,
       description: `Hub counter sale earning reversed for return ${earning.snapshot?.returnId || earning.id}`,
-      grossAmount: Number(earning.otherCharges || 0),
+      grossAmount: moneyNumber(decimalAmount(earning.otherCharges, "Counter-sale reversal gross amount")),
       incentiveAmount: 0,
       discountChargeAmount: 0,
-      netAmount: amount,
+      netAmount: moneyNumber(amount),
       earningId: earning.id,
       assignmentId: earning.assignmentId,
       accountingDocumentId: earning.accountingDocumentId,
@@ -767,17 +809,18 @@ export const getDistributorFinancialStatement = async ({
   }
 
   // Itemize settlements
-  let totalSettledPaid = 0;
-  let pendingSettlementAmount = 0;
+  let totalSettledPaid = zeroAmount();
+  let pendingSettlementAmount = zeroAmount();
 
   for (const s of settlementRequests) {
-    const amt = Number(s.amount);
-    const paidAmount = s.status === "SETTLED" && Number(s.paidAmount || 0) === 0
+    const amt = decimalAmount(s.amount, "Settlement request amount");
+    const storedPaidAmount = decimalAmount(s.paidAmount, "Settlement paid amount");
+    const paidAmount = s.status === "SETTLED" && storedPaidAmount.isZero()
       ? amt
-      : Number(s.paidAmount || 0);
-    const remainingAmount = Math.max(0, amt - paidAmount);
-    totalSettledPaid += paidAmount;
-    if (s.status !== "REJECTED") pendingSettlementAmount += remainingAmount;
+      : storedPaidAmount;
+    const remainingAmount = Prisma.Decimal.max(zeroAmount(), amt.minus(paidAmount));
+    totalSettledPaid = totalSettledPaid.plus(paidAmount);
+    if (s.status !== "REJECTED") pendingSettlementAmount = pendingSettlementAmount.plus(remainingAmount);
 
     itemizedTransactions.push({
       id: `tx-set-${s.id}`,
@@ -786,20 +829,20 @@ export const getDistributorFinancialStatement = async ({
       date: s.settledAt || s.requestedAt,
       description: s.status === "SETTLED"
         ? "Settlement Payout Executed"
-        : paidAmount > 0
+        : paidAmount.greaterThan(0)
           ? "Settlement Partially Paid"
           : s.status === "REJECTED"
             ? "Settlement Request Rejected"
             : "Settlement Payout Requested (Pending)",
-      grossAmount: -paidAmount,
+      grossAmount: moneyNumber(paidAmount.negated()),
       incentiveAmount: 0,
       bonusAmount: 0,
       discountChargeAmount: 0,
-      netAmount: -paidAmount,
+      netAmount: moneyNumber(paidAmount.negated()),
       status: s.status,
-      requestedAmount: amt,
-      paidAmount,
-      outstandingAmount: remainingAmount,
+      requestedAmount: moneyNumber(amt),
+      paidAmount: moneyNumber(paidAmount),
+      outstandingAmount: moneyNumber(remainingAmount),
       notes: s.notes || s.adminNotes || null,
       financialAccountId: s.financialAccountId || null,
       statementSnapshot: parseJSON(s.metadata, {}).statementSnapshot || null,
@@ -810,18 +853,32 @@ export const getDistributorFinancialStatement = async ({
   itemizedTransactions.sort((a, b) => new Date(b.date) - new Date(a.date));
 
   // Compute subtotal before VAT
-  const subtotalBeforeVat = Number(
-    (grossDeliveryEarnings + earnedIncentives + earnedBonuses + returnFeesEarned + exchangeFeesEarned + stockTransferFeesEarned + counterSaleEarningsTotal - counterSaleReturnsTotal - adminDiscountsApplied).toFixed(2)
+  const subtotalBeforeVatAmount = roundMoney(
+    grossDeliveryEarnings
+      .plus(earnedIncentives)
+      .plus(earnedBonuses)
+      .plus(returnFeesEarned)
+      .plus(exchangeFeesEarned)
+      .plus(stockTransferFeesEarned)
+      .plus(counterSaleEarningsTotal)
+      .minus(counterSaleReturnsTotal)
+      .minus(adminDiscountsApplied),
   );
-  const legacyDeliverySubtotal = Math.max(0, subtotalBeforeVat - snapshottedDeliverySubtotal - snapshottedServiceSubtotal);
-  const taxableLegacySubtotal = Math.max(0, legacyDeliverySubtotal - legacyReturnFees);
-  const vatAmount = Number((taxableLegacySubtotal * (vatRate / 100) + legacyReturnVatAmount + snapshottedVatAmount).toFixed(2));
-  const totalWithVat = Number((subtotalBeforeVat + vatAmount).toFixed(2));
+  const legacyDeliverySubtotal = Prisma.Decimal.max(
+    zeroAmount(),
+    subtotalBeforeVatAmount.minus(snapshottedDeliverySubtotal).minus(snapshottedServiceSubtotal),
+  );
+  const taxableLegacySubtotal = Prisma.Decimal.max(zeroAmount(), legacyDeliverySubtotal.minus(legacyReturnFees));
+  const vatAmount = roundMoney(
+    taxableLegacySubtotal.mul(vatRate).div(100).plus(legacyReturnVatAmount).plus(snapshottedVatAmount),
+  );
+  const totalWithVat = roundMoney(subtotalBeforeVatAmount.plus(vatAmount));
+  const subtotalBeforeVat = moneyNumber(subtotalBeforeVatAmount);
   const totalWithoutVat = subtotalBeforeVat;
 
-  const currentEarnings = Boolean(withVat) ? totalWithVat : totalWithoutVat;
-  const grossOutstandingPayableBalance = Number(Math.max(0, currentEarnings - totalSettledPaid).toFixed(2));
-  const netPayableBalance = Number(Math.max(0, grossOutstandingPayableBalance - pendingSettlementAmount).toFixed(2));
+  const currentEarnings = withVat ? totalWithVat : subtotalBeforeVatAmount;
+  const grossOutstandingPayableBalance = Prisma.Decimal.max(zeroAmount(), currentEarnings.minus(totalSettledPaid));
+  const netPayableBalance = Prisma.Decimal.max(zeroAmount(), grossOutstandingPayableBalance.minus(pendingSettlementAmount));
 
   return {
     success: true,
@@ -829,27 +886,41 @@ export const getDistributorFinancialStatement = async ({
     rateCard,
     vatMode: Boolean(withVat) ? "WITH_VAT" : "WITHOUT_VAT",
     summary: {
-      grossDeliveryEarnings: Number(grossDeliveryEarnings.toFixed(2)),
-      earnedIncentives: Number(earnedIncentives.toFixed(2)),
-      earnedBonuses: Number(earnedBonuses.toFixed(2)),
-      returnFeesEarned: Number(returnFeesEarned.toFixed(2)),
-      exchangeFeesEarned: Number(exchangeFeesEarned.toFixed(2)),
-      stockTransferFeesEarned: Number(stockTransferFeesEarned.toFixed(2)),
-      ncmTransferFeesEarned: Number(stockTransferFeesEarned.toFixed(2)),
-      counterSaleEarnings: Number(counterSaleEarningsTotal.toFixed(2)),
-      counterSaleReturns: Number(counterSaleReturnsTotal.toFixed(2)),
-      adminDiscountsApplied: Number(adminDiscountsApplied.toFixed(2)),
+      grossDeliveryEarnings: moneyNumber(grossDeliveryEarnings),
+      earnedIncentives: moneyNumber(earnedIncentives),
+      earnedBonuses: moneyNumber(earnedBonuses),
+      returnFeesEarned: moneyNumber(returnFeesEarned),
+      exchangeFeesEarned: moneyNumber(exchangeFeesEarned),
+      stockTransferFeesEarned: moneyNumber(stockTransferFeesEarned),
+      ncmTransferFeesEarned: moneyNumber(stockTransferFeesEarned),
+      counterSaleEarnings: moneyNumber(counterSaleEarningsTotal),
+      counterSaleReturns: moneyNumber(counterSaleReturnsTotal),
+      adminDiscountsApplied: moneyNumber(adminDiscountsApplied),
       subtotalBeforeVat,
-      vatRate,
-      vatAmount,
-      totalWithVat,
+      vatRate: Number(vatRate.toString()),
+      vatAmount: moneyNumber(vatAmount),
+      totalWithVat: moneyNumber(totalWithVat),
       totalWithoutVat,
-      totalSettledPaid: Number(totalSettledPaid.toFixed(2)),
-      pendingSettlementAmount: Number(pendingSettlementAmount.toFixed(2)),
-      netPayableBalance, // Outstanding amount platform owes to distributor
-      grossOutstandingPayableBalance,
-      receivables: grossOutstandingPayableBalance,
-      payables: grossOutstandingPayableBalance,
+      totalSettledPaid: moneyNumber(totalSettledPaid),
+      pendingSettlementAmount: moneyNumber(pendingSettlementAmount),
+      netPayableBalance: moneyNumber(netPayableBalance),
+      grossOutstandingPayableBalance: moneyNumber(grossOutstandingPayableBalance),
+      receivables: moneyNumber(grossOutstandingPayableBalance),
+      payables: moneyNumber(grossOutstandingPayableBalance),
+      exactAmounts: {
+        grossDeliveryEarnings: roundMoney(grossDeliveryEarnings).toFixed(2),
+        earnedIncentives: roundMoney(earnedIncentives).toFixed(2),
+        earnedBonuses: roundMoney(earnedBonuses).toFixed(2),
+        adminDiscountsApplied: roundMoney(adminDiscountsApplied).toFixed(2),
+        subtotalBeforeVat: roundMoney(subtotalBeforeVatAmount).toFixed(2),
+        vatAmount: roundMoney(vatAmount).toFixed(2),
+        totalWithVat: roundMoney(totalWithVat).toFixed(2),
+        totalWithoutVat: roundMoney(subtotalBeforeVatAmount).toFixed(2),
+        totalSettledPaid: roundMoney(totalSettledPaid).toFixed(2),
+        pendingSettlementAmount: roundMoney(pendingSettlementAmount).toFixed(2),
+        netPayableBalance: roundMoney(netPayableBalance).toFixed(2),
+        grossOutstandingPayableBalance: roundMoney(grossOutstandingPayableBalance).toFixed(2),
+      },
     },
     transactions: itemizedTransactions,
     bonusProgram: bonusPreview,
@@ -893,7 +964,7 @@ export const submitDistributorSettlementRequest = async ({
         const existingVatMode = existing.metadata?.statementSnapshot?.vatMode;
         if (
           existing.distributorId !== distributorId ||
-          Number(existing.amount) !== numAmount ||
+          !decimalAmount(existing.amount, "Existing settlement amount").equals(numAmount) ||
           (existingVatMode && existingVatMode !== (withVat ? "WITH_VAT" : "WITHOUT_VAT"))
         ) {
           throw fail("This idempotency key was already used for a different settlement request.", 409, "IDEMPOTENCY_KEY_REUSED");
@@ -924,8 +995,12 @@ export const submitDistributorSettlementRequest = async ({
         client: tx,
       });
       const statement = await getDistributorFinancialStatement({ distributorId, withVat, client: tx });
-      const availableBalance = statement.summary.netPayableBalance;
-      if (numAmount > availableBalance) {
+      const exactAmounts = statement.summary.exactAmounts || {};
+      const availableBalance = decimalAmount(
+        exactAmounts.netPayableBalance ?? statement.summary.netPayableBalance,
+        "Available settlement balance",
+      );
+      if (numAmount.greaterThan(availableBalance)) {
         throw fail(
           `Requested amount (Rs. ${numAmount.toFixed(2)}) exceeds available net settlement payable (Rs. ${availableBalance.toFixed(2)}).`,
           409,
@@ -937,11 +1012,25 @@ export const submitDistributorSettlementRequest = async ({
         data: {
           distributorId,
           amount: numAmount,
-          grossEarnings: statement.summary.subtotalBeforeVat,
-          incentives: statement.summary.earnedIncentives,
-          bonuses: statement.summary.earnedBonuses,
-          discountsApplied: statement.summary.adminDiscountsApplied,
-          vatAmount: withVat ? statement.summary.vatAmount : 0,
+          grossEarnings: decimalAmount(
+            exactAmounts.subtotalBeforeVat ?? statement.summary.subtotalBeforeVat,
+            "Gross settlement earnings",
+          ),
+          incentives: decimalAmount(
+            exactAmounts.earnedIncentives ?? statement.summary.earnedIncentives,
+            "Settlement incentives",
+          ),
+          bonuses: decimalAmount(
+            exactAmounts.earnedBonuses ?? statement.summary.earnedBonuses,
+            "Settlement bonuses",
+          ),
+          discountsApplied: decimalAmount(
+            exactAmounts.adminDiscountsApplied ?? statement.summary.adminDiscountsApplied,
+            "Settlement discounts",
+          ),
+          vatAmount: withVat
+            ? decimalAmount(exactAmounts.vatAmount ?? statement.summary.vatAmount, "Settlement VAT")
+            : zeroAmount(),
           netPayable: numAmount,
           status: "PENDING",
           notes: normalizedNotes,
@@ -964,9 +1053,12 @@ export const submitDistributorSettlementRequest = async ({
             orderBy: [{ issueDate: "asc" }, { createdAt: "asc" }],
           })
         : [];
-      const openEarnings = earningDocuments.reduce((sum, document) => sum + Number(document.remainingAmount), 0);
+      const openEarnings = earningDocuments.reduce(
+        (sum, document) => sum.plus(decimalAmount(document.remainingAmount, "Open earning document balance")),
+        zeroAmount(),
+      );
       const useSubledger = earningDocuments.length > 0;
-      if (useSubledger && numAmount > openEarnings + 0.001) {
+      if (useSubledger && numAmount.greaterThan(openEarnings)) {
         throw fail(
           "Requested settlement exceeds recorded distributor earning documents. Reconcile legacy delivery earnings before payout.",
           409,
@@ -981,8 +1073,8 @@ export const submitDistributorSettlementRequest = async ({
         createdAt: new Date().toISOString(),
         vatMode: withVat ? "WITH_VAT" : "WITHOUT_VAT",
         vatIncluded: withVat,
-        requestedAmount: numAmount,
-        availableBalance: statement.summary.netPayableBalance,
+        requestedAmount: numAmount.toFixed(2),
+        availableBalance: availableBalance.toFixed(2),
         summary: statement.summary,
         lineItems: settlementLineItems
           .map((item) => ({
@@ -1048,7 +1140,10 @@ export const submitDistributorSettlementRequest = async ({
       where: { idempotencyKey: key },
     });
     if (!racedRequest) throw error;
-    if (racedRequest.distributorId !== distributorId || Number(racedRequest.amount) !== numAmount) {
+    if (
+      racedRequest.distributorId !== distributorId ||
+      !decimalAmount(racedRequest.amount, "Existing settlement amount").equals(numAmount)
+    ) {
       throw fail("This idempotency key was already used for a different settlement request.", 409, "IDEMPOTENCY_KEY_REUSED");
     }
     return {
@@ -1379,7 +1474,7 @@ export const executeAdminDistributorSettlement = async ({
       const existingPayment = await tx.cashTransaction.findUnique({ where: { idempotencyKey: paymentKey } });
       if (existingPayment) {
         if (existingPayment.referenceId !== settlementId ||
-            Number(existingPayment.amount) !== settleAmount ||
+            !decimalAmount(existingPayment.amount, "Existing payment amount").equals(settleAmount) ||
             existingPayment.fromAccountId !== financialAccountId ||
             existingPayment.externalPaymentReference !== normalizedExternalPaymentReference) {
           throw fail("This idempotency key was already used with different payment details.", 409, "IDEMPOTENCY_KEY_REUSED");
@@ -1396,8 +1491,9 @@ export const executeAdminDistributorSettlement = async ({
         throw fail("This distributor settlement request is already closed.", 409, "SETTLEMENT_NOT_PAYABLE");
       }
       await ensureNoActiveUnifiedSettlementRequest(tx, targetSettlement.distributorId);
-      const requestOutstanding = Number(targetSettlement.amount) - Number(targetSettlement.paidAmount || 0);
-      if (settleAmount > requestOutstanding + 0.001) {
+      const requestOutstanding = decimalAmount(targetSettlement.amount, "Settlement request amount")
+        .minus(decimalAmount(targetSettlement.paidAmount || 0, "Settlement paid amount"));
+      if (settleAmount.greaterThan(requestOutstanding)) {
         throw fail("Payment amount exceeds the approved distributor settlement request balance.", 409, "SETTLEMENT_AMOUNT_EXCEEDS_PAYABLE");
       }
 
@@ -1420,8 +1516,11 @@ export const executeAdminDistributorSettlement = async ({
             },
           })
         : [];
-      const availableDocuments = targetDocuments.reduce((sum, document) => sum + Number(document.remainingAmount), 0);
-      if (availableDocuments + 0.001 < settleAmount) {
+      const availableDocuments = targetDocuments.reduce(
+        (sum, document) => sum.plus(decimalAmount(document.remainingAmount, "Earning document balance")),
+        zeroAmount(),
+      );
+      if (availableDocuments.lessThan(settleAmount)) {
         throw fail("Recorded distributor payable documents changed or were already allocated. Refresh and reconcile before paying.", 409, "DISTRIBUTOR_PAYABLE_CHANGED");
       }
 
@@ -1435,7 +1534,10 @@ export const executeAdminDistributorSettlement = async ({
         throw fail(error.message, error.statusCode || 409, "INVALID_TREASURY_ACCOUNT");
       }
       const cashPosition = await loadCashPosition({ distributorId: targetSettlement.distributorId, client: tx });
-      const codExposureWarning = Number(cashPosition.outstandingReceivable) > 0
+      const codExposureWarning = decimalAmount(
+        cashPosition.outstandingReceivable,
+        "Outstanding distributor receivable",
+      ).greaterThan(0)
         ? {
             code: "UNREMITTED_COD_OUTSTANDING",
             outstandingReceivable: cashPosition.outstandingReceivable,
@@ -1495,12 +1597,16 @@ export const executeAdminDistributorSettlement = async ({
         idempotencyKey: paymentKey,
         notes: normalizedNotes || `Admin settlement payout ${settlementId}`,
       }, { client: tx });
-      if (Number(allocation.unallocatedAmount) > 0) {
+      if (decimalAmount(allocation.unallocatedAmount, "Unallocated settlement amount").greaterThan(0)) {
         throw fail("Payout could not be fully allocated to distributor earning documents.", 409, "DISTRIBUTOR_PAYMENT_ALLOCATION_INCOMPLETE");
       }
 
-      const paidToDate = Number((Number(targetSettlement.paidAmount || 0) + settleAmount).toFixed(2));
-      const settlementIsFullyPaid = paidToDate + 0.001 >= Number(targetSettlement.amount);
+      const paidToDate = roundMoney(
+        decimalAmount(targetSettlement.paidAmount || 0, "Settlement paid amount").plus(settleAmount),
+      );
+      const settlementIsFullyPaid = paidToDate.greaterThanOrEqualTo(
+        decimalAmount(targetSettlement.amount, "Settlement request amount"),
+      );
       const claim = await tx.distributorSettlementRequest.updateMany({
         where: {
           id: settlementId,
@@ -1530,11 +1636,14 @@ export const executeAdminDistributorSettlement = async ({
           action: "DISTRIBUTOR_SETTLEMENT_EXECUTED",
           entityType: "DistributorSettlementRequest",
           entityId: settlementId,
-          beforeState: { status: targetSettlement.status, paidAmount: Number(targetSettlement.paidAmount || 0) },
+          beforeState: {
+            status: targetSettlement.status,
+            paidAmount: decimalAmount(targetSettlement.paidAmount || 0, "Settlement paid amount").toFixed(2),
+          },
           afterState: {
             status: finalizedSettlement.status,
-            amount: settleAmount,
-            paidAmount: paidToDate,
+            amount: settleAmount.toFixed(2),
+            paidAmount: paidToDate.toFixed(2),
             distributorId: targetSettlement.distributorId,
             financialAccountId,
             externalPaymentReference: normalizedExternalPaymentReference,
@@ -1547,12 +1656,16 @@ export const executeAdminDistributorSettlement = async ({
       return {
         success: true,
         message: codExposureWarning
-          ? `Distributor settlement payment of Rs. ${settleAmount.toLocaleString()} recorded from ${financialAccount.accountName}. Outstanding COD exposure remains separate and was not netted.`
-          : `Distributor settlement payment of Rs. ${settleAmount.toLocaleString()} recorded from ${financialAccount.accountName}.`,
+          ? `Distributor settlement payment of Rs. ${settleAmount.toFixed(2)} recorded from ${financialAccount.accountName}. Outstanding COD exposure remains separate and was not netted.`
+          : `Distributor settlement payment of Rs. ${settleAmount.toFixed(2)} recorded from ${financialAccount.accountName}.`,
         codExposureWarning,
         requiresCodRemittanceReview: Boolean(codExposureWarning),
         settlement: finalizedSettlement,
-        payable: { amount: targetSettlement.amount, paidAmount: paidToDate, remainingBalance: requestOutstanding - settleAmount },
+        payable: {
+          amount: targetSettlement.amount,
+          paidAmount: moneyNumber(paidToDate),
+          remainingBalance: moneyNumber(roundMoney(requestOutstanding.minus(settleAmount))),
+        },
       };
     }
 
@@ -1566,7 +1679,9 @@ export const executeAdminDistributorSettlement = async ({
     if (
       payable.referenceType !== "DISTRIBUTOR_SETTLEMENT" ||
       payable.referenceId !== targetSettlement.id ||
-      Number(payable.totalAmount) !== Number(targetSettlement.amount)
+      !decimalAmount(payable.totalAmount, "Accounts Payable total").equals(
+        decimalAmount(targetSettlement.amount, "Settlement request amount"),
+      )
     ) {
       throw fail("The linked Accounts Payable does not match this settlement request.", 409, "DISTRIBUTOR_PAYABLE_MISMATCH");
     }
@@ -1579,7 +1694,7 @@ export const executeAdminDistributorSettlement = async ({
           throw fail("This idempotency key is already associated with a different payment.", 409, "IDEMPOTENCY_KEY_REUSED");
         }
         if (
-          Number(existingPayment.amount) !== settleAmount ||
+          !decimalAmount(existingPayment.amount, "Existing payment amount").equals(settleAmount) ||
           existingPayment.fromAccountId !== financialAccountId ||
           existingPayment.externalPaymentReference !== normalizedExternalPaymentReference
         ) {
@@ -1598,7 +1713,8 @@ export const executeAdminDistributorSettlement = async ({
       throw fail("This distributor settlement request is already closed.", 409, "SETTLEMENT_NOT_PAYABLE");
     }
     await ensureNoActiveUnifiedSettlementRequest(tx, targetSettlement.distributorId);
-    if (settleAmount > Number(payable.remainingBalance) + 0.001) {
+    const payableRemaining = decimalAmount(payable.remainingBalance, "Accounts Payable remaining balance");
+    if (settleAmount.greaterThan(payableRemaining)) {
       throw fail("Payment amount exceeds the distributor settlement payable balance.", 409, "SETTLEMENT_AMOUNT_EXCEEDS_PAYABLE");
     }
 
@@ -1612,7 +1728,10 @@ export const executeAdminDistributorSettlement = async ({
       throw fail(error.message, error.statusCode || 409, "INVALID_TREASURY_ACCOUNT");
     }
     const cashPosition = await loadCashPosition({ distributorId: targetSettlement.distributorId, client: tx });
-    const codExposureWarning = Number(cashPosition.outstandingReceivable) > 0
+    const codExposureWarning = decimalAmount(
+      cashPosition.outstandingReceivable,
+      "Outstanding distributor receivable",
+    ).greaterThan(0)
       ? {
           code: "UNREMITTED_COD_OUTSTANDING",
           outstandingReceivable: cashPosition.outstandingReceivable,
@@ -1621,24 +1740,29 @@ export const executeAdminDistributorSettlement = async ({
           message: "Outstanding distributor COD is tracked separately and is not netted from this service-earning payout.",
         }
       : null;
-    if (Number(financialAccount.currentBalance) < settleAmount) {
+    const treasuryBalance = decimalAmount(financialAccount.currentBalance, "Treasury balance");
+    if (treasuryBalance.lessThan(settleAmount)) {
       throw fail(
-        `Insufficient balance in ${financialAccount.accountName} (Balance: Rs. ${Number(financialAccount.currentBalance).toFixed(2)}) to pay Rs. ${settleAmount.toFixed(2)}.`,
+        `Insufficient balance in ${financialAccount.accountName} (Balance: Rs. ${treasuryBalance.toFixed(2)}) to pay Rs. ${settleAmount.toFixed(2)}.`,
         409,
         "INSUFFICIENT_FUNDS",
       );
     }
 
-    const newPaidAmount = Number((Number(payable.paidAmount) + settleAmount).toFixed(2));
-    const newRemainingBalance = Number(Math.max(0, Number(payable.remainingBalance) - settleAmount).toFixed(2));
-    const isFullyPaid = newRemainingBalance <= 0.001;
+    const newPaidAmount = roundMoney(
+      decimalAmount(payable.paidAmount, "Accounts Payable paid amount").plus(settleAmount),
+    );
+    const newRemainingBalance = roundMoney(
+      Prisma.Decimal.max(zeroAmount(), payableRemaining.minus(settleAmount)),
+    );
+    const isFullyPaid = newRemainingBalance.isZero();
     let history = parseJSON(payable.settlementHistory);
     const historyEntry = {
       id: crypto.randomUUID(),
       idempotencyKey: normalizedKey || `DISTRIBUTOR_SETTLEMENT_PAYMENT:${settlementId}:${newPaidAmount.toFixed(2)}`,
       date: now.toISOString(),
-      amount: settleAmount,
-      settlementAmount: settleAmount,
+      amount: settleAmount.toFixed(2),
+      settlementAmount: settleAmount.toFixed(2),
       fromAccountId: financialAccount.id,
       accountName: financialAccount.accountName,
       externalPaymentReference: normalizedExternalPaymentReference,
@@ -1672,8 +1796,12 @@ export const executeAdminDistributorSettlement = async ({
         settlementHistory: history,
       },
     });
-    const paidToDate = Number((Number(targetSettlement.paidAmount || 0) + settleAmount).toFixed(2));
-    const settlementIsFullyPaid = paidToDate + 0.001 >= Number(targetSettlement.amount);
+    const paidToDate = roundMoney(
+      decimalAmount(targetSettlement.paidAmount || 0, "Settlement paid amount").plus(settleAmount),
+    );
+    const settlementIsFullyPaid = paidToDate.greaterThanOrEqualTo(
+      decimalAmount(targetSettlement.amount, "Settlement request amount"),
+    );
     const finalizedSettlement = await tx.distributorSettlementRequest.update({
       where: { id: settlementId },
       data: {
@@ -1701,17 +1829,20 @@ export const executeAdminDistributorSettlement = async ({
       referenceNumber: `DIST-PAY-${settlementId.slice(-8)}`,
       client: tx,
     });
-    await recordSystemAudit(
+    await writeAudit(
       { actorId: adminAccountId, actorRole: "ADMIN", portalSource: "ADMIN" },
       {
         action: "DISTRIBUTOR_SETTLEMENT_EXECUTED",
         entityType: "DistributorSettlementRequest",
         entityId: settlementId,
-        beforeState: { status: targetSettlement.status, paidAmount: Number(targetSettlement.paidAmount || 0) },
+        beforeState: {
+          status: targetSettlement.status,
+          paidAmount: decimalAmount(targetSettlement.paidAmount || 0, "Settlement paid amount").toFixed(2),
+        },
         afterState: {
           status: finalizedSettlement.status,
-          amount: settleAmount,
-          paidAmount: paidToDate,
+          amount: settleAmount.toFixed(2),
+          paidAmount: paidToDate.toFixed(2),
           distributorId: targetSettlement.distributorId,
           financialAccountId,
           externalPaymentReference: normalizedExternalPaymentReference,
@@ -1723,12 +1854,16 @@ export const executeAdminDistributorSettlement = async ({
     return {
       success: true,
       message: codExposureWarning
-        ? `Distributor settlement payment of Rs. ${settleAmount.toLocaleString()} recorded from ${financialAccount.accountName}. Outstanding COD exposure remains separate and was not netted.`
-        : `Distributor settlement payment of Rs. ${settleAmount.toLocaleString()} recorded from ${financialAccount.accountName}.`,
+        ? `Distributor settlement payment of Rs. ${settleAmount.toFixed(2)} recorded from ${financialAccount.accountName}. Outstanding COD exposure remains separate and was not netted.`
+        : `Distributor settlement payment of Rs. ${settleAmount.toFixed(2)} recorded from ${financialAccount.accountName}.`,
       codExposureWarning,
       requiresCodRemittanceReview: Boolean(codExposureWarning),
       settlement: finalizedSettlement,
-      payable: { ...payable, paidAmount: newPaidAmount, remainingBalance: newRemainingBalance },
+      payable: {
+        ...payable,
+        paidAmount: moneyNumber(newPaidAmount),
+        remainingBalance: moneyNumber(newRemainingBalance),
+      },
     };
   };
   return typeof client.$transaction === "function"

@@ -1,5 +1,9 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
+import {
+  getAccountingControlDocumentScope,
+  getScopedAccountingDocumentWhere,
+} from "./accountingControlDocumentScopes.js";
 
 const toNonNegativeDecimal = (val, fieldName) => {
   let d;
@@ -225,6 +229,16 @@ export const reconcileSubledgerToControl = async ({
 }, { client = prisma } = {}) => {
   const normalizedSide = String(side).toUpperCase();
   const code = accountCode || (normalizedSide === "RECEIVABLE" ? "1130" : "2160");
+  if (!["RECEIVABLE", "PAYABLE"].includes(normalizedSide)) {
+    throw new Error("Subledger reconciliation side must be RECEIVABLE or PAYABLE.");
+  }
+  const scope = getAccountingControlDocumentScope(code);
+  if (!scope) {
+    throw new Error(`No accounting document source scope is configured for control account ${code}.`);
+  }
+  if (!scope.sources.some((source) => source.side === normalizedSide)) {
+    throw new Error(`Control account ${code} has no ${normalizedSide.toLowerCase()} document sources.`);
+  }
 
   const glAccount = await client.account.findUnique({
     where: { accountCode: code },
@@ -234,11 +248,7 @@ export const reconcileSubledgerToControl = async ({
   }
 
   const openDocuments = await client.accountingDocument.findMany({
-    where: {
-      side: normalizedSide,
-      status: { in: ["OPEN", "PARTIALLY_PAID"] },
-      ...(partyType ? { party: { partyType: String(partyType).toUpperCase() } } : {}),
-    },
+    where: getScopedAccountingDocumentWhere(scope, { partyType }),
     include: { party: true },
   });
 
@@ -261,7 +271,11 @@ export const reconcileSubledgerToControl = async ({
     subledgerTotal: subledgerTotal.toFixed(2),
     openDocumentCount: openDocuments.length,
     variance: variance.toFixed(2),
-    isBalanced: variance.equals(0),
+    varianceBasis: "FULL_GL_CONTROL_VS_SOURCE_SCOPED_DOCUMENTS",
+    coverageStatus: scope.coverageStatus,
+    includedSources: scope.sources,
+    isSourceScopedMatch: variance.equals(0),
+    isBalanced: null,
     reconciledAt: new Date().toISOString(),
   };
 };

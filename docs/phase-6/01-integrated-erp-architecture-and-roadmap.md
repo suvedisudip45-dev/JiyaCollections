@@ -233,7 +233,7 @@ Admin/approved production order -> pre-production checks -> manufacturer start -
 
 **Status**
 
-`VERIFIED_IN_CODE` for the supported current production acceptance and factory receipt path, but the production title policy, persisted results and physical count remain open. The old target accounting document describes manufacturer consignment and a delivery-based recognition model that conflicts with current production-completion code. P6 must not reinterpret or reverse historical postings until management/accounting policy is ratified.
+`VERIFIED_IN_CODE` for the supported current production acceptance and factory receipt path. The owner selected accepted-production inventory/payable recognition on 2026-12-04, superseding older consignment-at-delivery wording. Legal title, persisted results, historical balances and physical counts remain open. P6 must not reinterpret or reverse historical postings without a reconciled cutover.
 
 **Required accounting integration**
 
@@ -397,7 +397,7 @@ Trigger: approved purchase request. Required evidence: PO, supplier acknowledgem
 
 ### 5.2 Manufacturer production to finished-goods receipt and valuation
 
-**Current status:** PARTIAL to VERIFIED for the accepted production path; title and retained-policy conflict remain.
+**Current status:** PARTIAL to VERIFIED for the accepted-production path; recognition timing was selected by the owner on 2026-12-04. Legal title, persisted results, historical balances and physical counts remain open.
 
 ```mermaid
 flowchart LR

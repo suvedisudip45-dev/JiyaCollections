@@ -1138,7 +1138,7 @@ export const completeProduction = async (req, res) => {
     }
     return res.json({
       success: true,
-      message: "Production receipt accepted. Good units and cost layers are recorded; manufacturer payable is recognized when the goods are delivered.",
+      message: "Production receipt accepted. Good units, cost layers, inventory, and manufacturer payable are recorded; delivery recognizes COGS.",
       ...completed,
     });
   } catch (error) {

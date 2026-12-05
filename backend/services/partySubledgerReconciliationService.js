@@ -1,33 +1,53 @@
-const PARTY_CONTROL_ACCOUNTS = {
-  "RECEIVABLE:NCM_COD_SALE": { accountCode: "1170", label: "NCM COD receivable" },
-  "RECEIVABLE:DISTRIBUTOR_COD_SALE": { accountCode: "1190", label: "Distributor COD receivable" },
-  "PAYABLE:NCM_CARRIER_FEE": { accountCode: "2180", label: "NCM carrier payable" },
-  "PAYABLE:DISTRIBUTOR_DELIVERY_EARNING": { accountCode: "2190", label: "Distributor delivery payable" },
-};
+import { Prisma } from "@prisma/client";
+import { ACCOUNTING_CONTROL_DOCUMENT_SCOPES } from "./accountingControlDocumentScopes.js";
+
+const decimal = (value) => new Prisma.Decimal(String(value ?? 0));
 
 export const buildPartySubledgerReconciliation = ({ documentGroups = [], accounts = [] } = {}) => {
   const balancesByCode = new Map(accounts.map((account) => [
     String(account.accountCode),
-    Number(account.currentBalance || 0),
+    decimal(account.currentBalance),
   ]));
 
-  return Object.entries(PARTY_CONTROL_ACCOUNTS).map(([key, control]) => {
-    const [side, sourceType] = key.split(":");
-    const group = documentGroups.find((item) => item.side === side && item.sourceType === sourceType);
-    const subledgerTotal = Number(group?._sum?.remainingAmount || 0);
-    const glControlBalance = balancesByCode.get(control.accountCode) || 0;
-    const variance = Number((glControlBalance - subledgerTotal).toFixed(2));
+  return ACCOUNTING_CONTROL_DOCUMENT_SCOPES.map((scope) => {
+    const subledgerTotal = documentGroups.reduce((total, group) => {
+      const source = scope.sources.find((item) =>
+        item.side === group.side &&
+        item.sourceType === group.sourceType &&
+        (!item.documentType || item.documentType === group.documentType)
+      );
+      if (!source) return total;
+
+      const amount = decimal(group._sum?.remainingAmount);
+      return group.documentType === "CREDIT_NOTE" ? total.minus(amount) : total.plus(amount);
+    }, new Prisma.Decimal(0));
+    const accountExists = balancesByCode.has(scope.accountCode);
+    const glControlBalance = balancesByCode.get(scope.accountCode) || new Prisma.Decimal(0);
+    const variance = glControlBalance.minus(subledgerTotal).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const sourceScopedMatch = accountExists && variance.isZero();
+
     return {
-      side,
-      sourceType,
-      label: control.label,
-      controlAccountCode: control.accountCode,
-      glControlBalance,
-      subledgerTotal: Number(subledgerTotal.toFixed(2)),
-      documentCount: Number(group?._count?._all || 0),
-      variance,
-      isReconciled: Math.abs(variance) <= 0.05,
-      coverageStatus: "SOURCE_SCOPED",
+      side: [...new Set(scope.sources.map((source) => source.side))].join(" + "),
+      sourceType: scope.sources.map((source) => source.sourceType).join(", "),
+      label: scope.label,
+      controlAccountCode: scope.accountCode,
+      accountExists,
+      glControlBalance: glControlBalance.toFixed(2),
+      subledgerTotal: subledgerTotal.toFixed(2),
+      documentCount: documentGroups.reduce((count, group) => {
+        const source = scope.sources.find((item) =>
+          item.side === group.side &&
+          item.sourceType === group.sourceType &&
+          (!item.documentType || item.documentType === group.documentType)
+        );
+        return source ? count + Number(group._count?._all || 0) : count;
+      }, 0),
+      variance: variance.toFixed(2),
+      isReconciled: null,
+      isSourceScopedMatch: sourceScopedMatch,
+      varianceBasis: "FULL_GL_CONTROL_VS_SOURCE_SCOPED_DOCUMENTS",
+      coverageStatus: scope.coverageStatus,
+      includedSources: scope.sources,
     };
   });
 };

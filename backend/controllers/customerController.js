@@ -11,6 +11,7 @@ import {
   countPurchaseTransactions,
 } from "../services/financialDashboardCosting.js";
 import { addDecimals } from "../services/accountingDecimal.js";
+import { getCustomerFinancialStatement as loadCustomerFinancialStatement } from "../services/customerFinancialStatementService.js";
 import { exactPricingApiFields, pricingSnapshotAmounts } from "../services/checkoutPricingService.js";
 
 // Helper to safely parse JSON arrays
@@ -777,6 +778,27 @@ export const getCustomerAdminProfile = async (req, res) => {
   } catch (error) {
     console.error("Error getting customer admin profile:", error);
     return res.status(500).json({ success: false, message: "Unable to load customer profile." });
+  }
+};
+
+export const getCustomerFinancialStatement = async (req, res) => {
+  try {
+    const statement = await loadCustomerFinancialStatement({ customerId: req.params.userId });
+    return res.json(statement);
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        code: error.code || "CUSTOMER_STATEMENT_ERROR",
+        message: error.message,
+      });
+    }
+    console.error("Error loading customer financial statement:", error);
+    return res.status(500).json({
+      success: false,
+      code: "CUSTOMER_STATEMENT_ERROR",
+      message: "Unable to load the customer financial statement.",
+    });
   }
 };
 

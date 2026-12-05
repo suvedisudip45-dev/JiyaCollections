@@ -172,49 +172,130 @@ const normalizeManufacturerReceivable = (row, asOfDate) => {
   };
 };
 
-const getManufacturerOrderCosts = ({ manufacturers, orders, products, manufacturerInventories }) => {
-  const productCosts = new Map(products.map((product) => [
-    product.id,
-    asStoredDecimal(product.costPrice, "Product cost price"),
-  ]));
-  const agreedCosts = new Map();
-  for (const inventory of manufacturerInventories) {
-    const price = inventory.agreedCostPrice !== null && inventory.agreedCostPrice !== undefined
-      ? inventory.agreedCostPrice
-      : inventory.proposedCostPrice;
-    if (price !== null && price !== undefined) {
-      agreedCosts.set(`${inventory.manufacturerId}_${inventory.productId}`, asStoredDecimal(price, "Manufacturer agreed cost"));
-    }
-  }
+const isDeliveredOrder = (order) => [
+  order.status,
+  order.fulfillmentStatus,
+  order.deliveryOrder?.state,
+].some((value) => String(value || "").trim().toUpperCase() === "DELIVERED");
 
+const getManufacturerOrderCosts = ({
+  manufacturers,
+  orders,
+  requireCostSnapshots = false,
+  targetManufacturerId = null,
+}) => {
   const cogsByManufacturer = new Map(manufacturers.map(({ id }) => [id, accountingDecimal("0")]));
   const directReceivableByManufacturer = new Map(manufacturers.map(({ id }) => [id, accountingDecimal("0")]));
+  const costSourceStatusByManufacturer = new Map();
+  const recordCostSourceStatus = (manufacturerId, status) => {
+    const priority = { SOURCE_SNAPSHOT: 0, MISSING_COST_SNAPSHOT: 1 };
+    const currentStatus = costSourceStatusByManufacturer.get(manufacturerId);
+    if (!currentStatus || priority[status] > priority[currentStatus]) {
+      costSourceStatusByManufacturer.set(manufacturerId, status);
+    }
+  };
   for (const order of orders) {
     const items = parseOrderItems(order.items);
     const orderManufacturerId = order.manufacturerId ||
       items[0]?.manufacturerId ||
       order.deliveryOrder?.manufacturerId;
     if (!orderManufacturerId) continue;
-
-    let orderCost = accountingDecimal("0");
-    for (const item of items) {
-      const quantity = asStoredDecimal(item.quantity || 1, "Order quantity");
-      const productId = item.productId || item._id || item.id;
-      const itemManufacturerId = item.manufacturerId || orderManufacturerId;
-      const customCost = agreedCosts.get(`${itemManufacturerId}_${productId}`);
-      const fallbackCost = productCosts.get(productId) || accountingDecimal("0");
-      const unitCost = customCost && compareDecimals(customCost, "0") > 0 ? customCost : fallbackCost;
-      orderCost = addDecimals(orderCost, multiplyDecimals(quantity, unitCost));
-    }
-    orderCost = quantizeNprAmount(orderCost.toString());
-
-    const currentCogs = cogsByManufacturer.get(orderManufacturerId);
-    if (currentCogs !== undefined) {
-      cogsByManufacturer.set(orderManufacturerId, addDecimals(currentCogs, orderCost));
-    }
+    if (targetManufacturerId && orderManufacturerId !== targetManufacturerId) continue;
 
     const isDirect = order.orderType === "DIRECT_MANUFACTURER" &&
       ["PHONE_ORDER", "HUB_VISIT"].includes(order.directOrderType);
+    const isDelivered = isDeliveredOrder(order);
+    if (isDirect && !isDelivered) continue;
+
+    if (isDirect && items.length === 0) {
+      if (requireCostSnapshots) {
+        throw Object.assign(
+          new Error("A direct manufacturer receivable cannot be collected without order item cost snapshots."),
+          { statusCode: 409, code: "MANUFACTURER_COST_SNAPSHOT_REQUIRED" },
+        );
+      }
+      recordCostSourceStatus(orderManufacturerId, "MISSING_COST_SNAPSHOT");
+      continue;
+    }
+
+    let orderCost = accountingDecimal("0");
+    let deliveryPayableCost = accountingDecimal("0");
+    let hasMissingCost = false;
+    for (const item of items) {
+      const quantity = asStoredDecimal(item.quantity || 1, "Order quantity");
+      const itemManufacturerId = item.manufacturerId || orderManufacturerId;
+      const allocations = Array.isArray(item.productionCostAllocations)
+        ? item.productionCostAllocations
+        : [];
+      let itemCost = accountingDecimal("0");
+      let itemDeliveryPayableCost = accountingDecimal("0");
+
+      for (const allocation of allocations) {
+        if (
+          allocation.quantity === null || allocation.quantity === undefined ||
+          allocation.unitCogs === null || allocation.unitCogs === undefined
+        ) {
+          if (requireCostSnapshots) {
+            throw Object.assign(
+              new Error("A direct manufacturer receivable cannot be collected without complete accepted production cost allocations."),
+              { statusCode: 409, code: "MANUFACTURER_COST_SNAPSHOT_REQUIRED" },
+            );
+          }
+          hasMissingCost = true;
+          recordCostSourceStatus(orderManufacturerId, "MISSING_COST_SNAPSHOT");
+          continue;
+        }
+        const allocationQuantity = asStoredDecimal(allocation.quantity, "Production allocation quantity");
+        const unitCost = asStoredDecimal(allocation.unitCogs, "Production allocation unit COGS");
+        const allocationCost = multiplyDecimals(allocationQuantity, unitCost);
+        itemCost = addDecimals(itemCost, allocationCost);
+        if (allocation.manufacturerPayableRecognizedAtProduction !== true) {
+          itemDeliveryPayableCost = addDecimals(itemDeliveryPayableCost, allocationCost);
+        }
+      }
+
+      const legacyQuantity = allocations.length
+        ? asStoredDecimal(item.legacyCostQuantity ?? "0", "Legacy order cost quantity")
+        : quantity;
+      if (compareDecimals(legacyQuantity, "0") > 0) {
+        const snapshotCost = item.legacyUnitCogsVatInclusiveAtAcceptance ??
+          item.agreedUnitCogsVatInclusiveAtAcceptance;
+        let unitCost;
+        if (snapshotCost !== null && snapshotCost !== undefined) {
+          unitCost = asStoredDecimal(snapshotCost, "Accepted order unit COGS");
+        } else {
+          if (requireCostSnapshots) {
+            throw Object.assign(
+              new Error("A direct manufacturer receivable cannot be collected without an accepted order cost snapshot."),
+              { statusCode: 409, code: "MANUFACTURER_COST_SNAPSHOT_REQUIRED" },
+            );
+          }
+          hasMissingCost = true;
+          recordCostSourceStatus(orderManufacturerId, "MISSING_COST_SNAPSHOT");
+          continue;
+        }
+        const legacyCost = multiplyDecimals(legacyQuantity, unitCost);
+        itemCost = addDecimals(itemCost, legacyCost);
+        itemDeliveryPayableCost = addDecimals(itemDeliveryPayableCost, legacyCost);
+      }
+
+      recordCostSourceStatus(orderManufacturerId, "SOURCE_SNAPSHOT");
+      orderCost = addDecimals(orderCost, itemCost);
+      deliveryPayableCost = addDecimals(deliveryPayableCost, itemDeliveryPayableCost);
+    }
+    if (hasMissingCost) continue;
+    orderCost = quantizeNprAmount(orderCost.toString());
+
+    if (isDelivered && compareDecimals(deliveryPayableCost, "0") > 0) {
+      const currentPayable = cogsByManufacturer.get(orderManufacturerId);
+      if (currentPayable !== undefined) {
+        cogsByManufacturer.set(
+          orderManufacturerId,
+          addDecimals(currentPayable, quantizeNprAmount(deliveryPayableCost.toString())),
+        );
+      }
+    }
+
     if (isDirect && directReceivableByManufacturer.has(orderManufacturerId)) {
       const sales = asStoredDecimal(order.amount, "Direct manufacturer order amount");
       const margin = quantizeNprAmount(subtractDecimals(sales, orderCost).toString());
@@ -224,20 +305,19 @@ const getManufacturerOrderCosts = ({ manufacturers, orders, products, manufactur
       );
     }
   }
-  return { cogsByManufacturer, directReceivableByManufacturer };
+  return { cogsByManufacturer, directReceivableByManufacturer, costSourceStatusByManufacturer };
 };
 
 export const calculateManufacturerDirectReceivableTotal = ({
   manufacturerId,
   orders = [],
-  products = [],
-  manufacturerInventories = [],
+  requireCostSnapshots = true,
 }) => {
   const { directReceivableByManufacturer } = getManufacturerOrderCosts({
     manufacturers: [{ id: manufacturerId }],
     orders,
-    products,
-    manufacturerInventories,
+    requireCostSnapshots,
+    targetManufacturerId: manufacturerId,
   });
   return directReceivableByManufacturer.get(manufacturerId);
 };
@@ -276,8 +356,18 @@ const getManufacturerPaidAmounts = ({ manufacturers, supplierCashOutflows, payab
   return paidByManufacturer;
 };
 
-const synthesizeManufacturerPayables = ({ payables, manufacturers, cogsByManufacturer, paidByManufacturer, asOfDate }) => {
+const synthesizeManufacturerPayables = ({
+  payables,
+  manufacturers,
+  cogsByManufacturer,
+  costSourceStatusByManufacturer,
+  paidByManufacturer,
+  asOfDate,
+}) => {
   for (const manufacturer of manufacturers) {
+    const sourceConsistencyStatus = costSourceStatusByManufacturer.get(manufacturer.id);
+    if (!sourceConsistencyStatus) continue;
+
     const total = cogsByManufacturer.get(manufacturer.id) || accountingDecimal("0");
     const paid = quantizeNprAmount(
       (paidByManufacturer.get(manufacturer.id) || accountingDecimal("0")).toString(),
@@ -287,6 +377,15 @@ const synthesizeManufacturerPayables = ({ payables, manufacturers, cogsByManufac
       (row) => row.referenceType === "MANUFACTURER_COGS" && row.referenceId === manufacturer.id,
     );
     const prior = existingIndex >= 0 ? payables[existingIndex] : null;
+    if (sourceConsistencyStatus === "MISSING_COST_SNAPSHOT") {
+      if (prior) {
+        payables[existingIndex] = {
+          ...prior,
+          sourceConsistencyStatus,
+        };
+      }
+      continue;
+    }
     const status = compareDecimals(remaining, "0") === 0 && compareDecimals(total, "0") > 0
       ? "SETTLED"
       : compareDecimals(paid, "0") > 0
@@ -314,6 +413,7 @@ const synthesizeManufacturerPayables = ({ payables, manufacturers, cogsByManufac
       updatedAt: prior?.updatedAt || new Date(),
       isPartyBalance: true,
       isOverdue: isPastDue({ dueDate: prior?.dueDate, remainingBalance: remaining, status, asOfDate }),
+      sourceConsistencyStatus,
     };
     if (existingIndex >= 0) payables[existingIndex] = row;
     else if (compareDecimals(total, "0") > 0 || compareDecimals(paid, "0") > 0) payables.push(row);
@@ -382,13 +482,31 @@ const synthesizeDistributorSettlementPayables = ({
   }
 };
 
-const synthesizeManufacturerReceivables = ({ receivables, manufacturers, directReceivableByManufacturer, asOfDate }) => {
+const synthesizeManufacturerReceivables = ({
+  receivables,
+  manufacturers,
+  directReceivableByManufacturer,
+  costSourceStatusByManufacturer,
+  asOfDate,
+}) => {
   for (const manufacturer of manufacturers) {
+    const sourceConsistencyStatus = costSourceStatusByManufacturer.get(manufacturer.id);
+    if (!sourceConsistencyStatus) continue;
+
     const total = directReceivableByManufacturer.get(manufacturer.id) || accountingDecimal("0");
     const existingIndex = receivables.findIndex(
       (row) => row.referenceType === "MANUFACTURER_DIRECT" && row.referenceId === manufacturer.id,
     );
     const prior = existingIndex >= 0 ? receivables[existingIndex] : null;
+    if (sourceConsistencyStatus === "MISSING_COST_SNAPSHOT") {
+      if (prior) {
+        receivables[existingIndex] = {
+          ...prior,
+          sourceConsistencyStatus,
+        };
+      }
+      continue;
+    }
     const received = asStoredDecimal(prior?.receivedAmount, "Manufacturer receivable received amount");
     const remaining = maxZero(subtractDecimals(total, received));
     const status = compareDecimals(remaining, "0") === 0 && compareDecimals(total, "0") > 0
@@ -416,6 +534,7 @@ const synthesizeManufacturerReceivables = ({ receivables, manufacturers, directR
       updatedAt: prior?.updatedAt || new Date(),
       isPartyBalance: true,
       isOverdue: isPastDue({ dueDate: prior?.dueDate, remainingBalance: remaining, status, asOfDate }),
+      sourceConsistencyStatus,
     };
     if (existingIndex >= 0) receivables[existingIndex] = row;
     else if (compareDecimals(total, "0") > 0) receivables.push(row);
@@ -427,8 +546,6 @@ export const buildNonExpensePartyReport = ({
   receivables = [],
   manufacturers = [],
   orders = [],
-  products = [],
-  manufacturerInventories = [],
   supplierCashOutflows = [],
   distributorSettlementRequests = [],
   distributorEarningDocuments = [],
@@ -441,11 +558,9 @@ export const buildNonExpensePartyReport = ({
 
   const reportedPayables = payables.map((row) => normalizePartyPayable(row, asOf));
   const reportedReceivables = receivables.map((row) => normalizeManufacturerReceivable(row, asOf));
-  const { cogsByManufacturer, directReceivableByManufacturer } = getManufacturerOrderCosts({
+  const { cogsByManufacturer, directReceivableByManufacturer, costSourceStatusByManufacturer } = getManufacturerOrderCosts({
     manufacturers,
     orders,
-    products,
-    manufacturerInventories,
   });
   const paidByManufacturer = getManufacturerPaidAmounts({
     manufacturers,
@@ -463,6 +578,7 @@ export const buildNonExpensePartyReport = ({
     payables: reportedPayables,
     manufacturers,
     cogsByManufacturer,
+    costSourceStatusByManufacturer,
     paidByManufacturer,
     asOfDate: asOf,
   });
@@ -470,10 +586,24 @@ export const buildNonExpensePartyReport = ({
     receivables: reportedReceivables,
     manufacturers,
     directReceivableByManufacturer,
+    costSourceStatusByManufacturer,
     asOfDate: asOf,
   });
 
-  return { payables: reportedPayables, receivables: reportedReceivables };
+  const manufacturerNames = new Map(manufacturers.map(({ id, name }) => [id, name]));
+  const partySourceExceptions = [...costSourceStatusByManufacturer]
+    .filter(([, status]) => status !== "SOURCE_SNAPSHOT")
+    .map(([manufacturerId, status]) => ({
+      manufacturerId,
+      manufacturerName: manufacturerNames.get(manufacturerId) || manufacturerId,
+      status,
+    }));
+
+  return {
+    payables: reportedPayables,
+    receivables: reportedReceivables,
+    partySourceExceptions,
+  };
 };
 
 export const summarizePayablesAndReceivables = ({ payables = [], receivables = [], accounts = [] } = {}) => {

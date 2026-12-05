@@ -4,6 +4,7 @@ import {
   searchAdminCustomers,
   getCustomerAdminAnalytics,
   getCustomerAdminProfile,
+  getCustomerFinancialStatement,
   getCustomerAdminOrders,
   getCustomerAdminLetters,
   getCustomerDetails,
@@ -31,6 +32,7 @@ customerRouter.get("/list", authenticate, requireAdminRole, authorize("customer:
 customerRouter.get("/admin/analytics", authenticate, requireAdminRole, authorize("customer:admin_list"), getCustomerAdminAnalytics);
 customerRouter.get("/admin/search", authenticate, requireAdminRole, authorize("customer:admin_list"), searchAdminCustomers);
 customerRouter.get("/details/:userId/profile", authenticate, requireAdminRole, authorize("customer:admin_detail"), getCustomerAdminProfile);
+customerRouter.get("/details/:userId/financial-statement", authenticate, requireAdminRole, authorize("customer:admin_detail"), getCustomerFinancialStatement);
 customerRouter.get("/details/:userId/orders", authenticate, requireAdminRole, authorize("customer:admin_orders_read"), getCustomerAdminOrders);
 customerRouter.get("/details/:userId/letters", authenticate, requireAdminRole, authorize("customer:admin_detail"), getCustomerAdminLetters);
 customerRouter.get("/details/:userId", authenticate, requireAdminRole, authorize("customer:admin_detail"), getCustomerDetails);

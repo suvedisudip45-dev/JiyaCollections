@@ -128,3 +128,19 @@ Internal return credit or cash records do not establish a supplier obligation re
 P5-R11 confirms the core design gap: return posting is source-unlinked and inventory/cost evidence is not authoritative, while the direct credit-application route is not maker-checker gated in production. The UI message stating an independent approval is pending is a mismatch with the mounted route behavior. Until the repository can prove original receipt linkage, accepted quantity and cost, supplier acceptance, confirmed refund evidence, and a source-specific reversal path, treat return and credit positions as internal ledger evidence only.
 
 The safe next step is a source-linked design and policy gate, not a production code change. No production behavior was changed in this increment; see [26-p5-r11-supplier-returns-credit-application-and-refund-lifecycle.md](./26-p5-r11-supplier-returns-credit-application-and-refund-lifecycle.md).
+
+## 12. P4.2-R25 linked customer receivable statement
+
+The Admin customer detail page now exposes a read-only statement from `AccountingParty` linked by customer `userId` and its NPR `RECEIVABLE` `AccountingDocument` records. It shows invoice/debit-note/credit-note movements, supported cash/offset/reversal allocations, running balances, recorded cash versus invoice settlement, and source exceptions when document balances, allocation history, cash direction/category, or receipt amounts disagree. Receipt reversals are checked against their linked original allocation.
+
+The route is guarded by authenticated Admin role and the existing `customer:admin_detail` permission. Amounts are returned as decimal strings and the UI formats them without converting statement amounts to JavaScript `Number`. A customer without an accounting party or without linked receivable documents is explicitly identified; neither case is presented as a reconciled zero customer balance.
+
+This is deliberately partial: it excludes legacy `AccountReceivable` rows without a stable customer ID, orders without posted invoices, customer refund payables, non-NPR documents, and independent bank/provider evidence. `isFullyReconciled` remains false even when linked documents internally match. It does not repair or mutate accounting data, and no database or historical balances were inspected. Full party/source/GL and external-statement reconciliation remain open.
+
+## 13. P4.2-R26 customer receivable source coverage
+
+Accounting Health now has a separate read-only `GET /api/accounting/customer-receivable-coverage` report, protected by `accounting:subledger_read`. It compares customer-party NPR receivable documents and supported allocation history with party-tagged posted 1130 journal lines, checks delivery-sale journal-to-invoice identity and face amount using stable customer/order IDs, and compares the journal-derived 1130 movement with the control-account current balance. Exceptions are reported in bounded samples with full exception counts.
+
+Legacy receivables are not joined to customer parties by payer name or inferred reference. The separate legacy total covers records classified as `CUSTOMER_RECEIVABLE`, excluding explicit `MANUFACTURER_DIRECT` references; it is still not a verified customer-level balance. The report is all-time and unpaginated, always returns `isFullyReconciled: false`, and does not prove that every delivered order produced a journal, cover other receivable sources, or reconcile independent bank/provider evidence. The UI displays report failures explicitly.
+
+Focused customer statement/receipt/coverage tests passed **32/32**, and the Admin lint and production build passed. No live or isolated database was queried for this increment, so Prisma relation-filter behavior and historical balances remain unverified. Full source-event completeness, control-account ownership, external evidence, and historical reconciliation remain open.

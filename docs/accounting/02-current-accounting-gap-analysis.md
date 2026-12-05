@@ -17,7 +17,7 @@ The project stores overlapping financial facts in GL journals, cached `Account.c
 
 The sales poster recognizes COGS at order creation, before delivery outcome, by reading mutable global `Product.costPrice`. The order snapshot captures selling prices but not a manufacturer-approved cost snapshot. Manufacturer agreed cost is per manufacturer/product in `ManufacturerInventory`; the finance summary may use current agreed/proposed values and increments calculated payable for orders independent of delivered status.
 
-**Risk:** premature COGS, wrong manufacturer attribution, retroactive cost changes, and payable values for undelivered or returned orders. The requested trigger is a delivery-state event requiring explicit return/finality rules.
+**Risk:** incorrect accepted-good quantity/cost, duplicate payable recognition between production and delivery, wrong manufacturer attribution, retroactive cost changes, and return reversals that do not match the accepted production layer. The owner confirmed on 2026-12-04 that inventory and payable are recognized at accepted production and COGS at delivery.
 
 The manufacturer summary compounds this mismatch: it computes delivered receivable as sales less COGS and commission, also records COGS in payable, then subtracts payable from receivable for net. The resulting display subtracts the same COGS twice.
 
@@ -65,7 +65,7 @@ Customer return processing updates the return, inventory and cash/AP, then posts
 
 ### P1: Inventory ownership and valuation are unclear
 
-Both global `Product.stockQuantity`/`costPrice` and per-manufacturer `ManufacturerInventory.quantity`/`reservedQty`/`agreedCostPrice` exist. Customer returns mutate global stock. Order allocation reserves manufacturer inventory. Current GL sales posting credits global merchandise inventory using global product cost. The prompt’s delivered-triggered payable suggests manufacturer-owned/consigned goods until delivery, but this legal/economic ownership model is not confirmed.
+Both global `Product.stockQuantity`/`costPrice` and per-manufacturer `ManufacturerInventory.quantity`/`reservedQty`/`agreedCostPrice` exist. Customer returns mutate global stock. Order allocation reserves manufacturer inventory. Accepted production now establishes company inventory and manufacturer payable; delivery should relieve the linked accepted cost layer, not create the same payable again. Legacy and direct-order costing paths still require source reconciliation.
 
 **Risk:** recording an inventory asset and a manufacturer payable at incompatible lifecycle stages, double-counting inventory/COGS, and wrong return treatment.
 
@@ -120,10 +120,11 @@ The owner says there is currently no database data, but that has not been indepe
 
 Before retiring old tables/endpoints, verify all current UI/API callers. The existing `accountingEngine.test.js` writes to the configured DB and is not a safe default smoke test; future accounting tests should use isolated test databases/transactional fixtures or mocked clients.
 
-## Historical Owner-Confirmed Policy Decisions (2026-09-28)
+## Historical Owner-Confirmed Policy Decisions (2026-09-28; recognition superseded 2026-12-04)
 
-- **Inventory ownership:** manufacturer owns supplied stock on consignment until sale/delivery.
-- **Manufacturer COGS trigger:** recognize admin-approved agreed COGS at NCM `DELIVERED`; reverse/adjust with a linked event if the item is subsequently returned to the manufacturer.
+- **Superseded 2026-12-04:** manufacturer owns supplied stock on consignment until sale/delivery.
+- **Superseded 2026-12-04:** recognize admin-approved agreed COGS/payable at NCM `DELIVERED`.
+- **Current manufacturer recognition:** recognize inventory and payable for accepted good production at Admin acceptance; recognize COGS and relieve inventory at delivery. Reverse linked amounts on a confirmed manufacturer return.
 - **Cost tax flag:** agreed COGS is VAT-inclusive at the current 13% rate; rates are configurable/effective-dated.
 - **Revenue/VAT event:** recognize on delivery; rates are configurable/effective-dated.
 - **Manufacturer commission:** this policy was superseded on 2026-10-28, when manufacturer commission configuration, new calculations, and schema fields were removed. Historical journals and return reversals are retained.
