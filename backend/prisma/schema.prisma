@@ -775,7 +775,7 @@ model OrderAdminPaymentReceipt {
   orderId                   String   @unique
   idempotencyKey            String   @unique @db.VarChar(191)
   amount                    Decimal  @db.Decimal(20, 2)
-  tenderMethod              String   @db.VarChar(32) // BANK_TRANSFER | QR_PAYMENT
+  tenderMethod              String   @db.VarChar(32) // CASH | BANK_TRANSFER | QR_PAYMENT
   externalPaymentReference  String   @db.VarChar(191)
   financialAccountId        String   @db.VarChar(191)
   cashTransactionId         String   @unique @db.VarChar(191)

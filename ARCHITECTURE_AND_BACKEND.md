@@ -106,7 +106,7 @@ The backend mounts the following major route groups in `backend/server.js`:
 | `/api/product` | Product creation, listing, publish toggles, stock adjustments |
 | `/api/cart` | Cart add/update/remove flows |
 | `/api/order` | Orders, admin order lookup, customer order reads, admin create order |
-| `/api/order/admin/control/:orderId` | Permission-protected Admin order detail with bounded split-shipment, carrier, cash/accounting, and audit history; address and price adjustments are audited and locked after carrier/driver handoff; `POST /:orderId/bank-payment` records a full verified storefront bank/QR prepayment before handoff, requiring both `order:control` and `finance:receivable_collect` |
+| `/api/order/admin/control/:orderId` | Permission-protected Admin order detail with bounded split-shipment, carrier, cash/accounting, and audit history; address and price adjustments are audited and locked after carrier/driver handoff; `POST /:orderId/bank-payment` records a full verified storefront bank/QR prepayment before handoff; `POST /:orderId/cod-receipt` records a full customer COD receipt into a selected Treasury account, clears local COD and verifies NCM COD zeroing before NCM out-for-delivery; receipt routes require `order:control`, `finance:receivable_collect`, and `finance:treasury_read` |
 | `/api/order-assignment/admin/control` | Permission-protected Admin failed-order assignment override; reasoned and ledger-reserved |
 | `/api/returns` | Customer and supplier return workflows; Admin supplier-credit reconciliation, eligible later-bill lookup, and audited credit application; exchange lifecycle |
 | `/api/shipping` | Shipping config and dynamic rate calculation; checkout quotes return the stock-eligible probable distributor and fail rather than invent a generic rate when no shipping origin can be resolved |
@@ -475,9 +475,14 @@ transaction, and allocates the amount to the distributor's receivable documents.
 
 Storefront and Admin-created customer orders default to COD. Admin may record a
 manually verified full bank/QR prepayment for an unpaid storefront order before
-carrier/driver handoff; this does not change delivery status and is not a
-payment-provider integration. Marketing cards remain promotional benefits and
-do not process or represent payment.
+carrier/driver handoff, or record a full COD receipt into a selected Treasury
+account while delivery is still pending. NCM COD receipts are accepted only
+before the parcel is sent out for delivery; the linked waybill is updated and
+verified at zero COD before the local receipt posts. Self-delivery COD can be
+received by Admin until delivery completes. Both receipt paths post an atomic
+customer advance and do not change delivery status. These are manual
+accounting workflows, not payment-provider integrations. Marketing cards
+remain promotional benefits and do not process or represent payment.
 
 Admin return approval snapshots the configured percentage charge against
 returned product value; the original delivery fee is excluded. For distributor

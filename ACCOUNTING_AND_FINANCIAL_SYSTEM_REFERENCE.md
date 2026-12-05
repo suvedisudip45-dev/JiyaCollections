@@ -97,14 +97,17 @@ DR COGS
 For NCM COD, this posting uses NCM COD receivable 1170. For distributor-collected self-delivery COD, it uses distributor COD receivable 1190 and creates an idempotent distributor receivable document. A pre-paid storefront order uses customer receivable 1130 in the delivered-sale journal; the previously recorded customer advance is applied against that invoice separately. The existing gateway-clearing account 1180 is not selected by this function. The sale's gross total is separated into product and delivery amounts using `Order.amount` and `Order.deliveryFee`; the effective rate for the order timestamp is used to calculate the taxable base and embedded VAT. Admin fixed-NPR price changes overlay the accepted snapshot for this gross total while preserving the original line prices.
 
 For an eligible unpaid storefront order, Admin can record a manually verified,
-full bank-transfer or QR receipt before carrier/driver handoff. The receipt
-increments the selected active NPR bank/wallet Treasury account and posts
-`DR Treasury / CR customer refunds & advances payable (2140)`; it does not
-recognize sales or mark delivery complete. NCM COD is set to zero before
-carrier handoff. When the order is actually delivered, the normal sale journal
+full bank-transfer or QR prepayment before carrier/driver handoff. Admin can
+also record a full COD receipt into an active NPR cash, bank, or wallet
+Treasury account before delivery; self-delivery COD can be cleared until
+delivery completes, and NCM COD is cleared and verified on the carrier waybill
+only before the parcel is sent out for delivery. The receipt increments the
+selected Treasury account and posts `DR Treasury / CR customer refunds &
+advances payable (2140)`; it does not recognize sales or mark delivery
+complete. When the order is actually delivered, the normal sale journal
 recognizes revenue and customer receivable, then an idempotent application
 journal debits 2140 and credits customer receivable, allocating the advance to
-the delivery invoice. No partial prepayment is supported.
+the delivery invoice. Partial receipts are not supported.
 
 The NCM delivery completion path in `backend/services/deliveryService.js` passes the `DeliveryOrder` to the poster, including its `customerDeliveryCharge`. The distributor self-delivery path calls the same poster without a `DeliveryOrder`; the poster therefore uses the locked `Order.deliveryFee` field.
 
@@ -352,7 +355,7 @@ Use the dashboard's `postedAccounting` section when comparing to posted GL state
 
 The following items are directly relevant to improving the accounting design:
 
-1. **First-release tender scope:** storefront checkout defaults to COD; an Admin may record a verified full bank/QR prepayment as a customer advance before handoff. Account 1180 is a legacy chart entry and must not be interpreted as an available card tender, active gateway clearing flow, or evidence of provider settlement.
+1. **First-release tender scope:** storefront checkout defaults to COD; Admin can record a verified full bank/QR prepayment before handoff or a full COD receipt into a selected Treasury account before delivery. Account 1180 is a legacy chart entry and must not be interpreted as an available card tender, active gateway clearing flow, or evidence of provider settlement.
 2. **Legacy distributor settlement:** existing delivery-earnings payout requests remain a separate operational flow and should be reconciled against their relevant GL accounts; do not confuse them with COD remittance or the new 2190 customer-refund reimbursement.
 3. **Direct-income mapping:** the direct-income controller calls a helper that credits customer AR 1130 rather than visibly crediting an income account.
 4. **Non-atomic posting in some flows:** expense, direct income, depreciation, loan/equity and some delivery paths invoke GL posting asynchronously or catch posting errors after changing operational state. In these paths, GL and operational data can diverge.

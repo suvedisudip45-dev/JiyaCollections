@@ -152,12 +152,16 @@ The storefront checkout is designed around server-authoritative pricing rather t
 Storefront checkout submits COD; Admin social-media order entry remains COD.
 In Admin order control, authorized staff can make a fixed-NPR discount or
 increase to the final amount including delivery, and can record a full bank
-transfer/QR prepayment for an unpaid storefront order. Both actions require a
-reason/reference and are locked after payment or carrier/driver handoff.
-Recording payment marks the order paid and clears COD, but leaves delivery
-status unchanged; only confirmed fulfillment marks it delivered. Marketing
-cards are promotional benefits, not payment cards, and no payment gateway or
-payment-provider callback is part of this release.
+transfer/QR prepayment for an unpaid storefront order before handoff. Admins
+can also record a full COD receipt into a selected active Treasury account
+before delivery; self-delivery receipts remain available until delivery
+completes, while NCM receipts are available only before the parcel is sent out
+for delivery and require verified zero COD on the carrier waybill. Receipts
+require a Treasury account and payment reference, post as customer advances,
+and do not change delivery status. Customer order details show **Paid** for
+these recorded receipts. Marketing cards are promotional benefits, not
+payment cards, and no payment gateway or payment-provider callback is part of
+this release.
 
 In Admin order control, a delivered NCM COD order is shown as paid by the
 customer via NCM. The order's recorded-payment flag remains separate from the

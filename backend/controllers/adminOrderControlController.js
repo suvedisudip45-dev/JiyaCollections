@@ -6,6 +6,7 @@ import { cancelAdminOrder } from "../services/orderCancellationService.js";
 import {
   adjustAdminOrderPrice,
   recordAdminOrderBankPayment,
+  recordAdminOrderCodReceipt,
 } from "../services/adminOrderPriceAndPaymentService.js";
 
 export const getAdminOrderControl = async (req, res) => {
@@ -122,6 +123,39 @@ export const recordAdminOrderBankPaymentControl = async (req, res) => {
       success: false,
       code: error.code || "ORDER_PAYMENT_RECORD_FAILED",
       message: error.message || "Order payment could not be recorded.",
+    });
+  }
+};
+
+export const recordAdminOrderCodReceiptControl = async (req, res) => {
+  try {
+    const result = await recordAdminOrderCodReceipt({
+      orderId: req.params.orderId,
+      tenderMethod: req.body?.tenderMethod,
+      financialAccountId: req.body?.financialAccountId,
+      evidenceReference: req.body?.evidenceReference,
+      idempotencyKey: req.body?.idempotencyKey,
+      actorId: req.auth.accountId,
+      actorRole: req.auth.role || "ADMIN",
+      requestContext: {
+        ipAddress: req.ip || null,
+        userAgent: req.headers["user-agent"] || null,
+        correlationId: req.correlationId || null,
+      },
+    });
+    return res.json({
+      success: true,
+      ...result,
+      message: result.alreadyProcessed
+        ? "This COD receipt was already recorded."
+        : "COD receipt recorded and the remaining delivery COD set to zero.",
+    });
+  } catch (error) {
+    console.error("recordAdminOrderCodReceiptControl error:", error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      code: error.code || "ORDER_COD_RECEIPT_FAILED",
+      message: error.message || "COD receipt could not be recorded.",
     });
   }
 };

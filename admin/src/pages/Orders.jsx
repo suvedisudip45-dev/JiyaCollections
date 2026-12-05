@@ -147,6 +147,38 @@ const isAdminCreatedOrder = (order) => {
   }
 };
 
+const getPaymentAccountTypes = (tenderMethod, codReceipt) => {
+  if (!codReceipt) return ["BANK", "WALLET"];
+  return {
+    CASH: ["CASH"],
+    BANK_TRANSFER: ["BANK"],
+    QR_PAYMENT: ["BANK", "WALLET"],
+  }[tenderMethod] || [];
+};
+
+const isNcmDeliveryDispatched = (delivery) => {
+  if (delivery?.ncmOrderId == null) return false;
+  if (delivery.ncmReconciliationRequired) return true;
+  const allowedStates = ["BOOKED", "NCM_CREATED", "PICKUP_CONFIRMED", "IN_TRANSIT", "ARRIVED_AT_DESTINATION"];
+  const state = String(delivery.state || "").trim().toUpperCase();
+  const status = String(delivery.ncmStatus || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ");
+  const dispatchedStatuses = [
+    "SENT FOR DELIVERY",
+    "OUT FOR DELIVERY",
+    "CUSTOMER NOT FOUND",
+    "DELIVERY ATTEMPT FAILED",
+    "UNDELIVERED",
+    "DELIVERED",
+    "RETURNED",
+    "RETURN REQUESTED",
+  ];
+  return !allowedStates.includes(state) || dispatchedStatuses.includes(status);
+};
+
 const toAdminOrderCardData = (order) => ({
   ...order,
   _id: order.id,
@@ -1160,6 +1192,7 @@ export const AdminOrderDetail = ({ token }) => {
   const [priceAdjustmentKey, setPriceAdjustmentKey] = useState("");
   const [priceAdjustmentBusy, setPriceAdjustmentBusy] = useState(false);
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
+  const [paymentMode, setPaymentMode] = useState("PREPAYMENT");
   const [paymentForm, setPaymentForm] = useState({
     tenderMethod: "BANK_TRANSFER",
     financialAccountId: "",
@@ -1228,6 +1261,7 @@ export const AdminOrderDetail = ({ token }) => {
         account.accountingAccount?.id,
       );
       setPaymentAccounts(eligibleAccounts);
+      setPaymentMode("PREPAYMENT");
       setPaymentForm({
         tenderMethod: "BANK_TRANSFER",
         financialAccountId: eligibleAccounts[0]?.id || "",
@@ -1242,22 +1276,57 @@ export const AdminOrderDetail = ({ token }) => {
     }
   };
 
-  const submitAdminBankPayment = async (event) => {
+  const openCodReceiptDialog = async () => {
+    setPaymentAccountsBusy(true);
+    setPaymentAccounts([]);
+    try {
+      const { data } = await axios.get(`${backendUrl}/api/finance/treasury-accounts`, { headers: { token } });
+      if (!data.success) throw new Error(data.message || "Treasury accounts could not be loaded.");
+      const eligibleAccounts = (data.accounts || []).filter((account) =>
+        account.status === "ACTIVE" &&
+        ["CASH", "BANK", "WALLET"].includes(String(account.accountType || "").toUpperCase()) &&
+        String(account.currency || "NPR").toUpperCase() === "NPR" &&
+        account.accountingAccount?.id,
+      );
+      const defaultMethod = ["CASH", "BANK_TRANSFER", "QR_PAYMENT"].find((method) =>
+        eligibleAccounts.some((account) => getPaymentAccountTypes(method, true).includes(String(account.accountType || "").toUpperCase())),
+      ) || "CASH";
+      const defaultAccount = eligibleAccounts.find((account) =>
+        getPaymentAccountTypes(defaultMethod, true).includes(String(account.accountType || "").toUpperCase()),
+      );
+      setPaymentAccounts(eligibleAccounts);
+      setPaymentMode("COD_RECEIPT");
+      setPaymentForm({
+        tenderMethod: defaultMethod,
+        financialAccountId: defaultAccount?.id || "",
+        evidenceReference: "",
+      });
+      setPaymentIdempotencyKey(newOrderControlKey());
+      setPaymentDialogOpen(true);
+    } catch (error) {
+      toast.error(error.response?.data?.message || error.message || "Treasury accounts could not be loaded.");
+    } finally {
+      setPaymentAccountsBusy(false);
+    }
+  };
+
+  const submitAdminPayment = async (event) => {
     event.preventDefault();
     if (!canControlOrders || !canRecordOrderPayment || paymentBusy || !paymentIdempotencyKey) return;
     setPaymentBusy(true);
+    const codReceipt = paymentMode === "COD_RECEIPT";
     try {
       const { data } = await axios.post(
-        `${backendUrl}/api/order/admin/control/${encodeURIComponent(orderId)}/bank-payment`,
+        `${backendUrl}/api/order/admin/control/${encodeURIComponent(orderId)}/${codReceipt ? "cod-receipt" : "bank-payment"}`,
         { ...paymentForm, idempotencyKey: paymentIdempotencyKey },
         { headers: { token } },
       );
-      if (!data.success) throw new Error(data.message || "Bank/QR payment recording failed.");
-      toast.success(data.message || "Bank/QR payment recorded.");
+      if (!data.success) throw new Error(data.message || "Payment recording failed.");
+      toast.success(data.message || "Payment recorded.");
       setPaymentDialogOpen(false);
       await refreshOrderControlDetails();
     } catch (error) {
-      toast.error(error.response?.data?.message || error.message || "Bank/QR payment recording failed.");
+      toast.error(error.response?.data?.message || error.message || "Payment recording failed.");
     } finally {
       setPaymentBusy(false);
     }
@@ -1503,6 +1572,14 @@ export const AdminOrderDetail = ({ token }) => {
       String(operational.orderType || "").toUpperCase() === "ONLINE_STORE";
     const priceAdjustments = operational.adminPriceAdjustments || [];
     const paymentReceipt = operational.adminPaymentReceipt;
+    const canRecordCodReceipt = canControlOrders &&
+      canRecordOrderPayment &&
+      !orderIsTerminal &&
+      !operational.payment &&
+      !paymentReceipt &&
+      String(operational.paymentMethod || "COD").trim().toUpperCase() === "COD" &&
+      ["ONLINE_STORE", "ADMIN_DIRECT"].includes(String(operational.orderType || "").toUpperCase()) &&
+      !isNcmDeliveryDispatched(delivery);
 
     return (
       <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
@@ -1529,6 +1606,16 @@ export const AdminOrderDetail = ({ token }) => {
                 className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
               >
                 {paymentAccountsBusy ? "Loading accounts..." : "Record bank / QR payment"}
+              </button>
+            )}
+            {canRecordCodReceipt && (
+              <button
+                type="button"
+                onClick={openCodReceiptDialog}
+                disabled={paymentAccountsBusy}
+                className="rounded-lg border border-emerald-300 bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+              >
+                {paymentAccountsBusy ? "Loading accounts..." : "Record COD received"}
               </button>
             )}
             {assignment && fulfillmentChoices.length > 0 && !deliveryControlLocked && (
@@ -1587,9 +1674,9 @@ export const AdminOrderDetail = ({ token }) => {
           <div className="grid gap-3 lg:grid-cols-2">
             {paymentReceipt && (
               <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
-                <h3 className="text-xs font-bold uppercase tracking-wide text-emerald-800">Verified Admin payment record</h3>
+                <h3 className="text-xs font-bold uppercase tracking-wide text-emerald-800">Admin payment receipt</h3>
                 <p className="mt-2 text-sm font-bold text-emerald-950">{currency}{Number(paymentReceipt.amount || 0).toLocaleString()} · {String(paymentReceipt.tenderMethod || "").replace(/_/g, " ")}</p>
-                <p className="mt-1 text-xs text-emerald-900">Bank / QR reference: {paymentReceipt.externalPaymentReference}</p>
+                <p className="mt-1 text-xs text-emerald-900">Receipt reference: {paymentReceipt.externalPaymentReference}</p>
                 <p className="mt-1 text-[11px] text-emerald-800">Received {dateTime(paymentReceipt.receivedAt)} · COD due is zero.</p>
                 {paymentReceipt.appliedAt
                   ? <p className="mt-1 text-[11px] text-emerald-800">Advance applied to the delivered-sale receivable {dateTime(paymentReceipt.appliedAt)}.</p>
@@ -1860,10 +1947,16 @@ export const AdminOrderDetail = ({ token }) => {
       )}
       {paymentDialogOpen && canControlOrders && canRecordOrderPayment && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
-          <form onSubmit={submitAdminBankPayment} className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-5 shadow-2xl">
+          <form onSubmit={submitAdminPayment} className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-5 shadow-2xl">
             <div>
-              <h2 className="text-base font-bold text-slate-900">Record bank / QR prepayment</h2>
-              <p className="mt-1 text-xs text-slate-600">Verify the money reached the selected Treasury account before recording it. This accepts the full order total only and is locked after carrier handoff.</p>
+              <h2 className="text-base font-bold text-slate-900">
+                {paymentMode === "COD_RECEIPT" ? "Record COD received" : "Record bank / QR prepayment"}
+              </h2>
+              <p className="mt-1 text-xs text-slate-600">
+                {paymentMode === "COD_RECEIPT"
+                  ? "Confirm the full COD amount was received by Admin and select the Treasury account. NCM COD can be cleared before the parcel is sent out for delivery."
+                  : "Verify the money reached the selected Treasury account before recording it. This accepts the full order total only and is locked after carrier handoff."}
+              </p>
             </div>
             <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm">
               <span className="text-xs font-semibold text-emerald-800">Full payment to record</span>
@@ -1874,40 +1967,59 @@ export const AdminOrderDetail = ({ token }) => {
               <select
                 required
                 value={paymentForm.tenderMethod}
-                onChange={(event) => setPaymentForm((current) => ({ ...current, tenderMethod: event.target.value }))}
+                onChange={(event) => {
+                  const tenderMethod = event.target.value;
+                  const account = paymentAccounts.find((entry) =>
+                    getPaymentAccountTypes(tenderMethod, paymentMode === "COD_RECEIPT")
+                      .includes(String(entry.accountType || "").toUpperCase()),
+                  );
+                  setPaymentForm((current) => ({
+                    ...current,
+                    tenderMethod,
+                    financialAccountId: account?.id || "",
+                  }));
+                }}
                 className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-normal"
               >
+                {paymentMode === "COD_RECEIPT" && <option value="CASH">Cash</option>}
                 <option value="BANK_TRANSFER">Bank transfer</option>
                 <option value="QR_PAYMENT">QR payment</option>
               </select>
             </label>
             <label className="block text-xs font-semibold text-slate-700">
-              Deposit to Treasury account
+              {paymentMode === "COD_RECEIPT" ? "Treasury account received into" : "Deposit to Treasury account"}
               <select
                 required
                 value={paymentForm.financialAccountId}
                 onChange={(event) => setPaymentForm((current) => ({ ...current, financialAccountId: event.target.value }))}
                 className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-normal"
               >
-                <option value="">Select an active mapped bank / wallet account</option>
-                {paymentAccounts.map((account) => (
+                <option value="">Select an active mapped Treasury account</option>
+                {paymentAccounts
+                  .filter((account) => getPaymentAccountTypes(paymentForm.tenderMethod, paymentMode === "COD_RECEIPT")
+                    .includes(String(account.accountType || "").toUpperCase()))
+                  .map((account) => (
                   <option key={account.id} value={account.id}>{account.accountName} · {account.accountingAccount.accountCode}</option>
-                ))}
+                  ))}
               </select>
             </label>
             <label className="block text-xs font-semibold text-slate-700">
-              Bank transaction / QR reference
+              {paymentForm.tenderMethod === "CASH" ? "Receipt reference / note" : "Payment reference"}
               <input
                 required
                 minLength={3}
                 maxLength={191}
                 value={paymentForm.evidenceReference}
                 onChange={(event) => setPaymentForm((current) => ({ ...current, evidenceReference: event.target.value }))}
-                placeholder="Transaction ID or verified payment reference"
+                placeholder={paymentForm.tenderMethod === "CASH" ? "Receipt number or record reference" : "Transaction ID or verified payment reference"}
                 className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-normal"
               />
             </label>
-            <p className="rounded-lg bg-slate-50 p-3 text-[11px] text-slate-600">This records the order as paid, sets its COD due to zero, and leaves the delivery status unchanged. The receipt is held as a customer advance until the sale is recognized on delivery.</p>
+            <p className="rounded-lg bg-slate-50 p-3 text-[11px] text-slate-600">
+              {paymentMode === "COD_RECEIPT"
+                ? "This records the full customer payment, sets the remaining COD to zero, and leaves delivery status unchanged. The receipt is held as a customer advance until delivery."
+                : "This records the order as paid, sets its COD due to zero, and leaves the delivery status unchanged. The receipt is held as a customer advance until the sale is recognized on delivery."}
+            </p>
             <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
               <button type="button" onClick={() => setPaymentDialogOpen(false)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600">Cancel</button>
               <button
@@ -1915,7 +2027,7 @@ export const AdminOrderDetail = ({ token }) => {
                 disabled={paymentBusy || !paymentForm.financialAccountId || paymentForm.evidenceReference.trim().length < 3 || paymentAccounts.length === 0}
                 className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
               >
-                {paymentBusy ? "Recording..." : "Confirm verified payment"}
+                {paymentBusy ? "Recording..." : paymentMode === "COD_RECEIPT" ? "Confirm COD received" : "Confirm verified payment"}
               </button>
             </div>
           </form>

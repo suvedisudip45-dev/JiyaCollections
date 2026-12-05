@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   adjustAdminOrderPrice,
   recordAdminOrderBankPayment,
+  recordAdminOrderCodReceipt,
 } from "../services/adminOrderPriceAndPaymentService.js";
 
 const makeOrder = (overrides = {}) => ({
@@ -72,12 +73,16 @@ const makeTransaction = (order, calls = {}) => {
       },
     },
     financialAccount: {
-      findUnique: async () => ({
-        id: "treasury-1",
+      findUnique: async ({ where }) => ({
+        id: where.id,
         status: "ACTIVE",
-        accountType: "BANK",
+        accountType: where.id === "cash-treasury" ? "CASH" : "BANK",
         currency: "NPR",
-        accountingAccount: { id: "gl-1", accountCode: "1120", isActive: true },
+        accountingAccount: {
+          id: "gl-1",
+          accountCode: where.id === "cash-treasury" ? "1110" : "1120",
+          isActive: true,
+        },
       }),
       updateMany: async () => ({ count: 1 }),
     },
@@ -173,4 +178,94 @@ test("Admin cannot record a QR payment after carrier handoff", async () => {
     actorId: "admin-1",
     client,
   }), { code: "ORDER_HANDOFF_LOCKED", statusCode: 409 });
+});
+
+test("Admin COD receipt posts to the selected cash account and clears self-delivery COD", async () => {
+  const order = makeOrder({
+    orderType: "ADMIN_DIRECT",
+    deliveryOrder: { id: "delivery-1", state: "READY_TO_DELIVER", ncmOrderId: null },
+  });
+  const calls = {};
+  const { client } = makeTransaction(order, calls);
+  const result = await recordAdminOrderCodReceipt({
+    orderId: order.id,
+    tenderMethod: "CASH",
+    financialAccountId: "cash-treasury",
+    evidenceReference: "CASH-RECEIPT-001",
+    idempotencyKey: "cod-receipt-request-1",
+    actorId: "admin-1",
+    client,
+    ensureParty: async () => ({ id: "party-1" }),
+    postJournal: async (entry) => {
+      calls.journal = entry;
+      return { id: "journal-1" };
+    },
+    writeAudit: async (_actor, event) => { calls.audit = event; },
+  });
+
+  assert.equal(result.alreadyProcessed, false);
+  assert.equal(calls.cashTransaction.toAccountId, "cash-treasury");
+  assert.equal(calls.journal.lines[0].accountCode, "1110");
+  assert.equal(calls.orderUpdate.payment, true);
+  assert.equal(calls.orderUpdate.paymentMethod, "CASH");
+  assert.equal(calls.deliveryUpdate.data.codAmount, 0);
+  assert.equal(calls.audit.action, "ORDER_ADMIN_COD_RECEIPT_RECORDED");
+});
+
+test("Admin COD receipt clears linked NCM COD before out-for-delivery and verifies through the injected carrier updater", async () => {
+  const order = makeOrder({
+    deliveryOrder: {
+      id: "delivery-1",
+      state: "ARRIVED_AT_DESTINATION",
+      ncmStatus: "Arrived",
+      ncmOrderId: 77,
+    },
+  });
+  const calls = {};
+  const { client } = makeTransaction(order, calls);
+  const result = await recordAdminOrderCodReceipt({
+    orderId: order.id,
+    tenderMethod: "QR_PAYMENT",
+    financialAccountId: "treasury-1",
+    evidenceReference: "QR-RECEIPT-001",
+    idempotencyKey: "cod-receipt-request-2",
+    actorId: "admin-1",
+    client,
+    verifyNcmReceiptWindow: async (request) => { calls.ncmWindowCheck = request; },
+    updateNcmCod: async (request) => { calls.ncmUpdate = request; },
+    ensureParty: async () => ({ id: "party-1" }),
+    postJournal: async () => ({ id: "journal-1" }),
+    writeAudit: async () => {},
+  });
+
+  assert.deepEqual(calls.ncmWindowCheck, { ncmOrderId: 77 });
+  assert.deepEqual(calls.ncmUpdate, { ncmOrderId: 77, expectedCod: 0 });
+  assert.equal(result.ncmCodUpdated, true);
+  assert.equal(calls.deliveryUpdate.where.ncmOrderId, 77);
+  assert.equal(calls.deliveryUpdate.data.codAmount, 0);
+});
+
+test("Admin cannot record COD after an NCM parcel is sent out for delivery", async () => {
+  const order = makeOrder({
+    deliveryOrder: {
+      id: "delivery-1",
+      state: "OUT_FOR_DELIVERY",
+      ncmStatus: "Sent for Delivery",
+      ncmOrderId: 77,
+    },
+  });
+  const { client } = makeTransaction(order);
+  let carrierUpdateCalled = false;
+
+  await assert.rejects(recordAdminOrderCodReceipt({
+    orderId: order.id,
+    tenderMethod: "CASH",
+    financialAccountId: "cash-treasury",
+    evidenceReference: "CASH-RECEIPT-002",
+    idempotencyKey: "cod-receipt-request-3",
+    actorId: "admin-1",
+    client,
+    updateNcmCod: async () => { carrierUpdateCalled = true; },
+  }), { code: "NCM_COD_RECEIPT_LOCKED", statusCode: 409 });
+  assert.equal(carrierUpdateCalled, false);
 });
