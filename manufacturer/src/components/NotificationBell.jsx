@@ -28,11 +28,13 @@ const NotificationBell = ({ workspace }) => {
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [listError, setListError] = useState(false);
+  const [markingAllRead, setMarkingAllRead] = useState(false);
   const rootRef = useRef(null);
   const requestId = useRef(0);
   const loadingRef = useRef(false);
   const countRequestId = useRef(0);
   const workspaceRef = useRef(workspace);
+  const markingAllReadRef = useRef(false);
   const isOpen = open;
 
   const refreshUnreadCount = useCallback(async () => {
@@ -51,7 +53,7 @@ const NotificationBell = ({ workspace }) => {
   }, []);
 
   const loadPage = useCallback(async (pageCursor = null, replace = false, requestedWorkspace = workspaceRef.current) => {
-    if (loadingRef.current && !replace) return;
+    if (markingAllReadRef.current || (loadingRef.current && !replace)) return;
     const currentRequestId = ++requestId.current;
     if (replace) {
       loadingRef.current = false;
@@ -127,6 +129,32 @@ const NotificationBell = ({ workspace }) => {
     void refreshUnreadCount();
   };
 
+  const markAllAsRead = async () => {
+    if (!unreadCount || markingAllReadRef.current) return;
+    const requestedWorkspace = workspaceRef.current;
+    markingAllReadRef.current = true;
+    setMarkingAllRead(true);
+    requestId.current += 1;
+    loadingRef.current = false;
+    setLoading(false);
+    try {
+      const response = await axios.patch(`${apiBaseUrl}/api/portal-notifications/read-all`, {});
+      if (workspaceRef.current !== requestedWorkspace) return;
+      const changedCount = Number(response.data.changedCount) || 0;
+      setNotifications((current) => current.map((item) => item.isRead ? item : { ...item, isRead: true }));
+      setUnreadCount((current) => Math.max(0, current - changedCount));
+      void refreshUnreadCount();
+    } catch (error) {
+      if (workspaceRef.current !== requestedWorkspace) return;
+      toast.error(error.response?.data?.message || "Notifications could not be marked as read.");
+    } finally {
+      if (workspaceRef.current === requestedWorkspace) {
+        markingAllReadRef.current = false;
+        setMarkingAllRead(false);
+      }
+    }
+  };
+
   const openNotification = async (notification) => {
     const openedWorkspace = workspace;
     try {
@@ -179,9 +207,16 @@ const NotificationBell = ({ workspace }) => {
           aria-label="Notifications"
           className="fixed right-3 top-24 z-[70] w-[min(23rem,calc(100vw-1.5rem))] overflow-hidden rounded-xl border border-[#dedbd3] bg-white shadow-xl sm:top-16"
         >
-          <header className="flex items-center justify-between border-b border-[#dedbd3] px-4 py-3">
+          <header className="flex items-center justify-between gap-2 border-b border-[#dedbd3] px-4 py-3">
             <h2 className="text-sm font-bold text-[#171717]">Notifications</h2>
-            {unreadCount > 0 && <span className="text-xs font-medium text-[#575757]">{unreadCount} unread</span>}
+            {unreadCount > 0 && (
+              <div className="flex items-center gap-3">
+                <span className="text-xs font-medium text-[#575757]">{unreadCount} unread</span>
+                <button type="button" onClick={() => void markAllAsRead()} disabled={markingAllRead} className="whitespace-nowrap text-[11px] font-semibold text-emerald-800 hover:underline disabled:opacity-50">
+                  {markingAllRead ? "Marking..." : "Mark all as read"}
+                </button>
+              </div>
+            )}
           </header>
           <div
             className="max-h-[min(70vh,28rem)] overflow-y-auto"

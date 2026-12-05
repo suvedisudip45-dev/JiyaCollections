@@ -368,6 +368,45 @@ export const markPortalNotificationRead = async ({
   return { notification, changed: updated.count > 0 };
 };
 
+export const markAllPortalNotificationsRead = async ({
+  client = prisma,
+  recipientAccountId,
+  recipientRole,
+}) => {
+  const normalizedRole = String(recipientRole || "").trim().toUpperCase();
+  if (!recipientAccountId || !PORTAL_NOTIFICATION_ROLES.has(normalizedRole)) {
+    throw new Error("A valid notification recipient and workspace role are required.");
+  }
+
+  const markAll = async (transactionClient) => {
+    const updated = await transactionClient.portalNotification.updateMany({
+      where: { recipientAccountId, recipientRole: normalizedRole, isRead: false },
+      data: { isRead: true, readAt: new Date() },
+    });
+
+    let announcementCount = 0;
+    if (normalizedRole === "CUSTOMER") {
+      const unreadAnnouncements = await transactionClient.storefrontAnnouncement.findMany({
+        where: { reads: { none: { recipientAccountId } } },
+        select: { id: true },
+      });
+      if (unreadAnnouncements.length) {
+        const created = await transactionClient.storefrontAnnouncementRead.createMany({
+          data: unreadAnnouncements.map(({ id }) => ({ announcementId: id, recipientAccountId })),
+          skipDuplicates: true,
+        });
+        announcementCount = created.count;
+      }
+    }
+
+    return { changedCount: updated.count + announcementCount };
+  };
+
+  return normalizedRole === "CUSTOMER"
+    ? client.$transaction(markAll)
+    : markAll(client);
+};
+
 const portalNotificationNotFound = () => {
   const error = new Error("Notification not found.");
   error.statusCode = 404;

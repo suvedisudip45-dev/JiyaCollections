@@ -84,7 +84,10 @@ queries scope personal notifications to the account/role pair, and the additive
 `20261204150000_shared_storefront_announcements` migrations must be applied
 before deploying code that writes or reads the portal inbox. Personal inbox
 notifications store a short display message and an internal application path,
-not an external notification payload. `AuthAccount.profileImageUrl` and
+not an external notification payload. Single and bulk read operations are
+scoped to the authenticated account and workspace role; customer bulk-read also
+creates per-customer receipts for all unread shared announcements.
+`AuthAccount.profileImageUrl` and
 `profileImagePublicId` store one shared account avatar for Admin, Manufacturer,
 and Distributor workspaces; apply the additive
 `20261128211000_add_account_profile_images` migration before deploying the

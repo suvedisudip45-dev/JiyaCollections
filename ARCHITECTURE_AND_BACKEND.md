@@ -61,8 +61,9 @@ values from authenticated context. Order placement, assignment, fulfillment,
 delivery, cancellation, and return/exchange changes notify relevant customers,
 assigned workspaces or drivers, and Admins where appropriate. Publishing a
 product stores one shared announcement; customer feed requests merge it with
-personal notifications, and a per-customer read receipt is written only when
-that customer opens it. This avoids creating one notification row per customer.
+personal notifications, and per-customer read receipts are written when a
+customer opens an announcement or marks all notifications as read. This avoids
+creating one notification row per customer.
 `portal_notifications:read` and
 `portal_notifications:mark_read` are seeded for supported roles.
 
@@ -101,7 +102,7 @@ The backend mounts the following major route groups in `backend/server.js`:
 | `/api/distributor/gifts` | Distributor gift-stock inbox, allocation decisions, order options, and return/loss recording |
 | `/api/distributor` | Distributor direct orders, ledger-backed inventory reads, transfers, delivery, finance, and workspace profile |
 | `/api/notifications` | Notification service endpoints |
-| `/api/portal-notifications` | RBAC-protected, account/role-scoped inbox for Customer, Admin, Manufacturer, Distributor, Driver, and Marketing Partner workspaces; paginated listing, unread count, and mark-read |
+| `/api/portal-notifications` | RBAC-protected, account/role-scoped inbox for Customer, Admin, Manufacturer, Distributor, Driver, and Marketing Partner workspaces; paginated listing, unread count, mark-one-read, and mark-all-read |
 | `/api/user` | User profile / account management |
 | `/api/product` | Product creation, listing, publish toggles, stock adjustments |
 | `/api/cart` | Cart add/update/remove flows |

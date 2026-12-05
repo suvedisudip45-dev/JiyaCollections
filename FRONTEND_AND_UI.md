@@ -272,7 +272,8 @@ The admin app is structured as a protected workspace with a sidebar layout (`Sid
 
 The top navigation includes a notification bell backed by `/api/portal-notifications`.
 It polls the unread count, loads newest-first batches of ten as the user scrolls,
-and marks a notification read when opened. Admin inbox entries are account-scoped;
+marks a notification read when opened, and can mark all unread notifications
+read for the signed-in Admin account. Admin inbox entries are account-scoped;
 the notification service fans Admin events out only to active Admin accounts.
 The top-right account menu shows the signed-in Admin and profile image, supports
 image updates, and contains logout; the notification bell sits immediately to
@@ -283,11 +284,12 @@ top navigation. It shows order lifecycle updates and new-product announcements
 for active customer accounts. Product announcements are shared records merged
 into the customer feed; opening one records a read receipt for that customer
 without generating a notification row for every customer at publish time. The
-Marketing Partner header also provides the account-scoped inbox. Both use the
-same unread badge, newest-first ten-item scroll pagination, and mark-read
-behavior; neither renders for logged-out visitors. The storefront refreshes its
-unread badge on load, when returning to a visible tab, when opening the inbox,
-and after marking an item read instead of polling continuously.
+customer and Marketing Partner inboxes use the same unread badge, newest-first
+ten-item scroll pagination, and mark-read behavior; both can mark all unread
+items read, including shared product announcements for customers. Neither
+renders for logged-out visitors. The storefront refreshes its unread badge on
+load, when returning to a visible tab, when opening the inbox, and after
+marking items read instead of polling continuously.
 
 ### Admin routes and modules
 
@@ -412,6 +414,7 @@ Turning a flag off does not delete loyalty or personalized-letter history. Its r
 The shared top navigation includes a notification bell for Manufacturer,
 Distributor, and Driver workspaces. It displays the current workspace's unread
 count and loads newest-first batches of ten on scroll; clicking an item marks it
+read, and the menu can mark all unread notifications in the active workspace as
 read. Switching workspaces clears and reloads the inbox so notifications remain
 separated by account and active role. Drivers receive manifest assignment
 notifications. Marketing Partners use the separate header bell in their portal.
