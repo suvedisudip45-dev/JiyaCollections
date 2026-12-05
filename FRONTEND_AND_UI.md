@@ -136,7 +136,7 @@ The component tree includes:
 - `LatestCollection`
 - `BestSeller`
 - `CategoryShowcase`
-- `ProductItem` — product cards swap to the next non-color gallery image on hover and reveal quick add; the inline size/color selector uses existing cart stock validation. Low-stock badges honor the Admin display flag and actual stock, while zero stock always shows out of stock.
+- `ProductItem` — product cards swap to the next non-color gallery image on hover; narrow screens show a plus control on the product-title row, while wider screens reveal an “Add to cart” button over the image on hover. The size/color selector opens as a compact panel anchored to the image bottom and uses existing cart stock validation. Low-stock badges honor the Admin display flag and actual stock, while zero stock always shows out of stock.
 - `RelatedProducts`
 - `ReviewSection`
 - `NepalMapModal`
