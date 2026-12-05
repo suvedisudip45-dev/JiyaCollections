@@ -40,9 +40,59 @@ store operation was inspected.
   the partner workflow. Benefits can also create a gift entitlement, which is
   fulfilled through the separate gift inventory workflow.
 - `MarketingBenefitRedemption` retains the customer/card/benefit relationship
-  and status. A unique `(cardId, benefitId)` constraint prevents duplicate
-  redemption. `MarketingCardEvent` records lifecycle actions, and Admin and
-  partner reporting expose card, scan, and redemption aggregates.
+  and status (`CLAIMED`, `REDEEMED`, `SUSPENDED`, or `CANCELLED`). A unique
+  `(cardId, benefitId)` constraint prevents duplicate redemption. Return
+  submission suspends only that card's reward and stores its prior status;
+  rejecting the request restores the prior state (or removes a suspension-only
+  row). When a return is accepted, an unpacked gift entitlement from that
+  reward is cancelled and its reserved stock is released; packed gifts remain
+  blocked from delivery for Admin handling. Partner-redemption history and
+  analytics retain rewards that were already provided before suspension.
+  `MarketingCardEvent` records these lifecycle actions, and Admin and partner
+  reporting expose card, scan, and redemption aggregates.
+- Admin return requests show the card's physical status and reward status. If a
+  marketing partner or Own Store already provided/applied the benefit, Admin
+  sees that before reviewing the return. Suspended rewards cannot be claimed at
+  Own Store checkout, reserved for another checkout as a gift, delivered as a
+  gift, or redeemed by the marketing partner.
+- Exchange requests keep the original card attached to the exchange and do not
+  require a replacement card. The card's reward state is not cancelled when the
+  return leg is picked up; its temporary exchange lock is released after
+  rejection or completion. Admin sees the physical and reward status captured
+  when the exchange was requested, including whether a partner benefit was
+  already provided.
+- Before delivery handoff, Admin reassignment releases an attached card back to
+  `AVAILABLE` under its existing distributor ownership and removes the
+  card-to-order link. The destination distributor must attach one of its own
+  available cards before the reassigned order can proceed to handoff.
+
+## Reporting semantics
+
+- Partner analytics are scoped to the authenticated marketing partner and
+  support inclusive Kathmandu-calendar `from`/`to` dates, campaign, province,
+  and district filters.
+  Scan totals count successful customer-card scan/link records (one per card);
+  unique scanner totals count distinct customer accounts. Results include
+  campaign, benefit type/name, scan date, and scan-location aggregates without
+  returning customer identities.
+- The partner dashboard timeframe applies to scan, distinct-customer,
+  redemption, and gift totals. The report additionally supports custom dates,
+  campaign selection, and province/district filters.
+- Admin Own Store analytics use the same filters and show campaign/offer and
+  location aggregates. Actual discount totals are summed from the `discountAmount`
+  snapshot saved on non-cancelled Own Store checkout orders, matched to a
+  benefit with a `REDEEMED` record in the selected period. Date filters use the
+  relevant recorded timestamp: `scannedAt`, `redeemedAt`, checkout `Order.date`,
+  or gift `fulfilledAt`.
+  Gift redemptions and fulfilled card-gift entitlements are reported separately.
+  The Admin report also lists the latest 100 matching scan records with card
+  code, campaign, offer, scan time/location, and recorded discount, without
+  customer identity. A partner-store QR redemption does not capture its purchase
+  subtotal or applied discount, so the system reports its redemption count but
+  does not estimate a currency amount from the configured percentage.
+- Offer reporting groups by the persisted benefit type and name rather than a
+  hard-coded list, so newly added benefit types remain visible in aggregate
+  reports.
 
 ## Requirement assessment
 

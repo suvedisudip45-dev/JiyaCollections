@@ -55,7 +55,6 @@ import notificationRouter from "./routes/notificationRoute.js";
 import portalNotificationRouter from "./routes/portalNotificationRoute.js";
 import { adminGiftRouter, distributorGiftRouter } from "./routes/giftRoute.js";
 import sanitizeMiddleware from "./middleware/sanitize.js";
-import { ensureStandardChartOfAccounts } from "./services/accountingPostingEngine.js";
 import { startDeliveryAccountingOutboxWorker } from "./services/accountingOutboxService.js";
 import { startSystemAuditOutboxWorker } from "./services/auditService.js";
 import { syncAllProductsStock } from "./services/stockSyncService.js";
@@ -67,6 +66,7 @@ import {
 } from "./services/runtimeStatus.js";
 import { invalidatePrismaQueryCache } from "./utils/prismaQueryCache.js";
 import { verifyRequestSignature } from "./middleware/verifyRequestSignature.js";
+import { requestBodyErrorHandler } from "./middleware/requestBodyErrorHandler.js";
 
 // App Config
 const app = express();
@@ -77,7 +77,6 @@ const startServer = async () => {
   const connected = await connectDB();
   if (!connected) throw new Error("Database connection is required before startup.");
   await connectCloudinary();
-  await ensureStandardChartOfAccounts();
   startSystemAuditOutboxWorker();
   startDeliveryAccountingOutboxWorker();
 
@@ -103,9 +102,9 @@ const startServer = async () => {
 
 // Middleware
 app.use(express.json({
-  limit: "10mb",
+  limit: "1mb",
   verify: (req, res, buffer) => {
-    req.rawBody = buffer.toString("utf8");
+    req.rawBody = buffer;
   },
 }));
 app.use((req, res, next) => {
@@ -213,6 +212,8 @@ app.use("/api/ncm-webhook", deliveryRouter);
 app.get("/", (req, res) => {
   res.send("API Working");
 });
+
+app.use(requestBodyErrorHandler);
 
 startServer().catch(async (error) => {
   logger.error("Server startup failed; the API will not listen.", {

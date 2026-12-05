@@ -49,6 +49,7 @@ export const buildFixedAssetReconciliation = ({ assets = [], accounts = [] } = {
       currentBookValue: 0,
       assetCount: 0,
       bookMismatchCount: 0,
+      taxBasisMismatchCount: 0,
       unsupportedCategoryCount: 0,
     },
   ]));
@@ -67,18 +68,27 @@ export const buildFixedAssetReconciliation = ({ assets = [], accounts = [] } = {
     const balance = registerBalances.get(accountCode);
     const purchaseCost = Number(asset.purchaseCost || 0);
     const accumulatedDepreciation = Number(asset.accumulatedDepreciation || 0);
+    const taxAccumulatedDepreciation = Number(asset.taxAccumulatedDepreciation ?? accumulatedDepreciation);
+    const taxWrittenDownValue = Number(asset.taxWrittenDownValue ?? currentBookValue);
     const bookVariance = round(purchaseCost - accumulatedDepreciation - currentBookValue);
+    const taxBasisVariance = round(purchaseCost - taxAccumulatedDepreciation - taxWrittenDownValue);
     const validBookValues = purchaseCost > 0
       && accumulatedDepreciation >= 0
       && currentBookValue >= 0
       && accumulatedDepreciation <= purchaseCost + TOLERANCE
       && currentBookValue <= purchaseCost + TOLERANCE;
+    const validTaxBasis = purchaseCost > 0
+      && taxAccumulatedDepreciation >= 0
+      && taxWrittenDownValue >= 0
+      && taxAccumulatedDepreciation <= purchaseCost + TOLERANCE
+      && taxWrittenDownValue <= purchaseCost + TOLERANCE;
 
     balance.grossCost += purchaseCost;
     balance.accumulatedDepreciation += accumulatedDepreciation;
     balance.currentBookValue += currentBookValue;
     balance.assetCount += 1;
     if (!validBookValues || Math.abs(bookVariance) > TOLERANCE) balance.bookMismatchCount += 1;
+    if (!validTaxBasis || Math.abs(taxBasisVariance) > TOLERANCE) balance.taxBasisMismatchCount += 1;
     if (!ASSET_ACCOUNT_BY_CATEGORY.has(asset.category)) balance.unsupportedCategoryCount += 1;
   }
 
@@ -86,6 +96,7 @@ export const buildFixedAssetReconciliation = ({ assets = [], accounts = [] } = {
   const totalAccumulatedDepreciation = assetRegisters.reduce((sum, register) => sum + register.accumulatedDepreciation, 0);
   const totalCurrentBookValue = assetRegisters.reduce((sum, register) => sum + register.currentBookValue, 0);
   const totalAssetBookMismatchCount = assetRegisters.reduce((sum, register) => sum + register.bookMismatchCount, 0);
+  const totalTaxBasisMismatchCount = assetRegisters.reduce((sum, register) => sum + register.taxBasisMismatchCount, 0);
   const totalUnsupportedCategoryCount = assetRegisters.reduce((sum, register) => sum + register.unsupportedCategoryCount, 0);
   const controls = CONTROL_ACCOUNTS.map((control) => {
     const account = accountsByCode.get(control.accountCode);
@@ -95,6 +106,7 @@ export const buildFixedAssetReconciliation = ({ assets = [], accounts = [] } = {
         accumulatedDepreciation: totalAccumulatedDepreciation,
         assetCount: activeAssetCount,
         bookMismatchCount: 0,
+        taxBasisMismatchCount: 0,
         unsupportedCategoryCount: 0,
       };
     const registerBalance = control.balanceType === "GROSS_COST"
@@ -122,6 +134,7 @@ export const buildFixedAssetReconciliation = ({ assets = [], accounts = [] } = {
       variance,
       assetCount: register.assetCount,
       bookMismatchCount: register.bookMismatchCount,
+      taxBasisMismatchCount: register.taxBasisMismatchCount,
       unsupportedCategoryCount: register.unsupportedCategoryCount,
       isReconciled,
       status: isReconciled ? "MATCH" : "REVIEW",
@@ -138,7 +151,7 @@ export const buildFixedAssetReconciliation = ({ assets = [], accounts = [] } = {
   const netBookValue = round(grossCost - accumulatedDepreciation);
   const registerBookValue = round(totalCurrentBookValue);
   const controlUnmatchedCount = controls.filter((control) => !control.isReconciled).length;
-  const unmatchedCount = controlUnmatchedCount + inactiveAssetBookValueCount;
+  const unmatchedCount = controlUnmatchedCount + inactiveAssetBookValueCount + totalTaxBasisMismatchCount;
 
   return {
     coverageStatus: "SOURCE_SCOPED",
@@ -149,11 +162,12 @@ export const buildFixedAssetReconciliation = ({ assets = [], accounts = [] } = {
     bookValueVariance: round(netBookValue - registerBookValue),
     inactiveAssetBookValueCount,
     assetBookMismatchCount: totalAssetBookMismatchCount,
+    taxBasisMismatchCount: totalTaxBasisMismatchCount,
     unsupportedCategoryCount: totalUnsupportedCategoryCount,
     controlUnmatchedCount,
     unmatchedCount,
     isReconciled: unmatchedCount === 0,
     controls,
-    coverageNote: "Compares active fixed-asset register cost and accumulated depreciation with GL controls using the current posting-engine category mapping. It is a current-balance tie-out only; physical existence, historical opening balances, tax basis, and depreciation-policy approval are not established.",
+    coverageNote: "Compares active fixed-asset register cost and book accumulated depreciation with GL controls using the current posting-engine category mapping, and checks tax-register arithmetic per asset. Tax balances are not compared to GL and arithmetic does not validate statutory treatment; physical existence, historical opening balances, and depreciation-policy approval are not established.",
   };
 };

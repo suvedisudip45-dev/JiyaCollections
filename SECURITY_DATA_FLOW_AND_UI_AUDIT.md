@@ -78,17 +78,21 @@ Admin product reports require the ADMIN role and `product:sales_analytics_read`.
 3. Business mutations that support transactional auditing enqueue `SystemAuditOutbox` rows with the business write. The background worker persists them idempotently in `SystemAuditLog`.
 4. Authorized administrators use `/api/admin/access/audit-logs` and its export endpoint. The UI supports pagination, filters, event details, and CSV export.
 5. RBAC seeding requires `ADMIN_EMAIL` to identify the designated owner account: only that active Admin receives the built-in broad `ADMIN` role. Other Admin accounts retain custom Admin role mappings, while any mapping to the built-in full role is deactivated and audited. Review role assignments and back up existing data before running the updated seed in a deployed environment.
+6. Admin account creation, profile updates, role assignment, and activation/deactivation are restricted by the access-management service to the account matching `ADMIN_EMAIL`. The Admin UI hides these controls for other Admins; server-side checks remain authoritative.
 
 ### Portal notification inbox
 
 The separate `/api/portal-notifications` API authenticates every request and
-requires the active `ADMIN`, `MANUFACTURER`, or `DISTRIBUTOR` workspace role.
-List, unread-count, and mark-read queries bind both the recipient account ID
-and active role from `req.auth`; a notification cannot be read or changed by a
-different account or by switching to another workspace on a dual-role account.
-Admin fan-out resolves active Admin role mappings server-side. The inbox does
-not reuse outbound SMS/email notification payloads and does not expose
-notification content through the customer or Marketing Partner portals.
+requires an active `ADMIN`, `CUSTOMER`, `MANUFACTURER`, `DISTRIBUTOR`, `DRIVER`,
+or `MARKETING_PARTNER` workspace role plus its seeded notification permission.
+List, unread-count, and mark-read queries bind both recipient account ID and
+active role from `req.auth`; a notification cannot be read or changed by another
+account or by switching to another workspace on a dual-role account. Admin
+fan-out resolves active Admin role mappings server-side. Order notifications
+are routed to relevant customer and fulfillment participants. Product
+announcements are stored once and exposed in the customer workspace; read
+receipts are scoped to the authenticated customer account. This in-app inbox is
+separate from outbound SMS/email payloads and worker delivery.
 
 Multipart uploads are restricted by endpoint: product, profile, storefront,
 category, bundle, customer-letter, and delivery/payment-evidence fields accept
@@ -158,6 +162,7 @@ The Admin Audit History screen supports filtering by result (`SUCCESS`, `FAILED`
 ### Deliberate limits
 
 - Routine read-only page views and every API request are not copied into the audit log. Capturing all reads would create high volume and could expose sensitive usage patterns; use structured request logs and targeted access telemetry for that purpose.
+- JSON request bodies are capped at 1 MiB and the raw body is retained as a buffer for request-signature verification; multipart uploads use separate endpoint-specific limits.
 - Credentials, OTP values, tokens, and full request bodies are not audit event fields. Existing authentication storage may retain an identifier in its separate `AuthAuditLog`; avoid exporting that table broadly.
 - `ADMIN_2FA_DEVELOPMENT_OTP` is an optional fixed value for Admin MFA in local development only; it is accepted only when `NODE_ENV=development` and rejected in other environments. Other privileged portals continue to receive random codes. With the variable absent, Admin send and resend also use random codes.
 - Driver production recovery is default-off. Even with the opt-in flag and required environment settings, production readiness is not established: the documented SMS endpoint is HTTP, provider delivery has not been verified, the IP limiter is process-local, and no complete recovery operations procedure has been exercised. Keep driver provisioning blocked until these prerequisites are closed.
@@ -174,7 +179,7 @@ The Admin Audit History screen supports filtering by result (`SUCCESS`, `FAILED`
 | High | `VITE_AES_KEY` and `VITE_AES_IV` are bundled into browser code. A browser-delivered key is not a secret; client-side AES must not be treated as protection for a password or API request. | Enforce HTTPS and use a coordinated migration to standard TLS-only credential submission. Remove the custom client encryption contract only after all portal clients and the server have been updated and tested. |
 | High | Access tokens are stored in local storage in the portal token helpers. XSS could expose a bearer token. | Reduce XSS risk with a restrictive Content Security Policy and dependency hygiene; plan a migration to short-lived in-memory access tokens and an HttpOnly refresh/session design. |
 | High if misconfigured | A fixed OTP for Admin MFA is permitted only by setting `ADMIN_2FA_DEVELOPMENT_OTP` with `NODE_ENV=development`. The service rejects that setting for any other environment; production must not carry the variable. | Use random codes by default. Keep the fixed value only in an untracked, local development environment and verify the variable is absent from staging/production secrets. |
-| Medium | Authentication rate-limit state is held in per-process `Map`s and resets on restart. | Use a shared limiter (for example, Redis) or equivalent gateway enforcement before horizontal scaling; honor trusted-proxy configuration when deriving client IPs. |
+| Medium | Authentication rate-limit state is held in per-process `Map`s, capped at 10,000 keys per bucket map, and resets on restart; replicas do not share counters. | Use a shared limiter (for example, Redis) or equivalent gateway enforcement before horizontal scaling; honor trusted-proxy configuration when deriving client IPs. The local cap is only a memory guard, not distributed abuse protection. |
 | Medium | Driver offline snapshots include delivery contact/address details and POD evidence in browser IndexedDB, which is not encrypted by the application and may remain on a shared device until cleared. | Use protected device/browser profiles, clear local driver data after reconciliation, and avoid using shared or unmanaged devices for offline delivery work. |
 | Medium | Authentication, RBAC-denial, and rate-limit events that occur outside a business transaction are queued asynchronously to preserve response latency. A process failure before the enqueue completes can lose an event. | Monitor queue/worker health, retain host logs, and decide whether high-severity events need a durable synchronous path or external security event sink. |
 | Medium | The audit outbox retries failures, but production alerting, retention, and archival are not configured by this code change. | Alert on sustained `PENDING`/`FAILED` rows and worker inactivity; define retention, archival, and restricted audit-reader roles. |
@@ -190,6 +195,7 @@ These observations are based on source code, not a penetration test or productio
 - Run the RBAC seed so `access:audit_read` and `access:audit_export` are assigned as intended; verify the actual production role mappings rather than assuming seed state.
 - Apply the product sales analytics migration before deployment and run the RBAC seed to grant `product:sales_analytics_read` to Admins and `distributor:product_sales_read` to distributors; verify no distributor permission grants revenue access.
 - Configure and test `OTP_SERVER_SECRET`, outbound notification credentials, HTTPS, trusted proxy behavior, and allowed frontend origins outside source control.
+- The Netlify and Vercel portal configurations set HSTS, `nosniff`, frame denial, and a strict referrer policy. Verify these headers on the deployed host; CSP remains a separate report-only-first follow-up because portal integrations and asset origins must be inventoried before enforcement.
 - Verify the outbox worker starts, completes a test event, retries a forced transient error, and exposes pending/failed counts to monitoring.
 - Check production schema compatibility and take a backup before migration. Use an isolated staging database first.
 - Run a controlled MFA, rate-limit, RBAC-denial, admin-change, and export test in staging. Confirm no OTP, password, token, or full payload appears in logs or exports.

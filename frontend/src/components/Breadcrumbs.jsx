@@ -12,7 +12,7 @@ const LABELS = {
   "place-order": "Checkout",
   orders: "My Orders",
   profile: "Profile",
-  "marketing-cards": "Marketing Cards",
+  "marketing-cards": "Card Scan",
   verify: "Verify Account",
   wishlist: "Wishlist",
 };

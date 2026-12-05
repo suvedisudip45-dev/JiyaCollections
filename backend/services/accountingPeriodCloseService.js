@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { prisma } from "../config/db.js";
 import { recordSystemAudit } from "./auditService.js";
 
-const CLOSE_CHECKLIST = [
+export const STANDARD_ACCOUNTING_PERIOD_CLOSE_CHECKLIST = [
   { key: "cash_bank", label: "Cash and bank reconciliation" },
   { key: "clearing", label: "Wallet and payment clearing reconciliation" },
   { key: "receivables", label: "Accounts receivable reconciliation" },
@@ -55,16 +55,58 @@ const normalizeActor = (actor = {}) => {
   return { ...actor, accountId, role };
 };
 
-const normalizeChecklist = (input) => {
-  if (!Array.isArray(input) || input.length !== CLOSE_CHECKLIST.length) {
+const loadChecklistTemplate = async (client, version) => {
+  let template;
+  if (version === undefined) {
+    const activeTemplates = await client.accountingPeriodCloseChecklistTemplate.findMany({
+      where: { isActive: true },
+      orderBy: { version: "desc" },
+      take: 2,
+    });
+    if (activeTemplates.length > 1) {
+      throw fail("More than one accounting period close checklist template is active.", "CLOSE_CHECKLIST_CONFIGURATION_INVALID", 500);
+    }
+    template = activeTemplates[0];
+  } else {
+    template = await client.accountingPeriodCloseChecklistTemplate.findUnique({ where: { version } });
+  }
+  if (
+    !template ||
+    !Number.isInteger(template.version) ||
+    !Array.isArray(template.items) ||
+    !template.items.length
+  ) {
+    throw fail("The accounting period close checklist template is missing or invalid.", "CLOSE_CHECKLIST_CONFIGURATION_MISSING", 500);
+  }
+  const keys = new Set();
+  for (const item of template.items) {
+    if (
+      !item ||
+      typeof item.key !== "string" ||
+      !item.key.trim() ||
+      typeof item.label !== "string" ||
+      !item.label.trim() ||
+      item.key.trim() !== item.key ||
+      keys.has(item.key) ||
+      (item.mayBeNotApplicable !== undefined && typeof item.mayBeNotApplicable !== "boolean")
+    ) {
+      throw fail("The accounting period close checklist template is missing or invalid.", "CLOSE_CHECKLIST_CONFIGURATION_INVALID", 500);
+    }
+    keys.add(item.key);
+  }
+  return template;
+};
+
+const normalizeChecklist = (input, definition) => {
+  if (!Array.isArray(input) || input.length !== definition.length) {
     throw fail("The close checklist must include every required checklist item.", "CLOSE_CHECKLIST_INCOMPLETE");
   }
   const submitted = new Map(input.map((item) => [item?.key, item]));
-  if (submitted.size !== CLOSE_CHECKLIST.length || CLOSE_CHECKLIST.some(({ key }) => !submitted.has(key))) {
+  if (submitted.size !== definition.length || definition.some(({ key }) => !submitted.has(key))) {
     throw fail("The close checklist contains missing or duplicate items.", "CLOSE_CHECKLIST_INVALID");
   }
 
-  return CLOSE_CHECKLIST.map(({ key, label, mayBeNotApplicable }) => {
+  return definition.map(({ key, label, mayBeNotApplicable }) => {
     const item = submitted.get(key);
     const status = String(item?.status || "").trim().toUpperCase();
     if (status !== "COMPLETE" && status !== "NOT_APPLICABLE") {
@@ -175,11 +217,17 @@ const appendEvent = async (tx, {
   return event;
 };
 
-export const getAccountingPeriodCloseChecklist = () => CLOSE_CHECKLIST.map(({ key, label, mayBeNotApplicable = false }) => ({
-  key,
-  label,
-  mayBeNotApplicable,
-}));
+export const getAccountingPeriodCloseChecklist = async (client = prisma) => {
+  const template = await loadChecklistTemplate(client);
+  return {
+    version: template.version,
+    items: template.items.map(({ key, label, mayBeNotApplicable = false }) => ({
+      key,
+      label,
+      mayBeNotApplicable,
+    })),
+  };
+};
 
 export const createAccountingPeriodClosePack = async ({
   periodId,
@@ -225,7 +273,9 @@ export const createAccountingPeriodClosePack = async ({
 
     let checklist;
     try {
-      checklist = normalizeChecklist(submission.checklistSnapshot?.items);
+      const templateVersion = submission.checklistSnapshot?.version ?? 1;
+      const template = await loadChecklistTemplate(tx, templateVersion);
+      checklist = normalizeChecklist(submission.checklistSnapshot?.items, template.items);
     } catch (error) {
       throw fail(`The submitted close checklist cannot be exported: ${error.message}`, "CLOSE_PACK_SOURCE_INVALID", 409);
     }
@@ -317,6 +367,7 @@ export const createAccountingPeriodClosePack = async ({
 export const submitAccountingPeriodClose = async ({
   periodId,
   checklist,
+  checklistVersion,
   idempotencyKey,
   actor: actorInput,
   client = prisma,
@@ -324,9 +375,19 @@ export const submitAccountingPeriodClose = async ({
   const actor = normalizeActor(actorInput);
   const normalizedPeriodId = String(periodId || "").trim();
   if (!normalizedPeriodId) throw fail("periodId is required.", "ACCOUNTING_PERIOD_REQUIRED");
-  const checklistSnapshot = normalizeChecklist(checklist);
+  const normalizedChecklistVersion = checklistVersion === undefined || checklistVersion === null
+    ? undefined
+    : Number(checklistVersion);
+  if (
+    normalizedChecklistVersion !== undefined &&
+    (!Number.isSafeInteger(normalizedChecklistVersion) || normalizedChecklistVersion < 1)
+  ) {
+    throw fail("A valid checklistVersion is required.", "INVALID_CLOSE_INPUT");
+  }
+  const template = await loadChecklistTemplate(client, normalizedChecklistVersion);
+  const checklistSnapshot = normalizeChecklist(checklist, template.items);
   const requestKey = normalizeRequestKey(idempotencyKey);
-  const payload = { checklistSnapshot };
+  const payload = { checklistVersion: template.version, checklistSnapshot };
 
   return transactRequest({
     client,
@@ -352,7 +413,7 @@ export const submitAccountingPeriodClose = async ({
         requestKey,
         payloadHash: context.payloadHash,
         actor,
-        checklistSnapshot: { version: 1, items: checklistSnapshot },
+        checklistSnapshot: { version: template.version, items: checklistSnapshot },
       });
       return { success: true, isReplay: false, event };
     },

@@ -3,6 +3,8 @@ import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import "dotenv/config";
 import { synchronizeSeededAccountRoles } from "../services/rbacSeedService.js";
+import { ensureStandardChartOfAccounts } from "../services/accountingPostingEngine.js";
+import { STANDARD_ACCOUNTING_PERIOD_CLOSE_CHECKLIST } from "../services/accountingPeriodCloseService.js";
 
 const prisma = new PrismaClient();
 
@@ -26,6 +28,8 @@ const permissionDefinitions = [
   ["access:driver_users_manage", "Provision delivery driver workspace accounts."],
   ["access:roles_read", "List and view Admin portal roles."], ["access:roles_create", "Create Admin portal roles."], ["access:roles_update", "Update Admin portal roles."], ["access:roles_deactivate", "Activate or deactivate Admin portal roles."], ["access:roles_assign_permissions", "Assign permissions to Admin portal roles."], ["access:permissions_read", "View the system permission catalog."],
   ["admin:change_password", "Change an administrator password."],
+  ["portal_notifications:read", "Read the authenticated account's notifications in its active workspace."],
+  ["portal_notifications:mark_read", "Mark the authenticated account's own notification as read."],
   ["product:create", "Create products."], ["product:update", "Update products."], ["product:delete", "Delete products."], ["product:list_admin", "Read unpublished products in the administrative catalog."], ["product:sales_analytics_read", "Read administrative product sales, revenue, returns, and geographic analytics."],
   ["stock:adjust", "Adjust product stock."], ["stock:logs_read", "Read stock logs."],
   ["order:list_all", "Read all orders."], ["order:list_admin", "Read administrative order views."], ["order:control", "Perform audited order allocation and fulfillment controls."], ["order:customer_lookup", "Look up order customers."],
@@ -76,7 +80,7 @@ const permissionDefinitions = [
 
 const rolePermissionCodes = {
   ADMIN: permissionDefinitions.map(([code]) => code).filter((code) => !["all:function", "distributor:letter_print"].includes(code)),
-  CUSTOMER: permissionDefinitions.map(([code]) => code).filter((code) => (code.startsWith("customer:") && !code.startsWith("customer:admin_") && code !== "customer:account_manage") || code === "marketing_card:customer_manage" || ["order:customer_cancel", "exchange:customer_request", "exchange:customer_read", "returns:customer_create", "returns:customer_read"].includes(code)),
+  CUSTOMER: permissionDefinitions.map(([code]) => code).filter((code) => (code.startsWith("customer:") && !code.startsWith("customer:admin_") && code !== "customer:account_manage") || code === "marketing_card:customer_manage" || code.startsWith("portal_notifications:") || ["order:customer_cancel", "exchange:customer_request", "exchange:customer_read", "returns:customer_create", "returns:customer_read"].includes(code)),
   MANUFACTURER: permissionDefinitions.map(([code]) => code).filter((code) => (code.startsWith("manufacturer:") && !code.startsWith("manufacturer:admin_") && code !== "manufacturer:branches_sync" && ![
     "manufacturer:assignment_accept",
     "manufacturer:assignment_reject",
@@ -89,10 +93,10 @@ const rolePermissionCodes = {
     "manufacturer:hub_customers_read",
     "manufacturer:hub_gift_record",
     "manufacturer:hub_gifts_read",
-  ].includes(code)) || code === "finance:manufacturer_summary" || code === "transfer:manufacturer_read" || code === "transfer:manufacturer_dispatch"),
-  DISTRIBUTOR: permissionDefinitions.map(([code]) => code).filter((code) => (code.startsWith("distributor:") && !code.startsWith("distributor:admin_")) || code === "distributor:assignment_detail" || code.startsWith("marketing_card:distributor") || code === "transfer:distributor_request" || code === "transfer:distributor_read" || code === "transfer:distributor_receive" || code === "returns:customer_read" || code === "returns:supplier_read" || code === "returns:supplier_create"),
-  DRIVER: ["driver:delivery_read", "driver:delivery_complete"],
-  MARKETING_PARTNER: permissionDefinitions.map(([code]) => code).filter((code) => code.startsWith("partner:") || code.startsWith("marketing_card:partner")),
+  ].includes(code)) || code === "finance:manufacturer_summary" || code === "transfer:manufacturer_read" || code === "transfer:manufacturer_dispatch" || code.startsWith("portal_notifications:")),
+  DISTRIBUTOR: permissionDefinitions.map(([code]) => code).filter((code) => (code.startsWith("distributor:") && !code.startsWith("distributor:admin_")) || code === "distributor:assignment_detail" || code.startsWith("marketing_card:distributor") || code.startsWith("portal_notifications:") || code === "transfer:distributor_request" || code === "transfer:distributor_read" || code === "transfer:distributor_receive" || code === "returns:customer_read" || code === "returns:supplier_read" || code === "returns:supplier_create"),
+  DRIVER: ["driver:delivery_read", "driver:delivery_complete", "portal_notifications:read", "portal_notifications:mark_read"],
+  MARKETING_PARTNER: permissionDefinitions.map(([code]) => code).filter((code) => code.startsWith("partner:") || code.startsWith("marketing_card:partner") || code.startsWith("portal_notifications:")),
 };
 
 async function seedRbac(ownerEmail) {
@@ -146,6 +150,18 @@ async function main() {
     throw new Error("ADMIN_EMAIL is required to seed the designated owner Admin account.");
   }
 
+  await ensureStandardChartOfAccounts(prisma);
+  await prisma.accountingPeriodCloseChecklistTemplate.upsert({
+    where: { version: 1 },
+    update: {},
+    create: {
+      version: 1,
+      name: "Standard monthly accounting close",
+      items: STANDARD_ACCOUNTING_PERIOD_CLOSE_CHECKLIST,
+      isActive: true,
+    },
+  });
+
   await prisma.platformFeatureConfig.upsert({
     where: { id: "default" },
     update: {},
@@ -154,6 +170,18 @@ async function main() {
       loyaltyEnabled: false,
       marketingCardsEnabled: false,
       lettersEnabled: false,
+    },
+  });
+
+  await prisma.storefrontContentConfig.upsert({
+    where: { id: "default" },
+    update: {},
+    create: {
+      id: "default",
+      footerDescription: "",
+      contactPhone: "9846008536",
+      contactEmail: "support.sudeepcollections@gmail.com",
+      benefits: [],
     },
   });
 
@@ -191,7 +219,11 @@ async function main() {
     const adminAccountUpdates = {};
     if (!adminAccount.phone && adminPhone) {
       adminAccountUpdates.phone = adminPhone;
+    }
+    if (adminAccount.role !== "ADMIN") {
       adminAccountUpdates.role = "ADMIN";
+    }
+    if (adminAccount.status !== "ACTIVE") {
       adminAccountUpdates.status = "ACTIVE";
     }
     if (!adminAccount.passwordChangedAt && !adminAccount.mustChangePassword) {
@@ -237,52 +269,6 @@ async function main() {
   console.log(
     "⚠️  Remember to change the default password via the Admin Panel → Change Password."
   );
-
-  // 3. Seed Demo Marketing Partner
-  const partnerEmail = (process.env.PARTNER_SEED_EMAIL || "partner@aamaclothings.com").toLowerCase().trim();
-  const partnerPhone = "9800000000";
-  const partnerPassword = process.env.PARTNER_SEED_PASSWORD || "Partner@1234";
-  const hashedPartnerPassword = await bcrypt.hash(partnerPassword, salt);
-
-  let partnerAccount = await prisma.authAccount.findUnique({
-    where: { email: partnerEmail },
-  });
-
-  if (!partnerAccount) {
-    partnerAccount = await prisma.authAccount.create({
-      data: {
-        email: partnerEmail,
-        phone: partnerPhone,
-        passwordHash: hashedPartnerPassword,
-        role: "MARKETING_PARTNER",
-        status: "ACTIVE",
-        isEmailVerified: true,
-        isPhoneVerified: true,
-      },
-    });
-  }
-
-  const partner = await prisma.marketingPartner.upsert({
-    where: { email: partnerEmail },
-    update: {
-      accountId: partnerAccount.id,
-      name: "Aashrit Corner Marketing Partner",
-    },
-    create: {
-      accountId: partnerAccount.id,
-      code: "DEMO_PARTNER",
-      name: "Aashrit Corner Marketing Partner",
-      email: partnerEmail,
-      passwordHash: hashedPartnerPassword,
-      status: "ACTIVE",
-      description: "Official demo marketing partner for promotional campaigns.",
-      contactPhone: partnerPhone,
-      website: "https://aamaclothings.com",
-      address: "Kathmandu, Nepal",
-    },
-  });
-
-  console.log(`✅ Marketing Partner seeded: ${partner.email} (Code: ${partner.code})`);
 
   await seedRbac(adminEmail);
 

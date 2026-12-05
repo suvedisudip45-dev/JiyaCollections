@@ -83,7 +83,10 @@ const CardDetailPage = () => {
   }
 
   const isActivated = card.customerLinks?.some((l) => l.status === "ACTIVE" || l.status === "LINKED");
-  const isRedeemed = card.benefitRedemptions?.some((r) => r.status === "REDEEMED");
+  const isSuspended = card.benefitRedemptions?.some((r) => r.status === "SUSPENDED");
+  const isRedeemed = card.benefitRedemptions?.some((r) => (
+    r.status === "REDEEMED" || (r.status === "SUSPENDED" && r.suspendedFromStatus === "REDEEMED")
+  ));
 
   // Determine active timeline index
   let activeStepIdx = 0;
@@ -119,10 +122,16 @@ const CardDetailPage = () => {
                   Activated
                 </span>
               )}
-              {isRedeemed && (
+              {isRedeemed && !isSuspended && (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-bold text-[10px] uppercase">
                   <Gift size={11} />
                   Redeemed
+                </span>
+              )}
+              {isSuspended && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 font-bold text-[10px] uppercase">
+                  <AlertCircle size={11} />
+                  Reward suspended
                 </span>
               )}
             </div>

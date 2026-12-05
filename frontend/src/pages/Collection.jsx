@@ -27,7 +27,6 @@ const Collection = () => {
   const [hasNextPage, setHasNextPage] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const [totalCount, setTotalCount] = useState(0);
 
   const loadMoreRef = useRef(null);
 
@@ -81,17 +80,14 @@ const Collection = () => {
           setProductsList(prods);
           setPage(1);
           setHasNextPage(Boolean(response.data.pagination?.hasNextPage));
-          setTotalCount(response.data.pagination?.total ?? prods.length);
         } else {
           setProductsList([]);
           setHasNextPage(false);
-          setTotalCount(0);
         }
       } catch (error) {
         console.error("Error fetching collection products:", error);
         setProductsList([]);
         setHasNextPage(false);
-        setTotalCount(0);
       } finally {
         setIsLoading(false);
       }
@@ -283,9 +279,9 @@ const Collection = () => {
             </div>
           </div>
         ) : (
-          <div className="relative py-12 px-4 sm:px-8 border-b border-[var(--line)] bg-[var(--paper)] text-center">
+          <div className="relative py-6 px-4 sm:py-8 sm:px-8 border-b border-[var(--line)] bg-[var(--paper)] text-center">
             {/* Breadcrumb for text banner */}
-            <div className="mb-4 flex items-center justify-center gap-1.5 text-[11px] font-semibold uppercase tracking-widest text-[var(--muted)]">
+            <div className="mb-2 flex items-center justify-center gap-1.5 text-[11px] font-semibold uppercase tracking-widest text-[var(--muted)]">
               <Link to="/" className="hover:text-[var(--ink)] underline transition-colors">
                 Home
               </Link>
@@ -326,23 +322,27 @@ const Collection = () => {
         )}
       </section>
 
-      <div className="sticky top-0 z-30 border-b border-[var(--line)] bg-[var(--paper)]/95 px-4 py-3 backdrop-blur-md sm:px-8">
-          <div className="flex items-center justify-between gap-4">
-            <div className="text-xs font-bold uppercase tracking-[0.14em] text-[var(--muted)]"><span>{totalCount} PRODUCTS</span></div>
+      <div className="sticky top-0 z-30 border-b border-[var(--line)] bg-[var(--paper)]/95 px-4 py-2 backdrop-blur-md sm:px-8">
+          <div className="flex items-center justify-end">
             <div className="flex items-center gap-2">
               <ArrowUpDown size={14} className="hidden text-[var(--muted)] sm:inline-block" />
-              <select aria-label="Sort products" value={sortType} onChange={(event) => setSortType(event.target.value)} className="min-h-11 border border-[var(--line)] bg-[var(--white)] px-3 py-2 text-xs font-bold uppercase tracking-wider text-[var(--ink)] outline-none focus-visible:border-[var(--accent)]">
-                <option value="relavent">Sort by: Relevant</option>
-                <option value="newest">Sort by: Newest Arrivals</option>
-                <option value="top-rated">Sort by: Top Rated</option>
-                <option value="low-high">Sort by: Price: Low to High</option>
-                <option value="high-low">Sort by: Price: High to Low</option>
+              <select
+                aria-label="Sort products"
+                value={sortType}
+                onChange={(event) => setSortType(event.target.value)}
+                className="h-9 w-40 rounded-full border border-[var(--line)] bg-[var(--white)] px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--ink)] outline-none transition-colors focus-visible:border-[var(--accent)] focus-visible:ring-2 focus-visible:ring-[var(--accent)]/20 sm:w-44 sm:text-xs"
+              >
+                <option value="relavent">Relevant</option>
+                <option value="newest">Newest arrivals</option>
+                <option value="top-rated">Top rated</option>
+                <option value="low-high">Price: Low to High</option>
+                <option value="high-low">Price: High to Low</option>
               </select>
             </div>
           </div>
       </div>
 
-      <div className="px-4 pt-8 sm:px-8">
+      <div className="px-4 pt-4 sm:px-8 sm:pt-6">
           {isLoading ? (
             <div className="grid grid-cols-2 gap-x-3 gap-y-8 sm:gap-x-5 md:grid-cols-3 lg:grid-cols-4 lg:gap-x-6">
               {[...Array(8)].map((_, i) => <div key={i} className="flex animate-pulse flex-col space-y-3"><div className="aspect-[3/4] w-full bg-stone-200" /><div className="h-4 w-3/4 bg-stone-200" /><div className="h-3 w-1/2 bg-stone-200" /></div>)}
@@ -359,7 +359,7 @@ const Collection = () => {
             </div>
           )}
           <div ref={loadMoreRef} className="flex min-h-24 items-center justify-center py-10 text-xs font-bold uppercase tracking-widest text-[var(--muted)]">
-            {isLoadingMore ? <div className="flex items-center gap-2 text-[var(--ink)]"><Loader2 className="animate-spin" size={18} /><span>Loading more products...</span></div> : hasNextPage ? <span>Scroll down for more items</span> : displayedProducts.length > 0 ? <span className="w-full border-t border-[var(--line)] pt-4 text-center text-gray-400">Showing all {totalCount} products · End of category</span> : null}
+            {isLoadingMore ? <div className="flex items-center gap-2 text-[var(--ink)]"><Loader2 className="animate-spin" size={18} /><span>Loading more products...</span></div> : hasNextPage ? <span>Scroll down for more items</span> : displayedProducts.length > 0 ? <span className="w-full border-t border-[var(--line)] pt-4 text-center text-gray-400">End of category</span> : null}
           </div>
       </div>
     </div>

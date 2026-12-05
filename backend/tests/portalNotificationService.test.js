@@ -4,7 +4,9 @@ import {
   createAdminPortalNotifications,
   createPortalNotification,
   createPortalNotificationForProfile,
+  createStorefrontProductAnnouncement,
   decodePortalNotificationCursor,
+  encodePortalNotificationCursor,
   getPortalNotificationUnreadCount,
   listPortalNotifications,
   markPortalNotificationRead,
@@ -80,6 +82,177 @@ test("profile and Admin notifications target only resolved active recipients", a
   ]);
 });
 
+test("profile notifications support customer, driver, and marketing accounts with role matching", async () => {
+  const saved = [];
+  const client = {
+    user: { findUnique: async () => ({ accountId: "customer-account" }) },
+    deliveryDriver: { findUnique: async () => ({ accountId: "driver-account" }) },
+    marketingPartner: { findUnique: async () => ({ accountId: "partner-account" }) },
+    portalNotification: {
+      createMany: async ({ data }) => {
+        saved.push(...data);
+        return { count: data.length };
+      },
+    },
+  };
+  const event = {
+    category: "ORDER_UPDATE",
+    title: "Order update",
+    message: "There is an update to your order.",
+    dedupeKey: "ORDER_UPDATE:1",
+  };
+
+  await createPortalNotificationForProfile(client, {
+    ...event,
+    profileType: "user",
+    profileId: "customer-1",
+    recipientRole: "CUSTOMER",
+  });
+  await createPortalNotificationForProfile(client, {
+    ...event,
+    profileType: "deliveryDriver",
+    profileId: "driver-1",
+    recipientRole: "DRIVER",
+  });
+  await createPortalNotificationForProfile(client, {
+    ...event,
+    profileType: "marketingPartner",
+    profileId: "partner-1",
+    recipientRole: "MARKETING_PARTNER",
+  });
+
+  assert.deepEqual(saved.map(({ recipientAccountId, recipientRole }) => [recipientAccountId, recipientRole]), [
+    ["customer-account", "CUSTOMER"],
+    ["driver-account", "DRIVER"],
+    ["partner-account", "MARKETING_PARTNER"],
+  ]);
+  await assert.rejects(createPortalNotificationForProfile(client, {
+    ...event,
+    profileType: "user",
+    profileId: "customer-1",
+    recipientRole: "DRIVER",
+  }));
+});
+
+test("new product announcements create one shared announcement and avoid legacy duplicates", async () => {
+  let createArgs;
+  const client = {
+    portalNotification: {
+      findFirst: async () => null,
+    },
+    storefrontAnnouncement: {
+      createMany: async (args) => {
+        createArgs = args;
+        return { count: 1 };
+      },
+    },
+  };
+  const count = await createStorefrontProductAnnouncement(client, {
+    productId: "product-1",
+    productName: "Everyday shirt",
+  });
+
+  assert.equal(count, 1);
+  assert.equal(createArgs.skipDuplicates, true);
+  assert.deepEqual(createArgs.data, [{
+    productId: "product-1",
+    title: "New product available",
+    message: "Everyday shirt is now available in the store.",
+  }]);
+
+  client.portalNotification.findFirst = async () => ({ id: "legacy-notification" });
+  assert.equal(await createStorefrontProductAnnouncement(client, {
+    productId: "legacy-product",
+    productName: "Legacy product",
+  }), 0);
+});
+
+test("customer notification pages merge shared announcements with account notifications", async () => {
+  const createdAt = new Date(Date.UTC(2026, 0, 1));
+  let portalQuery;
+  let announcementQuery;
+  const result = await listPortalNotifications({
+    client: {
+      portalNotification: {
+        findMany: async (args) => {
+          portalQuery = args;
+          return [{
+            id: "00000000-0000-0000-0000-000000000003",
+            createdAt: new Date(createdAt.getTime() + 1000),
+            href: "/orders/1",
+            isRead: false,
+          }];
+        },
+      },
+      storefrontAnnouncement: {
+        findMany: async (args) => {
+          announcementQuery = args;
+          return [{
+            id: "00000000-0000-0000-0000-000000000002",
+            productId: "product-1",
+            title: "New product available",
+            message: "Everyday shirt is now available in the store.",
+            createdAt,
+            reads: [{ readAt: createdAt }],
+          }];
+        },
+      },
+    },
+    recipientAccountId: "account-1",
+    recipientRole: "CUSTOMER",
+  });
+
+  assert.deepEqual(result.notifications.map(({ id }) => id), [
+    "00000000-0000-0000-0000-000000000003",
+    "product-announcement:00000000-0000-0000-0000-000000000002",
+  ]);
+  assert.equal(result.notifications[1].isRead, true);
+  assert.equal(result.notifications[1].href, "/product/product-1");
+  assert.equal(portalQuery.where.recipientAccountId, "account-1");
+  assert.equal(announcementQuery.include.reads.where.recipientAccountId, "account-1");
+});
+
+test("notification cursors preserve ordering when personal and shared items share a timestamp and ID", async () => {
+  const createdAt = new Date(Date.UTC(2026, 0, 1));
+  const cursorId = "00000000-0000-0000-0000-000000000002";
+  let portalQuery;
+  let announcementQuery;
+
+  await listPortalNotifications({
+    client: {
+      portalNotification: {
+        findMany: async (args) => {
+          portalQuery = args;
+          return [];
+        },
+      },
+      storefrontAnnouncement: {
+        findMany: async (args) => {
+          announcementQuery = args;
+          return [];
+        },
+      },
+    },
+    recipientAccountId: "account-1",
+    recipientRole: "CUSTOMER",
+    cursor: encodePortalNotificationCursor({
+      createdAt,
+      id: cursorId,
+      sourceType: "PRODUCT_ANNOUNCEMENT",
+    }),
+  });
+
+  assert.deepEqual(portalQuery.where.OR, [
+    { createdAt: { lt: createdAt } },
+    { createdAt, id: { lt: cursorId } },
+    { createdAt, id: cursorId },
+  ]);
+  assert.deepEqual(announcementQuery.where.OR, [
+    { createdAt: { lt: createdAt } },
+    { createdAt, id: { lt: cursorId } },
+  ]);
+});
+
 test("notification pages are capped at ten and scoped by account and role", async () => {
   let query;
   const rows = Array.from({ length: 11 }, (_, index) => ({
@@ -110,6 +283,7 @@ test("notification pages are capped at ten and scoped by account and role", asyn
   assert.deepEqual(decodePortalNotificationCursor(result.nextCursor), {
     createdAt: rows[9].createdAt,
     id: rows[9].id,
+    sourceType: "PORTAL",
   });
 });
 
@@ -155,4 +329,63 @@ test("unread count and read updates remain scoped to the current account and rol
   );
   assert.equal(updateQuery.recipientAccountId, "account-1");
   assert.equal(updateQuery.recipientRole, "MANUFACTURER");
+});
+
+test("customer unread count includes unread shared announcements without recipient fan-out", async () => {
+  let announcementCountQuery;
+  const count = await getPortalNotificationUnreadCount({
+    client: {
+      portalNotification: {
+        count: async () => 2,
+      },
+      storefrontAnnouncement: {
+        count: async ({ where }) => {
+          announcementCountQuery = where;
+          return 3;
+        },
+      },
+    },
+    recipientAccountId: "account-1",
+    recipientRole: "CUSTOMER",
+  });
+
+  assert.equal(count, 5);
+  assert.deepEqual(announcementCountQuery, {
+    reads: { none: { recipientAccountId: "account-1" } },
+  });
+});
+
+test("reading a shared product announcement creates only the current customer's receipt", async () => {
+  let readArgs;
+  const createdAt = new Date(Date.UTC(2026, 0, 1));
+  const result = await markPortalNotificationRead({
+    client: {
+      storefrontAnnouncement: {
+        findUnique: async ({ where }) => ({
+          id: where.id,
+          productId: "product-1",
+          title: "New product available",
+          message: "Everyday shirt is now available in the store.",
+          createdAt,
+          reads: [],
+        }),
+      },
+      storefrontAnnouncementRead: {
+        createMany: async (args) => {
+          readArgs = args;
+          return { count: 1 };
+        },
+      },
+    },
+    recipientAccountId: "account-1",
+    recipientRole: "CUSTOMER",
+    notificationId: "product-announcement:announcement-1",
+  });
+
+  assert.deepEqual(readArgs.data, [{
+    announcementId: "announcement-1",
+    recipientAccountId: "account-1",
+  }]);
+  assert.equal(result.changed, true);
+  assert.equal(result.notification.isRead, true);
 });

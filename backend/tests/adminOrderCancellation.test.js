@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { prisma } from "../config/db.js";
 import { cancelAdminOrder, cancelCustomerOrder } from "../services/orderCancellationService.js";
+import { cancelAdminOrderControl } from "../controllers/adminOrderControlController.js";
 
 const stubMethod = (t, target, name, implementation) => {
   const original = target[name];
@@ -28,6 +29,7 @@ const createOrder = (overrides = {}) => ({
 const installCancellationMock = (t, {
   order = createOrder(),
   carrierAttempt = null,
+  assignment = null,
   financialActivity = {},
 } = {}) => {
   const events = [];
@@ -62,7 +64,10 @@ const installCancellationMock = (t, {
         update: async () => finalOrder,
       },
       orderAssignment: {
-        findUnique: async () => null,
+        findUnique: async () => assignment,
+      },
+      user: {
+        findUnique: async () => ({ accountId: null }),
       },
       ncmRequestAttempt: {
         findFirst: async () => carrierAttempt,
@@ -153,4 +158,35 @@ test("Admin cancellation blocks ambiguous NCM submissions before any mutation", 
     (error) => error.code === "CANCELLATION_CUTOFF_PASSED" && error.statusCode === 409,
   );
   assert.equal(events.length, 0);
+});
+
+test("Admin cancellation blocks an order already dispatched for self-delivery", async (t) => {
+  const events = installCancellationMock(t, {
+    assignment: { status: "dispatched", dispatchedAt: new Date("2026-10-01T10:00:00Z") },
+  });
+
+  await assert.rejects(
+    cancelAdminOrder({ orderId: "order-1", actorId: "admin-account-1", reason: "Stop this order before delivery." }),
+    (error) => error.code === "CANCELLATION_CUTOFF_PASSED" && error.statusCode === 409,
+  );
+  assert.equal(events.length, 0);
+});
+
+test("Admin cancellation response is JSON-safe when the order date is BigInt", async (t) => {
+  installCancellationMock(t, { order: createOrder({ date: 1760000000000n }) });
+  let responseBody;
+  const response = {
+    status() { return this; },
+    json(value) { responseBody = value; return this; },
+  };
+
+  await cancelAdminOrderControl({
+    params: { orderId: "order-1" },
+    body: { reason: "Customer requested cancellation before dispatch." },
+    auth: { accountId: "admin-account-1" },
+  }, response);
+
+  assert.doesNotThrow(() => JSON.stringify(responseBody));
+  assert.equal(responseBody.success, true);
+  assert.equal(responseBody.order.date, 1760000000000);
 });

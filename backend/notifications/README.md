@@ -51,4 +51,4 @@ The Sparrow incoming callback is disabled by default. It only accepts exact sour
 
 ## Security operations
 
-The credentials provided during setup were exposed in plaintext and should be rotated before production use. The repository already contains a tracked `manufacturer/.env`; do not add secrets there. Rotate credentials currently stored in that file and remove it from Git tracking through an approved repository-security operation. The active RabbitMQ and provider credentials are only in the ignored local backend notification env file and were not copied here.
+Credentials provided during setup were exposed in plaintext and must be treated as compromised. `manufacturer/.env` is no longer tracked at the current repository revision, but previous Git commits contain it; rotate any credentials that were stored there and assess whether repository history needs an approved cleanup. Do not add secrets to that file or to `.env.example`. The active RabbitMQ and provider credentials are kept in the ignored local backend notification env file and were not copied here.

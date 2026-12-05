@@ -1,6 +1,7 @@
 /* eslint-disable no-unused-vars */
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import axios from "axios";
+import PropTypes from "prop-types";
 import { toast } from "react-toastify";
 import { backendUrl, currency } from "../App";
 
@@ -10,10 +11,18 @@ const AssetManagement = ({ token }) => {
   const [assets, setAssets] = useState([]);
   const [accounts, setAccounts] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [depreciationPreview, setDepreciationPreview] = useState(null);
+  const [historyAsset, setHistoryAsset] = useState(null);
+  const [depreciationHistory, setDepreciationHistory] = useState([]);
+  const [historyPagination, setHistoryPagination] = useState({ page: 1, totalPages: 0 });
+  const [historyLoading, setHistoryLoading] = useState(false);
 
   // Modals
   const [showAddModal, setShowAddModal] = useState(false);
   const [showDamageModal, setShowDamageModal] = useState(false);
+  const [showDepreciationPreview, setShowDepreciationPreview] = useState(false);
+  const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [selectedAsset, setSelectedAsset] = useState(null);
 
   // Forms
@@ -23,11 +32,14 @@ const AssetManagement = ({ token }) => {
     vendorName: "",
     invoiceNumber: "",
     purchaseDate: new Date().toISOString().split("T")[0],
+    availableForUseDate: new Date().toISOString().split("T")[0],
     purchaseCost: "",
     salvageValue: "0",
     depreciationRate: "25",
     depreciationMethod: "WRITTEN_DOWN_VALUE_SLAB",
     usefulLifeMonths: "60",
+    bookDepreciationMethod: "STRAIGHT_LINE",
+    bookDepreciationRate: "25",
     settlementType: "FULL_CASH",
     paidAmount: "",
     paidFromAccountId: "",
@@ -39,7 +51,7 @@ const AssetManagement = ({ token }) => {
     reason: "",
   });
 
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     try {
       setLoading(true);
       const [astRes, accRes] = await Promise.all([
@@ -54,18 +66,18 @@ const AssetManagement = ({ token }) => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [token]);
 
   useEffect(() => {
     if (token) fetchData();
-  }, [token]);
+  }, [token, fetchData]);
 
   const handleCategoryChange = (cat) => {
     let rate = "25";
-    if (cat === "COMPUTERS_IT" || cat === "FURNITURE_FIXTURES") rate = "25"; // IRD Block B (25%)
-    else if (cat === "VEHICLES") rate = "20"; // IRD Block C (20%)
-    else if (cat === "MACHINERY_EQUIPMENT") rate = "15"; // IRD Block D (15%)
-    else if (cat === "LEASEHOLD_IMPROVEMENTS") rate = "5"; // IRD Block A (5%)
+    if (cat === "COMPUTERS_IT" || cat === "FURNITURE_FIXTURES") rate = "25";
+    else if (cat === "VEHICLES") rate = "20";
+    else if (cat === "MACHINERY_EQUIPMENT") rate = "15";
+    else if (cat === "LEASEHOLD_IMPROVEMENTS") rate = "5";
 
     setNewAsset({ ...newAsset, category: cat, depreciationRate: rate });
   };
@@ -94,11 +106,14 @@ const AssetManagement = ({ token }) => {
           vendorName: "",
           invoiceNumber: "",
           purchaseDate: new Date().toISOString().split("T")[0],
+          availableForUseDate: new Date().toISOString().split("T")[0],
           purchaseCost: "",
           salvageValue: "0",
           depreciationRate: "25",
           depreciationMethod: "WRITTEN_DOWN_VALUE_SLAB",
           usefulLifeMonths: "60",
+          bookDepreciationMethod: "STRAIGHT_LINE",
+          bookDepreciationRate: "25",
           settlementType: "FULL_CASH",
           paidAmount: "",
           paidFromAccountId: "",
@@ -112,24 +127,67 @@ const AssetManagement = ({ token }) => {
     }
   };
 
+  const handleOpenDepreciationPreview = async () => {
+    try {
+      setPreviewLoading(true);
+      const res = await axios.get(`${backendUrl}/api/finance/fixed-assets/depreciation-preview`, {
+        headers: { token },
+      });
+      if (!res.data.success) {
+        toast.error(res.data.message || "Unable to preview depreciation");
+        return;
+      }
+      setDepreciationPreview(res.data.preview);
+      setShowDepreciationPreview(true);
+    } catch (err) {
+      toast.error(err.response?.data?.message || err.message);
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
   const handleRunDepreciation = async () => {
-    if (!window.confirm("Run depreciation for the current BS accounting month for all active assets? This can only be posted once per month.")) return;
+    if (!depreciationPreview?.previewHash || depreciationPreview.alreadyProcessed) return;
     try {
       const res = await axios.post(
         `${backendUrl}/api/finance/run-depreciation`,
-        { monthsCount: 1 },
+        { previewHash: depreciationPreview.previewHash },
         { headers: { token } }
       );
       if (res.data.success && res.data.alreadyProcessed) {
         toast.info(res.data.message);
       } else if (res.data.success) {
-        toast.success(`Depreciation applied: ${currency}${res.data.totalDepreciated}`);
+        toast.success(`Book depreciation posted: ${currency}${Number(res.data.financialDepreciationTotal || 0).toLocaleString()}`);
         fetchData();
       } else {
         toast.error(res.data.message);
       }
+      setShowDepreciationPreview(false);
+      setDepreciationPreview(null);
     } catch (err) {
       toast.error(err.response?.data?.message || err.message);
+    }
+  };
+
+  const handleOpenDepreciationHistory = async (asset, page = 1) => {
+    try {
+      setHistoryLoading(true);
+      setHistoryAsset(asset);
+      setShowHistoryModal(true);
+      const res = await axios.get(
+        `${backendUrl}/api/finance/fixed-assets/${encodeURIComponent(asset.id)}/depreciation-history?page=${page}&limit=50`,
+        { headers: { token } }
+      );
+      if (!res.data.success) {
+        toast.error(res.data.message || "Unable to load depreciation history");
+        return;
+      }
+      setDepreciationHistory(res.data.entries || []);
+      setHistoryPagination(res.data.pagination || { page: 1, totalPages: 0 });
+    } catch (err) {
+      toast.error(err.response?.data?.message || err.message);
+    } finally {
+      setHistoryLoading(false);
     }
   };
 
@@ -180,23 +238,24 @@ const AssetManagement = ({ token }) => {
             <span className="px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider bg-indigo-50 text-indigo-700 rounded-lg border border-indigo-200/60">
               Fixed Asset Register
             </span>
-            <span className="text-xs font-medium text-slate-400">Nepal IRD Block Rates Compliant</span>
+            <span className="text-xs font-medium text-slate-400">Separate financial and tax books</span>
           </div>
           <h1 className="text-2xl font-black text-slate-900 mt-1">Asset Management &amp; Depreciation</h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Asset acquisitions, diminishing balance tax depreciation, and damaged asset write-offs.
+            Asset records, available-for-use dates, depreciation previews, and book history. Tax amounts are provisional estimates.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
           <button
-            onClick={handleRunDepreciation}
+            onClick={handleOpenDepreciationPreview}
+            disabled={previewLoading}
             className="flex items-center gap-2 px-4 py-2.5 bg-indigo-600 text-white text-xs font-bold rounded-xl hover:bg-indigo-700 transition-colors shadow-xs"
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 14l-7 7m0 0l-7-7m7 7V3" />
             </svg>
-            <span>Run Monthly Depreciation Batch</span>
+            <span>{previewLoading ? "Preparing Preview..." : "Preview Period Depreciation"}</span>
           </button>
 
           <button
@@ -219,11 +278,11 @@ const AssetManagement = ({ token }) => {
         </div>
 
         <div className="p-5 bg-white rounded-2xl border border-slate-200/80 shadow-xs">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Active Accumulated Depreciation</p>
+          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Book Accumulated Depreciation</p>
           <p className="text-2xl font-black text-amber-600 mt-1">
             {currency}{totalAccDep.toLocaleString()}
           </p>
-          <p className="text-xs text-slate-400 mt-1">Total claimed tax shields</p>
+          <p className="text-xs text-slate-400 mt-1">Financial reporting book</p>
         </div>
 
         <div className="p-5 bg-white rounded-2xl border border-slate-200/80 shadow-xs">
@@ -250,12 +309,13 @@ const AssetManagement = ({ token }) => {
             <thead>
               <tr className="bg-slate-50 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-100">
                 <th className="p-3">Asset Tag &amp; Name</th>
-                <th className="p-3">Category / Tax Slab</th>
-                <th className="p-3">Purchase Date</th>
+                <th className="p-3">Category / Tax Estimate</th>
+                <th className="p-3">Purchase / Available Date</th>
                 <th className="p-3 text-right">Cost Price</th>
-                <th className="p-3 text-right">Rate</th>
-                <th className="p-3 text-right">Acc. Dep</th>
-                <th className="p-3 text-right">Current Book Value</th>
+                <th className="p-3">Book Method / Life</th>
+                <th className="p-3 text-right">Book Acc. Dep.</th>
+                <th className="p-3 text-right">Book Net Value</th>
+                <th className="p-3 text-right">Tax WDV (Estimate)</th>
                 <th className="p-3 text-center">Status</th>
                 <th className="p-3 text-center">Action</th>
               </tr>
@@ -263,7 +323,7 @@ const AssetManagement = ({ token }) => {
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {assets.length === 0 ? (
                 <tr>
-                  <td colSpan="9" className="p-6 text-center text-slate-400 font-medium">
+                  <td colSpan="10" className="p-6 text-center text-slate-400 font-medium">
                     No fixed assets registered yet. Click &quot;+ Purchase / Add Asset&quot; to begin.
                   </td>
                 </tr>
@@ -278,21 +338,29 @@ const AssetManagement = ({ token }) => {
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">
                         {ast.category}
                       </span>
+                      <p className="mt-1 text-[10px] text-slate-500">
+                        {ast.depreciationMethod} · {Number(ast.depreciationRate || 0)}% provisional
+                      </p>
                     </td>
                     <td className="p-3 font-mono text-slate-500">
-                      {new Date(ast.purchaseDate).toLocaleDateString()}
+                      <p>{new Date(ast.purchaseDate).toLocaleDateString()}</p>
+                      <p className="text-[10px] text-slate-400">Use: {new Date(ast.availableForUseDate).toLocaleDateString()}</p>
                     </td>
                     <td className="p-3 text-right font-semibold text-slate-900">
                       {currency}{Number(ast.purchaseCost).toLocaleString()}
                     </td>
-                    <td className="p-3 text-right font-medium text-slate-600">
-                      {ast.depreciationRate}%
+                    <td className="p-3 text-[10px] text-slate-600">
+                      <p className="font-semibold">{ast.bookDepreciationMethod?.replaceAll("_", " ") || "STRAIGHT LINE"}</p>
+                      <p>{ast.usefulLifeMonths} months</p>
                     </td>
                     <td className="p-3 text-right text-amber-700 font-semibold">
                       {currency}{Number(ast.accumulatedDepreciation).toLocaleString()}
                     </td>
                     <td className="p-3 text-right font-black text-emerald-700">
                       {currency}{Number(ast.currentBookValue).toLocaleString()}
+                    </td>
+                    <td className="p-3 text-right font-semibold text-slate-600">
+                      {currency}{Number(ast.taxWrittenDownValue ?? ast.currentBookValue).toLocaleString()}
                     </td>
                     <td className="p-3 text-center">
                       <span
@@ -308,19 +376,27 @@ const AssetManagement = ({ token }) => {
                       </span>
                     </td>
                     <td className="p-3 text-center">
-                      {ast.status === "ACTIVE" ? (
+                      <div className="flex flex-col items-center gap-1">
                         <button
-                          onClick={() => {
-                            setSelectedAsset(ast);
-                            setShowDamageModal(true);
-                          }}
-                          className="px-2.5 py-1 bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold rounded-lg text-[11px] transition-colors"
+                          onClick={() => handleOpenDepreciationHistory(ast)}
+                          className="px-2.5 py-1 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-semibold rounded-lg text-[11px] transition-colors"
                         >
-                          Damage / Dispose
+                          History
                         </button>
-                      ) : (
-                        <span className="text-[10px] text-slate-400 italic">Disposed</span>
-                      )}
+                        {ast.status === "ACTIVE" ? (
+                          <button
+                            onClick={() => {
+                              setSelectedAsset(ast);
+                              setShowDamageModal(true);
+                            }}
+                            className="px-2.5 py-1 bg-rose-50 text-rose-700 hover:bg-rose-100 font-semibold rounded-lg text-[11px] transition-colors"
+                          >
+                            Damage / Dispose
+                          </button>
+                        ) : (
+                          <span className="text-[10px] text-slate-400 italic">Disposed</span>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -396,17 +472,17 @@ const AssetManagement = ({ token }) => {
 
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className="font-semibold text-slate-700 block mb-1">Category &amp; IRD Tax Slab</label>
+                      <label className="font-semibold text-slate-700 block mb-1">Asset Category</label>
                       <select
                         value={newAsset.category}
                         onChange={(e) => handleCategoryChange(e.target.value)}
                         className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-hidden focus:border-slate-900 font-medium"
                       >
-                        <option value="COMPUTERS_IT">Computers &amp; IT (Block B - 25%)</option>
-                        <option value="FURNITURE_FIXTURES">Furniture &amp; Store Racks (Block B - 25%)</option>
-                        <option value="VEHICLES">Delivery Bikes / Vehicles (Block C - 20%)</option>
-                        <option value="MACHINERY_EQUIPMENT">Packaging Machinery (Block D - 15%)</option>
-                        <option value="LEASEHOLD_IMPROVEMENTS">Interior Fitout (Block A - 5%)</option>
+                        <option value="COMPUTERS_IT">Computers &amp; IT</option>
+                        <option value="FURNITURE_FIXTURES">Furniture &amp; Store Racks</option>
+                        <option value="VEHICLES">Delivery Bikes / Vehicles</option>
+                        <option value="MACHINERY_EQUIPMENT">Packaging Machinery</option>
+                        <option value="LEASEHOLD_IMPROVEMENTS">Interior Fitout</option>
                       </select>
                     </div>
 
@@ -415,8 +491,40 @@ const AssetManagement = ({ token }) => {
                       <input
                         type="date"
                         value={newAsset.purchaseDate}
-                        onChange={(e) => setNewAsset({ ...newAsset, purchaseDate: e.target.value })}
+                        onChange={(e) => setNewAsset({
+                          ...newAsset,
+                          purchaseDate: e.target.value,
+                          availableForUseDate: newAsset.availableForUseDate === newAsset.purchaseDate
+                            ? e.target.value
+                            : newAsset.availableForUseDate,
+                        })}
                         className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-hidden focus:border-slate-900"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="font-semibold text-slate-700 block mb-1">Available-for-Use Date *</label>
+                      <input
+                        type="date"
+                        value={newAsset.availableForUseDate}
+                        onChange={(e) => setNewAsset({ ...newAsset, availableForUseDate: e.target.value })}
+                        className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-hidden focus:border-slate-900"
+                        required
+                      />
+                      <p className="mt-1 text-[10px] text-slate-400">Book and provisional tax schedules start no earlier than this date.</p>
+                    </div>
+                    <div>
+                      <label className="font-semibold text-slate-700 block mb-1">Useful Life (Months) *</label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="1200"
+                        value={newAsset.usefulLifeMonths}
+                        onChange={(e) => setNewAsset({ ...newAsset, usefulLifeMonths: e.target.value })}
+                        className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-hidden focus:border-slate-900"
+                        required
                       />
                     </div>
                   </div>
@@ -435,15 +543,88 @@ const AssetManagement = ({ token }) => {
                     </div>
 
                     <div>
-                      <label className="font-semibold text-slate-700 block mb-1">Annual Dep. Rate (%)</label>
+                      <label className="font-semibold text-slate-700 block mb-1">Provisional Tax Rate (%)</label>
                       <input
                         type="number"
+                        min="0"
+                        max="100"
                         value={newAsset.depreciationRate}
                         onChange={(e) => setNewAsset({ ...newAsset, depreciationRate: e.target.value })}
                         className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-hidden focus:border-slate-900"
                       />
                     </div>
                   </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="font-semibold text-slate-700 block mb-1">Tax Estimate Method</label>
+                      <select
+                        value={newAsset.depreciationMethod}
+                        onChange={(e) => setNewAsset({ ...newAsset, depreciationMethod: e.target.value })}
+                        className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-hidden focus:border-slate-900"
+                      >
+                        <option value="WRITTEN_DOWN_VALUE_SLAB">Reducing balance estimate</option>
+                        <option value="STRAIGHT_LINE">Straight-line estimate</option>
+                      </select>
+                    </div>
+                    <div className="flex items-end text-[10px] text-slate-500">
+                      This setting is a planning estimate only; it does not apply IRD pooled-block rules.
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="font-semibold text-slate-700 block mb-1">Financial Book Method *</label>
+                      <select
+                        value={newAsset.bookDepreciationMethod}
+                        onChange={(e) => setNewAsset({ ...newAsset, bookDepreciationMethod: e.target.value })}
+                        className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-hidden focus:border-slate-900"
+                      >
+                        <option value="STRAIGHT_LINE">Straight line</option>
+                        <option value="REDUCING_BALANCE">Reducing balance</option>
+                      </select>
+                    </div>
+                    {newAsset.bookDepreciationMethod === "REDUCING_BALANCE" ? (
+                      <div>
+                        <label className="font-semibold text-slate-700 block mb-1">Book Annual Rate (%) *</label>
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          value={newAsset.bookDepreciationRate}
+                          onChange={(e) => setNewAsset({ ...newAsset, bookDepreciationRate: e.target.value })}
+                          className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-hidden focus:border-slate-900"
+                          required
+                        />
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="font-semibold text-slate-700 block mb-1">Residual Value ({currency})</label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={newAsset.salvageValue}
+                          onChange={(e) => setNewAsset({ ...newAsset, salvageValue: e.target.value })}
+                          className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-hidden focus:border-slate-900"
+                        />
+                      </div>
+                    )}
+                  </div>
+                  {newAsset.bookDepreciationMethod === "REDUCING_BALANCE" && (
+                    <div>
+                      <label className="font-semibold text-slate-700 block mb-1">Residual Value ({currency})</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={newAsset.salvageValue}
+                        onChange={(e) => setNewAsset({ ...newAsset, salvageValue: e.target.value })}
+                        className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-hidden focus:border-slate-900"
+                      />
+                    </div>
+                  )}
+                  <p className="text-[10px] text-amber-700">
+                    Tax-book values are estimates for planning, not a Nepal IRD filing calculation. Confirm tax-block treatment with a qualified local adviser.
+                  </p>
 
                   {/* SETTLEMENT MODE */}
                   <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
@@ -573,6 +754,200 @@ const AssetManagement = ({ token }) => {
         </div>
       )}
 
+      {showDepreciationPreview && depreciationPreview && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-5xl w-full max-h-[90vh] overflow-hidden shadow-xl border border-slate-200 flex flex-col">
+            <div className="flex items-center justify-between p-5 border-b border-slate-100">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Review Period Depreciation</h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  BS period {depreciationPreview.periodName} · {new Date(depreciationPreview.periodStart).toLocaleDateString()} – {new Date(depreciationPreview.periodEnd).toLocaleDateString()}
+                </p>
+              </div>
+              <button
+                onClick={() => setShowDepreciationPreview(false)}
+                className="text-slate-400 hover:text-slate-600"
+                aria-label="Close depreciation preview"
+              >
+                ✕
+              </button>
+            </div>
+
+            {depreciationPreview.alreadyProcessed ? (
+              <div className="p-6 text-sm text-slate-600">
+                This BS period has already been processed. No second posting is allowed.
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 gap-3 p-5">
+                  <div className="p-4 rounded-xl bg-indigo-50 border border-indigo-100">
+                    <p className="text-[11px] uppercase tracking-wide font-bold text-indigo-600">Financial book expense</p>
+                    <p className="text-xl font-black text-indigo-900 mt-1">{currency}{Number(depreciationPreview.financialDepreciationTotal || 0).toLocaleString()}</p>
+                  </div>
+                  <div className="p-4 rounded-xl bg-amber-50 border border-amber-100">
+                    <p className="text-[11px] uppercase tracking-wide font-bold text-amber-700">Provisional tax estimate</p>
+                    <p className="text-xl font-black text-amber-900 mt-1">{currency}{Number(depreciationPreview.taxDepreciationTotal || 0).toLocaleString()}</p>
+                  </div>
+                </div>
+
+                <div className="overflow-auto px-5 pb-4">
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 bg-slate-50 text-slate-500 uppercase tracking-wide">
+                      <tr>
+                        <th className="p-3">Asset</th>
+                        <th className="p-3 text-right">Eligible Days</th>
+                        <th className="p-3 text-right">Book Depreciation</th>
+                        <th className="p-3 text-right">Tax Estimate</th>
+                        <th className="p-3 text-right">Closing Book Value</th>
+                        <th className="p-3 text-right">Closing Tax WDV</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(depreciationPreview.entries || []).map((entry) => (
+                        <tr key={entry.fixedAssetId}>
+                          <td className="p-3">
+                            <p className="font-semibold text-slate-800">{entry.assetName}</p>
+                            <p className="text-[10px] text-slate-400">{entry.assetTag}</p>
+                          </td>
+                          <td className="p-3 text-right">{entry.depreciationDays}</td>
+                          <td className="p-3 text-right">{currency}{Number(entry.financial.depreciationAmount).toLocaleString()}</td>
+                          <td className="p-3 text-right">{currency}{Number(entry.tax.depreciationAmount).toLocaleString()}</td>
+                          <td className="p-3 text-right">{currency}{Number(entry.financial.closingNetBookValue).toLocaleString()}</td>
+                          <td className="p-3 text-right">{currency}{Number(entry.tax.closingNetBookValue).toLocaleString()}</td>
+                        </tr>
+                      ))}
+                      {(!depreciationPreview.entries || depreciationPreview.entries.length === 0) && (
+                        <tr>
+                          <td colSpan="6" className="p-6 text-center text-slate-400">No depreciation is proposed for this period.</td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+
+            <div className="flex items-center justify-end gap-3 p-5 border-t border-slate-100 mt-auto">
+              <button
+                type="button"
+                onClick={handleOpenDepreciationPreview}
+                disabled={previewLoading}
+                className="px-4 py-2 bg-slate-100 text-slate-700 font-semibold rounded-xl hover:bg-slate-200 disabled:opacity-50"
+              >
+                Refresh Preview
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowDepreciationPreview(false)}
+                className="px-4 py-2 bg-slate-100 text-slate-600 rounded-xl hover:bg-slate-200"
+              >
+                Close
+              </button>
+              {!depreciationPreview.alreadyProcessed && (
+                <button
+                  type="button"
+                  onClick={handleRunDepreciation}
+                  disabled={!depreciationPreview.previewHash}
+                  className="px-4 py-2 bg-indigo-600 text-white font-bold rounded-xl hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  Post This Period
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showHistoryModal && historyAsset && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-4xl w-full max-h-[85vh] overflow-hidden shadow-xl border border-slate-200 flex flex-col">
+            <div className="flex items-center justify-between p-5 border-b border-slate-100">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Depreciation History</h3>
+                <p className="text-xs text-slate-500 mt-1">{historyAsset.assetTag} · {historyAsset.assetName}</p>
+              </div>
+              <button
+                onClick={() => setShowHistoryModal(false)}
+                className="text-slate-400 hover:text-slate-600"
+                aria-label="Close depreciation history"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="overflow-auto p-5">
+              {historyLoading ? (
+                <p className="text-sm text-slate-500">Loading history...</p>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-500 uppercase tracking-wide">
+                    <tr>
+                      <th className="p-3">Period</th>
+                      <th className="p-3">Book</th>
+                      <th className="p-3">Entry</th>
+                      <th className="p-3 text-right">Days</th>
+                      <th className="p-3 text-right">Depreciation</th>
+                      <th className="p-3 text-right">Closing Balance</th>
+                      <th className="p-3">Posting / Journal</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {depreciationHistory.map((entry) => (
+                      <tr key={entry.id}>
+                        <td className="p-3 font-mono">{entry.periodName}</td>
+                        <td className="p-3">{entry.bookType}</td>
+                        <td className="p-3">{entry.entryType.replaceAll("_", " ")}</td>
+                        <td className="p-3 text-right">{entry.depreciationDays}</td>
+                        <td className="p-3 text-right">{currency}{Number(entry.depreciationAmount).toLocaleString()}</td>
+                        <td className="p-3 text-right">{currency}{Number(entry.closingNetBookValue).toLocaleString()}</td>
+                        <td className="p-3">
+                          <p>{entry.run?.status || "Opening balance"}</p>
+                          {entry.run?.journalEntryId && (
+                            <p className="text-[10px] text-slate-400 font-mono">{entry.run.journalEntryId}</p>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                    {!depreciationHistory.length && (
+                      <tr>
+                        <td colSpan="7" className="p-6 text-center text-slate-400">No depreciation history is available.</td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              )}
+            </div>
+            <div className="flex items-center justify-between p-5 border-t border-slate-100">
+              <div className="flex items-center gap-2 text-xs text-slate-500">
+                <button
+                  type="button"
+                  disabled={historyLoading || historyPagination.page <= 1}
+                  onClick={() => handleOpenDepreciationHistory(historyAsset, historyPagination.page - 1)}
+                  className="px-3 py-1.5 bg-slate-100 rounded-lg disabled:opacity-40"
+                >
+                  Previous
+                </button>
+                <span>Page {historyPagination.page} of {historyPagination.totalPages}</span>
+                <button
+                  type="button"
+                  disabled={historyLoading || historyPagination.page >= historyPagination.totalPages}
+                  onClick={() => handleOpenDepreciationHistory(historyAsset, historyPagination.page + 1)}
+                  className="px-3 py-1.5 bg-slate-100 rounded-lg disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHistoryModal(false)}
+                className="px-4 py-2 bg-slate-100 text-slate-600 rounded-xl hover:bg-slate-200"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* MODAL: DAMAGE / DISPOSAL */}
       {showDamageModal && selectedAsset && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
@@ -653,6 +1028,10 @@ const AssetManagement = ({ token }) => {
       )}
     </div>
   );
+};
+
+AssetManagement.propTypes = {
+  token: PropTypes.string.isRequired,
 };
 
 export default AssetManagement;

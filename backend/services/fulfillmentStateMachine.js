@@ -109,7 +109,7 @@ export const validateFulfillmentTransition = ({
     if (!Number.isFinite(weight) || weight <= 0) {
       return { valid: false, message: "Enter a valid package weight before continuing." };
     }
-    if (!String(mergedNotes.packageDimensions || "").trim()) {
+    if (workflowType !== "DISTRIBUTOR" && !String(mergedNotes.packageDimensions || "").trim()) {
       return { valid: false, message: "Enter package dimensions before continuing." };
     }
     if (!String(mergedNotes.packageType || "").trim()) {

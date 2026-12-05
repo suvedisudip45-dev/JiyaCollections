@@ -1148,7 +1148,7 @@ const DriverDeliveries = () => {
                         <div className="rounded-xl border border-slate-200 p-3">
                           <label className="block text-sm font-semibold text-slate-800">
                             Delivery photo (optional; JPG/PNG, max 8 MB)
-                            <input type="file" accept="image/jpeg,image/png" onChange={(event) => updateForm("photo", event.target.files?.[0] || null)} className="mt-2 block min-h-11 w-full text-sm" />
+                            <input type="file" accept="image/jpeg,.jfif,image/png" onChange={(event) => updateForm("photo", event.target.files?.[0] || null)} className="mt-2 block min-h-11 w-full text-sm" />
                           </label>
                           {form.photo && (
                             <div className="mt-2 flex min-h-10 items-center justify-between gap-2 text-xs text-slate-700" role="status">

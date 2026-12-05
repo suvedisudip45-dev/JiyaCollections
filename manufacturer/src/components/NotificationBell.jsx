@@ -92,9 +92,6 @@ const NotificationBell = ({ workspace }) => {
   }, []);
 
   useEffect(() => {
-    if (workspace === "DRIVER") {
-      return undefined;
-    }
     void refreshUnreadCount();
     const timer = window.setInterval(refreshUnreadCount, 30000);
     return () => {
@@ -157,8 +154,6 @@ const NotificationBell = ({ workspace }) => {
       toast.error(error.response?.data?.message || "Notification could not be opened.");
     }
   };
-
-  if (workspace === "DRIVER") return null;
 
   return (
     <div ref={rootRef} className="relative">

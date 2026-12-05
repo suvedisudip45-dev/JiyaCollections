@@ -60,17 +60,7 @@ The customer delivery flow uses NCM's live `GET /api/v2/branches` catalog:
 
 `GET /api/v2/vendor/assigned-branches` is a separate endpoint for the vendor's assigned pickup branches. It should be used when validating a manufacturer's pickup origin, not for customer destination selection.
 
-### `NCM_BRANCH_MAP_JSON`
-
-This variable is retained only for compatibility with legacy addresses and older integrations. It must not be used to generate customer destination choices or destination fallbacks. NCM's live branch catalog is the source of truth for destination branches and covered areas.
-
-If legacy data must be supported, keep only verified exact branch values and do not add guessed alternatives. New orders should persist the selected `ncmBranch` and covered area in the address snapshot.
-
-Example of a temporary legacy-only value:
-
-```env
-NCM_BRANCH_MAP_JSON={"legacy-kathmandu":"TINKUNE"}
-```
+NCM's live branch catalog is the source of truth for destination branches and covered areas. New orders persist the selected `ncmBranch` and covered area in the address snapshot; no local city-to-branch environment map is required.
 
 ### Database catalog synchronization
 

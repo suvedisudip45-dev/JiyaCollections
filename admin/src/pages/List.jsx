@@ -1,6 +1,6 @@
 /* eslint-disable react/prop-types */
 /* eslint-disable no-unused-vars */
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { backendUrl, currency } from "../App";
 import { toast } from "react-toastify";
@@ -20,6 +20,7 @@ import {
   CheckCircle2,
   Sliders,
   RefreshCw,
+  X,
 } from "lucide-react";
 import ProductImageCarousel from "../components/ProductImageCarousel";
 import StructuredDescriptionEditor from "../components/StructuredDescriptionEditor";
@@ -53,6 +54,7 @@ const List = ({ token }) => {
   const [editBestseller, setEditBestseller] = useState(false);
   const [editNewInStore, setEditNewInStore] = useState(false);
   const [editIsUnisex, setEditIsUnisex] = useState(false);
+  const [editLowStockAlert, setEditLowStockAlert] = useState(false);
   const [editPublished, setEditPublished] = useState(true);
 
   // Varieties in edit modal
@@ -64,9 +66,14 @@ const List = ({ token }) => {
 
   // Existing and new gallery images in edit modal
   const [existingGalleryImages, setExistingGalleryImages] = useState([]);
-  const [editImage1, setEditImage1] = useState(null);
-  const [editImage2, setEditImage2] = useState(null);
-  const [editFeaturedGalleryIndex, setEditFeaturedGalleryIndex] = useState(0);
+  const [newGalleryImages, setNewGalleryImages] = useState([]);
+  const [editFeaturedGalleryId, setEditFeaturedGalleryId] = useState("");
+  const galleryPreviewUrls = useRef(new Set());
+
+  useEffect(() => () => {
+    galleryPreviewUrls.current.forEach((url) => URL.revokeObjectURL(url));
+    galleryPreviewUrls.current.clear();
+  }, []);
 
   // Color options
   const [colorsList, setColorsList] = useState([]);
@@ -219,12 +226,8 @@ const List = ({ token }) => {
     setEditBestseller(product.bestseller || false);
     setEditNewInStore(product.newInStore || false);
     setEditIsUnisex(Boolean(product.isUnisex || product.unisex || false));
+    setEditLowStockAlert(Boolean(product.lowStockAlert));
     setEditPublished(product.published !== undefined ? product.published : true);
-
-    // Gallery images
-    const rawImages = Array.isArray(product.image) ? product.image : parseArray(product.image);
-    setExistingGalleryImages(rawImages);
-    setEditFeaturedGalleryIndex(0);
 
     // Parse existing variants
     let existingVars = [];
@@ -249,6 +252,22 @@ const List = ({ token }) => {
     setEditVariants(formattedVars);
 
     const existingColorImages = parseArray(product.colorImages);
+    const colorSpecificImageUrls = new Set([
+      ...existingColorImages.map((entry) => entry?.image),
+      ...formattedVars.map((variant) => variant.image),
+    ].filter(Boolean));
+    const rawImages = Array.isArray(product.image) ? product.image : parseArray(product.image);
+    const galleryItems = rawImages
+      .filter((imageUrl) =>
+        typeof imageUrl === "string" &&
+        imageUrl.trim() &&
+        !colorSpecificImageUrls.has(imageUrl)
+      )
+      .map((url, index) => ({ id: `existing-${index}`, url }));
+    setExistingGalleryImages(galleryItems);
+    setNewGalleryImages([]);
+    setEditFeaturedGalleryId(galleryItems[0]?.id || "");
+
     const colorImageMap = {};
     existingColorImages.forEach((entry) => {
       if (entry?.color) {
@@ -275,8 +294,6 @@ const List = ({ token }) => {
     setNewVarSize("");
     setNewVarColor("");
     setNewVarImageFile(null);
-    setEditImage1(null);
-    setEditImage2(null);
   };
 
   const handleAddNewEditVariety = () => {
@@ -339,6 +356,70 @@ const List = ({ token }) => {
     }
   };
 
+  const releaseGalleryPreview = (previewUrl) => {
+    if (!previewUrl || !galleryPreviewUrls.current.has(previewUrl)) return;
+    URL.revokeObjectURL(previewUrl);
+    galleryPreviewUrls.current.delete(previewUrl);
+  };
+
+  const handleAddGalleryImages = (event) => {
+    const selectedFiles = Array.from(event.target.files || []);
+    const availableSlots = Math.max(0, 8 - newGalleryImages.length);
+    const imageFiles = selectedFiles.filter((file) => file.type.startsWith("image/"));
+    const filesToAdd = imageFiles.slice(0, availableSlots);
+
+    if (imageFiles.length < selectedFiles.length) {
+      toast.error("Please select image files only.");
+    }
+    if (imageFiles.length > availableSlots) {
+      toast.warning("You can add up to 8 gallery photos per update.");
+    }
+
+    const additions = filesToAdd.map((file, index) => {
+      const preview = URL.createObjectURL(file);
+      galleryPreviewUrls.current.add(preview);
+      return {
+        id: `new-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 8)}`,
+        file,
+        preview,
+      };
+    });
+
+    if (additions.length > 0) {
+      setNewGalleryImages((current) => [...current, ...additions]);
+      setEditFeaturedGalleryId((current) => current || additions[0].id);
+    }
+
+    event.target.value = "";
+  };
+
+  const handleRemoveNewGalleryImage = (imageId) => {
+    const target = newGalleryImages.find((image) => image.id === imageId);
+    const remaining = newGalleryImages.filter((image) => image.id !== imageId);
+    if (target) releaseGalleryPreview(target.preview);
+    setNewGalleryImages(remaining);
+
+    if (editFeaturedGalleryId === imageId) {
+      setEditFeaturedGalleryId(remaining[0]?.id || existingGalleryImages[0]?.id || "");
+    }
+  };
+
+  const handleRemoveExistingGalleryImage = (imageId) => {
+    const remaining = existingGalleryImages.filter((image) => image.id !== imageId);
+    setExistingGalleryImages(remaining);
+
+    if (editFeaturedGalleryId === imageId) {
+      setEditFeaturedGalleryId(newGalleryImages[0]?.id || remaining[0]?.id || "");
+    }
+  };
+
+  const closeEditModal = () => {
+    galleryPreviewUrls.current.forEach((url) => URL.revokeObjectURL(url));
+    galleryPreviewUrls.current.clear();
+    setNewGalleryImages([]);
+    setEditingProduct(null);
+  };
+
   const saveEditHandler = async (e) => {
     e.preventDefault();
     if (editVariants.length === 0) {
@@ -352,6 +433,22 @@ const List = ({ token }) => {
       !variant.color.trim()
     )) {
       toast.error("Every product variety must include both a size and a color.");
+      return;
+    }
+    if (existingGalleryImages.length + newGalleryImages.length === 0) {
+      toast.error("At least one gallery photo is required. Add a photo before saving.");
+      return;
+    }
+
+    const combinedGallery = [
+      ...newGalleryImages.map((image) => ({ id: image.id })),
+      ...existingGalleryImages,
+    ];
+    const featuredGalleryIndex = combinedGallery.findIndex(
+      (image) => image.id === editFeaturedGalleryId
+    );
+    if (featuredGalleryIndex < 0) {
+      toast.error("Choose a gallery photo to use as the cover.");
       return;
     }
 
@@ -385,6 +482,7 @@ const List = ({ token }) => {
       formData.append("bestseller", editBestseller);
       formData.append("newInStore", editNewInStore);
       formData.append("isUnisex", editIsUnisex);
+      formData.append("lowStockAlert", editLowStockAlert);
       formData.append("published", editPublished);
 
       const allSizes = [...new Set(editVariants.map((v) => v.size))];
@@ -392,8 +490,10 @@ const List = ({ token }) => {
       formData.append("sizes", JSON.stringify(allSizes));
       formData.append("colors", JSON.stringify(allColors));
 
-      // Existing gallery images retained
-      formData.append("existingImages", JSON.stringify(existingGalleryImages));
+      formData.append(
+        "existingImages",
+        JSON.stringify(existingGalleryImages.map((image) => image.url))
+      );
 
       // Build serialized variants array
       const variantsMetadata = editVariants.map((v) => ({
@@ -417,10 +517,11 @@ const List = ({ token }) => {
 
       // Cover image strictly from gallery
       formData.append("featuredType", "gallery");
-      formData.append("featuredIndex", editFeaturedGalleryIndex);
+      formData.append("featuredIndex", String(featuredGalleryIndex));
 
-      if (editImage1) formData.append("image1", editImage1);
-      if (editImage2) formData.append("image2", editImage2);
+      newGalleryImages.forEach((image, index) => {
+        formData.append(`image${index + 1}`, image.file);
+      });
 
       const response = await axios.post(
         backendUrl + "/api/product/update",
@@ -430,7 +531,7 @@ const List = ({ token }) => {
 
       if (response.data.success) {
         toast.success(response.data.message || "Product & Varieties updated!");
-        setEditingProduct(null);
+        closeEditModal();
         fetchList();
       } else {
         toast.error(response.data.message);
@@ -760,7 +861,8 @@ const List = ({ token }) => {
                 </p>
               </div>
               <button
-                onClick={() => setEditingProduct(null)}
+                type="button"
+                onClick={closeEditModal}
                 className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center text-sm font-bold cursor-pointer"
               >
                 ✕
@@ -901,32 +1003,106 @@ const List = ({ token }) => {
                       <p className="text-[10px] text-slate-500">Displays unisex badge &amp; includes in universal searches.</p>
                     </div>
                   </label>
+
+                  <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/70 p-2.5">
+                    <input
+                      type="checkbox"
+                      checked={editLowStockAlert}
+                      onChange={(event) => setEditLowStockAlert(event.target.checked)}
+                      className="mt-0.5 h-4 w-4 accent-amber-600"
+                    />
+                    <div>
+                      <span className="font-bold text-slate-900">Show Low Stock Alert</span>
+                      <p className="text-[10px] text-slate-500">
+                        Storefront display only; out of stock takes priority.
+                      </p>
+                    </div>
+                  </label>
                 </div>
               </div>
 
               {/* Gallery Cover Selection */}
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl space-y-2">
-                <label className="font-bold text-slate-900">Gallery Cover Photo</label>
-                <div className="flex flex-wrap gap-2">
-                  {existingGalleryImages.map((imgUrl, idx) => {
-                    const isCover = editFeaturedGalleryIndex === idx;
+              <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="font-bold text-slate-900">Cover &amp; Gallery Photos</p>
+                    <p className="mt-1 text-[10px] text-slate-500">
+                      Select a photo to make it the cover. Remove unwanted photos or add up to 8 new ones.
+                    </p>
+                  </div>
+                  <label className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-[10px] font-bold text-slate-700 hover:bg-slate-100 ${
+                    newGalleryImages.length >= 8 ? "pointer-events-none opacity-50" : ""
+                  }`}>
+                    <Camera className="h-3.5 w-3.5" />
+                    Add photos
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      disabled={newGalleryImages.length >= 8}
+                      onChange={handleAddGalleryImages}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                  {[
+                    ...newGalleryImages.map((image) => ({
+                      id: image.id,
+                      url: image.preview,
+                      isNew: true,
+                    })),
+                    ...existingGalleryImages.map((image) => ({
+                      id: image.id,
+                      url: image.url,
+                      isNew: false,
+                    })),
+                  ].map((image) => {
+                    const isCover = editFeaturedGalleryId === image.id;
                     return (
                       <div
-                        key={idx}
-                        onClick={() => setEditFeaturedGalleryIndex(idx)}
-                        className={`relative cursor-pointer rounded-xl overflow-hidden border-2 transition-all p-0.5 ${
-                          isCover ? "border-amber-500 ring-2 ring-amber-400/40 bg-amber-50" : "border-slate-200"
+                        key={image.id}
+                        className={`relative overflow-hidden rounded-xl border-2 bg-white p-0.5 transition-all ${
+                          isCover ? "border-amber-500 ring-2 ring-amber-400/40" : "border-slate-200"
                         }`}
                       >
-                        <img src={imgUrl} alt="Gallery" className="w-16 h-16 object-cover rounded-lg" />
-                        {isCover && (
-                          <span className="absolute bottom-0 inset-x-0 bg-amber-500 text-slate-900 text-[9px] font-black text-center py-0.5">
-                            ★ COVER
+                        <button
+                          type="button"
+                          onClick={() => setEditFeaturedGalleryId(image.id)}
+                          aria-label={`Set ${image.isNew ? "new " : ""}photo as cover`}
+                          className="relative block aspect-square w-full overflow-hidden rounded-lg"
+                        >
+                          <img src={image.url} alt="Product gallery" className="h-full w-full object-cover" />
+                          {isCover && (
+                            <span className="absolute inset-x-0 bottom-0 bg-amber-500 py-0.5 text-center text-[9px] font-black text-slate-900">
+                              ★ COVER
+                            </span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => image.isNew
+                            ? handleRemoveNewGalleryImage(image.id)
+                            : handleRemoveExistingGalleryImage(image.id)}
+                          aria-label={`Remove ${image.isNew ? "new " : ""}gallery photo`}
+                          className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-white/95 text-rose-600 shadow hover:bg-rose-50"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                        {image.isNew && (
+                          <span className="block truncate px-1 py-1 text-center text-[9px] font-semibold text-slate-500">
+                            New photo
                           </span>
                         )}
                       </div>
                     );
                   })}
+                  {existingGalleryImages.length + newGalleryImages.length === 0 && (
+                    <p className="col-span-full rounded-lg border border-dashed border-slate-300 bg-white p-4 text-center text-[11px] text-slate-500">
+                      No gallery photos. Add at least one photo before saving.
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -995,7 +1171,7 @@ const List = ({ token }) => {
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setEditingProduct(null)}
+                  onClick={closeEditModal}
                   className="px-4 py-2.5 bg-slate-100 text-slate-700 rounded-xl font-bold hover:bg-slate-200 transition-all cursor-pointer"
                 >
                   Cancel

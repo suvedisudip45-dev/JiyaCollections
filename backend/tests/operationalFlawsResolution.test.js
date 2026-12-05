@@ -13,6 +13,7 @@ import {
   reviewAccountingPeriodClose,
   reviewAccountingPeriodReopen,
   submitAccountingPeriodClose,
+  STANDARD_ACCOUNTING_PERIOD_CLOSE_CHECKLIST,
 } from "../services/accountingPeriodCloseService.js";
 import { ICourierAdapter } from "../services/courier/ICourierAdapter.js";
 import { NcmCourierAdapter } from "../services/courier/adapters/NcmCourierAdapter.js";
@@ -150,7 +151,18 @@ const runTests = async () => {
     const fiscalPeriods = await prisma.accountingPeriod.findMany({
       where: { fiscalYearId: testFy.id },
     });
-    const closeChecklist = getAccountingPeriodCloseChecklist().map((item) => ({
+    await prisma.accountingPeriodCloseChecklistTemplate.upsert({
+      where: { version: 1 },
+      update: {},
+      create: {
+        version: 1,
+        name: "Standard monthly accounting close",
+        items: STANDARD_ACCOUNTING_PERIOD_CLOSE_CHECKLIST,
+        isActive: true,
+      },
+    });
+    const checklistTemplate = await getAccountingPeriodCloseChecklist(prisma);
+    const closeChecklist = checklistTemplate.items.map((item) => ({
       key: item.key,
       status: "COMPLETE",
       evidenceReference: `TEST:${item.key}`,
@@ -160,6 +172,7 @@ const runTests = async () => {
       await submitAccountingPeriodClose({
         periodId: period.id,
         checklist: closeChecklist,
+        checklistVersion: checklistTemplate.version,
         idempotencyKey: `fiscal-close-submit-${period.id}`,
         actor: { accountId: "SYSTEM_TEST_PREPARER", role: "ADMIN" },
       });

@@ -1,8 +1,8 @@
-/* eslint-disable no-unused-vars, react/prop-types */
-import React, { useEffect, useState } from "react";
+/* eslint-disable react/prop-types */
+import { useEffect, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import { usePermissions } from "../auth/PermissionsContext";
-import { ADMIN_ROUTE_PERMISSIONS, ADMIN_SECTION_PERMISSIONS } from "../auth/adminRoutePermissions";
+import { ADMIN_ROUTE_PERMISSIONS } from "../auth/adminRoutePermissions";
 
 // ─── Icons ───────────────────────────────────────────────────────────────────
 const ChevronIcon = ({ open }) => (
@@ -49,19 +49,31 @@ const PermissionNavItem = ({ to, icon, label, indent = false }) => {
 };
 
 // ─── SectionGroup (collapsible dropdown) ─────────────────────────────────────
-const SectionGroup = ({ label, icon, children, defaultOpen = false, routes = [], requiredPermissions = [] }) => {
+const SectionGroup = ({ label, icon, children, defaultOpen = false, routes = [] }) => {
   const location = useLocation();
   const { canAny } = usePermissions();
-  // Auto-open if any child route is active
-  const isAnyChildActive = routes.some((r) => location.pathname === r);
+  const isAnyChildActive = routes.some((route) => (
+    location.pathname === route || location.pathname.startsWith(`${route}/`)
+  ));
   const [open, setOpen] = useState(defaultOpen || isAnyChildActive);
-  if (requiredPermissions.length && !canAny(requiredPermissions)) return null;
+  const routePermissions = routes.flatMap((route) => ADMIN_ROUTE_PERMISSIONS[route] || []);
+
+  useEffect(() => {
+    if (isAnyChildActive) setOpen(true);
+  }, [isAnyChildActive]);
+
+  if (routePermissions.length && !canAny(routePermissions)) return null;
+
+  const panelId = `sidebar-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
 
   return (
     <div>
       <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={panelId}
         onClick={() => setOpen((v) => !v)}
-        className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[11px] font-bold uppercase tracking-[0.08em] transition-all duration-150 group ${
+        className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[11px] font-bold uppercase tracking-[0.08em] transition-all duration-150 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 ${
           open ? "text-ink-primary" : "text-ink-muted hover:text-ink-secondary hover:bg-surface-subtle"
         }`}
       >
@@ -72,16 +84,10 @@ const SectionGroup = ({ label, icon, children, defaultOpen = false, routes = [],
         <ChevronIcon open={open} />
       </button>
 
-      <div
-        style={{
-          maxHeight: open ? "600px" : "0px",
-          overflow: "hidden",
-          transition: "max-height 0.25s ease",
-        }}
-      >
-        <nav className="mt-1 ml-2 space-y-0.5 border-l border-border-light pb-1 pl-3">
+      <div id={panelId} hidden={!open}>
+        <div className="mt-1 ml-2 space-y-0.5 border-l border-border-light pb-1 pl-3">
           {children}
-        </nav>
+        </div>
       </div>
     </div>
   );
@@ -132,7 +138,6 @@ const Icon = {
 
 // ─── Main Sidebar ─────────────────────────────────────────────────────────────
 const Sidebar = ({ isOpen = false, onClose }) => {
-  const { can, canAny } = usePermissions();
   const location = useLocation();
 
   useEffect(() => {
@@ -157,118 +162,133 @@ const Sidebar = ({ isOpen = false, onClose }) => {
         style={{ height: "calc(100vh - 65px)" }}
       >
 
-      {/* Scrollable nav area */}
-          <div className="flex-1 space-y-1 overflow-y-auto overflow-x-hidden px-3 py-4" style={{ scrollbarWidth: "thin", scrollbarColor: "#cbd5e1 transparent" }}>
-
-        {canAny(["access:admin_users_read", "access:marketing_users_read", "access:manufacturer_users_read", "access:customer_users_read", "access:driver_users_manage", "access:roles_read", "access:permissions_read", "access:audit_read"]) && (
-          <>
-            <SectionGroup
-              label="Access Control"
-              icon={Icon.lock}
-              routes={["/access-control/users", "/access-control/drivers", "/access-control/roles", "/access-control/permissions", "/audit-history"]}
-            >
-              {canAny(["access:admin_users_read", "access:marketing_users_read", "access:manufacturer_users_read", "access:customer_users_read"]) && <NavItem to="/access-control/users" icon={Icon.customers} label="Portal Users" />}
-              {can("access:driver_users_manage") && <NavItem to="/access-control/drivers" icon={Icon.shipping} label="Driver Access" />}
-              {can("access:roles_read") && <NavItem to="/access-control/roles" icon={Icon.partners} label="Admin Roles" />}
-              {can("access:permissions_read") && <NavItem to="/access-control/permissions" icon={Icon.lock} label="Permissions" />}
-              {can("access:audit_read") && <NavItem to="/audit-history" icon={Icon.lock} label="Audit History" />}
-            </SectionGroup>
-            <div className="h-px bg-slate-100 my-1" />
-          </>
-        )}
-
-        {/* ── CATALOG & PRODUCTS ── */}
+      <nav
+        aria-label="Admin sections"
+        className="flex-1 space-y-1 overflow-y-auto overflow-x-hidden px-3 py-4"
+        style={{ scrollbarWidth: "thin", scrollbarColor: "#cbd5e1 transparent" }}
+      >
         <SectionGroup
-          label="Merchandising"
-          icon={Icon.catalog}
-          requiredPermissions={ADMIN_SECTION_PERMISSIONS.catalog}
-          defaultOpen={true}
-          routes={["/list", "/add", "/categories", "/combo-bundles", "/special-offers"]}
-        >
-          <NavItem to="/list"          icon={Icon.products}   label="All Products" />
-          <NavItem to="/add"           icon={Icon.add}        label="Add Product" />
-          <NavItem to="/categories"    icon={Icon.categories} label="Categories & Types" />
-          <NavItem to="/combo-bundles" icon={Icon.categories} label="Combo Bundles" />
-          <NavItem to="/special-offers" icon={Icon.offers}   label="Festive Campaigns" />
-        </SectionGroup>
-
-        <div className="h-px bg-slate-100 my-1" />
-
-        {/* ── SALES & ORDERS ── */}
-        <SectionGroup
-          label="Sales & Orders"
+          label="Orders & Returns"
           icon={Icon.sales}
-          requiredPermissions={ADMIN_SECTION_PERMISSIONS.sales}
-          routes={["/orders", "/create-order", "/product-analytics", "/discount-analytics"]}
+          routes={["/orders", "/create-order", "/returns"]}
         >
-          <NavItem to="/orders"        icon={Icon.orders}      label="Customer Orders" />
-          <NavItem to="/create-order"  icon={Icon.createOrder} label="Create Direct Order" />
-          <NavItem to="/product-analytics" icon={Icon.products} label="Product performance" />
-          <NavItem to="/discount-analytics" icon={Icon.offers} label="Discount analytics" />
+          <NavItem to="/orders" icon={Icon.orders} label="Customer Orders" />
+          <NavItem to="/create-order" icon={Icon.createOrder} label="Create Direct Order" />
+          <NavItem to="/returns" icon={Icon.returns} label="Returns & Debit Notes" />
         </SectionGroup>
 
-        <div className="h-px bg-slate-100 my-1" />
+        <div className="my-1 border-t border-slate-100" />
 
-        {/* ── SUPPLY CHAIN ── */}
         <SectionGroup
-          label="Logistics & Supply Chain"
+          label="Catalog & Merchandising"
+          icon={Icon.catalog}
+          routes={["/list", "/add", "/categories", "/combo-bundles", "/special-offers", "/product-analytics", "/discount-analytics"]}
+        >
+          <NavItem to="/list" icon={Icon.products} label="Product Catalog" />
+          <NavItem to="/add" icon={Icon.add} label="Add Product" />
+          <NavItem to="/categories" icon={Icon.categories} label="Categories & Types" />
+          <NavItem to="/combo-bundles" icon={Icon.categories} label="Combo Bundles" />
+          <NavItem to="/special-offers" icon={Icon.offers} label="Special Offers" />
+          <NavItem to="/product-analytics" icon={Icon.products} label="Product Performance" />
+          <NavItem to="/discount-analytics" icon={Icon.offers} label="Discount Analytics" />
+        </SectionGroup>
+
+        <div className="my-1 border-t border-slate-100" />
+
+        <SectionGroup
+          label="Delivery & Fulfillment"
           icon={Icon.supply}
-          requiredPermissions={ADMIN_SECTION_PERMISSIONS.supply}
-          routes={["/order-assignments", "/delivery-monitor", "/ncm-deliveries", "/self-deliveries", "/manufacturers", "/manufacturer-inventory", "/manufacturer-production", "/distributor-applications", "/distributors", "/stock-transfers"]}
+          routes={["/order-assignments", "/delivery-monitor", "/ncm-deliveries", "/self-deliveries", "/ncm-tools"]}
         >
-          <NavItem to="/order-assignments"     icon={Icon.routing}   label="Order Routing Engine" />
-          <NavItem to="/delivery-monitor"      icon={Icon.shipping}  label="Delivery & COD Monitor" />
-          <NavItem to="/ncm-deliveries"        icon={Icon.shipping}  label="NCM Deliveries" />
-          <NavItem to="/self-deliveries"       icon={Icon.shipping}  label="Distributor Self-Delivery" />
-          <NavItem to="/manufacturers"         icon={Icon.factory}   label="Manufacturers" />
-          <NavItem to="/manufacturer-inventory" icon={Icon.box}      label="Multi-Hub Stock" />
+          <NavItem to="/order-assignments" icon={Icon.routing} label="Order Routing" />
+          <NavItem to="/delivery-monitor" icon={Icon.shipping} label="Delivery & COD Monitor" />
+          <NavItem to="/ncm-deliveries" icon={Icon.shipping} label="NCM Deliveries" />
+          <NavItem to="/self-deliveries" icon={Icon.shipping} label="Distributor Self-Delivery" />
+          <NavItem to="/ncm-tools" icon={Icon.shipping} label="NCM Tools" />
+        </SectionGroup>
+
+        <div className="my-1 border-t border-slate-100" />
+
+        <SectionGroup
+          label="Supply Partners & Production"
+          icon={Icon.factory}
+          routes={["/manufacturers", "/manufacturer-production", "/distributor-applications", "/distributors", "/stock-transfers", "/location-pricing"]}
+        >
+          <NavItem to="/manufacturers" icon={Icon.factory} label="Manufacturers" />
           <NavItem to="/manufacturer-production" icon={Icon.factory} label="Production Requests" />
-          <NavItem to="/distributor-applications" icon={Icon.factory} label="Distributor Applications" />
+          <NavItem to="/distributor-applications" icon={Icon.customers} label="Distributor Applications" />
           <NavItem to="/distributors" icon={Icon.customers} label="Distributor Directory" />
-          <NavItem to="/stock-transfers" icon={Icon.shipping} label="Bulk Stock Transfers" />
+          <NavItem to="/stock-transfers" icon={Icon.shipping} label="Stock Transfers" />
+          <NavItem to="/location-pricing" icon={Icon.offers} label="District Pricing Rules" />
         </SectionGroup>
 
-        <SectionGroup
-          label="Location Pricing"
-          icon={Icon.offers}
-          requiredPermissions={["manufacturer:admin_update", "product:update"]}
-          routes={["/location-pricing"]}
-        >
-          <NavItem to="/location-pricing" icon={Icon.offers} label="District Rules" />
-        </SectionGroup>
-
-        <div className="h-px bg-slate-100 my-1" />
+        <div className="my-1 border-t border-slate-100" />
 
         <SectionGroup
-          label="Marketing Partners"
-          icon={Icon.marketing}
-          requiredPermissions={ADMIN_SECTION_PERMISSIONS.marketing}
-          routes={["/marketing-cards"]}
-        >
-          <NavItem to="/marketing-cards" icon={Icon.marketing} label="Card Assignment" />
-        </SectionGroup>
-
-        <div className="h-px bg-slate-100 my-1" />
-
-        {/* ── OPERATIONS ── */}
-        <SectionGroup
-          label="Operations & Costing"
+          label="Inventory & Costing"
           icon={Icon.ops}
-          requiredPermissions={ADMIN_SECTION_PERMISSIONS.operations}
-          routes={["/inventory", "/inventory-ledger", "/cogs", "/shipping"]}
+          routes={["/inventory", "/manufacturer-inventory", "/inventory-ledger", "/cogs", "/shipping"]}
         >
           <NavItem to="/inventory" icon={Icon.inventory} label="Inventory & Stock" />
-          <NavItem to="/inventory-ledger" icon={Icon.inventory} label="Inventory Ledger Audit" />
-          <NavItem to="/cogs"      icon={Icon.cogs}      label="COGS & Margins" />
-          <NavItem to="/shipping"  icon={Icon.shipping}  label="Shipping Rates" />
+          <NavItem to="/manufacturer-inventory" icon={Icon.box} label="Multi-Hub Stock" />
+          <NavItem to="/inventory-ledger" icon={Icon.ledger} label="Inventory Ledger Audit" />
+          <NavItem to="/cogs" icon={Icon.cogs} label="COGS & Margins" />
+          <NavItem to="/shipping" icon={Icon.shipping} label="Shipping Rates" />
         </SectionGroup>
 
-        <div className="h-px bg-slate-100 my-1" />
+        <div className="my-1 border-t border-slate-100" />
+
+        <SectionGroup
+          label="Customers & Engagement"
+          icon={Icon.crm}
+          routes={["/customers", "/loyalty-levels", "/gift-promotions", "/reviews", "/story-letter-library", "/marketing-cards"]}
+        >
+          <NavItem to="/customers" icon={Icon.customers} label="Customer Profiles" />
+          <NavItem to="/loyalty-levels" icon={Icon.loyalty} label="VIP Loyalty Tiers" />
+          <NavItem to="/gift-promotions" icon={Icon.offers} label="Gift Promotions" />
+          <NavItem to="/reviews" icon={Icon.reviews} label="Product Reviews" />
+          <NavItem to="/story-letter-library" icon={Icon.letter} label="Story Letter Library" />
+          <NavItem to="/marketing-cards" icon={Icon.marketing} label="Marketing Cards" />
+        </SectionGroup>
+
+        <div className="my-1 border-t border-slate-100" />
+
+        <SectionGroup
+          label="Finance"
+          icon={Icon.finance}
+          routes={["/finance", "/treasury", "/assets", "/partners", "/expenses", "/tax", "/payables", "/statements"]}
+        >
+          <NavItem to="/finance" icon={Icon.money} label="Financial Dashboard" />
+          <NavItem to="/treasury" icon={Icon.bank} label="Cash & Banks" />
+          <NavItem to="/assets" icon={Icon.asset} label="Assets & Depreciation" />
+          <NavItem to="/partners" icon={Icon.partners} label="Partners & Investors" />
+          <NavItem to="/expenses" icon={Icon.expense} label="Expenses & Overhead" />
+          <NavItem to="/tax" icon={Icon.tax} label="Tax Compliance" />
+          <NavItem to="/payables" icon={Icon.payables} label="Payables & Receivables" />
+          <NavItem to="/statements" icon={Icon.statements} label="Financial Statements" />
+        </SectionGroup>
+
+        <div className="my-1 border-t border-slate-100" />
+
+        <SectionGroup
+          label="Accounting & Period Control"
+          icon={Icon.gl}
+          routes={["/chart-of-accounts", "/journal-entries", "/accounting-approvals", "/general-ledger", "/trial-balance", "/fiscal-periods", "/accounting-health"]}
+        >
+          <NavItem to="/chart-of-accounts" icon={Icon.chartAcct} label="Chart of Accounts" />
+          <NavItem to="/journal-entries" icon={Icon.journal} label="Journal Entries" />
+          <NavItem to="/accounting-approvals" icon={Icon.lock} label="Accounting Approvals" />
+          <NavItem to="/general-ledger" icon={Icon.ledger} label="General Ledger" />
+          <NavItem to="/trial-balance" icon={Icon.balance} label="Trial Balance" />
+          <NavItem to="/fiscal-periods" icon={Icon.lock} label="Fiscal Periods" />
+          <NavItem to="/accounting-health" icon={Icon.ops} label="Accounting Health" />
+        </SectionGroup>
+
+        <div className="my-1 border-t border-slate-100" />
 
         <SectionGroup
           label="Platform Settings"
           icon={Icon.ops}
-          requiredPermissions={[...ADMIN_SECTION_PERMISSIONS.platform, "finance:tax_configure"]}
           routes={["/platform-features", "/storefront-content", "/nepali-calendar"]}
         >
           <NavItem to="/platform-features" icon={Icon.ops} label="Feature Settings" />
@@ -276,61 +296,20 @@ const Sidebar = ({ isOpen = false, onClose }) => {
           <NavItem to="/nepali-calendar" icon={Icon.tax} label="Nepali Calendar" />
         </SectionGroup>
 
-        <div className="h-px bg-slate-100 my-1" />
+        <div className="my-1 border-t border-slate-100" />
 
-        {/* ── FINANCE ── */}
         <SectionGroup
-          label="Finance & Banking"
-          icon={Icon.finance}
-          requiredPermissions={ADMIN_SECTION_PERMISSIONS.finance}
-          routes={["/finance", "/treasury", "/assets", "/partners", "/expenses", "/tax", "/returns", "/payables", "/statements"]}
+          label="Access & Audit"
+          icon={Icon.lock}
+          routes={["/access-control/users", "/access-control/drivers", "/access-control/roles", "/access-control/permissions", "/audit-history"]}
         >
-          <NavItem to="/finance"     icon={Icon.money}      label="Financial Dashboard" />
-          <NavItem to="/treasury"    icon={Icon.bank}       label="Cash & Banks" />
-          <NavItem to="/assets"      icon={Icon.asset}      label="Assets & Depreciation" />
-          <NavItem to="/partners"    icon={Icon.partners}   label="Partners & Investors" />
-          <NavItem to="/expenses"    icon={Icon.expense}    label="Expenses & Overhead" />
-          <NavItem to="/tax"         icon={Icon.tax}        label="Tax Compliance" />
-          <NavItem to="/returns"     icon={Icon.returns}    label="Returns & Debit Notes" />
-          <NavItem to="/payables"    icon={Icon.payables}   label="Payables & Receivables" />
-          <NavItem to="/statements"  icon={Icon.statements} label="Financial Statements" />
+          <NavItem to="/access-control/users" icon={Icon.customers} label="Portal Users" />
+          <NavItem to="/access-control/drivers" icon={Icon.shipping} label="Driver Access" />
+          <NavItem to="/access-control/roles" icon={Icon.partners} label="Admin Roles" />
+          <NavItem to="/access-control/permissions" icon={Icon.lock} label="Permissions" />
+          <NavItem to="/audit-history" icon={Icon.lock} label="Audit History" />
         </SectionGroup>
-
-        <div className="h-px bg-slate-100 my-1" />
-
-        {/* ── GENERAL LEDGER ── */}
-        <SectionGroup
-          label="General Ledger"
-          icon={Icon.gl}
-          requiredPermissions={ADMIN_SECTION_PERMISSIONS.accounting}
-          routes={["/chart-of-accounts", "/journal-entries", "/accounting-approvals", "/general-ledger", "/trial-balance", "/fiscal-periods", "/accounting-health"]}
-        >
-          <NavItem to="/chart-of-accounts"  icon={Icon.chartAcct}  label="Chart of Accounts" />
-          <NavItem to="/journal-entries"    icon={Icon.journal}    label="Journal Entries" />
-          <NavItem to="/accounting-approvals" icon={Icon.lock} label="Accounting Approvals" />
-          <NavItem to="/general-ledger"     icon={Icon.ledger}     label="General Ledger" />
-          <NavItem to="/trial-balance"      icon={Icon.balance}    label="Trial Balance" />
-          <NavItem to="/fiscal-periods"     icon={Icon.lock}       label="Fiscal Periods" />
-          <NavItem to="/accounting-health"  icon={Icon.ops}        label="Accounting Health" />
-        </SectionGroup>
-
-        <div className="h-px bg-slate-100 my-1" />
-
-        {/* ── CUSTOMERS ── */}
-        <SectionGroup
-          label="Customers & CRM"
-          icon={Icon.crm}
-          requiredPermissions={ADMIN_SECTION_PERMISSIONS.customers}
-          routes={["/customers", "/loyalty-levels", "/gift-promotions", "/reviews", "/story-letter-library"]}
-        >
-          <NavItem to="/customers"     icon={Icon.customers} label="Customer Profiles" />
-          <NavItem to="/loyalty-levels" icon={Icon.loyalty}  label="VIP Loyalty Tiers" />
-          <NavItem to="/gift-promotions" icon={Icon.offers} label="Gift Promotions" />
-          <NavItem to="/reviews"       icon={Icon.reviews}  label="Product Reviews" />
-          <NavItem to="/story-letter-library" icon={Icon.letter} label="Story Letter Library" />
-        </SectionGroup>
-
-      </div>
+      </nav>
 
       {/* ── Sticky Footer ── */}
       <div className="flex-shrink-0 border-t border-slate-100 px-3 py-3 space-y-2">

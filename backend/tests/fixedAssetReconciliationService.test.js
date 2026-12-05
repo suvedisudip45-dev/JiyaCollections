@@ -63,6 +63,7 @@ test("fixed-asset reconciliation matches active register balances to mapped GL c
   assert.equal(result.controls.find((row) => row.accountCode === "1510").registerBalance, 1400);
   assert.equal(result.controls.find((row) => row.accountCode === "1590").registerBalance, 390);
   assert.equal(result.controls.find((row) => row.accountCode === "1590").assetCount, 4);
+  assert.equal(result.taxBasisMismatchCount, 0);
 });
 
 test("fixed-asset reconciliation flags a register book-value mismatch even when GL totals match", () => {
@@ -87,6 +88,32 @@ test("fixed-asset reconciliation flags a register book-value mismatch even when 
   assert.equal(result.assetBookMismatchCount, 1);
   assert.equal(result.controls.find((row) => row.accountCode === "1510").variance, 0);
   assert.equal(result.controls.find((row) => row.accountCode === "1510").isReconciled, false);
+});
+
+test("fixed-asset reconciliation flags arithmetic mismatches in the separate tax register", () => {
+  const result = buildFixedAssetReconciliation({
+    assets: [{
+      id: "tax-mismatched-asset",
+      category: "COMPUTERS_IT",
+      status: "ACTIVE",
+      purchaseCost: 1000,
+      accumulatedDepreciation: 100,
+      currentBookValue: 900,
+      taxAccumulatedDepreciation: 100,
+      taxWrittenDownValue: 850,
+    }],
+    accounts: [
+      { accountCode: "1510", normalBalance: "DEBIT", currentBalance: "1000.00" },
+      { accountCode: "1520", normalBalance: "DEBIT", currentBalance: "0.00" },
+      { accountCode: "1530", normalBalance: "DEBIT", currentBalance: "0.00" },
+      { accountCode: "1590", normalBalance: "CREDIT", currentBalance: "100.00" },
+    ],
+  });
+
+  assert.equal(result.assetBookMismatchCount, 0);
+  assert.equal(result.taxBasisMismatchCount, 1);
+  assert.equal(result.isReconciled, false);
+  assert.equal(result.controls.find((row) => row.accountCode === "1510").isReconciled, true);
 });
 
 test("fixed-asset reconciliation flags inactive book values and unrecognized categories", () => {

@@ -91,12 +91,13 @@ The storefront app is bootstrapped through `frontend/src/App.jsx` and includes r
 | `/place-order` | Checkout |
 | `/orders` | Customer order history |
 | `/profile` | Customer profile |
-| `/marketing-cards` | Customer marketing cards |
+| `/marketing-cards` | Public Card Scan page; login is required to scan and access personal cards |
 | `/wishlist` | Wishlist |
 | `/verify` | Verification flow |
 
 Product-detail breadcrumbs follow actual storefront routes (`Home > Shop > product name`). Product category and subcategory are classification/filter fields, not separate breadcrumb pages.
 Product-detail tabs stack as full-width controls below the medium breakpoint to keep long labels accessible on narrow screens; they return to a horizontal row on wider screens. Product titles and tab-panel content wrap within the available viewport width.
+The home-page hero always includes four fixed destinations: Shop Men, Shop Women, New in Store, and Featured Product. Admins can add up to four optional Explore Shop slides; only slides they add are displayed. Headings, descriptions, desktop images, and optional mobile images are editable in Storefront Content Settings. At widths below 768px, a configured mobile image is used; when it is blank, the desktop image is reused. Catalog imagery fills a slide when no desktop image is configured. Recommended source sizes are 1920 × 820 px for desktop/tablet and 1080 × 1440 px for mobile. The Featured Product portal links to a catalog product, and no slide displays price or discount. The carousel auto-advances every four seconds with selectable circular progress indicators and stops auto-rotation for reduced-motion preferences.
 
 ### Storefront SEO
 
@@ -135,7 +136,7 @@ The component tree includes:
 - `LatestCollection`
 - `BestSeller`
 - `CategoryShowcase`
-- `ProductItem`
+- `ProductItem` — product cards swap to the next non-color gallery image on hover and reveal quick add; the inline size/color selector uses existing cart stock validation. Low-stock badges honor the Admin display flag and actual stock, while zero stock always shows out of stock.
 - `RelatedProducts`
 - `ReviewSection`
 - `NepalMapModal`
@@ -148,15 +149,22 @@ The component tree includes:
 
 The storefront checkout is designed around server-authoritative pricing rather than local product-price assumptions. `ShopContext`, `Product.jsx`, `Cart.jsx`, and `PlaceOrder.jsx` fetch or verify current location-aware pricing using the customer’s saved address or selected province/district, and they reject stale or invalid quote state before creating an order. Customer order totals round to the nearest 0 or 5 rupees: final digits 0–3 round down, 4–7 round to 5, and 8–9 round up to the next ten. The backend applies this rule to the saved total, including split-shipment orders.
 
-The first production customer-order payment method is COD only. Storefront
-checkout submits COD; Admin social-media order entry displays COD as a fixed
-tender and the API rejects other methods. Marketing cards are promotional
-benefits, not payment cards, and no payment gateway or payment-provider callback
-is part of this release.
+Storefront checkout submits COD; Admin social-media order entry remains COD.
+In Admin order control, authorized staff can make a fixed-NPR discount or
+increase to the final amount including delivery, and can record a full bank
+transfer/QR prepayment for an unpaid storefront order. Both actions require a
+reason/reference and are locked after payment or carrier/driver handoff.
+Recording payment marks the order paid and clears COD, but leaves delivery
+status unchanged; only confirmed fulfillment marks it delivered. Marketing
+cards are promotional benefits, not payment cards, and no payment gateway or
+payment-provider callback is part of this release.
 
 In Admin order control, a delivered NCM COD order is shown as paid by the
 customer via NCM. The order's recorded-payment flag remains separate from the
 carrier's COD remittance and is not changed by the delivery status alone.
+Customer order history and tracking show **Paid** for a recorded full payment
+or a delivered NCM COD order; otherwise they show the exact amount due and when
+it is due. Partial payments are not currently supported.
 
 The nearest-NPR-5 behavior is the existing commercial checkout convention, not the internal accounting NPR two-decimal HALF_EVEN policy. The backend keeps exact Decimal calculation values in a version-3 pricing snapshot under the order's existing `locationPricingSnapshot` JSON field and keeps legacy numeric order fields for portal/API compatibility. The snapshot preserves accepted pricing and order-level discount components for downstream delivery accounting and the customer receipt; it does not reprice historical orders. Approval/effective date for the commercial rounding convention is not documented.
 
@@ -178,7 +186,13 @@ The customer order receipt shows applied order-level loyalty and marketing-card 
 
 Carrier state labels are also intentionally strict. A failed NCM booking is presented as "Failed to Book Courier" or equivalent failure text instead of the optimistic "Courier Booked" state, and the manufacturer UI uses the same failed-state labels to prevent false-positive booking confirmations.
 
-In the manufacturer portal's distributor workspace, the final order-assignment step offers Self Delivery only when the customer district matches the distributor's own or actively covered district. Selecting Self Delivery or NCM places the packed order on hold instead of dispatching it immediately. Self-Delivery Management presents a paginated table with order/product, customer/destination, payment and COD amount, delivery status, created date, and the expected per-order delivery charge from the distributor's active rate card. Dispatchable orders can be selected and dispatched together; individual results show any orders that need attention. Orders can also be dispatched or progressed individually. After admin approval, self-delivery returns and exchanges are assigned to the original distributor: the distributor receives and inspects returned units, then handles the return accounting or dispatches the replacement from stock reserved at approval and marks it delivered. NCM-delivered returns and exchanges instead use NCM's reverse-pickup/return and replacement-delivery workflow. For an NCM exchange upgrade, Admin approval sets COD on the customer replacement waybill to the exact approved product-price difference; NCM collects it at delivery. The vendor-return waybill remains zero COD. For a downgrade, the assigned distributor's exact-amount customer refund evidence is still required before NCM submission. NCM return/exchange charges remain merchant carrier costs, not the upgrade COD. Held NCM orders appear under NCM Deliveries, where distributors can review order details and submit selected orders together; each order is still booked individually and retains its own NCM result. The NCM page includes on-hold, failed NCM, active booked (excluding delivered orders), delivered, and all-NCM views, with carrier-status filtering for Pickup Order Created, Sent for Pickup, Drop off Order Created, Pickup Complete, Sent for Delivery, Dispatched, In Transit, Arrived, Out for Delivery, Delivered, and Returned in the applicable booked, delivered, and all-order views. Where webhook normalization groups carrier labels, selecting either label matches the same persisted state; the table shows the latest original carrier status when present. A failed NCM submission can be reapplied directly by the distributor without admin review. Likely delivery time is displayed only when an NCM event includes a recognized expected-date field; otherwise the UI states that NCM did not provide one.
+In the manufacturer portal's distributor workspace, the final order-assignment step offers Self Delivery only when the customer district matches the distributor's own or actively covered district. Selecting Self Delivery or NCM places the packed order on hold instead of dispatching it immediately. While held, distributors can switch between the two methods; a ready-for-pickup self-delivery order can also switch to NCM before dispatch. Switching NCM to self-delivery cancels only a local NCM draft with no possible carrier submission. A self-delivery order already dispatched to a rider can switch to NCM only after the distributor confirms the parcel is physically back at the hub and records a reason; this also reschedules the active route stop and supersedes any pending delivery OTP.
+
+Self-Delivery Management presents a paginated table with order/product, customer/destination, payment and COD amount, delivery status, created date, and the expected per-order delivery charge from the distributor's active rate card. Dispatchable orders can be selected and dispatched together; individual results show any orders that need attention. Orders can also be dispatched or progressed individually. After admin approval, self-delivery returns and exchanges are assigned to the original distributor: the distributor receives and inspects returned units, then handles the return accounting or dispatches the replacement from stock reserved at approval and marks it delivered. NCM-delivered returns and exchanges instead use NCM's reverse-pickup/return and replacement-delivery workflow. For an NCM exchange upgrade, Admin approval sets COD on the customer replacement waybill to the exact approved product-price difference; NCM collects it at delivery. The vendor-return waybill remains zero COD. For a downgrade, the assigned distributor's exact-amount customer refund evidence is still required before NCM submission. NCM return/exchange charges remain merchant carrier costs, not the upgrade COD.
+
+Held NCM orders appear under NCM Deliveries, where distributors can review order details and submit selected orders together; each order is still booked individually and retains its own NCM result. The NCM page includes on-hold, failed NCM, active booked (excluding delivered orders), delivered, and all-NCM views, with carrier-status filtering for Pickup Order Created, Sent for Pickup, Drop off Order Created, Pickup Complete, Sent for Delivery, Dispatched, In Transit, Arrived, Out for Delivery, Delivered, and Returned in the applicable booked, delivered, and all-order views. Where webhook normalization groups carrier labels, selecting either label matches the same persisted state; the table shows the latest original carrier status when present. A failed NCM submission can be reapplied directly by the distributor without admin review. Likely delivery time is displayed only when an NCM event includes a recognized expected-date field; otherwise the UI states that NCM did not provide one.
+
+Admins with `order:control` can edit a customer or social-order delivery address with a required reason before carrier handoff. Once NCM has a waybill, address changes must use the NCM details panel's redirect form so the carrier and local order stay synchronized. For self-delivery, Admin address changes also update active route-stop snapshots and notify the assigned distributor; the distributor must pass the new destination to any rider already carrying the parcel. The same permission allows hub reassignment through packing, provided the distributor has not dispatched the parcel and no NCM pickup request has reached the carrier. Reassignment transfers the stock reservation and attached marketing-card hub linkage without making the attached card available.
 
 The distributor packing checklist shows the resolved PAN/VAT document type and
 locks the bill-request choice and number once recorded. In the Admin exchange
@@ -195,13 +209,13 @@ self-delivery exchange with a price difference cannot be marked delivered
 until Admin verifies the distributor's exact-amount payment evidence.
 
 For distributor-assigned customer orders, the admin Order Assignments detail
-opens the same package-details workflow used by the fulfillment portal
-(product/package type, description, delivery instructions, weight, dimensions,
-fragile handling, and quality/packaging notes). Admins can request NCM delivery
-after package details are complete. Customer-order booking and tracking state
-is stored in the backend; NCM webhook updates are applied before acknowledging
-the webhook, and admin/distributor/manufacturer views read the persisted status
-instead of repeatedly querying NCM. The NCM create request sends the combined
+opens the package-details workflow (product/package type, description, delivery
+instructions, weight, dimensions, fragile handling, and quality/packaging notes).
+The distributor portal does not request package dimensions. Admins can request
+NCM delivery after package details are complete. Customer-order booking and
+tracking state is stored in the backend; NCM webhook updates are applied before
+acknowledging the webhook, and admin/distributor/manufacturer views read the
+persisted status instead of repeatedly querying NCM. The NCM create request sends the combined
 contents and handling summary as `package`, the selected parcel choice as
 `package_type`, and fragile status as `handling` (`Fragile` or `Non-Fragile`),
 so these values appear in their matching NCM portal fields. NCM delivery
@@ -214,13 +228,9 @@ both decisions require an investigation note. Confirming delivery uses the
 normal delivery, inventory, and accounting transaction, while confirming not
 delivered preserves the current state and records the decision.
 
-The Delivery Monitor webhook simulator sends events to an authenticated Admin
-API endpoint; it does not expose the NCM webhook secret in frontend settings.
-It is disabled unless `NCM_WEBHOOK_SIMULATOR_ENABLED=true` is set in an
-isolated development/staging backend. Its sample events are labeled as Admin
-simulations, and the backend rejects IDs already linked to a delivery, transfer,
-return, or exchange; use an unmatched synthetic order ID. They are not evidence
-of an NCM-originated callback.
+The Admin portal does not provide a way to simulate NCM webhook events. Delivery
+updates come from authenticated NCM callbacks or the supported carrier-status
+reconciliation flows.
 
 For bulk distributor stock transfers, the manufacturer view shows the end-to-end
 transfer stages (demand, admin approval, factory preparation, carrier custody,
@@ -264,6 +274,17 @@ The top-right account menu shows the signed-in Admin and profile image, supports
 image updates, and contains logout; the notification bell sits immediately to
 its left.
 
+The customer storefront places the authenticated customer's bell in the responsive
+top navigation. It shows order lifecycle updates and new-product announcements
+for active customer accounts. Product announcements are shared records merged
+into the customer feed; opening one records a read receipt for that customer
+without generating a notification row for every customer at publish time. The
+Marketing Partner header also provides the account-scoped inbox. Both use the
+same unread badge, newest-first ten-item scroll pagination, and mark-read
+behavior; neither renders for logged-out visitors. The storefront refreshes its
+unread badge on load, when returning to a visible tab, when opening the inbox,
+and after marking an item read instead of polling continuously.
+
 ### Admin routes and modules
 
 The application exposes modules such as:
@@ -277,13 +298,14 @@ The application exposes modules such as:
 - Operating expense, payable due-date, and direct-income dates and filters use the configured BS calendar; API requests pass date-only BS values with `calendar: "BS"` and transaction dates are stored at Kathmandu boundaries.
 - Admin expense and payable amount inputs preserve decimal strings rather than converting monetary values to JavaScript Number. The expense workflow records the total together with the upfront-paid and payable remainder; backend reports and some legacy settlement-history displays still require Decimal/serialization completion.
 - Admin Payables/Receivables lists invoice-backed customer receipt history and exposes a full-reversal request per receipt (one action for a receipt allocated across multiple invoices). Requests require a correction mode, reason, and evidence and enter the existing independent Admin approval queue; approved reversal history is shown with the original receipt. No partial-reversal action is offered.
-- Admin Treasury includes a paginated, read-only customer-receipt reconciliation panel for internal receipt, invoice-allocation, Treasury, journal, duplicate-reference, and reversal links. It labels caller-supplied references as unverified and states that bank-statement matching is unavailable; this view does not confirm external settlement or mutate accounting records.
+- Admin Treasury includes a paginated, read-only customer-receipt reconciliation panel for internal receipt, invoice-allocation, Treasury, journal, duplicate-reference, and reversal links. It labels caller-supplied references as unverified; this customer-receipt panel itself does not confirm external settlement or mutate accounting records.
+- Admin Treasury supports mapped CSV imports for bank/wallet statements and manual physical cash-count records, with preview, exact automatic transaction matching, unmatched-item and balance-variance summaries, and recent history. The UI explicitly states that these are evidence snapshots: they do not adjust Treasury/GL balances, post journals, or imply independent review or complete accounting coverage.
 - Treasury account creation is a maker-checker request, not an immediate account creation. A different Admin account with `accounting:approval_read` and `accounting:approval_review` reviews it at **General Ledger → Accounting Approvals**; the submitting account cannot approve it.
 - Admin Manufacturer Details displays finance-summary money returned by the settlement-summary API with the Decimal-safe formatter. No Manufacturer portal form currently submits `POST /api/manufacturer/finance/settlement-request`; any API caller must provide a stable idempotency key and decimal-string amount. This API increment has unit tests but no persisted-database or reconciliation evidence.
 - Partnership profit-distribution periods and loan start dates use the configured BS date pickers and send date-only values with `calendar: "BS"`; the backend resolves the persisted Gregorian instants using the configured mapping.
 - In Partnership Equity, a first primary issuance with no existing shareholder records may use Rs 0 pre-money: it issues the initial 100,000 shares to the investor (100% ownership), with post-money valuation equal to cash invested. Zero pre-money is rejected once any shareholder is recorded; do not use this shortcut if founders, prior owners, or contributed assets establish pre-existing company value.
 - Fiscal-year setup requires an exact Shrawan 1-to-Ashadh-end BS range. The backend creates its 12 continuous month periods in the same transaction as the fiscal-year record, using configured month lengths and Kathmandu boundaries.
-- `/fiscal-periods` uses a monthly checklist with source/evidence references, a distinct Admin reviewer for close approval, and reasoned maker-checker reopen requests. An approved, still-closed period can be exported as a SHA-256-hashed JSON close pack; export attempts are audited. Evidence references remain unverified, and the pack is an internal workpaper, not a digitally signed, audited, or statutory report.
+- `/fiscal-periods` loads the active versioned checklist from the backend and submits its version with source/evidence references, a distinct Admin reviewer for close approval, and reasoned maker-checker reopen requests. An approved, still-closed period can be exported as a SHA-256-hashed JSON close pack; export attempts are audited. Evidence references remain unverified, and the pack is an internal workpaper, not a digitally signed, audited, or statutory report.
 - `/returns` includes Admin review of distributor-paid customer refund evidence and the separate treasury payout action for the resulting distributor payable.
 - The Admin supplier-return form submits a reasoned request for independent maker-checker approval; no inventory or accounting posting occurs until approval. The supplier-returns tab exposes read-only historical accounting-evidence status and permits users with `finance:payable_settle` to request applying a posted supplier credit note to an eligible later-issued bill for the same vendor. The application preserves the original return journal and uses the existing idempotency/audit path.
 - The Admin Returns table shows each returned item's inspection condition and cost split, plus the inventory/cost journal reference. Distributor inspection cost posts are distinct from the later refund/credit-note journal; manufacturer/NCM returns continue showing their combined return journal.
@@ -297,6 +319,8 @@ The application exposes modules such as:
 - Admin distributor Finance offers a paginated Settlement activity view that combines legacy earnings requests, Admin-issued net-balance requests, and direct balance settlements. It labels the source workflow and exposes available cash/journal references, payout evidence, and requested, paid, and remaining amounts without conflating the underlying request types.
 - `/distributor-applications` shows a COD receivable/pending-remittance warning beside legacy Admin service-settlement requests. Requests lacking earning documents are labeled reconciliation-required and do not expose the normal pay action.
 - `/add`, `/list`, `/inventory`, `/cogs`, `/special-offers`
+- Admin Add Product and Product Catalog edit forms provide a display-only low-stock alert flag. It does not alter quantities or inventory thresholds; storefront out-of-stock status takes priority.
+- Admin product edits in `/list` let staff select an existing or newly uploaded gallery photo as cover, add up to eight new gallery photos per update, and remove unwanted existing or newly added photos. Variant/color images remain separate from the cover gallery, and at least one gallery photo must remain before saving.
 - `/create-order`, `/orders`, `/product-analytics`, `/discount-analytics`, `/order-assignments`, `/delivery-monitor`, `/ncm-deliveries`, `/self-deliveries`, `/ncm-tools`
 - In `/order-assignments`, Admins with `order:control` can manually assign failed, unassigned online orders and reroute an existing distributor assignment before acceptance or delivery handoff. The assignment table exposes **Reassign hub** for both `assigned`/pending-acceptance and rejected distributor assignments when no delivery record exists; it is hidden after acceptance or delivery handoff. Both dialogs require an active distributor and a reason; rerouting atomically transfers the exact stock reservation, and backend validation does not silently substitute another hub.
 - `/orders/:orderId` displays the permission-protected control timeline to authorized Admins: checkout split shipments, current assignment and delivery state, bounded carrier attempts/events, distributor cash/accounting entries, and order audit history. Admins can advance fulfillment to its next validated stage with a reason; acceptance reuses the normal acceptance workflow, and the control is blocked after a delivery record exists.
@@ -317,9 +341,12 @@ commission proposal or rate editor.
 
 The `/finance` dashboard adds a period cost breakdown for Product COGS, manufacturer-to-distributor logistics, fixed overhead, marketing, and total operating expenses. Its live-assets snapshot values on-hand stock in platform-owned inventory locations at production-layer cost where available, with product cost as the fallback for uncosted or legacy stock; stock recorded as lost is excluded. The logistics total uses dispatched local MANUAL stock-transfer shipments in the selected month and counts each recorded batch freight charge once, independent of how many units or orders are later sold. Admins can open the logistics details to see dispatch date, transfer, local delivery company, tracking reference, manufacturer/distributor, freight amount, and paid/outstanding amounts. Paid manufacturer LOGISTICS settlements are allocated FIFO by dispatch date, with partial shipment settlements visible. NCM carrier charges and item-level delivery/other snapshots are not included in this category. The financial statement's Account 6430 excludes legacy per-order overhead postings from delivery-sale journals while retaining actual NCM carrier settlements and one-time local stock-transfer freight. Fixed and marketing overhead details show the recorded expense, date, vendor, invoice, payment status, and notes. Product COGS details retain order/product-level quantity, rate, calculation source, and linked cost-layer reference where available. The dashboard API includes itemized `costsAndExpenses.details` alongside the category totals.
 
+The `/assets` page keeps financial book balances separate from provisional per-asset tax estimates. Asset registration captures the available-for-use date, useful life, residual value, and financial depreciation method. Admins preview the full current BS-period proposal and explicitly post it once; posting rejects stale previews and writes asset-linked journal lines plus per-asset financial/tax history. The table and history view distinguish financial book value from tax written-down value. Tax estimates are not represented as Nepal IRD-compliant pooled tax depreciation or a filing amount; confirm tax treatment with a qualified local adviser.
+
 Journal entries, general ledger, trial balance, financial statements, and accounting health display a shared delivered-sale posting warning when the backend reports unresolved outbox events. The warning shows pending/processing/failed/blocked counts and a bounded list of order amounts, and explicitly states that those amounts are excluded from posted ledger balances until posting succeeds.
 Accounting Health also compares stored GL balances against journal-derived balances for every account, including original journals marked reversed and their posted reversal entries. Any unexplained stored balance (including an opening balance without journal support) is shown as a variance; this check does not replace the page's explicitly partial operational-subledger coverage. The balance-sheet coverage table lists all 23 configured control accounts with their source scope and exact remaining gap; source-scoped and treasury-register-only rows are not presented as fully reconciled. Collaboration fee receivables are checked across invoice totals, receivable documents, posted 1130 invoice debits, recorded allocations, and linked posted 1130 journal entries. Users with `finance:receivable_collect` can apply a verified partner credit note to an eligible later open invoice; the operation records paired offsets and does not post a second journal. This does not cover cash refunds, unlinked or legacy collections, or prove the full 1130 balance. The NCM carrier-fee panel matches 2180 accruals to fee bills, allocation records, and 2180 debits in linked remittance journals; historical and broader carrier obligations remain outside this check. Manufacturer payable panels separately match posted 2160 accepted-production journals to production-request bills and local-freight journals to shipment bills, including outstanding bill balances. Customer refund reconciliation compares platform-funded return and exchange downgrade AP originals to source-linked 2110 journal credits and displays paid/open amounts; it does not claim settlement clearing or full AP reconciliation. These source-scoped checks do not claim full 2160 reconciliation; legacy delivery accruals, other payable sources, and historical balances remain unresolved.
-The fixed-asset panel compares active register gross cost and accumulated depreciation to mapped GL controls 1510–1530 and 1590 using the existing posting-engine category map. It flags asset book-value/category anomalies and non-active assets retaining book value; it is not a physical count, historical opening reconciliation, tax-basis check, or depreciation roll-forward.
+The page also displays AR/AP `AccountingDocument` integrity by side and source type, including original/allocated/open balances, document counts, and bounded exceptions for status arithmetic, allocations, reversal links, and journal references. Credit-note open balances are shown net in the AR/AP side totals. A clean integrity result is not a full GL or source-event reconciliation; source coverage remains partial, and legacy AR/AP records are displayed separately.
+The fixed-asset panel compares active register gross cost and book accumulated depreciation to mapped GL controls 1510–1530 and 1590 using the existing posting-engine category map. It flags asset book-value/category anomalies and checks arithmetic within the tax register, but does not compare the provisional tax book to GL or validate statutory tax treatment. It is not a physical count or historical opening reconciliation.
 The Marketing CPA panel compares partner `BENEFIT_REDEEMED` events and their captured CPA-rate snapshots with 6420/2170 journals and partner payable bills. It shows expected CPA, recorded amounts, bill balances, historical events whose rate is unknown, and source-level review flags. Customer-claimed checkout rewards are not CPA accrual evidence. `/payables` lists source-linked Marketing CPA bills and supports mapped-Treasury payouts with initiation, reservation, payment-evidence confirmation, failure release, and returned-funds correction. The UI states that this is cash-only: it does not calculate or clear withholding tax, and any unpaid amount remains open. Legacy events without snapshots, old settlements, and the full 2170 control remain unresolved.
 The inventory panel compares the layer-traced value of current platform-owned quantities to Account 1140 only when ledger layers exactly match on-hand balances. It surfaces uncosted/mismatched or negative units, invalid/orphaned layers, lost stock, and sensitive damaged/in-transit/quarantine/return quantities for review. It does not use the dashboard's product-cost fallback and is not a complete historical, supplier-stock, ownership, or policy-approved valuation reconciliation.
 Legacy balances are intentionally not auto-converted; Finance review and an approved cutover are required before historical records can be treated as reconciled.
@@ -378,12 +405,12 @@ New database seeds leave these optional features disabled until an admin enables
 them; core production, transfer, ordering, and delivery actions remain available.
 Turning a flag off does not delete loyalty or personalized-letter history. Its route list includes:
 
-The shared top navigation includes a notification bell for Manufacturer and
-Distributor workspaces. It displays the current workspace's unread count and
-loads newest-first batches of ten on scroll; clicking an item marks it read.
-Switching workspaces clears and reloads the inbox so notifications remain
-separated by account and active role. The restricted Driver workspace and
-Marketing Partner portal do not use this inbox.
+The shared top navigation includes a notification bell for Manufacturer,
+Distributor, and Driver workspaces. It displays the current workspace's unread
+count and loads newest-first batches of ten on scroll; clicking an item marks it
+read. Switching workspaces clears and reloads the inbox so notifications remain
+separated by account and active role. Drivers receive manifest assignment
+notifications. Marketing Partners use the separate header bell in their portal.
 The account avatar menu is aligned at the top-right with the bell immediately
 to its left. Manufacturer and Distributor users can update the account image,
 open Pickup setup, switch between available workspaces, request Distributor
@@ -470,7 +497,7 @@ The distributor Finance dashboard keeps COD balances distinct from delivery-serv
 
 The Admin distributor profile's general rate card separates self-delivery/phone-order compensation, per-unit stock-transfer compensation (additional across all successful delivery channels), and hub counter-sale compensation. Rate changes create immutable approved versions; portal earnings are snapshots, and verified hub-sale returns appear as proportional negative adjustments.
 
-The public `GET /api/features` response includes company contact values configured through the backend's `COMPANY_CONTACT_EMAIL` and `COMPANY_CONTACT_PHONE` environment variables. The Manufacturer/Distributor portal displays those values on parcel slips; blank values are omitted.
+The public `GET /api/features` response reads company contact values from the Admin-editable `StorefrontContentConfig`. The initial email and phone are inserted by the backend seed only when the default configuration row is first created, so later seed runs preserve Admin edits. The Manufacturer/Distributor portal displays those values on parcel slips; blank values are omitted.
 
 The distributor demand screen loads the factory catalog separately from inbound
 transfer history so a history API error does not hide requestable stock. Its
@@ -505,7 +532,7 @@ The marketing portal is built around a protected dashboard layout and includes t
 | `/profile` | Partner profile |
 | `/settings` | Settings |
 
-This portal is clearly structured around the backend `marketing-cards` router and is meant to be partner-scoped rather than admin-scoped.
+This portal is clearly structured around the backend `marketing-cards` router and is meant to be partner-scoped rather than admin-scoped. The Dashboard timeframe filters scan, unique-customer, redemption, and gift counts. Reports supports all-time, today, week, month, year, and custom date ranges plus campaign, province, and district filters; campaign/offer and scan-location tables are aggregates and do not expose customer identities. Partner reports show redemption counts by offer type, not monetary discount totals, because partner-store QR redemption does not capture an order subtotal or applied amount.
 
 ## 6. Client-Side State and Flow
 
@@ -518,7 +545,7 @@ This portal is clearly structured around the backend `marketing-cards` router an
 5. Customers scan a marketing card's QR directly without entering its card code. The server validates the QR, campaign, card status, order delivery, and customer eligibility before consuming the card; the scan response does not disclose whether the card has a reward or its value. Configured campaign advertising appears in a full-screen interstitial after a successful scan and before the scratch/reveal flow. The customer must keep the loaded image visible or video playing for five visible seconds before the continue and partner-link actions appear; the ad cannot be dismissed with a close button or Escape. Only after the scratch interaction completes does the storefront request and display the reward result. Customer marketing-card scans report server-enforced Own Store quotas (five per campaign per calendar week, two per campaign/organization for the campaign lifetime, and the configured campaign lifetime cap per account) for public, partner, and custom-organization assignments. Distributor-issued Own Store cards are order-bound, available only to the customer on the delivered order, and exempt from scan caps; distinct cards from multiple orders can each be claimed once. Every physical card is consumable by one successful QR scan only; after scratching/reveal it cannot be scanned again by the same or another account. Eligible discount, voucher, and gift rewards can be claimed. Customer card lists show the effective card/reward expiry and remaining time, and omit expired or cancelled cards while retaining their records and event history for audit. Storefront pages omit generic default brand and product filler when no custom copy or product details are configured.
 6. Checkout retains its mutually exclusive reward selection and defaults to no reward. Physical gifts can be attached from Own Store card entitlements created after the customer scans and claims the card, or from the loyalty gift when the customer selects that reward. Loyalty gifts first try exact-value accepted stock held by distributors assigned to the checkout; if unavailable, the order is unaffected and the entitlement is retried on a later checkout after all shipments from the original checkout are packed. Gift catalog category is not a matching constraint. Order-value rules do not attach physical gifts.
 7. `Orders` page presents order history in a table with order ID, creation time, product summary, order status, total, payment status, delivery date, and any physical gift assigned to that shipment. The View invoice also identifies the gift. One checkout group receives at most one physical gift, even when it ships from multiple distributors.
-8. Return/exchange requests await admin approval. The Admin panel identifies the original delivery handler: NCM-delivered orders are submitted to NCM, while self-delivered orders are assigned to the original distributor. For NCM returns and exchange return legs, the backend uses the assigned distributor's configured pickup contact/address without changing the customer's saved order address; the exchange replacement remains addressed to the customer. NCM-specific charge, attempt, and reconciliation controls are shown only on NCM cases; reconciliation warnings identify incomplete carrier history. Customers can see carrier failures, exchange progress, and recorded charges. Exchange selection shows replacement catalog prices and variant stock, an estimated price difference, and admin links to the posted journal/period and credit note. For a positive NCM exchange difference, Admin approval configures that exact amount as COD on the replacement waybill; the service verifies the changed label before reporting successful NCM submission. The return leg stays at zero COD. NCM exchange downgrade refunds continue through the assigned distributor's evidence flow; self-delivery price differences continue through the distributor.
+8. Return/exchange requests await admin approval. The Admin panel identifies the original delivery handler: NCM-delivered orders are submitted to NCM, while self-delivered orders are assigned to the original distributor. For NCM returns and exchange return legs, the backend uses the assigned distributor's configured pickup contact/address without changing the customer's saved order address; the exchange replacement remains addressed to the customer. NCM-specific charge, attempt, and reconciliation controls are shown only on NCM cases; reconciliation warnings identify incomplete carrier history. Customers can see carrier failures, exchange progress, and recorded charges. Admin sees the marketing card's physical/reward status and a warning when a partner benefit was already provided. Return submission suspends the reward until rejection restores it or the return proceeds; exchange keeps the original card/reward and requires no new card. Exchange selection shows replacement catalog prices and variant stock, an estimated price difference, and admin links to the posted journal/period and credit note. For a positive NCM exchange difference, Admin approval configures that exact amount as COD on the replacement waybill; the service verifies the changed label before reporting successful NCM submission. The return leg stays at zero COD. NCM exchange downgrade refunds continue through the assigned distributor's evidence flow; self-delivery price differences continue through the distributor.
 9. Customer tracking follows the actual fulfillment route: NCM orders show carrier tracking, while distributor self-delivery uses the assigned distributor's status and dispatch/on-the-way/delivery timestamps. A completed self-delivery COD order is shown as delivered and collected.
 10. Auth tokens are stored in `localStorage` and refreshed through the auth interceptor.
 
@@ -527,10 +554,11 @@ This portal is clearly structured around the backend `marketing-cards` router an
 1. Admin logs in and receives a token.
 2. `PermissionsProvider` resolves role permissions.
 3. Shipping Rate Settings manage normal customer delivery tiers and four company-paid return/exchange settlement rates; the latter are snapshotted on approval and are not displayed as customer delivery charges.
-4. Storefront Content Settings updates the announcement bar, shared storefront header/footer logo, and three policy/benefit cards, including image upload, title, and description. Uploaded logo images are managed through the protected image-upload endpoint; removing a custom logo restores the bundled storefront default. The storefront reloads these values from the public content endpoint.
+4. Storefront Content Settings updates the announcement bar, shared storefront header/footer logo, homepage carousel slides, and three policy/benefit cards, including image uploads, headings, and descriptions. Carousel destinations remain fixed while slide copy and images are editable; removing a custom slide image restores catalog-image fallback. Uploaded images are managed through the protected image-upload endpoint, and the storefront reloads this content from the public endpoint.
 5. Route access is checked against the route-permission map.
 6. Each module calls the backend APIs for product, order, accounting, or access-management actions.
-7. The Returns page displays the distributor assigned to each distributor-handled order, its fulfillment status, and return-received date alongside evidence; settling a verified distributor refund still requires selecting the company treasury payout account.
+7. Marketing Cards includes an Own Store Analytics tab with date, campaign, province, and district filters. It reports campaign and offer redemption totals and actual checkout discounts recorded in Own Store orders; it does not infer a currency amount for partner-store redemptions.
+8. The Returns page displays the distributor assigned to each distributor-handled order, its fulfillment status, and return-received date alongside evidence; settling a verified distributor refund still requires selecting the company treasury payout account.
 
 ### Manufacturer flow
 

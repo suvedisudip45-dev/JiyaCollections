@@ -461,6 +461,117 @@ test("stale NCM status cannot regress delivered state or trigger repeat sale acc
   }
 });
 
+test("case-varied duplicate delivered status does not require reconciliation when its timestamp is older", async () => {
+  const delivery = {
+    id: "delivery-ncm-duplicate-delivered",
+    orderId: "order-ncm-duplicate-delivered",
+    state: "DELIVERED",
+    deliveredAt: new Date("2026-10-16T09:00:00.000Z"),
+    ncmOrderId: 12348,
+    codAmount: 0,
+    customerDeliveryCharge: 0,
+    ncmDeliveryCharge: 0,
+    ncmReconciliationRequired: false,
+    events: [{ occurredAt: new Date("2026-10-16T09:00:00.000Z") }],
+    order: { paymentMethod: "COD", payment: true },
+  };
+  let deliveryUpdate = null;
+  let accountingEventCount = 0;
+  const eventIdempotencyKeys = [];
+  const tx = {
+    deliveryEvent: {
+      create: async ({ data }) => {
+        eventIdempotencyKeys.push(data.idempotencyKey);
+        return { id: "delivery-event-duplicate-delivered" };
+      },
+    },
+    deliveryOrder: {
+      update: async ({ data }) => {
+        deliveryUpdate = data;
+        return { ...delivery, ...data };
+      },
+    },
+    order: { update: async () => {} },
+    orderAssignment: { updateMany: async () => ({ count: 1 }) },
+    accountingEvent: { upsert: async () => { accountingEventCount += 1; } },
+  };
+  const restore = statusLookupMocks(delivery, tx);
+
+  try {
+    const results = await applyNcmStatus({
+      payload: {
+        order_id: "12348",
+        status: "dElIvErEd",
+        event: "delivery_completed",
+        timestamp: "2026-10-16T08:00:00.000Z",
+      },
+    });
+    await applyNcmStatus({
+      payload: {
+        order_id: "12348",
+        status: "DELIVERED",
+        event: "DELIVERY_COMPLETED",
+        timestamp: "2026-10-16T08:00:00.000Z",
+      },
+    });
+
+    assert.equal(results[0].deliveryState, "DELIVERED");
+    assert.equal(results[0].stale, undefined);
+    assert.equal(results[0].reconciliationRequired, false);
+    assert.equal(deliveryUpdate.ncmReconciliationRequired, false);
+    assert.equal(eventIdempotencyKeys[0], eventIdempotencyKeys[1]);
+    assert.equal(accountingEventCount, 0);
+  } finally {
+    restore();
+  }
+});
+
+test("NCM Arrived at branch status records the destination branch", async () => {
+  const delivery = {
+    id: "delivery-ncm-arrived-branch",
+    orderId: "order-ncm-arrived-branch",
+    state: "IN_TRANSIT",
+    ncmOrderId: 12351,
+    codAmount: 0,
+    customerDeliveryCharge: 0,
+    ncmDeliveryCharge: 0,
+    ncmReconciliationRequired: false,
+    events: [],
+    order: { paymentMethod: "COD", payment: false },
+  };
+  let deliveryUpdate = null;
+  const tx = {
+    deliveryEvent: { create: async () => ({ id: "delivery-event-arrived-branch" }) },
+    deliveryOrder: {
+      update: async ({ data }) => {
+        deliveryUpdate = data;
+        return { ...delivery, ...data };
+      },
+    },
+    order: { update: async () => {} },
+    orderAssignment: { updateMany: async () => ({ count: 1 }) },
+  };
+  const restore = statusLookupMocks(delivery, tx);
+
+  try {
+    const results = await applyNcmStatus({
+      payload: {
+        order_id: "12351",
+        status: "Arrived at Pokhara Branch",
+        event: "order_arrived",
+        timestamp: "2026-10-16T10:00:00.000Z",
+      },
+    });
+
+    assert.equal(results[0].deliveryState, "ARRIVED_AT_DESTINATION");
+    assert.equal(results[0].reconciliationRequired, false);
+    assert.equal(deliveryUpdate.destinationBranchName, "Pokhara Branch");
+    assert.equal(deliveryUpdate.state, "ARRIVED_AT_DESTINATION");
+  } finally {
+    restore();
+  }
+});
+
 test("older delivered status cannot advance an order or post accounting", async () => {
   const delivery = {
     id: "delivery-ncm-old-delivered",

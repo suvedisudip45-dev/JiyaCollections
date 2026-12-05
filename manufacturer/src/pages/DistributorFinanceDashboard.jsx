@@ -430,7 +430,7 @@ const DistributorFinanceDashboard = () => {
                     Transfer evidence (JPG/PNG, max 8 MB)
                     <input
                       type="file"
-                      accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+                      accept=".jpg,.jpeg,.jfif,.png,image/jpeg,image/png"
                       onChange={(event) => setRequestEvidence((current) => ({
                         ...current,
                         [request.id]: { ...current[request.id], evidenceFile: event.target.files?.[0] || null },

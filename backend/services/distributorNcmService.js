@@ -47,10 +47,29 @@ export const normalizeDistributorNcmStatusFilter = (status) => {
 export const canReapplyNcmSubmission = (delivery) =>
   delivery?.state === "SUBMISSION_FAILED" && delivery.ncmOrderId == null;
 
+const ncmHandoffAttemptWhere = (deliveryOrderId) => ({
+  deliveryOrderId,
+  OR: [
+    { result: { in: ["STARTED", "UNKNOWN", "SUCCESS"] } },
+    { result: "FAILED", OR: [{ httpStatus: null }, { httpStatus: { gte: 500 } }] },
+  ],
+});
+
+const hasNcmCarrierHandoff = ({ delivery, attempt }) => Boolean(
+  delivery?.ncmOrderId ||
+  attempt ||
+  ["NCM_SUBMISSION_STARTED", "NCM_CREATED", "PICKUP_CONFIRMED", "IN_TRANSIT", "ARRIVED_AT_DESTINATION", "OUT_FOR_DELIVERY", "DELIVERED", "RETURN_REQUESTED"]
+    .includes(String(delivery?.state || "").toUpperCase()),
+);
+
+const safeNcmDraftStates = new Set(["READY_TO_DELIVER", "SUBMISSION_PENDING", "SUBMISSION_FAILED", "CANCELLED"]);
+
 export const holdDistributorOrderForDelivery = async ({
   distributorId,
   assignmentId,
   deliveryType,
+  confirmReturnedToHub = false,
+  returnReason = "",
   actorContext = {},
   client = prisma,
 } = {}) => {
@@ -63,9 +82,49 @@ export const holdDistributorOrderForDelivery = async ({
   if (!assignment) throw fail("Assigned order not found for this distributor hub.", 404, "ASSIGNMENT_NOT_FOUND");
 
   const currentStatus = String(assignment.status || "").toLowerCase();
-  const alreadyHeld = currentStatus === "on_hold" && parseNotes(assignment.notes).deliveryOnHold === true;
-  if (currentStatus !== "package_details_complete" && !alreadyHeld) {
-    throw fail("Complete package details before placing this order on hold.", 409, "INVALID_DELIVERY_HOLD_STATE");
+  const notes = parseNotes(assignment.notes);
+  const alreadyHeld = currentStatus === "on_hold" && notes.deliveryOnHold === true;
+  const dispatchedSelfDelivery = String(assignment.deliveryType || "").toUpperCase() === "SELF_DELIVERY" && (
+    Boolean(assignment.dispatchedAt) || [
+    "dispatched",
+    "on_the_way",
+    "out_for_delivery",
+    "customer_not_found",
+    "undelivered",
+    ].includes(currentStatus)
+  );
+  const returnNote = String(returnReason || "").trim();
+  const confirmedReturnToHub = deliveryType === "NCM" &&
+    dispatchedSelfDelivery &&
+    confirmReturnedToHub === true &&
+    returnNote.length >= 10 &&
+    returnNote.length <= 500;
+  const readySelfDelivery = currentStatus === "ready_for_pickup" &&
+    String(assignment.deliveryType || "").toUpperCase() === "SELF_DELIVERY" &&
+    !assignment.dispatchedAt;
+  if (
+    currentStatus !== "package_details_complete" &&
+    !alreadyHeld &&
+    !readySelfDelivery &&
+    !confirmedReturnToHub
+  ) {
+    throw fail(
+      dispatchedSelfDelivery
+        ? "Confirm that the parcel has physically returned to the hub and provide a reason before switching it to NCM."
+        : "Complete package details before changing the delivery method.",
+      409,
+      dispatchedSelfDelivery ? "SELF_DELIVERY_RETURN_CONFIRMATION_REQUIRED" : "INVALID_DELIVERY_HOLD_STATE",
+    );
+  }
+  if (dispatchedSelfDelivery && deliveryType === "NCM" && !confirmedReturnToHub) {
+    throw fail(
+      "Confirm that the parcel has physically returned to the hub and provide a reason before switching it to NCM.",
+      409,
+      "SELF_DELIVERY_RETURN_CONFIRMATION_REQUIRED",
+    );
+  }
+  if (dispatchedSelfDelivery && deliveryType !== "NCM") {
+    throw fail("A dispatched self-delivery order can only switch to NCM after hub-return confirmation.", 409, "INVALID_DELIVERY_HOLD_STATE");
   }
 
   const order = await client.order.findUnique({ where: { id: assignment.orderId } });
@@ -73,9 +132,20 @@ export const holdDistributorOrderForDelivery = async ({
 
   const existingDelivery = await client.deliveryOrder.findUnique({
     where: { orderId: assignment.orderId },
-    select: { id: true },
+    select: { id: true, state: true, ncmOrderId: true },
   });
-  if (existingDelivery) throw fail("An NCM delivery has already been prepared for this order.", 409, "DELIVERY_ALREADY_PREPARED");
+  const submissionAttempt = existingDelivery
+    ? await client.ncmRequestAttempt.findFirst({
+        where: ncmHandoffAttemptWhere(existingDelivery.id),
+        select: { id: true },
+      })
+    : null;
+  if (existingDelivery && (
+    hasNcmCarrierHandoff({ delivery: existingDelivery, attempt: submissionAttempt }) ||
+    !safeNcmDraftStates.has(String(existingDelivery.state || "").toUpperCase())
+  )) {
+    throw fail("An NCM pickup may already be in progress. Reconcile its carrier status before changing delivery method.", 409, "DELIVERY_ALREADY_PREPARED");
+  }
 
   if (deliveryType === "SELF_DELIVERY") {
     const [distributor, address] = await Promise.all([
@@ -98,15 +168,35 @@ export const holdDistributorOrderForDelivery = async ({
     }
   }
 
-  const notes = parseNotes(assignment.notes);
   const now = new Date();
   const heldNotes = JSON.stringify({
     ...notes,
     deliveryOnHold: true,
     deliveryOnHoldAt: now.toISOString(),
+    ...(confirmedReturnToHub ? {
+      selfDeliveryReturnedToHubAt: now.toISOString(),
+      selfDeliveryReturnedToHubBy: actorContext.actorId || distributorId,
+      selfDeliveryReturnReason: returnNote,
+    } : {}),
   });
 
   return client.$transaction(async (tx) => {
+    const currentDelivery = await tx.deliveryOrder.findUnique({
+      where: { orderId: assignment.orderId },
+      select: { id: true, state: true, ncmOrderId: true },
+    });
+    const currentAttempt = currentDelivery
+      ? await tx.ncmRequestAttempt.findFirst({
+          where: ncmHandoffAttemptWhere(currentDelivery.id),
+          select: { id: true },
+        })
+      : null;
+    if (currentDelivery && (
+      hasNcmCarrierHandoff({ delivery: currentDelivery, attempt: currentAttempt }) ||
+      !safeNcmDraftStates.has(String(currentDelivery.state || "").toUpperCase())
+    )) {
+      throw fail("An NCM pickup may already be in progress. Reconcile its carrier status before changing delivery method.", 409, "DELIVERY_ALREADY_PREPARED");
+    }
     const updated = await tx.orderAssignment.updateMany({
       where: {
         id: assignment.id,
@@ -121,9 +211,48 @@ export const holdDistributorOrderForDelivery = async ({
     });
     if (updated.count !== 1) throw fail("The order changed while being placed on hold. Refresh and try again.", 409, "DELIVERY_HOLD_CONFLICT");
 
+    if (deliveryType === "SELF_DELIVERY" && currentDelivery && currentDelivery.state !== "CANCELLED") {
+      const deliveryUpdated = await tx.deliveryOrder.updateMany({
+        where: { id: currentDelivery.id, state: currentDelivery.state, ncmOrderId: null },
+        data: { state: "CANCELLED" },
+      });
+      if (deliveryUpdated.count !== 1) {
+        throw fail("The NCM draft changed while switching delivery methods. Refresh and try again.", 409, "DELIVERY_HOLD_CONFLICT");
+      }
+      await tx.deliveryEvent.create({
+        data: {
+          deliveryOrderId: currentDelivery.id,
+          orderId: assignment.orderId,
+          source: "DISTRIBUTOR",
+          eventType: "LOCAL_NCM_DRAFT_CANCELLED_FOR_SELF_DELIVERY",
+          fromState: currentDelivery.state,
+          toState: "CANCELLED",
+          actorId: actorContext.actorId || distributorId,
+          idempotencyKey: `self-delivery-method-switch:${currentDelivery.id}:${now.getTime()}`,
+        },
+      });
+    }
+    if (confirmedReturnToHub) {
+      await tx.deliveryManifestStop.updateMany({
+        where: {
+          assignmentId: assignment.id,
+          status: { in: ["PENDING", "IN_TRANSIT"] },
+          manifest: { status: { in: ["ASSIGNED", "IN_TRANSIT"] } },
+        },
+        data: { status: "RESCHEDULED" },
+      });
+      await tx.deliveryOtpChallenge.updateMany({
+        where: { orderId: assignment.orderId, status: "PENDING" },
+        data: { status: "SUPERSEDED", activeOrderKey: null },
+      });
+    }
+
     await tx.order.update({
       where: { id: order.id },
-      data: { fulfillmentStatus: "on_hold" },
+      data: {
+        fulfillmentStatus: "on_hold",
+        ...(confirmedReturnToHub ? { status: "Packing" } : {}),
+      },
     });
     await recordSystemAudit(
       {
@@ -133,18 +262,26 @@ export const holdDistributorOrderForDelivery = async ({
         ...actorContext,
       },
       {
-        action: "DISTRIBUTOR_ORDER_HELD_FOR_DELIVERY",
+        action: confirmedReturnToHub
+          ? "DISTRIBUTOR_SELF_DELIVERY_RETURNED_TO_HUB_SWITCHED_TO_NCM"
+          : "DISTRIBUTOR_ORDER_HELD_FOR_DELIVERY",
         entityType: "Order",
         entityId: order.id,
         beforeState: { status: assignment.status, deliveryType: assignment.deliveryType },
-        afterState: { status: "on_hold", deliveryType },
+        afterState: {
+          status: "on_hold",
+          deliveryType,
+          ...(confirmedReturnToHub ? { returnedToHubConfirmed: true, returnReason: returnNote } : {}),
+        },
       },
       { client: tx },
     );
 
     return {
       success: true,
-      message: `${deliveryType === "NCM" ? "NCM" : "Self-delivery"} order placed on hold.`,
+      message: confirmedReturnToHub
+        ? "Parcel return to the hub confirmed. The order is now held for NCM pickup."
+        : `${deliveryType === "NCM" ? "NCM" : "Self-delivery"} order placed on hold.`,
       assignmentId: assignment.id,
       orderId: assignment.orderId,
       deliveryType,

@@ -730,7 +730,14 @@ export const getCardMetrics = async () => {
     prisma.marketingCardOrder.count(),
     prisma.marketingCardOrder.count({ where: { order: { fulfillmentStatus: "delivered" } } }),
     prisma.marketingCardCustomer.count({ where: { status: "ACTIVE" } }),
-    prisma.marketingBenefitRedemption.count({ where: { status: "REDEEMED" } }),
+    prisma.marketingBenefitRedemption.count({
+      where: {
+        OR: [
+          { status: "REDEEMED" },
+          { status: "SUSPENDED", suspendedFromStatus: "REDEEMED" },
+        ],
+      },
+    }),
   ]);
   return {
     physical: Object.fromEntries(physicalStatuses.map((item) => [item.physicalStatus, item._count._all])),

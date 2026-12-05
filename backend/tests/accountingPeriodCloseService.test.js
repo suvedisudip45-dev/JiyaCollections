@@ -8,6 +8,7 @@ import {
   reviewAccountingPeriodClose,
   reviewAccountingPeriodReopen,
   submitAccountingPeriodClose,
+  STANDARD_ACCOUNTING_PERIOD_CLOSE_CHECKLIST,
 } from "../services/accountingPeriodCloseService.js";
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
@@ -24,10 +25,22 @@ const createMockClient = () => {
       fiscalYear: { id: "fy-1", name: "2083/2084", status: "OPEN" },
     },
     events: [],
+    checklistTemplates: [{
+      version: 1,
+      isActive: true,
+      items: clone(STANDARD_ACCOUNTING_PERIOD_CLOSE_CHECKLIST),
+    }],
     audits: [],
     failAudit: false,
   };
   const tx = {
+    accountingPeriodCloseChecklistTemplate: {
+      findMany: async ({ where, take }) => clone(state.checklistTemplates
+        .filter((template) => template.isActive === where.isActive)
+        .sort((left, right) => right.version - left.version)
+        .slice(0, take)),
+      findUnique: async ({ where }) => clone(state.checklistTemplates.find((template) => template.version === where.version) || null),
+    },
     accountingPeriod: {
       findUnique: async ({ where }) => (where.id === state.period.id ? clone(state.period) : null),
       updateMany: async ({ where, data }) => {
@@ -78,7 +91,7 @@ const createMockClient = () => {
   return { client, state };
 };
 
-const makeChecklist = () => getAccountingPeriodCloseChecklist().map((item) => ({
+const makeChecklist = () => STANDARD_ACCOUNTING_PERIOD_CLOSE_CHECKLIST.map((item) => ({
   key: item.key,
   status: "COMPLETE",
   evidenceReference: `evidence:${item.key}`,
@@ -104,6 +117,7 @@ test("period close requires complete evidenced checklist items and records a rep
   const input = {
     periodId: "period-1",
     checklist: makeChecklist(),
+    checklistVersion: 1,
     idempotencyKey: "close-submit-0001",
     actor: actor("preparer"),
     client,
@@ -112,7 +126,8 @@ test("period close requires complete evidenced checklist items and records a rep
   const replay = await submitAccountingPeriodClose(input);
 
   assert.equal(submitted.event.eventType, "CLOSE_SUBMITTED");
-  assert.equal(submitted.event.checklistSnapshot.items.length, getAccountingPeriodCloseChecklist().length);
+  assert.equal(submitted.event.checklistSnapshot.version, 1);
+  assert.equal(submitted.event.checklistSnapshot.items.length, STANDARD_ACCOUNTING_PERIOD_CLOSE_CHECKLIST.length);
   assert.equal(replay.isReplay, true);
   await assert.rejects(() => submitAccountingPeriodClose({
     ...input,
@@ -122,6 +137,56 @@ test("period close requires complete evidenced checklist items and records a rep
   }), { code: "IDEMPOTENCY_KEY_REUSED" });
   assert.equal(state.events.length, 1);
   assert.equal(state.audits.length, 1);
+});
+
+test("period close checklist is loaded from the active database template and submissions pin its version", async () => {
+  const { client, state } = createMockClient();
+  const activeChecklist = await getAccountingPeriodCloseChecklist(client);
+  assert.equal(activeChecklist.version, 1);
+  assert.deepEqual(activeChecklist.items, STANDARD_ACCOUNTING_PERIOD_CLOSE_CHECKLIST.map((item) => ({
+    key: item.key,
+    label: item.label,
+    mayBeNotApplicable: item.mayBeNotApplicable || false,
+  })));
+
+  const updatedItems = [
+    ...STANDARD_ACCOUNTING_PERIOD_CLOSE_CHECKLIST,
+    { key: "new_review", label: "Additional review" },
+  ];
+  state.checklistTemplates[0].isActive = false;
+  state.checklistTemplates.push({ version: 2, isActive: true, items: updatedItems });
+
+  const submission = await submitAccountingPeriodClose({
+    periodId: "period-1",
+    checklist: makeChecklist(),
+    checklistVersion: 1,
+    idempotencyKey: "close-template-version-1",
+    actor: actor("preparer"),
+    client,
+  });
+  assert.equal(submission.event.checklistSnapshot.version, 1);
+  assert.equal(submission.event.checklistSnapshot.items.length, STANDARD_ACCOUNTING_PERIOD_CLOSE_CHECKLIST.length);
+
+  const versionTwo = createMockClient();
+  versionTwo.state.checklistTemplates = [
+    { version: 1, isActive: false, items: clone(STANDARD_ACCOUNTING_PERIOD_CLOSE_CHECKLIST) },
+    { version: 2, isActive: true, items: clone(updatedItems) },
+  ];
+  const updatedChecklist = await getAccountingPeriodCloseChecklist(versionTwo.client);
+  const updatedSubmission = await submitAccountingPeriodClose({
+    periodId: "period-1",
+    checklist: [
+      ...makeChecklist(),
+      { key: "new_review", status: "COMPLETE", evidenceReference: "evidence:new_review", notes: "" },
+    ],
+    checklistVersion: updatedChecklist.version,
+    idempotencyKey: "close-template-version-2",
+    actor: actor("preparer"),
+    client: versionTwo.client,
+  });
+  assert.equal(updatedChecklist.version, 2);
+  assert.equal(updatedSubmission.event.checklistSnapshot.version, 2);
+  assert.equal(updatedSubmission.event.checklistSnapshot.items.length, updatedItems.length);
 });
 
 test("period close approval requires a different actor and locks the period", async () => {

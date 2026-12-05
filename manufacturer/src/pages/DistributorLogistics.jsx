@@ -540,7 +540,7 @@ const DistributorLogistics = () => {
                             <div>
                               <label className="block text-xs font-semibold text-slate-800">
                                 Delivery photo (JPG/PNG, max 8 MB)
-                                <input type="file" accept="image/jpeg,image/png" onChange={(event) => updateForm("photo", event.target.files?.[0] || null)} className="mt-1 block w-full text-xs" />
+                                <input type="file" accept="image/jpeg,.jfif,image/png" onChange={(event) => updateForm("photo", event.target.files?.[0] || null)} className="mt-1 block w-full text-xs" />
                               </label>
                               <div className="mt-3">
                                 <SignatureCapture key={selectedStop.id} value={form.signatureData} onChange={(value) => updateForm("signatureData", value)} />

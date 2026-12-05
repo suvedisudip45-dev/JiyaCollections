@@ -63,6 +63,8 @@ const OrderDetail = () => {
   const [deliveryInstruction, setDeliveryInstruction] = useState("");
   const [deliveryChoiceState, setDeliveryChoiceState] = useState({ assignmentId: null, value: "NCM" });
   const [actionLoading, setActionLoading] = useState(false);
+  const [selfDeliveryReturnConfirmed, setSelfDeliveryReturnConfirmed] = useState(false);
+  const [selfDeliveryReturnReason, setSelfDeliveryReturnReason] = useState("");
   const [storyLetter, setStoryLetter] = useState(null);
   const [marketingCard, setMarketingCard] = useState(null);
   const [marketingCardLoading, setMarketingCardLoading] = useState(false);
@@ -394,6 +396,45 @@ const OrderDetail = () => {
     }
   };
 
+  const switchDistributorDeliveryMethod = async (deliveryType, returnToHub = false) => {
+    if (!isDistributor || actionLoading) return;
+    setActionLoading(true);
+    try {
+      const response = deliveryType === "SELF_DELIVERY"
+        ? await axios.post(
+            `${backendUrl}/api/distributor/orders/${id}/self-delivery`,
+            {},
+            { headers: { token } },
+          )
+        : await axios.post(
+            `${backendUrl}/api/distributor/orders/${id}/hold`,
+            {
+              deliveryType: "NCM",
+              ...(returnToHub ? {
+                confirmReturnedToHub: selfDeliveryReturnConfirmed,
+                returnReason: selfDeliveryReturnReason.trim(),
+              } : {}),
+            },
+            { headers: { token } },
+          );
+      if (!response.data?.success) throw new Error(response.data?.message || "Delivery method could not be changed.");
+      toast.success(response.data.message || "Delivery method updated.");
+      setSelfDeliveryReturnConfirmed(false);
+      setSelfDeliveryReturnReason("");
+      await fetchAssignment();
+    } catch (error) {
+      toast.error(error.response?.data?.message || error.message || "Delivery method could not be changed.");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const submitSelfDeliveryReturnToHub = async (event) => {
+    event.preventDefault();
+    if (!selfDeliveryReturnConfirmed || selfDeliveryReturnReason.trim().length < 10) return;
+    await switchDistributorDeliveryMethod("NCM", true);
+  };
+
   const handleAccept = async () => {
     setActionLoading(true);
     try {
@@ -582,7 +623,7 @@ const OrderDetail = () => {
     { key: "quality_check", label: lettersEnabled ? "Customer letter" : "Quality check", description: lettersEnabled ? "Print and include the customer’s required letter." : "Verify the received products, variants, and condition." },
     { key: "letter_ready", label: "Packing checklist", description: "Confirm the order contents, address, and parcel readiness." },
     { key: "checklist_complete", label: "Pack order", description: "Securely pack and seal the verified order." },
-    { key: "packed", label: "Package details", description: "Enter parcel dimensions and weight; description must be 50 characters or fewer." },
+    { key: "packed", label: "Package details", description: "Enter parcel type and weight; description must be 50 characters or fewer." },
     { key: "package_details_complete", label: "Choose delivery", description: "Choose self-delivery when available or NCM pickup, then hold the packed order." },
     { key: "on_hold", label: "On hold", description: "This order is waiting in the selected delivery queue." },
   ];
@@ -624,6 +665,9 @@ const OrderDetail = () => {
       ? WORKFLOW_STEPS.length + DISTRIBUTOR_DELIVERY_STEPS.length + returnStepIndex
       : workflowIndex;
   const selfDeliveryAvailable = Boolean(isDistributor && assignment.selfDeliveryAvailable);
+  const requiresHubReturnConfirmation = isDistributor &&
+    String(assignment.deliveryType || "").toUpperCase() === "SELF_DELIVERY" &&
+    ["dispatched", "on_the_way", "out_for_delivery", "customer_not_found", "undelivered"].includes(assignmentStatus);
   const deliveryActionLabel = workflowStatus === "package_details_complete"
     ? isDistributor
       ? "Hold order"
@@ -779,6 +823,26 @@ const OrderDetail = () => {
         {workflowStatus === "on_hold" && (
           <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-4 text-xs text-amber-950">
             <p className="font-bold">Order held for {assignment.deliveryType === "NCM" ? "NCM batch booking" : "self-delivery"}.</p>
+            {assignment.deliveryType === "NCM" && selfDeliveryAvailable && (
+              <button
+                type="button"
+                onClick={() => switchDistributorDeliveryMethod("SELF_DELIVERY")}
+                disabled={actionLoading}
+                className="mt-3 rounded-lg border border-emerald-300 bg-white px-3 py-2 font-semibold text-emerald-800 disabled:opacity-50"
+              >
+                {actionLoading ? "Switching..." : "Switch to self-delivery"}
+              </button>
+            )}
+            {assignment.deliveryType === "SELF_DELIVERY" && (
+              <button
+                type="button"
+                onClick={() => switchDistributorDeliveryMethod("NCM")}
+                disabled={actionLoading}
+                className="mt-3 rounded-lg border border-sky-300 bg-white px-3 py-2 font-semibold text-sky-800 disabled:opacity-50"
+              >
+                {actionLoading ? "Switching..." : "Switch to NCM"}
+              </button>
+            )}
             <Link
               to={assignment.deliveryType === "NCM" ? "/ncm" : "/distributor/deliveries"}
               className="mt-2 inline-flex font-bold underline underline-offset-2"
@@ -787,7 +851,54 @@ const OrderDetail = () => {
             </Link>
           </div>
         )}
-        {workflowStatus === "ready_for_pickup" && isDistributor && assignment.deliveryType === "SELF_DELIVERY" && <p className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-4 text-xs font-semibold text-emerald-900">Self-delivery selected. Track and complete this order in Self-Delivery Management.</p>}
+        {workflowStatus === "ready_for_pickup" && isDistributor && assignment.deliveryType === "SELF_DELIVERY" && (
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-4 text-xs font-semibold text-emerald-900">
+            <p>Self-delivery selected. Track and complete this order in Self-Delivery Management.</p>
+            <button
+              type="button"
+              onClick={() => switchDistributorDeliveryMethod("NCM")}
+              disabled={actionLoading}
+              className="mt-3 rounded-lg border border-sky-300 bg-white px-3 py-2 text-sky-800 disabled:opacity-50"
+            >
+              {actionLoading ? "Switching..." : "Switch to NCM before dispatch"}
+            </button>
+          </div>
+        )}
+        {requiresHubReturnConfirmation && (
+          <form onSubmit={submitSelfDeliveryReturnToHub} className="space-y-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-4 text-xs text-amber-950">
+            <div>
+              <p className="font-bold">Switch dispatched parcel to NCM</p>
+              <p className="mt-1">First physically return the parcel to your hub. NCM pickup is not created until you confirm the return below.</p>
+            </div>
+            <label className="flex items-start gap-2 font-semibold">
+              <input
+                type="checkbox"
+                required
+                checked={selfDeliveryReturnConfirmed}
+                onChange={(event) => setSelfDeliveryReturnConfirmed(event.target.checked)}
+                className="mt-0.5"
+              />
+              I confirm the parcel is back at this hub and ready for NCM pickup.
+            </label>
+            <textarea
+              required
+              minLength={10}
+              maxLength={500}
+              rows={2}
+              value={selfDeliveryReturnReason}
+              onChange={(event) => setSelfDeliveryReturnReason(event.target.value)}
+              placeholder="Explain why the parcel was returned and needs NCM delivery."
+              className="w-full rounded-lg border border-amber-200 bg-white p-3 text-slate-800"
+            />
+            <button
+              type="submit"
+              disabled={actionLoading || !selfDeliveryReturnConfirmed || selfDeliveryReturnReason.trim().length < 10}
+              className="rounded-lg bg-amber-800 px-3 py-2 font-semibold text-white disabled:opacity-50"
+            >
+              {actionLoading ? "Confirming..." : "Confirm return & switch to NCM"}
+            </button>
+          </form>
+        )}
       </FulfillmentProgressStepper>
 
       {/* Main Grid */}
@@ -1149,8 +1260,8 @@ const OrderDetail = () => {
             <p className="text-xs text-slate-500">
             {isDistributor
               ? isDispatchLocked
-                ? "Saved parcel type, contents, weight, dimensions, and handling notes."
-                : "Confirm the parcel type, short contents description, weight, and dimensions before booking delivery."
+                ? "Saved parcel type, contents, weight, and handling notes."
+                : "Confirm the parcel type, short contents description, and weight before booking delivery."
               : "Ensure proper packaging, tag inspection, and correct box dimensions before handing over to the delivery partner."}
             </p>
 
@@ -1234,22 +1345,24 @@ const OrderDetail = () => {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Package Dimensions (L x W x H cm)
-                </label>
-                <div className="relative">
-                  <Layers className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    placeholder="e.g. 30 x 20 x 5 cm"
-                    value={packageDimensions}
-                    disabled={isDispatchLocked}
-                    onChange={(e) => setPackageDimensions(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-500 disabled:cursor-not-allowed disabled:opacity-60"
-                  />
+              {!isDistributor && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Package Dimensions (L x W x H cm)
+                  </label>
+                  <div className="relative">
+                    <Layers className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      placeholder="e.g. 30 x 20 x 5 cm"
+                      value={packageDimensions}
+                      disabled={isDispatchLocked}
+                      onChange={(e) => setPackageDimensions(e.target.value)}
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-500 disabled:cursor-not-allowed disabled:opacity-60"
+                    />
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
 
             <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">

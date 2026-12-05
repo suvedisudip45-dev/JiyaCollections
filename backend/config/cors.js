@@ -35,13 +35,7 @@ export const getAllowedOrigins = () => {
   const origins = [
     ...DEFAULT_ALLOWED_ORIGINS,
     ...parseOrigins(process.env.CORS_ALLOWED_ORIGINS),
-    ...parseOrigins(process.env.ACCEPTED_URL),
-    ...parseOrigins(process.env.FRONTEND_URL),
-    ...parseOrigins(process.env.ADMIN_URL),
-    ...parseOrigins(process.env.MANUFACTURER_URL),
-    ...parseOrigins(process.env.MARKETING_URL),
   ];
-
 
   return [...new Set(origins.filter(Boolean))];
 };

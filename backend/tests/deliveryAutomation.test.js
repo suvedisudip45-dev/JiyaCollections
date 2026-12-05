@@ -196,9 +196,21 @@ test("NCM webhook variations normalize and resolve all supported identifiers", (
   assert.equal(normalizeDeliveryStatus("pickup_completed").assignmentStatus, "picked_up");
   assert.equal(normalizeDeliveryStatus("delivery_completed").assignmentStatus, "delivered");
   assert.equal(normalizeDeliveryStatus("Delivered").deliveryState, "DELIVERED");
+  assert.equal(normalizeDeliveryStatus("dElIvErEd").deliveryState, "DELIVERED");
   assert.equal(normalizeDeliveryStatus("", "delivery_completed").deliveryState, "DELIVERED");
+  assert.deepEqual(normalizeDeliveryStatus("Arrived at Pokhara Branch"), {
+    deliveryState: "ARRIVED_AT_DESTINATION",
+    assignmentStatus: "arrived_at_destination",
+    fulfillmentStatus: "arrived_at_destination",
+    canonicalStatus: "Arrived",
+    destinationBranchName: "Pokhara Branch",
+  });
+  assert.equal(
+    normalizeDeliveryStatus("arrived at Pokhara Branch", "order_arrived").destinationBranchName,
+    "Pokhara Branch"
+  );
   assert.equal(normalizeDeliveryStatus("not delivered").deliveryState, "NEEDS_RECONCILIATION");
-  assert.equal(normalizeDeliveryStatus("undelivered").deliveryState, "NEEDS_RECONCILIATION");
+  assert.equal(normalizeDeliveryStatus("undelivered").deliveryState, "CUSTOMER_NOT_FOUND");
   assert.equal(normalizeDeliveryStatus("delivery incomplete").deliveryState, "NEEDS_RECONCILIATION");
   assert.equal(normalizeDeliveryStatus("Not delivered", "delivery_completed").deliveryState, "NEEDS_RECONCILIATION");
   assert.equal(normalizeDeliveryStatus("Delivered", "order_return").deliveryState, "NEEDS_RECONCILIATION");

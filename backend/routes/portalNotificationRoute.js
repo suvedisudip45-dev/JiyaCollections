@@ -1,5 +1,5 @@
 import express from "express";
-import { authenticate } from "../middleware/unifiedAuth.js";
+import { authenticate, authorize } from "../middleware/unifiedAuth.js";
 import {
   listPortalNotificationsController,
   markPortalNotificationReadController,
@@ -7,7 +7,14 @@ import {
 } from "../controllers/portalNotificationController.js";
 
 const portalNotificationRouter = express.Router();
-const supportedRoles = new Set(["ADMIN", "MANUFACTURER", "DISTRIBUTOR"]);
+const supportedRoles = new Set([
+  "ADMIN",
+  "CUSTOMER",
+  "MANUFACTURER",
+  "DISTRIBUTOR",
+  "DRIVER",
+  "MARKETING_PARTNER",
+]);
 
 portalNotificationRouter.use(authenticate, (req, res, next) => {
   const role = String(req.auth?.role || "").toUpperCase();
@@ -21,8 +28,8 @@ portalNotificationRouter.use(authenticate, (req, res, next) => {
   return next();
 });
 
-portalNotificationRouter.get("/", listPortalNotificationsController);
-portalNotificationRouter.get("/unread-count", unreadPortalNotificationCountController);
-portalNotificationRouter.patch("/:id/read", markPortalNotificationReadController);
+portalNotificationRouter.get("/", authorize("portal_notifications:read"), listPortalNotificationsController);
+portalNotificationRouter.get("/unread-count", authorize("portal_notifications:read"), unreadPortalNotificationCountController);
+portalNotificationRouter.patch("/:id/read", authorize("portal_notifications:mark_read"), markPortalNotificationReadController);
 
 export default portalNotificationRouter;

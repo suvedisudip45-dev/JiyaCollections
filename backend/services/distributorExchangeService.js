@@ -5,6 +5,7 @@ import { syncProductStock } from "./stockSyncService.js";
 import { postOrderExchangeAccounting } from "./accountingPostingEngine.js";
 import { accrueDistributorServiceCharge } from "./distributorServiceEarningService.js";
 import { validatePaperBillChoice } from "./paperBillService.js";
+import { releaseMarketingCardExchangeLock } from "./marketingCardRewardSuspensionService.js";
 
 const parseArray = (value) => {
   if (Array.isArray(value)) return value;
@@ -382,6 +383,12 @@ export const processDistributorExchange = async ({
         replacementDeliveredAt: now,
         completedAt: now,
       },
+    });
+    await releaseMarketingCardExchangeLock({
+      client: tx,
+      cardId: request.cardId,
+      exchangeRequestId: request.id,
+      reason: "EXCHANGE_COMPLETED",
     });
     await postExchangeAccounting({ exchangeRequest: updated, client: tx });
     if (updated.deliveryRoute === "DISTRIBUTOR" && Number(updated.logisticsSettlementAmount || 0) > 0) {

@@ -13,29 +13,12 @@ import {
   transliterateToNepali,
   parseStructuredDescription,
 } from "../utils/nepaliTransliteration.js";
-import { toStorefrontProduct } from "../utils/storefrontProductResponse.js";
+import {
+  STOREFRONT_PRODUCT_SELECT,
+  toStorefrontProduct,
+} from "../utils/storefrontProductResponse.js";
 import { parseProductVariants } from "../utils/productVariants.js";
-
-const STOREFRONT_PRODUCT_SELECT = {
-  id: true,
-  name: true,
-  nepaliName: true,
-  description: true,
-  price: true,
-  image: true,
-  category: true,
-  subCategory: true,
-  sizes: true,
-  colors: true,
-  colorImages: true,
-  variants: true,
-  bestseller: true,
-  newInStore: true,
-  isUnisex: true,
-  discount: true,
-  stockQuantity: true,
-  date: true,
-};
+import { createStorefrontProductAnnouncement } from "../services/portalNotificationService.js";
 
 // Helper: safely convert Prisma JSON field to plain array
 const toImageArray = (val) => {
@@ -168,6 +151,7 @@ const addProduct = async (req, res) => {
       costPrice,
       stockQuantity,
       lowStockThreshold,
+      lowStockAlert,
       colorImages,
       variants,
       published,
@@ -322,6 +306,7 @@ const addProduct = async (req, res) => {
       costPrice: numCostPrice,
       stockQuantity: Math.max(0, qty),
       lowStockThreshold: numLowStockThreshold,
+      lowStockAlert: lowStockAlert === "true" || lowStockAlert === true,
       colors: [...new Set(parsedVariants.map((variant) => variant.color))],
       colorImages: parsedColorImages.map(({ color, image }) => ({ color, image })),
       variants: parsedVariants,
@@ -329,23 +314,31 @@ const addProduct = async (req, res) => {
       date: BigInt(Date.now()),
     };
 
-    const newProduct = await prisma.product.create({ data: productData });
+    await prisma.$transaction(async (tx) => {
+      const newProduct = await tx.product.create({ data: productData });
 
-    // Log initial stock
-    if (qty > 0) {
-      await prisma.stockLog.create({
-        data: {
+      if (qty > 0) {
+        await tx.stockLog.create({
+          data: {
+            productId: newProduct.id,
+            productName: cleanName,
+            previousQty: 0,
+            newQty: qty,
+            changeQty: qty,
+            reason: "INITIAL_STOCK",
+            note: "Stock set during product creation",
+            source: "admin",
+          },
+        });
+      }
+
+      if (newProduct.published) {
+        await createStorefrontProductAnnouncement(tx, {
           productId: newProduct.id,
-          productName: cleanName,
-          previousQty: 0,
-          newQty: qty,
-          changeQty: qty,
-          reason: "INITIAL_STOCK",
-          note: "Stock set during product creation",
-          source: "admin",
-        },
-      });
-    }
+          productName: newProduct.name,
+        });
+      }
+    });
 
     res.json({ success: true, message: "Product Added with Varieties" });
   } catch (error) {
@@ -374,6 +367,7 @@ const updateProduct = async (req, res) => {
       costPrice,
       stockQuantity,
       lowStockThreshold,
+      lowStockAlert,
       colorImages,
       variants,
       published,
@@ -568,6 +562,9 @@ const updateProduct = async (req, res) => {
       ...(validatedCostPrice !== undefined && { costPrice: validatedCostPrice }),
       stockQuantity: Math.max(0, newQty),
       ...(lowStockThreshold !== undefined && { lowStockThreshold: Math.max(0, parseInt(lowStockThreshold, 10)) }),
+      ...(lowStockAlert !== undefined && {
+        lowStockAlert: lowStockAlert === "true" || lowStockAlert === true,
+      }),
       colors: [...new Set(parsedVariants.map((variant) => variant.color))],
       ...(colorImages !== undefined && { colorImages: parsedColorImages.map(({ color, image }) => ({ color, image })) }),
       variants: parsedVariants,
@@ -615,9 +612,18 @@ const togglePublish = async (req, res) => {
       return res.json({ success: false, message: "Product not found" });
     }
 
-    const updatedProduct = await prisma.product.update({
-      where: { id },
-      data: { published: existingProduct.collaborationLink ? false : !existingProduct.published },
+    const updatedProduct = await prisma.$transaction(async (tx) => {
+      const product = await tx.product.update({
+        where: { id },
+        data: { published: existingProduct.collaborationLink ? false : !existingProduct.published },
+      });
+      if (!existingProduct.published && product.published) {
+        await createStorefrontProductAnnouncement(tx, {
+          productId: product.id,
+          productName: product.name,
+        });
+      }
+      return product;
     });
 
     const statusText = updatedProduct.published ? "Published" : "Unpublished";
@@ -657,6 +663,7 @@ const toggleBestseller = async (req, res) => {
 // function to get bestsellers by category & subcategory
 const getSubcategoryBestsellers = async (req, res) => {
   try {
+    const isAdmin = req.auth?.role === "ADMIN";
     const { category, subcategory } = req.query;
     const whereCondition = {
       published: true,
@@ -674,15 +681,25 @@ const getSubcategoryBestsellers = async (req, res) => {
     const products = await prisma.product.findMany({
       where: whereCondition,
       orderBy: { date: "desc" },
+      ...(!isAdmin ? { select: STOREFRONT_PRODUCT_SELECT } : {}),
     });
 
-    const formatted = products.map((item) => ({
-      ...item,
-      _id: item.id,
-      date: Number(item.date),
-      image: toImageArray(item.image),
-      categories: normalizeCategories(item.category),
-    }));
+    const formatted = products.map((item) => {
+      if (!isAdmin) {
+        return {
+          ...toStorefrontProduct(item),
+          categories: normalizeCategories(item.category),
+        };
+      }
+
+      return {
+        ...item,
+        _id: item.id,
+        date: Number(item.date),
+        image: toImageArray(item.image),
+        categories: normalizeCategories(item.category),
+      };
+    });
 
     res.json({ success: true, products: formatted });
   } catch (error) {

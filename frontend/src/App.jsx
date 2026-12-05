@@ -1,6 +1,6 @@
 /* eslint-disable no-unused-vars */
 /* eslint-disable react/prop-types */
-import React, { useContext } from "react";
+import React, { useContext, useLayoutEffect } from "react";
 import { Routes, Route, Navigate, Outlet, useLocation } from "react-router-dom";
 import Home from "./pages/Home";
 import Collection from "./pages/Collection";
@@ -40,7 +40,13 @@ const FeatureRoute = ({ enabled, children }) => {
 
 const App = () => {
   const { platformFeatures } = useContext(ShopContext);
-  const { pathname } = useLocation();
+  const location = useLocation();
+  const { pathname } = location;
+
+  useLayoutEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+  }, [location.key]);
+
   const privatePageNames = {
     "/cart": "Shopping cart",
     "/login": "Customer account",
@@ -48,7 +54,7 @@ const App = () => {
     "/orders": "Your orders",
     "/profile": "Your profile",
     "/wishlist": "Your wishlist",
-    "/marketing-cards": "Marketing cards",
+    "/marketing-cards": "Card Scan",
   };
   const privatePageName = privatePageNames[pathname];
 
@@ -78,11 +84,11 @@ const App = () => {
         <Route path="/product/:productId" element={<Product />} />
         <Route path="/cart" element={<Cart />} />
         <Route path="/login" element={<Login />} />
+        <Route path="/marketing-cards" element={<FeatureRoute enabled={platformFeatures?.marketingCardsEnabled}><MarketingCards /></FeatureRoute>} />
         <Route element={<CustomerOnly />}>
           <Route path="place-order" element={<PlaceOrder />} />
           <Route path="orders" element={<Orders />} />
           <Route path="profile" element={<Profile />} />
-          <Route path="marketing-cards" element={<FeatureRoute enabled={platformFeatures?.marketingCardsEnabled}><MarketingCards /></FeatureRoute>} />
         </Route>
         <Route path="/wishlist" element={<Wishlist />} />
         </Routes>

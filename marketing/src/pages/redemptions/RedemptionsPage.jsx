@@ -166,13 +166,16 @@ const RedemptionsPage = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--mp-line)] text-[var(--mp-ink)]">
-                {filtered.map((r) => (
+                {filtered.map((r) => {
+                  const suspended = r.status === "SUSPENDED";
+                  const recordedAt = r.redeemedAt || r.suspendedAt || r.claimedAt;
+                  return (
                   <tr key={r.id} className="hover:bg-[var(--mp-surface-2)] transition-colors">
                     {/* Date */}
                     <td className="py-3.5 px-4 sm:px-6 font-medium text-[var(--mp-ink-2)]" data-label="Date">
                       <div className="flex items-center gap-1.5">
                         <Calendar size={13} className="text-[var(--mp-muted)] flex-shrink-0" />
-                        <span>{new Date(r.redeemedAt).toLocaleString()}</span>
+                        <span>{recordedAt ? new Date(recordedAt).toLocaleString() : "Not recorded"}</span>
                       </div>
                     </td>
 
@@ -210,13 +213,14 @@ const RedemptionsPage = () => {
 
                     {/* Status */}
                     <td className="py-3.5 px-4 text-right" data-label="Status">
-                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-bold text-[10px] uppercase">
-                        <CheckCircle2 size={11} />
-                        Redeemed
+                      <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-bold text-[10px] uppercase ${suspended ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"}`}>
+                        {suspended ? <AlertCircle size={11} /> : <CheckCircle2 size={11} />}
+                        {suspended ? "Suspended after return request" : r.status === "REDEEMED" ? "Redeemed" : r.status}
                       </span>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

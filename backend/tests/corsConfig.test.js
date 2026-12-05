@@ -1,7 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-const originalEnv = { ...process.env };
+const corsEnvKeys = [
+  "CORS_ALLOWED_ORIGINS",
+  "ACCEPTED_URL",
+  "FRONTEND_URL",
+  "ADMIN_URL",
+  "MANUFACTURER_URL",
+  "MARKETING_URL",
+];
+const originalEnv = Object.fromEntries(corsEnvKeys.map((key) => [key, process.env[key]]));
+
+const restoreCorsEnv = () => {
+  for (const key of corsEnvKeys) {
+    if (originalEnv[key] === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = originalEnv[key];
+    }
+  }
+};
 
 const loadCorsConfig = async () => {
   const { ALLOWED_CORS_HEADERS, getAllowedOrigins, isOriginAllowed } = await import("../config/cors.js");
@@ -22,21 +40,28 @@ test("CORS permits request-signature headers used by portal clients", async () =
   assert.ok(allowedHeaders.includes("x-request-signature"));
 });
 
-test("CORS accepts origins from env and keeps localhost allowed", async () => {
+test("CORS accepts the unified origin list and ignores legacy origin variables", async () => {
   process.env.CORS_ALLOWED_ORIGINS = "https://shop.example.com, https://admin.example.com";
   process.env.ACCEPTED_URL = "https://accepted.example.com";
   process.env.FRONTEND_URL = "https://frontend.example.com";
-  process.env.ADMIN_URL = "https://admin.example.com";
+  process.env.ADMIN_URL = "https://legacy-admin.example.com";
   process.env.MANUFACTURER_URL = "https://manufacturer.example.com";
+  process.env.MARKETING_URL = "https://marketing.example.com";
 
-  const { getAllowedOrigins, isOriginAllowed } = await loadCorsConfig();
-  const allowed = getAllowedOrigins();
+  try {
+    const { getAllowedOrigins, isOriginAllowed } = await loadCorsConfig();
+    const allowed = getAllowedOrigins();
 
-  assert.ok(allowed.includes("http://localhost:5173"));
-  assert.ok(allowed.includes("https://shop.example.com"));
-  assert.ok(allowed.includes("https://accepted.example.com"));
-  assert.ok(isOriginAllowed("https://shop.example.com"));
-  assert.ok(!isOriginAllowed("https://blocked.example.com"));
-
-  Object.assign(process.env, originalEnv);
+    assert.ok(allowed.includes("http://localhost:5173"));
+    assert.ok(allowed.includes("https://shop.example.com"));
+    assert.ok(isOriginAllowed("https://shop.example.com"));
+    assert.ok(!isOriginAllowed("https://accepted.example.com"));
+    assert.ok(!isOriginAllowed("https://frontend.example.com"));
+    assert.ok(!isOriginAllowed("https://legacy-admin.example.com"));
+    assert.ok(!isOriginAllowed("https://manufacturer.example.com"));
+    assert.ok(!isOriginAllowed("https://marketing.example.com"));
+    assert.ok(!isOriginAllowed("https://blocked.example.com"));
+  } finally {
+    restoreCorsEnv();
+  }
 });

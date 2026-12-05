@@ -7,6 +7,7 @@ import RelatedProducts from "../components/RelatedProducts";
 import ReviewSection from "../components/ReviewSection";
 import StructuredDescriptionContent from "../components/StructuredDescriptionContent";
 import SeoHead from "../components/SeoHead";
+import BestSellerBadge from "../components/BestSellerBadge";
 import { cleanSeoText, getAbsoluteSiteUrl } from "../utils/seo";
 import { toast } from "react-toastify";
 import {
@@ -20,7 +21,6 @@ import {
   X,
   Check,
   Info,
-  Sparkles,
 } from "lucide-react";
 
 const parseJsonArray = (value) => {
@@ -522,8 +522,9 @@ const Product = () => {
     totalProductStock <= 0 ||
     (size && color && hasVariants ? currentVariantStock <= 0 : false);
 
+  const isReallyLowStock = currentVariantStock > 0 && currentVariantStock <= 5;
   const showLowStock =
-    !isOutOfStock && currentVariantStock > 0 && currentVariantStock <= 5;
+    !isOutOfStock && (Boolean(productData.lowStockAlert) || isReallyLowStock);
 
   const imageList = [...new Set(parseJsonArray(productData.image).filter(Boolean))];
   const sizeChart = getProductSizeChart(productData.description);
@@ -537,7 +538,6 @@ const Product = () => {
     : displayDiscount > 0
       ? Math.round(Number(productData.price) * (1 - displayDiscount / 100))
       : Number(productData.price || 0);
-  const savings = displayDiscount > 0 ? Number(productData.price) - finalPrice : 0;
   const isWishlisted = wishlist.includes(productData._id || productData.id);
   const productCanonicalPath = `/product/${encodeURIComponent(productData._id || productData.id || productId)}`;
   const productCanonicalUrl = getAbsoluteSiteUrl(productCanonicalPath);
@@ -696,29 +696,15 @@ const Product = () => {
             {/* Floating overlay badges on mobile (positioned absolutely over the carousel) */}
             <div className="pointer-events-none absolute top-3 left-3 z-20 flex flex-col items-start gap-1.5">
               {productData.bestseller && (
-                <span className="bg-black/90 backdrop-blur-md text-white text-[10px] font-bold uppercase tracking-widest px-3 py-1 rounded-full shadow-sm flex items-center gap-1">
-                  <Sparkles size={11} className="text-amber-400" />
-                  Bestseller
-                </span>
-              )}
-              {color && (
-                <span className="bg-white/95 backdrop-blur-md text-gray-900 border border-stone-200/90 text-[11px] font-bold px-3 py-1 rounded-full shadow-sm flex items-center gap-1.5">
-                  {getColorHex(color) && (
-                    <span
-                      className="w-2.5 h-2.5 rounded-full border border-black/20"
-                      style={{ backgroundColor: getColorHex(color) }}
-                    />
-                  )}
-                  {color}
-                </span>
+                <BestSellerBadge />
               )}
             </div>
 
             {/* Discount + Wishlist badges */}
             <div className="absolute top-3 right-3 z-20 flex items-center gap-2">
               {displayDiscount > 0 && (
-                <span className="bg-[#d85b3f] text-white text-[11px] font-black uppercase tracking-wider px-3 py-1 rounded-full shadow-md">
-                  -{productData.discount}% OFF
+                <span className="bg-[#d85b3f] text-white text-[11px] font-black tracking-wider px-3 py-1 rounded-full shadow-md">
+                  Save {displayDiscount}%
                 </span>
               )}
               <button
@@ -834,29 +820,15 @@ const Product = () => {
               {/* Top-Left Floating Tag Cluster */}
               <div className="absolute top-4 left-4 z-20 flex flex-col items-start gap-1.5 pointer-events-none">
                 {productData.bestseller && (
-                  <span className="bg-black/90 backdrop-blur-md text-white text-[10px] font-bold uppercase tracking-widest px-3 py-1 rounded-full shadow-sm flex items-center gap-1">
-                    <Sparkles size={11} className="text-amber-400" />
-                    Bestseller
-                  </span>
-                )}
-                {color && (
-                  <span className="bg-white/95 backdrop-blur-md text-gray-900 border border-stone-200/90 text-[11px] font-bold px-3 py-1 rounded-full shadow-sm flex items-center gap-1.5">
-                    {getColorHex(color) && (
-                      <span
-                        className="w-2.5 h-2.5 rounded-full border border-black/20"
-                        style={{ backgroundColor: getColorHex(color) }}
-                      />
-                    )}
-                    {color}
-                  </span>
+                  <BestSellerBadge />
                 )}
               </div>
 
               {/* Top-Right Action Badges (Discount & Wishlist) */}
               <div className="absolute top-4 right-4 z-20 flex items-center gap-2">
-                {productData.discount > 0 && (
-                  <span className="bg-[#d85b3f] text-white text-[11px] font-black uppercase tracking-wider px-3 py-1 rounded-full shadow-md">
-                    -{productData.discount}% OFF
+                {displayDiscount > 0 && (
+                  <span className="bg-[#d85b3f] text-white text-[11px] font-black tracking-wider px-3 py-1 rounded-full shadow-md">
+                    Save {displayDiscount}%
                   </span>
                 )}
                 <button
@@ -977,12 +949,6 @@ const Product = () => {
               {productData.name}
             </h1>
 
-            {productData.nepaliName && (
-              <p className="text-sm font-medium text-stone-500 mt-0.5">
-                {productData.nepaliName}
-              </p>
-            )}
-
             {/* Rating Summary & Quick Review Link */}
             <div className="flex items-center gap-2 mt-2.5">
               <div className="flex items-center gap-0.5">
@@ -1016,26 +982,14 @@ const Product = () => {
                 {finalPrice.toLocaleString()}
               </span>
               {productData.discount > 0 && (
-                <>
-                  <span className="text-lg text-gray-400 line-through font-medium">
-                    {currency}
-                    {productData.price.toLocaleString()}
-                  </span>
-                  <span className="text-xs font-bold text-[#d85b3f] bg-[#d85b3f]/10 border border-[#d85b3f]/20 px-2.5 py-1 rounded-full">
-                    {currentVariantPrice?.discountSource === "LOCATION" ? `Local ${currentVariantPrice.locationDiscountPercentage}% OFF` : `Save ${currency}${savings.toLocaleString()} (${displayDiscount}% OFF)`}
-                  </span>
-                </>
+                <span className="text-lg text-gray-400 line-through font-medium">
+                  {currency}
+                  {productData.price.toLocaleString()}
+                </span>
               )}
             </div>
             {priceLocation && variantPriceStatus === "error" && <p className="mt-2 text-[11px] text-amber-700">Location price preview is unavailable; checkout will verify the final price.</p>}
           </div>
-
-          {/* Short Bio */}
-          {productBio && (
-            <p className="break-words text-sm text-gray-600 leading-relaxed line-clamp-3">
-              {productBio}
-            </p>
-          )}
 
           <hr className="border-stone-200" />
 
@@ -1200,8 +1154,14 @@ const Product = () => {
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-center gap-2 text-xs font-bold text-amber-900">
                 <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
                 <span>
-                  Hurry! Only {currentVariantStock} item
-                  {currentVariantStock > 1 ? "s" : ""} left in stock.
+                  {isReallyLowStock ? (
+                    <>
+                      Low in stock. Only {currentVariantStock} item
+                      {currentVariantStock > 1 ? "s" : ""} left.
+                    </>
+                  ) : (
+                    "Low in stock."
+                  )}
                 </span>
               </div>
             ) : (

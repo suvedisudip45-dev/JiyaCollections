@@ -188,6 +188,7 @@ test("markCustomerReturnRefunded updates the linked Order status to 'Returned'",
           return { count: 1 };
         },
       },
+      user: { findUnique: async () => ({ accountId: null }) },
       customerReturnEvent: {
         create: async () => ({ id: "ev-1" }),
       },

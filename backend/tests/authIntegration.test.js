@@ -4,6 +4,7 @@ import { authenticateAccount, logAuthEvent } from "../services/authService.js";
 import { createOtpChallenge, verifyOtpChallenge } from "../services/otpService.js";
 import { generateAccessToken } from "../services/tokenService.js";
 import bcrypt from "bcryptjs";
+import { randomUUID } from "node:crypto";
 
 async function runTests() {
   console.log("🚀 Starting Unified Authentication Tests...\n");
@@ -24,11 +25,40 @@ async function runTests() {
       throw new Error(`Expected admin phone 9846008536, got ${adminResult.account.phone}`);
     }
 
-    // Test 2: Marketing Partner Login with Seeded Credentials
-    console.log("\n2️⃣ Testing Seeded Marketing Partner Authentication...");
+    // Test 2: Marketing Partner Login with an isolated fixture
+    console.log("\n2️⃣ Testing Marketing Partner Authentication...");
+    const partnerEmail = `auth-integration-${randomUUID()}@example.test`;
+    const partnerPassword = "PartnerIntegration@1234";
+    const partnerPasswordHash = await bcrypt.hash(partnerPassword, 10);
+    const partnerRole = await prisma.role.findUnique({ where: { code: "MARKETING_PARTNER" } });
+    if (!partnerRole) throw new Error("The MARKETING_PARTNER RBAC role must be seeded before this integration test.");
+    const partnerAccount = await prisma.$transaction(async (tx) => {
+      const account = await tx.authAccount.create({
+        data: {
+          email: partnerEmail,
+          passwordHash: partnerPasswordHash,
+          role: "MARKETING_PARTNER",
+          status: "ACTIVE",
+          isEmailVerified: true,
+          marketingPartnerProfile: {
+            create: {
+              code: `AUTH_TEST_${randomUUID().replace(/-/g, "").slice(0, 20)}`,
+              name: "Authentication Integration Test Partner",
+              email: partnerEmail,
+              passwordHash: partnerPasswordHash,
+              status: "ACTIVE",
+            },
+          },
+        },
+      });
+      await tx.authAccountRoleMapping.create({
+        data: { accountId: account.id, roleId: partnerRole.id },
+      });
+      return account;
+    });
     const partnerResult = await authenticateAccount({
-      identifier: "partner@aamaclothings.com",
-      password: process.env.PARTNER_SEED_PASSWORD || "Partner@1234",
+      identifier: partnerAccount.email,
+      password: partnerPassword,
       targetPortal: "MARKETING_PARTNER",
     });
     console.log(`✅ Marketing Partner password accepted; MFA required. Role: ${partnerResult.account.role}`);

@@ -1,5 +1,12 @@
-import { getAdminOrderControlDetails } from "../services/adminOrderControlService.js";
+import {
+  getAdminOrderControlDetails,
+  updateAdminOrderAddress,
+} from "../services/adminOrderControlService.js";
 import { cancelAdminOrder } from "../services/orderCancellationService.js";
+import {
+  adjustAdminOrderPrice,
+  recordAdminOrderBankPayment,
+} from "../services/adminOrderPriceAndPaymentService.js";
 
 export const getAdminOrderControl = async (req, res) => {
   try {
@@ -22,6 +29,103 @@ export const getAdminOrderControl = async (req, res) => {
   }
 };
 
+export const updateAdminOrderAddressControl = async (req, res) => {
+  try {
+    const result = await updateAdminOrderAddress({
+      orderId: req.params.orderId,
+      address: req.body?.address,
+      reason: req.body?.reason,
+      actorId: req.auth.accountId,
+      actorRole: req.auth.role || "ADMIN",
+      requestContext: {
+        ipAddress: req.ip || null,
+        userAgent: req.headers["user-agent"] || null,
+        correlationId: req.correlationId || null,
+      },
+    });
+    return res.json({
+      success: true,
+      message: result.rerouteAfterDispatch
+        ? "Delivery address updated. The assigned distributor has been notified to reroute the active delivery."
+        : "Delivery address updated.",
+      rerouteAfterDispatch: result.rerouteAfterDispatch,
+    });
+  } catch (error) {
+    console.error("updateAdminOrderAddressControl error:", error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      code: error.code || "ORDER_ADDRESS_UPDATE_FAILED",
+      message: error.message || "Order delivery address could not be updated.",
+    });
+  }
+};
+
+export const adjustAdminOrderPriceControl = async (req, res) => {
+  try {
+    const result = await adjustAdminOrderPrice({
+      orderId: req.params.orderId,
+      kind: req.body?.kind,
+      amount: req.body?.amount,
+      reason: req.body?.reason,
+      idempotencyKey: req.body?.idempotencyKey,
+      actorId: req.auth.accountId,
+      actorRole: req.auth.role || "ADMIN",
+      requestContext: {
+        ipAddress: req.ip || null,
+        userAgent: req.headers["user-agent"] || null,
+        correlationId: req.correlationId || null,
+      },
+    });
+    return res.json({
+      success: true,
+      ...result,
+      message: result.alreadyProcessed
+        ? "This price adjustment was already recorded."
+        : "Order price adjustment recorded.",
+    });
+  } catch (error) {
+    console.error("adjustAdminOrderPriceControl error:", error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      code: error.code || "ORDER_PRICE_ADJUSTMENT_FAILED",
+      message: error.message || "Order price could not be adjusted.",
+    });
+  }
+};
+
+export const recordAdminOrderBankPaymentControl = async (req, res) => {
+  try {
+    const result = await recordAdminOrderBankPayment({
+      orderId: req.params.orderId,
+      tenderMethod: req.body?.tenderMethod,
+      financialAccountId: req.body?.financialAccountId,
+      evidenceReference: req.body?.evidenceReference,
+      idempotencyKey: req.body?.idempotencyKey,
+      actorId: req.auth.accountId,
+      actorRole: req.auth.role || "ADMIN",
+      requestContext: {
+        ipAddress: req.ip || null,
+        userAgent: req.headers["user-agent"] || null,
+        correlationId: req.correlationId || null,
+      },
+    });
+    return res.json({
+      success: true,
+      ...result,
+      message: result.alreadyProcessed
+        ? "This bank/QR payment was already recorded."
+        : "Bank/QR payment recorded and order marked paid. Delivery status was not changed.",
+    });
+  } catch (error) {
+    console.error("recordAdminOrderBankPaymentControl error:", error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      code: error.code || "ORDER_PAYMENT_RECORD_FAILED",
+      message: error.message || "Order payment could not be recorded.",
+    });
+  }
+};
+
 export const cancelAdminOrderControl = async (req, res) => {
   const reason = String(req.body?.reason || "").trim();
   if (reason.length < 10 || reason.length > 500) {
@@ -38,11 +142,17 @@ export const cancelAdminOrderControl = async (req, res) => {
       actorId: req.auth.accountId,
       reason,
     });
+    const order = result.order
+      ? {
+          ...result.order,
+          date: result.order.date == null ? result.order.date : Number(result.order.date),
+        }
+      : result.order;
     return res.json({
       success: true,
       alreadyCancelled: result.alreadyCancelled,
       message: result.alreadyCancelled ? "This order was already cancelled." : "Order cancelled successfully.",
-      order: result.order,
+      order,
     });
   } catch (error) {
     console.error("cancelAdminOrderControl error:", error);

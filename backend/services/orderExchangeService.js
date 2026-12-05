@@ -5,6 +5,10 @@ import { createExchangeOrder, createOrderComment, extractNcmDeliveryCharge, getN
 import { syncProductStock } from "./stockSyncService.js";
 import { resolveReturnExchangeRoute } from "./returnExchangeRouting.js";
 import {
+  getMarketingCardRewardSnapshot,
+  releaseMarketingCardExchangeLock,
+} from "./marketingCardRewardSuspensionService.js";
+import {
   buildNcmDistributorPickupRedirectPayload,
   ensureNcmExchangeReplacementCod,
   NCM_DISTRIBUTOR_PICKUP_SELECT,
@@ -22,6 +26,7 @@ import {
 } from "./returnExchangeSettlementService.js";
 import {
   createAdminPortalNotifications,
+  createCustomerOrderNotification,
   createPortalNotificationForProfile,
 } from "./portalNotificationService.js";
 
@@ -145,16 +150,6 @@ const normalizeNcmExchangeWaybills = async ({
 const normalized = (value) => String(value || "").trim().toLowerCase();
 const itemKey = (item) => [item.productId, normalized(item.size), normalized(item.color)].join("|");
 const fail = (message, code, status = 400) => Object.assign(new Error(message), { code, status });
-
-const cardHasBeenScanned = async (tx, cardId) => {
-  if (!cardId) return false;
-  const [customerLink, scanEvent, redemption] = await Promise.all([
-    tx.marketingCardCustomer.findFirst({ where: { cardId, status: { not: "CANCELLED" } }, select: { id: true } }),
-    tx.marketingCardEvent.findFirst({ where: { cardId, eventType: "CARD_SCANNED_BY_CUSTOMER" }, select: { id: true } }),
-    tx.marketingBenefitRedemption.findFirst({ where: { cardId, status: "REDEEMED" }, select: { id: true } }),
-  ]);
-  return Boolean(customerLink || scanEvent || redemption);
-};
 
 const addEvent = (tx, {
   exchangeRequestId,
@@ -468,9 +463,6 @@ export const createCustomerExchangeRequest = async ({ customerId, orderId, reque
         }
         throw fail("An exchange request is already open for this marketing card.", "EXCHANGE_ALREADY_OPEN", 409);
       }
-      if (await cardHasBeenScanned(tx, cardId)) {
-        throw fail("This order is no longer eligible for exchange because its marketing card was scanned.", "CARD_ALREADY_SCANNED", 409);
-      }
     }
 
     const existingRequests = await tx.orderExchangeRequest.findMany({
@@ -600,6 +592,9 @@ export const createCustomerExchangeRequest = async ({ customerId, orderId, reque
         throw fail("The marketing card changed while the exchange request was being submitted. Refresh and try again.", "CARD_EXCHANGE_LOCK_CONFLICT", 409);
       }
     }
+    const marketingCardReward = cardId
+      ? await getMarketingCardRewardSnapshot({ client: tx, cardId })
+      : null;
 
     await addEvent(tx, {
       exchangeRequestId: created.id,
@@ -615,10 +610,21 @@ export const createCustomerExchangeRequest = async ({ customerId, orderId, reque
         priceDifference: Number(priceDifference.toFixed(2)),
         deliveryRoute: delivery.route,
         distributorId: delivery.distributorId,
+        marketingCardReward,
       },
       idempotencyKey: `EXCHANGE:${created.id}:REQUESTED`,
     });
     if (actorRole === "CUSTOMER") {
+      await createCustomerOrderNotification(tx, {
+        customerProfileId: customerId,
+        category: "CUSTOMER_EXCHANGE",
+        title: "Exchange request received",
+        message: `Your exchange request for order ${orderId} was received.`,
+        href: "/orders",
+        entityType: "OrderExchangeRequest",
+        entityId: created.id,
+        dedupeKey: `CUSTOMER_EXCHANGE_REQUESTED:${created.id}`,
+      });
       await createAdminPortalNotifications(tx, {
         category: "CUSTOMER_EXCHANGE",
         title: "New customer exchange request",
@@ -908,9 +914,6 @@ export const decideCustomerExchangeRequest = async ({
     if (normalizedDecision === "APPROVE") {
       const delivered = normalized(current.order.status) === "delivered" || current.order.deliveryOrder?.state === "DELIVERED";
       if (!delivered) throw fail("The original order is no longer eligible for exchange.", "ORDER_NOT_DELIVERED", 409);
-      if (current.cardId && await cardHasBeenScanned(tx, current.cardId)) {
-        throw fail("The marketing card was scanned before approval, so this exchange cannot be approved.", "CARD_ALREADY_SCANNED", 409);
-      }
     }
 
     const assignment = await tx.orderAssignment.findUnique({ where: { orderId: current.orderId } });
@@ -1029,9 +1032,11 @@ export const decideCustomerExchangeRequest = async ({
     if (claimed.count !== 1) throw fail("This exchange request was reviewed by another admin.", "EXCHANGE_ALREADY_REVIEWED", 409);
     const updated = await tx.orderExchangeRequest.findUnique({ where: { id: current.id } });
     if (normalizedDecision === "REJECT" && current.cardId) {
-      await tx.marketingCard.updateMany({
-        where: { id: current.cardId, exchangeLockRequestId: current.id },
-        data: { exchangeLockRequestId: null },
+      await releaseMarketingCardExchangeLock({
+        client: tx,
+        cardId: current.cardId,
+        exchangeRequestId: current.id,
+        reason: "EXCHANGE_REJECTED",
       });
     }
     await addEvent(tx, {
@@ -1063,6 +1068,18 @@ export const decideCustomerExchangeRequest = async ({
         title: normalizedDecision === "APPROVE" ? "Exchange request approved" : "Exchange request declined",
         message: `The exchange request for order ${current.orderId} was ${normalizedDecision === "APPROVE" ? "approved" : "declined"} by Admin.`,
         href: "/distributor/operations",
+        entityType: "OrderExchangeRequest",
+        entityId: current.id,
+        dedupeKey: `CUSTOMER_EXCHANGE_REVIEWED:${current.id}:${nextStatus}`,
+      });
+    }
+    if (current.customerId) {
+      await createCustomerOrderNotification(tx, {
+        customerProfileId: current.customerId,
+        category: "CUSTOMER_EXCHANGE",
+        title: normalizedDecision === "APPROVE" ? "Exchange request approved" : "Exchange request declined",
+        message: `Your exchange request for order ${current.orderId} was ${normalizedDecision === "APPROVE" ? "approved" : "declined"} by Admin.`,
+        href: "/orders",
         entityType: "OrderExchangeRequest",
         entityId: current.id,
         dedupeKey: `CUSTOMER_EXCHANGE_REVIEWED:${current.id}:${nextStatus}`,
@@ -1690,9 +1707,9 @@ export const resolveUnknownExchangeSubmission = async ({ requestId, adminId, out
 export const mapExchangeNcmStatus = (status, event) => {
   const value = normalized(status || event).replace(/[_-]+/g, " ");
   if (["pickup complete", "pickup completed"].includes(value)) return "PICKUP_COMPLETE";
-  if (["returned to vendor", "sent to vendor"].includes(value)) return "DELIVERED_TO_VENDOR";
+  if (["returned", "returned to vendor", "sent to vendor"].includes(value)) return "DELIVERED_TO_VENDOR";
   if (["delivered", "delivery complete", "delivery completed"].includes(value)) return "DELIVERED";
-  if (["sent for pickup", "pickup order created"].includes(value)) return "PICKUP_PENDING";
+  if (["sent for pickup", "pickup order created", "drop off order created"].includes(value)) return "PICKUP_PENDING";
   if (["sent for delivery", "dispatched", "arrived", "out for delivery"].includes(value)) return "IN_TRANSIT";
   return String(status || event || "UNKNOWN").slice(0, 64);
 };
@@ -1821,6 +1838,12 @@ export const applyExchangeNcmStatus = async ({
           client: tx,
         });
       }
+      await releaseMarketingCardExchangeLock({
+        client: tx,
+        cardId: current.cardId,
+        exchangeRequestId: current.id,
+        reason: "EXCHANGE_COMPLETED",
+      });
     }
     const eventKey = `EXCHANGE_NCM:${numericId}:${mappedLegStatus}:${timestamp || "NO_TIMESTAMP"}`;
     await addEvent(tx, {
@@ -1835,23 +1858,21 @@ export const applyExchangeNcmStatus = async ({
       if (error.code !== "P2002") throw error;
     });
 
-    if (isReturnLeg && appliedLegStatus === "PICKUP_COMPLETE" && current.cardId) {
-      const card = await tx.marketingCard.findUnique({ where: { id: current.cardId } });
-      if (card && card.exchangeLockRequestId === current.id && card.physicalStatus !== "CANCELLED") {
-        await tx.marketingCard.update({ where: { id: card.id }, data: { physicalStatus: "CANCELLED" } });
-        await tx.marketingCardEvent.create({
-          data: {
-            cardId: card.id,
-            eventType: "CARD_RETURNED_WITH_EXCHANGE",
-            actorRole: "SYSTEM",
-            fromStatus: card.physicalStatus,
-            toStatus: "CANCELLED",
-            referenceId: current.id,
-            metadata: { ncmReturnOrderId: numericId },
-          },
+    if (exchangeStatus !== current.status) {
+      if (current.customerId) {
+        await createCustomerOrderNotification(tx, {
+          customerProfileId: current.customerId,
+          category: "CUSTOMER_EXCHANGE",
+          title: "Exchange status update",
+          message: `Your exchange request for order ${current.orderId} is now ${exchangeStatus.toLowerCase().replace(/_/g, " ")}.`,
+          href: "/orders",
+          entityType: "OrderExchangeRequest",
+          entityId: current.id,
+          dedupeKey: `CUSTOMER_EXCHANGE_STATUS:${current.id}:${exchangeStatus}`,
         });
       }
     }
+
     return result;
   }, { isolationLevel: "Serializable" });
   return Boolean(updated);
@@ -1965,6 +1986,18 @@ export const recordExchangeInspection = async ({ requestId, adminId, result, not
       metadata: { inspectionResult, items: request.items },
       idempotencyKey: `EXCHANGE:${request.id}:INSPECTED`,
     });
+    if (request.customerId) {
+      await createCustomerOrderNotification(tx, {
+        customerProfileId: request.customerId,
+        category: "CUSTOMER_EXCHANGE",
+        title: "Exchange status update",
+        message: `Your exchange request for order ${request.orderId} is now ${nextStatus.toLowerCase()}.`,
+        href: "/orders",
+        entityType: "OrderExchangeRequest",
+        entityId: request.id,
+        dedupeKey: `CUSTOMER_EXCHANGE_STATUS:${request.id}:${nextStatus}`,
+      });
+    }
     return updated;
   }, { isolationLevel: "Serializable" });
   return record;

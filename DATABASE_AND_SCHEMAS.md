@@ -47,10 +47,10 @@ on its name, edit an already-deployed migration, or use `db push`, `db:sync`, or
 | Inventory | `InventorySku`, `InventoryLocation`, `InventoryBalance`, `InventoryLedgerEntry`, `DistributorStockReturn`, `DistributorStockReturnLine`, `DistributorStockReturnCollection`, `DistributorStockReturnCollectionLine`, `DistributorStockReturnInspection`, `DistributorStockReturnInspectionLine`, `DistributorStockReturnEvent`, `ManufacturerInventory`, `DistributorGiftInventory`, `ManufacturerGiftInventory`, `GiftMovementLog`, `DistributorGiftMovementLog`, `StockLog`, `InboundShipment` | distributor hub product stock uses the ledger; dead-stock retrieval custody and inspection are separate from customer returns and replenishment transfers; legacy manufacturer product/gift records remain distinct |
 | Marketing | `MarketingCampaign`, `MarketingCardBatch`, `MarketingCard`, `MarketingCardCustomer`, `MarketingBenefit`, `MarketingBenefitRedemption` | campaigns, cards, benefits |
 | Legacy collaboration history | `CollaborationProduct`, `CollaborationTermsVersion`, `CollaborationSale`, `CollaborationFeeInvoice`, `CollaborationFeeInvoiceLine`, `CollaborationFeeCreditApplication` | retained collaboration agreements, sales, invoices, and accounting history; new collaboration activity is disabled; verified partner credits can be offset against later invoices |
-| Finance & accounting | `FinancialAccount`, `Account`, `JournalEntry`, `JournalLine`, `AccountPayable`, `AccountReceivable`, `AccountingActionApproval`, `AccountingActionApprovalEvent`, `TaxConfiguration`, `VatRateVersion`, `CorporateTaxPolicyVersion`, `TaxFilingRecord`, `NepaliCalendarYear` | double-entry accounting, operational finance, and sequenced maker-checker approval records; admin-defined BS year mappings link month lengths to a Gregorian Baisakh 1 date |
+| Finance & accounting | `FinancialAccount`, `TreasuryReconciliation`, `TreasuryReconciliationLine`, `Account`, `AccountingAccountMapping`, `AccountingPeriodCloseChecklistTemplate`, `AccountingPeriodCloseEvent`, `JournalEntry`, `JournalLine`, `FixedAsset`, `FixedAssetDepreciationRun`, `FixedAssetDepreciationEntry`, `AccountPayable`, `AccountReceivable`, `AccountingActionApproval`, `AccountingActionApprovalEvent`, `TaxConfiguration`, `VatRateVersion`, `CorporateTaxPolicyVersion`, `TaxFilingRecord`, `NepaliCalendarYear` | double-entry accounting, persisted standard account mappings, versioned close-checklist templates and event snapshots, external bank/cash evidence snapshots, operational finance, separate fixed-asset financial/tax books, and sequenced maker-checker approval records; admin-defined BS year mappings link month lengths to a Gregorian Baisakh 1 date |
 | Delivery / NCM | `NcmRequestAttempt`, `NcmWebhookEvent`, `NcmSupportTicket`, `NcmSettlementBatch`, `NcmSettlementBatchItem`, `NcmSettlementVarianceResolution`, `DeliveryOrder`, `DeliveryFinancialSettlement` | carrier submission, reconciliation, locally indexed NCM support tickets, carrier-fee settlement, bulk COD remittances, and evidenced variance resolution |
-| Access & notifications | `Notification`, `PortalNotification`, `NotificationAttempt`, `NotificationEvent`, `NotificationOutbox`, `AccessManagementAuditLog`, `SystemAuditLog`, `SystemAuditOutbox` | outbound messaging, role-scoped portal inbox, access governance, and cross-domain audit events |
-| Platform configuration | `PlatformFeatureConfig`, `StorefrontContentConfig`, `CustomerTermsAcceptance` | singleton admin-managed customer-facing content; optional HTTPS `logoImage` is shared by the storefront header/footer; contact phone/email are optional and blank by default; customer Terms & Conditions acceptance remains versioned and auditable |
+| Access & notifications | `Notification`, `PortalNotification`, `StorefrontAnnouncement`, `StorefrontAnnouncementRead`, `NotificationAttempt`, `NotificationEvent`, `NotificationOutbox`, `AccessManagementAuditLog`, `SystemAuditLog`, `SystemAuditOutbox` | outbound messaging, role-scoped portal inbox, shared storefront announcements, access governance, and cross-domain audit events |
+| Platform configuration | `PlatformFeatureConfig`, `StorefrontContentConfig`, `CustomerTermsAcceptance` | singleton admin-managed customer-facing content; optional HTTPS `logoImage` is shared by the storefront header/footer; `heroCarousel` stores four fixed portal slides and up to four optional Explore Shop slides; contact phone/email are optional and blank by default; customer Terms & Conditions acceptance remains versioned and auditable |
 
 ## 3. Major Schemas
 
@@ -75,15 +75,20 @@ Customer disable state is stored on `User`, not by deleting or replacing the ide
 `PortalNotification` is separate from the outbound SMS/email `Notification`
 pipeline. Each row is scoped to an `AuthAccount` and the workspace role that
 received it; the unique `(recipientAccountId, recipientRole, dedupeKey)` key
-prevents duplicate delivery of the same event to that inbox. List and unread
-queries use the same account/role pair, and the additive
-`20261128202041_add_portal_notifications` migration must be applied before
-deploying code that writes or reads the portal inbox. The model stores a short
-display message and an internal application path, not an external notification
-payload. `AuthAccount.profileImageUrl` and `profileImagePublicId` store one
-shared account avatar for Admin, Manufacturer, and Distributor workspaces; apply
-the additive `20261128211000_add_account_profile_images` migration before
-deploying the profile-image endpoint.
+prevents duplicate delivery of the same event to that inbox. Product
+announcements are stored once in `StorefrontAnnouncement` and merged into
+customer feed pages; `StorefrontAnnouncementRead` stores a customer-specific
+receipt only after that customer reads an announcement. List and unread
+queries scope personal notifications to the account/role pair, and the additive
+`20261128202041_add_portal_notifications` and
+`20261204150000_shared_storefront_announcements` migrations must be applied
+before deploying code that writes or reads the portal inbox. Personal inbox
+notifications store a short display message and an internal application path,
+not an external notification payload. `AuthAccount.profileImageUrl` and
+`profileImagePublicId` store one shared account avatar for Admin, Manufacturer,
+and Distributor workspaces; apply the additive
+`20261128211000_add_account_profile_images` migration before deploying the
+profile-image endpoint.
 
 The password reset timestamp enforces a rolling seven-day interval, while the monthly quota key uses the UTC calendar month. Recovery requires matching account email and phone plus the active primary role/profile for the selected portal; role mappings for other workspaces do not grant cross-portal recovery. Ineligible accounts return a portal-specific not-found response, intentionally disclosing portal eligibility. Before creating a challenge or SMS, the flow enforces one OTP request per rolling seven days and at most three per month; quota violations return HTTP 429. These quota fields are in the checked-in `0_init` baseline; older notes that refer to `20261016000000_add_password_reset_limits` refer to a migration absent from this repository and must not be used as a deployment command.
 
@@ -108,7 +113,7 @@ for audit history.
 
 | Model | Core fields | Notes |
 | --- | --- | --- |
-| `Product` | `name`, `description`, `price`, `category`, `subCategory`, `sizes`, `colors`, `variants`, `stockQuantity`, `published` | `description` stores About and Fabric & Care as legacy plain text or structured paragraph/list/table blocks, plus an optional product-specific `sizeChart` (title, subtitle/unit, editable measurement headers/rows, and fit tip). Existing `sizeFit` descriptions are read as legacy size charts; whitespace and line breaks are preserved. Catalog stock is projected from unreserved stock held at active distributor hubs; factory and in-transit stock are excluded |
+| `Product` | `name`, `description`, `price`, `category`, `subCategory`, `sizes`, `colors`, `variants`, `stockQuantity`, `lowStockAlert`, `published` | `lowStockAlert` is an Admin-controlled storefront display flag only; it does not change stock or inventory thresholds, and out-of-stock status takes precedence. `description` stores About and Fabric & Care as legacy plain text or structured paragraph/list/table blocks, plus an optional product-specific `sizeChart` (title, subtitle/unit, editable measurement headers/rows, and fit tip). Existing `sizeFit` descriptions are read as legacy size charts; whitespace and line breaks are preserved. Catalog stock is projected from unreserved stock held at active distributor hubs; factory and in-transit stock are excluded |
 | `Category` | `name` | root category |
 | `SubCategory` | `name`, `categoryId` | nested category structure |
 | `Color` | `name`, `nepaliName` | color catalog |
@@ -126,7 +131,9 @@ history must be preserved; confirm the target database state before deployment.
 
 | Model | Core fields | Notes |
 | --- | --- | --- |
-| `Order` | `id` (internal UUID), unique `orderReference` (15-character uppercase customer/NCM reference), `userId`, `items`, `amount`, `address`, `status`, `date` (`BigInt`), `updatedAt`, `paymentMethod`, `fulfillmentStatus`, `checkoutGroupId`, `manufacturerId`, `distributorId`, `deliveryJobId`, gift inventory references, `giftStatus`, `specialOrder*` | primary order transaction; a multi-hub checkout creates one order per hub and shares `checkoutGroupId` across the independently delivered orders; `orderReference` is persisted, unique, and used as NCM's vendor reference; `updatedAt` is maintained by Prisma and indexed for recently-updated-first lists; admin exchange-list API returns `date` as a decimal string for JSON safety; product analytics reads item-level quantity and price snapshots and delivery province/district from this order; first-release customer payment method is COD only |
+| `Order` | `id` (internal UUID), unique `orderReference` (15-character uppercase customer/NCM reference), `userId`, `items`, `amount`, `address`, `status`, `date` (`BigInt`), `updatedAt`, `paymentMethod`, `fulfillmentStatus`, `checkoutGroupId`, `manufacturerId`, `distributorId`, `deliveryJobId`, gift inventory references, `giftStatus`, `specialOrder*` | primary order transaction; checkout defaults to COD; Admin can record a manually verified full bank/QR prepayment for an eligible storefront order before handoff; a multi-hub checkout creates one order per hub and shares `checkoutGroupId` across the independently delivered orders; `orderReference` is persisted, unique, and used as NCM's vendor reference; `updatedAt` is maintained by Prisma and indexed for recently-updated-first lists; admin exchange-list API returns `date` as a decimal string for JSON safety |
+| `OrderPriceAdjustment` | order, unique idempotency key, fixed NPR `kind` (`DISCOUNT`/`INCREASE`), amount, reason, previous/adjusted totals, Admin actor and timestamp | audited Admin adjustment to the final payable including delivery; allowed only before payment and carrier/driver handoff; original accepted line prices remain unchanged |
+| `OrderAdminPaymentReceipt` | unique order and idempotency key, amount, `BANK_TRANSFER`/`QR_PAYMENT`, external reference, Treasury account, cash/journal links, received-by actor, optional invoice/application links and timestamps | full pre-delivery customer advance; the receipt and Treasury/journal posting are atomic; NCM COD is set to zero before handoff; at actual delivery the advance is applied to the customer receivable; payment never changes delivery/order status to delivered |
 | `OrderAssignment` | `orderId`, nullable `manufacturerId`/`distributorId`, `status`, `acceptedAt`, `readyAt`, `pickedUpAt` | customer-order fulfillment assignment; each order in a multi-hub checkout has its own assignment and only the hub's allocated items; admin self-delivery monitoring explicitly filters `deliveryType=SELF_DELIVERY` and excludes orders with a `DeliveryOrder` |
 | `ShippingConfig` | `sameDistrictFee`, same/different-province door-to-door and door-to-hub fees, `routeOverrides`, separate door-to-door and door-to-hub split-shipment fees, `freeShippingMin`, NCM/distributor return and exchange settlement rates | shared customer delivery tariffs plus optional route exceptions and return/exchange logistics rates; same-zone deliveries use door-to-door only, while route and split-shipment choices use their configured tariff; completed distributor logistics create distributor accounting bills, while NCM charges use Accounts Payable and prefer reported carrier charges over configured estimates |
 | `DeliveryOrder` | `orderId`, optional `manufacturerId`/`distributorId`, `state`, `deliveryType`, `ncmOrderId`, `ncmStatus`, `ncmReconciliationRequired`, `ncmReconciliationReason`, `vendorReference`, `codAmount` | customer-order carrier package record owned by the assigned fulfillment hub; split checkout children have separately tracked delivery records; indexes support the NCM admin monitor and pending reconciliation queue |
@@ -401,6 +408,13 @@ These fields lock each order shipment to the backend-resolved local discount and
 
 Checkout and direct-order creation also store an additive `pricingSnapshot` object inside the existing `locationPricingSnapshot` JSON column. Version 2 records accepted NPR Decimal values as strings, including line unit prices, quantities, discounts, shipping/adjustments, final payable, calculation time, and pricing-rule version. Historical snapshots are read through a separate legacy compatibility path and are not rewritten. `Product.price`, `Product.costPrice`, `Order.amount`, `Order.deliveryFee`, and `Order.loyaltyDiscount` remain Float-backed; current Float writes are compatibility mirrors, not exact Decimal persistence. No schema migration was added for this snapshot increment. A future Float-to-Decimal migration requires explicit API/portal reader compatibility, historical conversion comparison, and verified isolated-database validation before deployment.
 
+Admin fixed-amount adjustments are stored as immutable `OrderPriceAdjustment`
+rows and mirrored as metadata in `locationPricingSnapshot`; the original
+accepted pricing snapshot is retained and overlaid for order totals, COD
+calculation, and delivered-sale accounting. Apply
+`20261203100000_admin_order_payment_adjustments` and regenerate Prisma Client
+before deploying these models and Admin order controls.
+
 For current checkout orders, the accepted `pricingSnapshot.totals.finalPayableTotal`
 is the COD amount and already includes the delivery fee. Distributor delivery
 OTP reads that snapshot as the collection authority; only legacy orders without
@@ -418,9 +432,18 @@ delivery-fee mirror to a snapshot final total.
 | `MarketingCardAssignment` | `cardId`, nullable `manufacturerId`, nullable `distributorId`, status/receipt fields | stock assignment to a hub; new assignments target distributors |
 | `MarketingCardCustomer` | `cardId`, `customerId`, `status`, `scannedAt`, `scannedProvince`, `scannedDistrict`, `assignedOrganization`, `scanWeekIndex`, `activatedAt`, `otpExpiresAt` | customer card ownership, indexed scan-limit data, and non-street-level province/district snapshot for aggregate scan reports |
 | `MarketingBenefit` | `campaignId`, `benefitType`, `value`, `maxDiscountAmount`, `percentage`, `quantity` | campaign benefit definitions; Own Store percentage discounts may set an optional maximum rupee discount |
-| `MarketingBenefitRedemption` | `cardId`, `benefitId`, `customerId`, `status`, `claimedAt`, `redeemedAt` | claim and redemption lifecycle |
+| `MarketingBenefitRedemption` | `cardId`, `benefitId`, `customerId`, `status`, `claimedAt`, `redeemedAt`, `suspendedFromStatus`, `suspendedAt`, `suspensionReason`, `suspendedForReturnId` | claim/redemption lifecycle; a return request suspends one card's benefit while preserving its prior state and redemption timestamp for audit/reporting |
 
 `MarketingCampaign.cpaRate` is mutable, and `MarketingBenefitRedemption` does not snapshot the rate used when redemption occurs. New partner `BENEFIT_REDEEMED` card events therefore store the CPA-rate snapshot as event metadata and link `referenceId` to the redemption; accounting uses that same captured value. Accounting Health uses these partner events (not customer-claimed checkout rewards) to identify missing new CPA journals or bills. Historical events without the snapshot remain unknown and must not be backfilled from today's campaign rate. This metadata addition uses the existing JSON event field and requires no schema migration.
+
+`20261203194000_marketing_card_return_reward_suspension` adds per-redemption
+suspension history. On customer return submission, the linked reward becomes
+`SUSPENDED`; a rejected request restores the previous `CLAIMED`/`REDEEMED`
+state or deletes a row created only to block use during review. A suspended
+partner redemption keeps `redeemedAt` and `suspendedFromStatus`, so historical
+partner-provided benefit counts remain stable. Exchange requests do not suspend
+or cancel the original card reward; their exchange lock is cleared on rejection
+or completion.
 
 Own Store campaigns may have no marketing partner. Their cards can be tracked as public-to-everyone, assigned to an existing partner, or assigned to a custom organization name. Physical campaign card stock is assigned to active distributors and received/attached through distributor-scoped APIs; old manufacturer assignment references remain available for historical records. Public, partner, and custom-organization Own Store cards can be scanned by any logged-in customer without an attached/delivered order; card-code entry and QR scan attempts are recorded in `MarketingCardEvent`. The first successful QR scan consumes each physical card. The campaign's configurable `maxScansPerCustomer` cap (default one per account for the campaign lifetime) applies to these assignment types, in addition to the five-per-campaign weekly cap; organization-assigned cards also retain a two-per-campaign, per-organization lifetime cap. Distributor-assigned Own Store cards are attached to a specific order and can be scanned/claimed only by that delivered order's customer. This order-linked path bypasses all scan caps, allowing distinct distributor cards on multiple delivered orders to each grant a claim, while each physical card remains single-use. Customer scans snapshot the assigned organization and a Nepal-time Monday-based calendar-week index when quotas apply. Claimed Own Store discounts, vouchers, and gifts are stored as `CLAIMED` rewards; checkout atomically redeems selected discount/voucher rewards, while gifts create customer entitlements.
 
@@ -432,6 +455,7 @@ The schema includes a full accounting engine with:
 
 - `Account`
 - `FinancialAccount`
+- `TreasuryReconciliation` and `TreasuryReconciliationLine`
 - `AccountPayable`
 - `ManufacturerSettlementRequest`
 - `DistributorSettlementRequest`
@@ -441,6 +465,7 @@ The schema includes a full accounting engine with:
 - `AccountingParty`
 - `AccountingDocument`
 - `AccountingAllocation`
+- `AccountingPeriodCloseChecklistTemplate`
 - `AccountingPeriodCloseEvent`
 - `CollaborationFeeCreditApplication`
 - `DistributorServiceEarning`
@@ -453,6 +478,7 @@ The schema includes a full accounting engine with:
 - `TaxFilingPayment`
 - `TaxFilingAmendment`
 - `NepaliCalendarYear`
+
 - `SellerTaxProfile`
 - `TaxRegistrationVersion`
 - `SalesInvoice`
@@ -464,7 +490,21 @@ The schema includes a full accounting engine with:
 - `FinancialCategory`
 - `SettlementReversion`
 
+The standard chart of accounts and accounting mappings are idempotently seeded
+into `Account` and `AccountingAccountMapping`; database rows are used at
+runtime, and existing account balances and configured mapping choices are
+preserved. Monthly close checklist definitions are stored as versioned
+`AccountingPeriodCloseChecklistTemplate` rows. Each close submission snapshots
+its template version and completed items into `AccountingPeriodCloseEvent`, so
+later checklist versions do not rewrite historical close evidence. Apply
+`20261203173000_accounting_close_checklist_templates` and run the approved seed
+procedure before enabling the versioned checklist API.
+
+`TreasuryReconciliation` stores a mapped bank/wallet CSV statement run or dated physical cash count, including its source filename/hash, account, period, creator, status, and immutable summary snapshot. Statement lines retain only mapped date, amount, description, reference, optional running balance, and exact auto-match links to `CashTransaction`. The API matches only unique same-day, same-signed-amount book transactions and, when supplied, an exact reference; ambiguous or unmatched rows remain exceptions. These records are evidence workpapers: they do not post journals, change `FinancialAccount.currentBalance`, or require independent review. The `20261130100000_treasury_reconciliations` migration must be applied and Prisma Client regenerated before deployment; creating the schema migration is not evidence that it has been applied.
+
 This layer indicates the platform is designed beyond simple ecommerce transactions and includes operational finance, AP/AR, and reporting.
+
+Fixed assets retain a financial book (`currentBookValue`, `accumulatedDepreciation`, method, residual value, and useful life) separately from a provisional per-asset tax estimate (`taxWrittenDownValue`, `taxAccumulatedDepreciation`, tax method and rate). `availableForUseDate` anchors the depreciation life; `depreciationOpeningDate` prevents migrated opening balances from being recalculated as historical depreciation. A BS-period `FixedAssetDepreciationRun` stores the fresh-preview hash, totals, actor and linked financial journal. Per-book `FixedAssetDepreciationEntry` rows retain opening/closing balances, method snapshots, eligible days, and opening-balance history. The `20261130230000_fixed_asset_depreciation_books` migration preserves existing book balances as opening balances and seeds the separate tax estimate from those balances; this migration is additive and must be applied, then Prisma Client regenerated, before deploying the updated endpoints. The tax book is not a Nepal IRD block-pooling implementation or tax filing calculation.
 
 The P4.2 expense/payable pilot adds fixed-precision NPR Decimal fields for `OperatingExpense.amount`, `vatAmount`, `paidAmount`, and `payableAmount`; `AccountPayable.creditAppliedAmount`; supplier-return debit/VAT amounts; and selected settlement-reversion snapshots. `OperatingExpense` is the authoritative source for expenses recorded through `POST /api/finance/record-operating-expense`; its transaction links the source to the upfront payment, payable remainder, supplier BILL/allocation when a registered supplier is selected, and balanced journal. The staged `20261115120000_expense_payable_decimal_pilot` migration was applied only to isolated `clothing_test`; it does not establish deployment status or real historical expense/return conversion. Refer to the accounting precision policy for synthetic drift and the remaining acceptance gates.
 
@@ -489,6 +529,7 @@ For posted accounting, accepted production layers are traced to distributor stoc
 Completed self-delivery and phone orders create immutable `DistributorServiceEarning` rows with delivery charge, zero new per-delivery incentive, commission/tax snapshots, and linked journal/payable `AccountingDocument` references. A separate `STOCK_TRANSFER` earning pays the configured rate for each product unit successfully delivered by NCM, self-delivery, phone order, or hub walk-in sale; it is additive to channel-specific delivery/counter-sale compensation and snapshots the per-unit rate and order quantity. Historical NCM-only `NCM_TRANSFER` earnings remain included in the unified stock-transfer statement category. Both use expense account 6440; later merchandise returns do not reverse delivered-unit compensation. Completed hub walk-in sales also use a separate `COUNTER_SALE` earning, approved flat `counterSaleCharge` rate, and expense account 6450. Historical incentive values in old earning snapshots are preserved. Verified hub-sale returns create proportional, idempotent negative `COUNTER_SALE_REVERSAL` earnings, a payable `CREDIT_NOTE`, and a debit to distributor payable 2190 against the counter-sale expense. Credit notes are allocated as payable offsets against open service-earning documents; unapplied credits remain in the payable subledger and are applied to later service-earning bills. `appliedReversalAmount` records how much has been applied. Payable subledger balances treat open credit notes as reductions. Admin-configured `DistributorBonusPlan` records define additive monthly completed-self-delivery tiers; eligible closed periods create idempotent `DistributorBonusEarning` records with delivery-count/tier snapshots and linked journal/payable documents. Distributor settlement requests snapshot gross earnings, legacy incentives, target bonuses, deductions, VAT, and itemized service lines; their `bonuses` column keeps the target-bonus total separate. Admin payouts allocate against earning documents and clear control 2190. Old `DistributorSettlementRequest` and `AccountPayable` data remain a legacy reconciliation path; do not generate duplicate expense accruals for deliveries already represented by an earning snapshot.
 
 NCM-delivered COD records receivable `AccountingDocument` rows by source order against control 1170. A confirmed NCM batch accrues the carrier fee to 6430/2180, creates its payable document, then allocates gross COD and fee payable against the remittance journal in one transaction. Accounting Health checks the fee chain across the posted `NCM_CARRIER_FEE_ACCRUAL` 2180 credit, the matching `NCM_CARRIER_FEE` bill, its `AccountingAllocation` amount/journal link, and the linked `PAYMENT` journal's 2180 debit. Distributor-collected COD uses party documents against 1190; distributor-paid refunds and delivery compensation use payable documents against 2190. `AccountingHealth` compares these source-specific open balances to their respective GL controls and checks every stored `Account.currentBalance` against the debit/credit totals of posted and reversed `JournalLine` records. Reversed original journals remain included because their separately posted reversal entry offsets them. An opening balance without a journal is surfaced as a variance; the check does not imply operational subledger coverage. Its control-coverage registry enumerates the 23 configured balance-sheet control accounts and labels each as source-scoped, legacy-partial, treasury-register-only, unreconciled, or missing; source-scoped is not equivalent to fully reconciled. By policy, legacy/opening balances remain flagged and are not automatically converted until Finance reviews and approves a documented cutover. The endpoint intentionally reports partial coverage while historical and other-party documents remain unreconciled.
+The endpoint also returns `accountingDocumentIntegrityReconciliation`, a read-only arithmetic and reference-integrity check across `AccountingDocument` and `AccountingAllocation`: original/allocated/remaining balances, status consistency, effective allocation totals, reversal links, and journal-entry existence. Results are grouped by side/source type, with credit notes reducing net outstanding balances and a bounded exception sample. This adds no schema change and does not establish source-event completeness or a complete document-to-control mapping; legacy `AccountPayable`/`AccountReceivable` comparisons remain separate and partial.
 
 Marketing CPA payouts use the existing `FinancialPayout` lifecycle with target
 `MARKETING_CPA_PAYABLE`; no new database column or migration is required. The

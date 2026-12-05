@@ -241,7 +241,7 @@ const Navbar = ({ onToggleSidebar }) => {
                   <input
                     ref={profileImageInputRef}
                     type="file"
-                    accept="image/jpeg,image/png,image/webp"
+                    accept="image/jpeg,.jfif,image/png,image/webp"
                     className="hidden"
                     onChange={handleProfileImageChange}
                   />

@@ -9,7 +9,9 @@ const StorefrontContentSettings = ({ token }) => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [uploadingTarget, setUploadingTarget] = useState(null);
+  const [logoHasChanges, setLogoHasChanges] = useState(false);
   const fileInputs = useRef([]);
+  const carouselImageInputs = useRef({});
   const aboutImageInput = useRef(null);
   const logoImageInput = useRef(null);
 
@@ -42,6 +44,48 @@ const StorefrontContentSettings = ({ token }) => {
         benefitIndex === index ? { ...benefit, [field]: value } : benefit
       )),
     }));
+  };
+
+  const updateCarouselSlide = (index, field, value) => {
+    setContent((current) => ({
+      ...current,
+      heroCarousel: current.heroCarousel.map((slide, slideIndex) => (
+        slideIndex === index ? { ...slide, [field]: value } : slide
+      )),
+    }));
+  };
+
+  const addExploreSlide = () => {
+    setContent((current) => {
+      const exploreCount = current.heroCarousel.length - 4;
+      if (exploreCount >= 4) return current;
+      return {
+        ...current,
+        heroCarousel: [
+          ...current.heroCarousel,
+          {
+            id: `explore-${exploreCount + 1}`,
+            custom: true,
+            title: "Explore the Shop",
+            description: "",
+            image: "",
+            mobileImage: "",
+          },
+        ],
+      };
+    });
+  };
+
+  const removeExploreSlide = (index) => {
+    setContent((current) => {
+      if (index < 4) return current;
+      const fixedSlides = current.heroCarousel.slice(0, 4);
+      const exploreSlides = current.heroCarousel
+        .slice(4)
+        .filter((_, slideIndex) => slideIndex !== index - 4)
+        .map((slide, slideIndex) => ({ ...slide, id: `explore-${slideIndex + 1}`, custom: true }));
+      return { ...current, heroCarousel: [...fixedSlides, ...exploreSlides] };
+    });
   };
 
   const updateAboutPage = (field, value) => {
@@ -137,6 +181,9 @@ const StorefrontContentSettings = ({ token }) => {
         if (logoImageInput.current) logoImageInput.current.value = "";
       } else if (target === "about") {
         if (aboutImageInput.current) aboutImageInput.current.value = "";
+      } else if (target.startsWith("carousel-")) {
+        const input = carouselImageInputs.current[target];
+        if (input) input.value = "";
       } else {
         const index = Number(target.split("-")[1]);
         if (fileInputs.current[index]) fileInputs.current[index].value = "";
@@ -152,6 +199,7 @@ const StorefrontContentSettings = ({ token }) => {
       const response = await axios.put(`${backendUrl}/api/storefront-content`, content, { headers: { token } });
       if (!response.data?.success) throw new Error(response.data?.message || "Unable to save storefront content.");
       setContent(response.data.content);
+      setLogoHasChanges(false);
       toast.success("Storefront content saved.");
     } catch (error) {
       toast.error(error.response?.data?.message || error.message || "Unable to save storefront content.");
@@ -186,13 +234,16 @@ const StorefrontContentSettings = ({ token }) => {
             <input
               ref={logoImageInput}
               type="file"
-              accept="image/jpeg,image/png,image/webp"
+              accept="image/jpeg,.jfif,image/png,image/webp"
               className="sr-only"
               aria-label="Choose storefront logo image"
               onChange={(event) => uploadImage(
                 event.target.files?.[0],
                 "logo",
-                (imageUrl) => updateAnnouncement("logoImage", imageUrl),
+                (imageUrl) => {
+                  updateAnnouncement("logoImage", imageUrl);
+                  setLogoHasChanges(true);
+                },
               )}
             />
             <button
@@ -206,10 +257,22 @@ const StorefrontContentSettings = ({ token }) => {
             {content.logoImage && (
               <button
                 type="button"
-                onClick={() => updateAnnouncement("logoImage", "")}
+                onClick={() => {
+                  updateAnnouncement("logoImage", "");
+                  setLogoHasChanges(true);
+                }}
                 className="ml-2 text-xs font-semibold text-rose-600 hover:text-rose-700"
               >
                 Use default logo
+              </button>
+            )}
+            {logoHasChanges && (
+              <button
+                type="submit"
+                disabled={saving || uploadingTarget !== null}
+                className="mt-2 block rounded-lg bg-slate-950 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {saving ? "Saving..." : "Save storefront content"}
               </button>
             )}
             <p className="mt-1 text-[11px] text-slate-500">JPG, PNG or WebP; up to 10 MB. Save storefront content to publish the change.</p>
@@ -239,6 +302,157 @@ const StorefrontContentSettings = ({ token }) => {
         </label>
       </section>
 
+      <section className="space-y-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">Homepage carousel</h2>
+            <p className="mt-1 max-w-2xl text-xs text-slate-500">
+              The four destination portals are always shown. Add up to four optional Explore Shop slides; only slides added here appear.
+              New in Store and Featured Product never display price or discount. Desktop imagery is used at 768px and wider; mobile imagery is optional below 768px.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={addExploreSlide}
+            disabled={content.heroCarousel.length >= 8 || uploadingTarget !== null}
+            className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Add Explore Shop
+          </button>
+        </div>
+        <div className="grid gap-4 lg:grid-cols-2">
+          {content.heroCarousel.map((slide, index) => {
+            const fixedPortalLabels = [
+              "Shop Men",
+              "Shop Women",
+              "New in Store",
+              "Featured Product",
+            ];
+            const portalLabel = fixedPortalLabels[index] || `Explore Shop ${index - 3}`;
+            const destination = [
+              "Men's collection",
+              "Women's collection",
+              "New arrivals",
+              "Featured catalog product",
+            ][index] || "Shop all";
+            return (
+              <article key={slide.id} className="space-y-4 rounded-xl border border-slate-200 p-4">
+                <div className="flex items-center justify-between gap-3">
+                  <h3 className="text-sm font-bold text-slate-900">{portalLabel}</h3>
+                  <div className="flex items-center gap-3">
+                    <span className="text-[11px] font-medium text-slate-500">Links to {destination}</span>
+                    {index >= 4 && (
+                      <button
+                        type="button"
+                        onClick={() => removeExploreSlide(index)}
+                        disabled={uploadingTarget !== null}
+                        className="text-xs font-semibold text-rose-600 hover:text-rose-700 disabled:opacity-50"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {[
+                    {
+                      field: "image",
+                      label: "Desktop / tablet image",
+                      target: `carousel-${index}-desktop`,
+                      preview: slide.image,
+                      hasCustomImage: Boolean(slide.image),
+                      previewFallback: "Using a catalog image until a desktop image is uploaded",
+                      clearLabel: "Use catalog image",
+                      dimensions: "Recommended: 1920 × 820 px",
+                      previewClass: "w-44",
+                    },
+                    {
+                      field: "mobileImage",
+                      label: "Mobile image (optional)",
+                      target: `carousel-${index}-mobile`,
+                      preview: slide.mobileImage || slide.image,
+                      hasCustomImage: Boolean(slide.mobileImage),
+                      previewFallback: slide.image
+                        ? "Uses the desktop image on mobile"
+                        : "Uses the catalog image on mobile",
+                      clearLabel: "Use desktop image on mobile",
+                      dimensions: "Recommended: 1080 × 1440 px",
+                      previewClass: "w-20",
+                    },
+                  ].map((imageOption) => (
+                    <div key={imageOption.field} className="space-y-2">
+                      <p className="text-xs font-semibold text-slate-700">{imageOption.label}</p>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <div className={`flex h-28 ${imageOption.previewClass} items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50`}>
+                          {imageOption.preview
+                            ? <img src={imageOption.preview} alt={`${portalLabel} ${imageOption.label.toLowerCase()} preview`} className="h-full w-full object-cover" />
+                            : <span className="px-2 text-center text-[10px] text-slate-500">{imageOption.previewFallback}</span>}
+                        </div>
+                        <div>
+                          <input
+                            ref={(element) => { carouselImageInputs.current[imageOption.target] = element; }}
+                            type="file"
+                            accept="image/jpeg,.jfif,image/png,image/webp"
+                            className="sr-only"
+                            aria-label={`Choose ${imageOption.label.toLowerCase()} for ${portalLabel} carousel slide`}
+                            onChange={(event) => uploadImage(
+                              event.target.files?.[0],
+                              imageOption.target,
+                              (imageUrl) => updateCarouselSlide(index, imageOption.field, imageUrl),
+                            )}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => carouselImageInputs.current[imageOption.target]?.click()}
+                            disabled={uploadingTarget !== null}
+                            className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            {uploadingTarget === imageOption.target
+                              ? "Uploading..."
+                              : imageOption.hasCustomImage ? "Update image" : "Upload image"}
+                          </button>
+                          {imageOption.hasCustomImage && (
+                            <button
+                              type="button"
+                              onClick={() => updateCarouselSlide(index, imageOption.field, "")}
+                              disabled={uploadingTarget !== null}
+                              className="mt-1 block text-left text-xs font-semibold text-rose-600 hover:text-rose-700 disabled:opacity-50"
+                            >
+                              {imageOption.clearLabel}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-slate-500">{imageOption.dimensions}; JPG, PNG or WebP; up to 10 MB.</p>
+                    </div>
+                  ))}
+                </div>
+                <label className="block text-sm font-semibold text-slate-700">
+                  Heading
+                  <input
+                    value={slide.title}
+                    onChange={(event) => updateCarouselSlide(index, "title", event.target.value)}
+                    maxLength={80}
+                    required
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal"
+                  />
+                </label>
+                <label className="block text-sm font-semibold text-slate-700">
+                  Description
+                  <textarea
+                    value={slide.description}
+                    onChange={(event) => updateCarouselSlide(index, "description", event.target.value)}
+                    maxLength={240}
+                    rows={2}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal"
+                  />
+                </label>
+              </article>
+            );
+          })}
+        </div>
+      </section>
+
       <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
         <div>
           <h2 className="text-base font-bold text-slate-900">Footer content</h2>
@@ -250,10 +464,10 @@ const StorefrontContentSettings = ({ token }) => {
             value={content.footerDescription}
             onChange={(event) => setContent((current) => ({ ...current, footerDescription: event.target.value }))}
             maxLength={5000}
-            required
             rows={5}
             className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal"
           />
+          <span className="mt-1 block text-xs font-normal text-slate-500">Optional. Leave blank to hide the description in the storefront footer.</span>
         </label>
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block text-sm font-semibold text-slate-700">
@@ -294,7 +508,7 @@ const StorefrontContentSettings = ({ token }) => {
             <input
               ref={aboutImageInput}
               type="file"
-              accept="image/jpeg,image/png,image/webp"
+              accept="image/jpeg,.jfif,image/png,image/webp"
               className="sr-only"
               aria-label="Choose About page image"
               onChange={(event) => uploadImage(
@@ -339,7 +553,6 @@ const StorefrontContentSettings = ({ token }) => {
             value={content.aboutPage.description}
             onChange={(event) => updateAboutPage("description", event.target.value)}
             maxLength={10000}
-            required
             rows={8}
             className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal"
           />
@@ -373,7 +586,6 @@ const StorefrontContentSettings = ({ token }) => {
             value={content.aboutPage.missionDescription}
             onChange={(event) => updateAboutPage("missionDescription", event.target.value)}
             maxLength={5000}
-            required
             rows={5}
             className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal"
           />
@@ -389,7 +601,6 @@ const StorefrontContentSettings = ({ token }) => {
                   value={card.title}
                   onChange={(event) => updateWhyCard(index, "title", event.target.value)}
                   maxLength={100}
-                  required
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal"
                 />
               </label>
@@ -399,7 +610,6 @@ const StorefrontContentSettings = ({ token }) => {
                   value={card.description}
                   onChange={(event) => updateWhyCard(index, "description", event.target.value)}
                   maxLength={2000}
-                  required
                   rows={4}
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal"
                 />
@@ -537,7 +747,7 @@ const StorefrontContentSettings = ({ token }) => {
                   <input
                     ref={(element) => { fileInputs.current[index] = element; }}
                     type="file"
-                    accept="image/jpeg,image/png,image/webp"
+                    accept="image/jpeg,.jfif,image/png,image/webp"
                     className="sr-only"
                     aria-label={`Choose image for benefit card ${index + 1}`}
                     onChange={(event) => uploadImage(
@@ -572,7 +782,6 @@ const StorefrontContentSettings = ({ token }) => {
                   value={benefit.title}
                   onChange={(event) => updateBenefit(index, "title", event.target.value)}
                   maxLength={80}
-                  required
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal"
                 />
               </label>
@@ -582,7 +791,6 @@ const StorefrontContentSettings = ({ token }) => {
                   value={benefit.description}
                   onChange={(event) => updateBenefit(index, "description", event.target.value)}
                   maxLength={240}
-                  required
                   rows={3}
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal"
                 />

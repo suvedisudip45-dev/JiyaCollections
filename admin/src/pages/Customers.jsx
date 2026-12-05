@@ -29,6 +29,7 @@ const Customers = ({ token }) => {
   const [analytics, setAnalytics] = useState(null);
   const [search, setSearch] = useState("");
   const [hasSearched, setHasSearched] = useState(false);
+  const [appliedSearch, setAppliedSearch] = useState("");
   const [filters, setFilters] = useState(initialFilters);
   const [appliedFilters, setAppliedFilters] = useState(initialFilters);
   const [pagination, setPagination] = useState(null);
@@ -64,7 +65,7 @@ const Customers = ({ token }) => {
     fetchAnalytics(initialFilters);
   }, [fetchAnalytics]);
 
-  const fetchCustomers = async (query, requestedPage, selectedFilters) => {
+  const fetchCustomers = useCallback(async (query, requestedPage, selectedFilters) => {
     const normalizedQuery = String(query || "").trim();
     if (normalizedQuery && normalizedQuery.length < 2) {
       toast.info("Enter at least two characters to search for a customer.");
@@ -100,33 +101,31 @@ const Customers = ({ token }) => {
     } finally {
       if (currentRequest === requestId.current) setLoading(false);
     }
-  };
+  }, [token]);
+
+  useEffect(() => {
+    fetchCustomers("", 1, initialFilters);
+  }, [fetchCustomers]);
 
   const submitSearch = (event) => {
     event.preventDefault();
-    const hasFilter = filters.status || filters.province || filters.district || filters.period !== "all";
-    if (!search.trim() && !hasFilter) {
-      toast.info("Search by name or choose at least one customer filter.");
-      return;
-    }
+    setAppliedSearch(search);
     setAppliedFilters(filters);
     fetchCustomers(search, 1, filters);
     fetchAnalytics(filters);
   };
 
   const changePage = (nextPage) => {
-    fetchCustomers(search, nextPage, appliedFilters);
+    fetchCustomers(appliedSearch, nextPage, appliedFilters);
   };
 
   const clearSearch = () => {
     requestId.current += 1;
     setSearch("");
+    setAppliedSearch("");
     setFilters(initialFilters);
     setAppliedFilters(initialFilters);
-    setCustomers([]);
-    setPagination(null);
-    setHasSearched(false);
-    setLoading(false);
+    fetchCustomers("", 1, initialFilters);
     fetchAnalytics(initialFilters);
   };
 
@@ -283,9 +282,9 @@ const Customers = ({ token }) => {
           )}
           <div className="flex flex-wrap gap-2">
             <button type="submit" disabled={loading} className="rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-indigo-700 disabled:opacity-60">
-              {loading ? "Loading records…" : "Apply filters"}
+              {loading ? "Loading records…" : "Search / apply filters"}
             </button>
-            {(hasSearched || search || filters.status || filters.province || filters.district || filters.period !== "all") && (
+            {(search || filters.status || filters.province || filters.district || filters.period !== "all") && (
               <button type="button" onClick={clearSearch} className="rounded-xl border border-slate-200 px-3 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-50">
                 Clear filters
               </button>
@@ -397,8 +396,8 @@ const Customers = ({ token }) => {
           <div className="p-12 text-center text-sm text-slate-500">Searching customer records…</div>
         ) : !hasSearched ? (
           <div className="p-12 text-center">
-            <p className="text-sm font-semibold text-slate-700">Apply a filter or search to view customer records</p>
-            <p className="mt-1 text-xs text-slate-500">Individual customer information is not loaded until you choose a filter or search.</p>
+            <p className="text-sm font-semibold text-slate-700">Customer records will appear here</p>
+            <p className="mt-1 text-xs text-slate-500">Recently joined customers appear first. Use search or filters to narrow the list.</p>
           </div>
         ) : customers.length === 0 ? (
           <div className="p-12 text-center">

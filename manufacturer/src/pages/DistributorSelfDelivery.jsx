@@ -1231,7 +1231,7 @@ const DistributorSelfDelivery = () => {
             )}
             <label className="block text-xs font-semibold text-[#575757]">
               Payment screenshot (JPG/PNG)
-              <input required type="file" accept="image/jpeg,image/png" onChange={(event) => setExchangePaymentForm((current) => ({ ...current, evidenceFile: event.target.files?.[0] || null }))} className="mt-1 block w-full text-xs" />
+              <input required type="file" accept="image/jpeg,.jfif,image/png" onChange={(event) => setExchangePaymentForm((current) => ({ ...current, evidenceFile: event.target.files?.[0] || null }))} className="mt-1 block w-full text-xs" />
             </label>
             <div className="flex justify-end gap-2 border-t border-[#dedbd3] pt-3">
               <button type="button" onClick={() => setExchangePaymentToSubmit(null)} className="rounded-lg border border-[#dedbd3] px-3 py-2 text-xs text-[#575757]">Cancel</button>
@@ -1344,7 +1344,7 @@ const DistributorSelfDelivery = () => {
                 <span className="mb-1 block font-bold text-[#171717]">Returned goods photo (JPG or PNG, max 8 MB)</span>
                 <input
                   type="file"
-                  accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+                  accept=".jpg,.jpeg,.jfif,.png,image/jpeg,image/png"
                   onChange={(event) => setReturnEvidenceFile(event.target.files?.[0] || null)}
                   required
                   className="w-full rounded-lg border border-[#dedbd3] p-2 file:mr-3 file:rounded-md file:border-0 file:bg-[#f1f0ec] file:px-3 file:py-1.5 file:text-[10px] file:font-semibold"
@@ -1444,7 +1444,7 @@ const DistributorSelfDelivery = () => {
               <label className="mb-1 block text-[11px] font-bold text-[#171717]">Refund payment evidence image (JPG or PNG, max 8 MB)</label>
               <input
                 type="file"
-                accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+                accept=".jpg,.jpeg,.jfif,.png,image/jpeg,image/png"
                 onChange={(event) => setRefundPaymentForm((current) => ({ ...current, evidenceFile: event.target.files?.[0] || null }))}
                 required
                 className="w-full rounded-lg border border-[#dedbd3] p-2 text-xs file:mr-3 file:rounded-md file:border-0 file:bg-[#f1f0ec] file:px-3 file:py-1.5 file:text-[10px] file:font-semibold"

@@ -9,7 +9,13 @@ import {
   adminCreateOrder,
 } from "../controllers/orderController.js";
 import { customerCancelOrder } from "../controllers/orderCancellationController.js";
-import { getAdminOrderControl, cancelAdminOrderControl } from "../controllers/adminOrderControlController.js";
+import {
+  getAdminOrderControl,
+  updateAdminOrderAddressControl,
+  adjustAdminOrderPriceControl,
+  recordAdminOrderBankPaymentControl,
+  cancelAdminOrderControl,
+} from "../controllers/adminOrderControlController.js";
 import { authenticate, authorize } from "../middleware/unifiedAuth.js";
 
 const orderRouter = express.Router();
@@ -38,6 +44,28 @@ orderRouter.get(
   requireAdminOrderControl,
   authorize("order:control"),
   getAdminOrderControl,
+);
+orderRouter.patch(
+  "/admin/control/:orderId/address",
+  authenticate,
+  requireAdminOrderControl,
+  authorize("order:control"),
+  updateAdminOrderAddressControl,
+);
+orderRouter.post(
+  "/admin/control/:orderId/price-adjustment",
+  authenticate,
+  requireAdminOrderControl,
+  authorize("order:control"),
+  adjustAdminOrderPriceControl,
+);
+orderRouter.post(
+  "/admin/control/:orderId/bank-payment",
+  authenticate,
+  requireAdminOrderControl,
+  authorize("order:control"),
+  authorize("finance:receivable_collect"),
+  recordAdminOrderBankPaymentControl,
 );
 orderRouter.post(
   "/admin/control/:orderId/cancel",

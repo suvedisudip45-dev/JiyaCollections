@@ -15,7 +15,7 @@ export const ALL_SUPPORTED_UPLOAD_MIME_TYPES = new Set([
 ]);
 
 const MIME_EXTENSIONS = {
-  "image/jpeg": [".jpg", ".jpeg"],
+  "image/jpeg": [".jpg", ".jpeg", ".jfif"],
   "image/png": [".png"],
   "image/webp": [".webp"],
   "application/pdf": [".pdf"],

@@ -12,6 +12,7 @@ import {
   Clock,
   ShieldCheck,
   ArrowRight,
+  AlertTriangle,
 } from "lucide-react";
 import { ShopContext } from "../context/ShopContext";
 import { useContext } from "react";
@@ -31,7 +32,7 @@ const notifyRequestError = (error, fallback) => {
 const MarketingCards = () => {
   const { backendUrl, token, navigate } = useContext(ShopContext);
   const [cards, setCards] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(Boolean(token));
   const [working, setWorking] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const visibleCards = cards.filter((card) => {
@@ -80,15 +81,26 @@ const MarketingCards = () => {
 
   useEffect(() => {
     if (!token) {
-      navigate("/login", { state: { from: "/marketing-cards" } });
+      setCards([]);
+      setLoading(false);
+      setScannerOpen(false);
+      setScannerError("");
+      setStep(1);
+      setScannedOfferResult(null);
+      setIsScratchRevealed(false);
+      setSponsorAdOpen(false);
       return;
     }
     loadCards();
-  }, [loadCards, navigate, token]);
+  }, [loadCards, token]);
 
   // Scan and validate the QR token directly; card ownership is enforced by the API.
   const submitQrToken = useCallback(
     async (tokenValue) => {
+      if (!token) {
+        navigate("/login", { state: { from: "/marketing-cards" } });
+        return;
+      }
       if (!tokenValue?.trim()) return;
       setWorking(true);
       try {
@@ -118,7 +130,7 @@ const MarketingCards = () => {
         setWorking(false);
       }
     },
-    [backendUrl, token]
+    [backendUrl, navigate, token]
   );
 
   const revealScannedCard = async () => {
@@ -198,7 +210,7 @@ const MarketingCards = () => {
 
   // Live Camera QR Scanner lifecycle
   useEffect(() => {
-    if (!scannerOpen) return undefined;
+    if (!scannerOpen || !token) return undefined;
     let active = true;
     let videoElement;
 
@@ -252,28 +264,32 @@ const MarketingCards = () => {
       scannerStreamRef.current = null;
       if (videoElement) videoElement.srcObject = null;
     };
-  }, [scannerOpen, submitQrToken]);
-
-  if (!token) return null;
+  }, [scannerOpen, submitQrToken, token]);
 
   return (
     <div className="mx-auto max-w-5xl py-8 sm:py-12 px-4">
       {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--line)] pb-6">
         <div>
-          <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[var(--muted)]">Private customer area</p>
-          <h1 className="mt-2 text-3xl font-black tracking-tight text-[var(--ink)]">Marketing Cards &amp; Offers</h1>
+          <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[var(--muted)]">
+            {token ? "Customer card benefits" : "For card holders"}
+          </p>
+          <h1 className="mt-2 text-3xl font-black tracking-tight text-[var(--ink)]">Card Scan</h1>
           <p className="mt-2 max-w-xl text-sm text-[var(--muted)]">
-            Scan public or organization-assigned Own Store cards, or claim distributor-issued Own Store and partner cards attached to your delivered orders.
+            {token
+              ? "Scan public or organization-assigned Own Store cards, or claim distributor-issued Own Store and partner cards attached to your delivered orders."
+              : "Sign in to scan the QR code on your card, reveal available offers, and claim eligible rewards."}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={loadCards}
-          className="inline-flex items-center gap-2 border border-[var(--line)] bg-[var(--paper)] px-3 py-2 text-xs font-bold text-[var(--ink)] hover:bg-slate-100 transition"
-        >
-          <RefreshCw size={14} /> Refresh
-        </button>
+        {token && (
+          <button
+            type="button"
+            onClick={loadCards}
+            className="inline-flex items-center gap-2 border border-[var(--line)] bg-[var(--paper)] px-3 py-2 text-xs font-bold text-[var(--ink)] hover:bg-slate-100 transition"
+          >
+            <RefreshCw size={14} /> Refresh
+          </button>
+        )}
       </div>
 
       {/* Main Verification & Activation Flow */}
@@ -334,7 +350,7 @@ const MarketingCards = () => {
                         className="h-full w-full object-cover"
                         muted
                         playsInline
-                        aria-label="Marketing card QR scanner"
+                        aria-label="Card QR scanner"
                       />
                     </div>
                     {scannerError && <p role="alert" className="text-xs text-rose-700 font-medium">{scannerError}</p>}
@@ -357,14 +373,27 @@ const MarketingCards = () => {
                         Point your camera at the QR code printed on your physical card.
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      disabled={working}
-                      onClick={() => setScannerOpen(true)}
-                      className="inline-flex items-center gap-2 rounded-xl bg-[var(--ink)] px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-white hover:bg-slate-800 transition"
-                    >
-                      <Camera size={15} /> Start Camera Scanner
-                    </button>
+                    {token ? (
+                      <button
+                        type="button"
+                        disabled={working}
+                        onClick={() => setScannerOpen(true)}
+                        className="inline-flex items-center gap-2 rounded-xl bg-[var(--ink)] px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-white hover:bg-slate-800 transition"
+                      >
+                        <Camera size={15} /> Start Camera Scanner
+                      </button>
+                    ) : (
+                      <div className="space-y-3">
+                        <p className="text-xs font-medium text-slate-600">Log in or create an account to scan your card.</p>
+                        <button
+                          type="button"
+                          onClick={() => navigate("/login", { state: { from: "/marketing-cards" } })}
+                          className="inline-flex items-center gap-2 rounded-xl bg-[var(--ink)] px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-white hover:bg-slate-800 transition"
+                        >
+                          <Camera size={15} /> Log In to Scan
+                        </button>
+                      </div>
+                    )}
                     {scannerError && <p role="alert" className="max-w-sm text-xs text-rose-700 font-medium">{scannerError}</p>}
                   </div>
                 )}
@@ -482,7 +511,7 @@ const MarketingCards = () => {
       )}
 
       {/* Activated Cards Section */}
-      <div className="mt-12 space-y-4">
+      {token && <div className="mt-12 space-y-4">
         <div className="flex items-center justify-between border-b border-[var(--line)] pb-3">
           <div className="flex items-center gap-2">
             <ShieldCheck size={18} className="text-slate-800" />
@@ -550,6 +579,7 @@ const MarketingCards = () => {
                     {card.benefits.map((benefit) => {
                       const isRedeemed = benefit.status === "REDEEMED";
                       const isClaimed = benefit.status === "CLAIMED";
+                      const isSuspended = benefit.status === "SUSPENDED";
                       return (
                         <div key={benefit.id} className="rounded-xl border border-amber-200 bg-amber-50/50 p-4 space-y-2">
                           <div className="flex items-start justify-between gap-2">
@@ -567,7 +597,11 @@ const MarketingCards = () => {
                           )}
 
                           <div className="pt-2 border-t border-amber-100 space-y-1.5">
-                            {isRedeemed ? (
+                            {isSuspended ? (
+                              <p className="text-[11px] font-bold uppercase text-rose-700 flex items-center gap-1">
+                                <AlertTriangle size={13} /> Reward suspended while the return request is reviewed.
+                              </p>
+                            ) : isRedeemed ? (
                               <p className="text-[11px] font-bold uppercase text-emerald-700 flex items-center gap-1">
                                 <CheckCircle2 size={13} /> Redeemed in store on {benefit.redeemedAt ? new Date(benefit.redeemedAt).toLocaleDateString() : ""}
                               </p>
@@ -608,7 +642,7 @@ const MarketingCards = () => {
             })}
           </div>
         )}
-      </div>
+      </div>}
     </div>
   );
 };

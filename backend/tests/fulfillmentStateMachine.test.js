@@ -52,6 +52,29 @@ test("requires package details before delivery handoff", () => {
   assert.match(result.message, /package weight/i);
 });
 
+test("distributor package details do not require dimensions", () => {
+  const result = validateFulfillmentTransition({
+    currentStatus: "packed",
+    nextStatus: "package_details_complete",
+    workflowType: "DISTRIBUTOR",
+    packageData: { packageWeight: 1.2, packageType: "Polybag" },
+  });
+
+  assert.equal(result.valid, true);
+});
+
+test("manufacturer package details still require dimensions", () => {
+  const result = validateFulfillmentTransition({
+    currentStatus: "packed",
+    nextStatus: "package_details_complete",
+    workflowType: "MANUFACTURER",
+    packageData: { packageWeight: 1.2, packageType: "Box" },
+  });
+
+  assert.equal(result.valid, false);
+  assert.match(result.message, /package dimensions/i);
+});
+
 test("allows the complete workflow sequence", () => {
   const checklist = {
     productVerified: true,

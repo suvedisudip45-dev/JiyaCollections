@@ -14,6 +14,7 @@ import { calculateUserLoyalty } from "./loyaltyController.js";
 import { getPagination, paginatedResponse } from "../utils/pagination.js";
 import { createOrderIdentity } from "../utils/orderReference.js";
 import { directOrderReceiptRequiredError } from "../utils/directOrderReceiptPolicy.js";
+import { createCustomerOrderNotification } from "../services/portalNotificationService.js";
 import {
   addDecimals,
 
@@ -395,6 +396,18 @@ export const createDistributorDirectOrder = async (req, res) => {
           client: tx,
         });
       }
+      if (!isWalkIn && linkedUser?.id) {
+        await createCustomerOrderNotification(tx, {
+          customerProfileId: linkedUser.id,
+          category: "ORDER_PLACED",
+          title: "Order placed",
+          message: `Your order ${created.orderReference || created.id} was placed by the distributor.`,
+          href: "/orders",
+          entityType: "Order",
+          entityId: created.id,
+          dedupeKey: `DISTRIBUTOR_DIRECT_ORDER_PLACED:${created.id}`,
+        });
+      }
       return finalized;
     }, { isolationLevel: "Serializable" });
 
@@ -452,6 +465,19 @@ export const updateDistributorDirectOrderStatus = async (req, res) => {
         updateData.fulfillmentStatus = normalizedStatus.toLowerCase().replaceAll(" ", "_");
       }
       const updatedOrder = await tx.order.update({ where: { id: order.id }, data: updateData });
+      if (normalizedStatus && order.status !== normalizedStatus && order.userId &&
+          !String(order.userId).startsWith("GUEST_")) {
+        await createCustomerOrderNotification(tx, {
+          customerProfileId: order.userId,
+          category: "ORDER_STATUS",
+          title: "Order delivery update",
+          message: `Your order ${order.orderReference || order.id} is now ${normalizedStatus.toLowerCase()}.`,
+          href: "/orders",
+          entityType: "Order",
+          entityId: order.id,
+          dedupeKey: `DIRECT_DISTRIBUTOR_ORDER_STATUS:${order.id}:${normalizedStatus}`,
+        });
+      }
       await tx.orderAssignment.updateMany({
         where: { orderId: order.id, distributorId: req.distributorId },
         data: { status: updateData.fulfillmentStatus || order.fulfillmentStatus },

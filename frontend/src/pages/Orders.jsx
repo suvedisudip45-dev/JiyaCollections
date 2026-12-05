@@ -45,6 +45,34 @@ const parseOrderItems = (items) => {
     : [];
 };
 
+const getCustomerPaymentDisplay = (order, currency, hasDeliveryOccurred) => {
+  const isCod = /cod|cash/i.test(String(order.paymentMethod || ""));
+  const amountDue = `${currency}${Number(order.amount || 0).toLocaleString()}`;
+  const isDeliveredNcmCod = isCod &&
+    order.deliveryOrder?.ncmOrderId !== null &&
+    order.deliveryOrder?.ncmOrderId !== undefined &&
+    String(order.deliveryOrder?.state || "").toUpperCase() === "DELIVERED";
+  if (order.payment || isDeliveredNcmCod) {
+    return {
+      label: "Paid",
+      detail: isDeliveredNcmCod && !order.payment ? "Collected by the courier" : "Payment received",
+      paid: true,
+    };
+  }
+  if (isCod && hasDeliveryOccurred) {
+    return {
+      label: "Collection not verified",
+      detail: `${amountDue} still due`,
+      paid: false,
+    };
+  }
+  return {
+    label: `Amount due: ${amountDue}`,
+    detail: isCod ? "Pay on delivery" : String(order.paymentMethod || "Payment pending").replaceAll("_", " "),
+    paid: false,
+  };
+};
+
 const toCustomerDisplayItems = (items = []) => {
   const displayItems = [];
   const comboBundleRows = new Map();
@@ -956,12 +984,10 @@ const Orders = () => {
                     const displayItems = order.displayItems || toCustomerDisplayItems(order.items || []);
                     const productNames = displayItems.map((item) => item.name || "Product");
                     const deliveredAt = order.distributorDelivery?.deliveredAt || order.deliveryOrder?.deliveredAt || order.delivery?.deliveredAt;
-                    const hasDeliveryOccurred = Boolean(deliveredAt) || String(order.status || "").toLowerCase() === "delivered";
-                    const paymentLabel = order.payment
-                      ? "Payment recorded"
-                      : /cod|cash/i.test(String(order.paymentMethod || ""))
-                        ? hasDeliveryOccurred ? "Collection not verified" : "Due on delivery"
-                        : "Pending";
+                    const hasDeliveryOccurred = Boolean(deliveredAt) ||
+                      String(order.status || "").toLowerCase() === "delivered" ||
+                      String(order.distributorDelivery?.status || "").toLowerCase() === "delivered";
+                    const paymentDisplay = getCustomerPaymentDisplay(order, currency, hasDeliveryOccurred);
 
                     return (
                       <tr key={order.id} className="align-top hover:bg-slate-50/70">
@@ -970,7 +996,7 @@ const Orders = () => {
                         <td className="max-w-56 px-4 py-4"><p className="line-clamp-2 font-semibold text-slate-800">{productNames[0] || "Order items"}</p>{productNames.length > 1 && <p className="mt-1 text-[10px] text-slate-500">+{productNames.length - 1} more product{productNames.length === 2 ? "" : "s"}</p>}{order.assignedGift && <p className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700"><Gift className="h-3 w-3" /> Gift included: {order.assignedGift.name}</p>}</td>
                         <td className="whitespace-nowrap px-4 py-4"><span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-bold ${statusBadge.bg}`}><span className={`h-1.5 w-1.5 rounded-full ${statusBadge.dot}`} />{statusBadge.label}</span></td>
                         <td className="whitespace-nowrap px-4 py-4 text-right font-bold text-slate-900">{currency}{Number(order.amount || 0).toLocaleString()}</td>
-                        <td className="whitespace-nowrap px-4 py-4"><span className={`font-semibold ${order.payment ? "text-emerald-700" : "text-amber-700"}`}>{paymentLabel}</span><span className="mt-0.5 block text-[10px] text-slate-500">{order.paymentMethod || "Payment"}</span></td>
+                        <td className="whitespace-nowrap px-4 py-4"><span className={`font-semibold ${paymentDisplay.paid ? "text-emerald-700" : "text-amber-700"}`}>{paymentDisplay.label}</span><span className="mt-0.5 block text-[10px] text-slate-500">{paymentDisplay.detail}</span></td>
                         <td className="whitespace-nowrap px-4 py-4 text-slate-600">{deliveredAt ? new Date(deliveredAt).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }) : "—"}</td>
                         <td className="px-4 py-4">
                           <button type="button" onClick={() => setInvoiceOrder(order)} className="rounded-lg bg-slate-900 px-3 py-1.5 text-[10px] font-bold text-white hover:bg-slate-700">View</button>
@@ -1242,7 +1268,14 @@ const Orders = () => {
                 const distributorDelivery = trackingOrder.distributorDelivery;
                 const isSelfDelivery = distributorDelivery?.deliveryType === "SELF_DELIVERY";
                 const deliveryStatus = String(distributorDelivery?.status || trackingOrder.status || "Processing").replaceAll("_", " ");
-                const isCod = /cod|cash/i.test(String(trackingOrder.paymentMethod || ""));
+                const hasDeliveryOccurred = Boolean(
+                  distributorDelivery?.deliveredAt ||
+                  trackingOrder.deliveryOrder?.deliveredAt ||
+                  String(distributorDelivery?.status || "").toLowerCase() === "delivered" ||
+                  String(trackingOrder.deliveryOrder?.state || "").toUpperCase() === "DELIVERED" ||
+                  String(trackingOrder.status || "").toLowerCase() === "delivered",
+                );
+                const paymentDisplay = getCustomerPaymentDisplay(trackingOrder, currency, hasDeliveryOccurred);
                 return (
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
                 <div className="flex items-center justify-between">
@@ -1279,18 +1312,15 @@ const Orders = () => {
                     <span>Hub: <strong>{activeDeliveryData.destinationBranchName}</strong></span>
                   </div>
                 )}
-                {isCod && (
-                  <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-[11px]">
-                    <span className="text-slate-500 font-semibold">Cash on Delivery:</span>
-                    <strong className={trackingOrder.payment ? "text-emerald-700" : "text-amber-700"}>
-                      {trackingOrder.payment
-                        ? "Payment recorded"
-                        : isCod && deliveryStatus.toLowerCase() === "delivered"
-                          ? "Collection not verified"
-                          : "Due on delivery"}
+                <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-[11px]">
+                  <span className="text-slate-500 font-semibold">Payment:</span>
+                  <div className="text-right">
+                    <strong className={paymentDisplay.paid ? "text-emerald-700" : "text-amber-700"}>
+                      {paymentDisplay.label}
                     </strong>
+                    <span className="block text-[10px] text-slate-500">{paymentDisplay.detail}</span>
                   </div>
-                )}
+                </div>
               </div>
                 );
               })()}
@@ -1611,8 +1641,22 @@ const Orders = () => {
                   <p className="text-[11px] text-slate-500 mt-0.5">
                     Date: {new Date(invoiceOrder.dateNum).toLocaleDateString()}
                   </p>
-                  <p className="text-[11px] font-bold text-emerald-600">
-                    Payment: {invoiceOrder.paymentMethod} ({invoiceOrder.payment ? "Recorded" : "Not recorded"})
+                  <p className="text-[11px] font-bold">
+                    {(() => {
+                      const hasDeliveryOccurred = Boolean(
+                        invoiceOrder.distributorDelivery?.deliveredAt ||
+                        invoiceOrder.deliveryOrder?.deliveredAt ||
+                        String(invoiceOrder.distributorDelivery?.status || "").toLowerCase() === "delivered" ||
+                        String(invoiceOrder.deliveryOrder?.state || "").toUpperCase() === "DELIVERED" ||
+                        String(invoiceOrder.status || "").toLowerCase() === "delivered",
+                      );
+                      const paymentDisplay = getCustomerPaymentDisplay(invoiceOrder, currency, hasDeliveryOccurred);
+                      return (
+                        <span className={paymentDisplay.paid ? "text-emerald-600" : "text-amber-700"}>
+                          Payment: {paymentDisplay.label} · {paymentDisplay.detail}
+                        </span>
+                      );
+                    })()}
                   </p>
                 </div>
               </div>

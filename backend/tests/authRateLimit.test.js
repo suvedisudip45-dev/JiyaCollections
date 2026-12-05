@@ -94,6 +94,21 @@ test("public registration rate limit uses IP only", () => {
   assert.equal(invoke(limiter.publicRegistration, request({ email: "one@example.test", ip: "203.0.113.11" })).nextValue, undefined);
 });
 
+test("high-cardinality login keys cannot grow each process-local bucket beyond its cap", () => {
+  const limiter = createTestLimiters({
+    windowMs: 60_000,
+    loginUsernameBucketSize: 1,
+    loginIpBucketSize: 100,
+    publicRegisterIpBucketSize: 2,
+    maxBucketsPerMap: 1,
+    now: () => 10_000,
+  });
+
+  assert.equal(invoke(limiter.login, request({ email: "first@example.test", ip: "ip-one" })).nextValue, undefined);
+  assert.equal(invoke(limiter.login, request({ email: "second@example.test", ip: "ip-two" })).nextValue, undefined);
+  assert.equal(invoke(limiter.login, request({ email: "first@example.test", ip: "ip-three" })).nextValue, undefined);
+});
+
 test("rate-limit denials enqueue a deduplicated security event without recording login identifiers", () => {
   const auditEvents = [];
   const limiter = createTestLimiters({
@@ -116,6 +131,30 @@ test("rate-limit denials enqueue a deduplicated security event without recording
   assert.equal(auditEvents[0].event.status, "BLOCKED");
   assert.equal(auditEvents[0].actor.portalSource, "ADMIN");
   assert.equal(JSON.stringify(auditEvents[0]).includes("target@example.test"), false);
+});
+
+test("rate-limit audit deduplication expires with its rate-limit window", () => {
+  const auditEvents = [];
+  let currentTime = 10_000;
+  const limiter = createTestLimiters({
+    windowMs: 60_000,
+    loginUsernameBucketSize: 1,
+    loginIpBucketSize: 30,
+    now: () => currentTime,
+    auditRecorder: async (actor, event) => auditEvents.push({ actor, event }),
+  });
+  const req = request({ email: "target@example.test", ip: "203.0.113.10" });
+
+  invoke(limiter.login, req);
+  invoke(limiter.login, req);
+  invoke(limiter.login, req);
+  assert.equal(auditEvents.length, 1);
+
+  currentTime += 60_001;
+  invoke(limiter.login, req);
+  invoke(limiter.login, req);
+
+  assert.equal(auditEvents.length, 2);
 });
 
 test("authenticated Manufacturer registration skips the public route limiter", () => {

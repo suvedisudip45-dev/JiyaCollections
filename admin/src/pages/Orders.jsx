@@ -1151,6 +1151,117 @@ export const AdminOrderDetail = ({ token }) => {
   const [fulfillmentReason, setFulfillmentReason] = useState("");
   const [fulfillmentData, setFulfillmentData] = useState({});
   const [fulfillmentBusy, setFulfillmentBusy] = useState(false);
+  const [addressDialogOpen, setAddressDialogOpen] = useState(false);
+  const [addressForm, setAddressForm] = useState({});
+  const [addressReason, setAddressReason] = useState("");
+  const [addressBusy, setAddressBusy] = useState(false);
+  const [priceDialogOpen, setPriceDialogOpen] = useState(false);
+  const [priceForm, setPriceForm] = useState({ kind: "DISCOUNT", amount: "", reason: "" });
+  const [priceAdjustmentKey, setPriceAdjustmentKey] = useState("");
+  const [priceAdjustmentBusy, setPriceAdjustmentBusy] = useState(false);
+  const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
+  const [paymentForm, setPaymentForm] = useState({
+    tenderMethod: "BANK_TRANSFER",
+    financialAccountId: "",
+    evidenceReference: "",
+  });
+  const [paymentIdempotencyKey, setPaymentIdempotencyKey] = useState("");
+  const [paymentAccounts, setPaymentAccounts] = useState([]);
+  const [paymentAccountsBusy, setPaymentAccountsBusy] = useState(false);
+  const [paymentBusy, setPaymentBusy] = useState(false);
+  const canRecordOrderPayment = can("finance:receivable_collect") && can("finance:treasury_read");
+
+  const newOrderControlKey = () =>
+    `admin-order-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+
+  const refreshOrderControlDetails = async () => {
+    const { data } = await axios.get(`${backendUrl}/api/order/admin/control/${encodeURIComponent(orderId)}`, {
+      headers: { token },
+    });
+    if (!data.success) throw new Error(data.message || "Order control details could not be refreshed.");
+    setControlDetails(data);
+    setOrder(toAdminOrderCardData(data.order));
+  };
+
+  const openPriceAdjustmentDialog = () => {
+    setPriceForm({ kind: "DISCOUNT", amount: "", reason: "" });
+    setPriceAdjustmentKey(newOrderControlKey());
+    setPriceDialogOpen(true);
+  };
+
+  const submitAdminPriceAdjustment = async (event) => {
+    event.preventDefault();
+    if (!canControlOrders || priceAdjustmentBusy || !priceAdjustmentKey || priceForm.reason.trim().length < 10) return;
+    setPriceAdjustmentBusy(true);
+    try {
+      const { data } = await axios.post(
+        `${backendUrl}/api/order/admin/control/${encodeURIComponent(orderId)}/price-adjustment`,
+        {
+          ...priceForm,
+          amount: String(priceForm.amount).trim(),
+          reason: priceForm.reason.trim(),
+          idempotencyKey: priceAdjustmentKey,
+        },
+        { headers: { token } },
+      );
+      if (!data.success) throw new Error(data.message || "Price adjustment failed.");
+      toast.success(data.message || "Order price adjusted.");
+      setPriceDialogOpen(false);
+      await refreshOrderControlDetails();
+    } catch (error) {
+      toast.error(error.response?.data?.message || error.message || "Price adjustment failed.");
+    } finally {
+      setPriceAdjustmentBusy(false);
+    }
+  };
+
+  const openBankPaymentDialog = async () => {
+    setPaymentAccountsBusy(true);
+    setPaymentAccounts([]);
+    try {
+      const { data } = await axios.get(`${backendUrl}/api/finance/treasury-accounts`, { headers: { token } });
+      if (!data.success) throw new Error(data.message || "Treasury accounts could not be loaded.");
+      const eligibleAccounts = (data.accounts || []).filter((account) =>
+        account.status === "ACTIVE" &&
+        ["BANK", "WALLET"].includes(String(account.accountType || "").toUpperCase()) &&
+        String(account.currency || "NPR").toUpperCase() === "NPR" &&
+        account.accountingAccount?.id,
+      );
+      setPaymentAccounts(eligibleAccounts);
+      setPaymentForm({
+        tenderMethod: "BANK_TRANSFER",
+        financialAccountId: eligibleAccounts[0]?.id || "",
+        evidenceReference: "",
+      });
+      setPaymentIdempotencyKey(newOrderControlKey());
+      setPaymentDialogOpen(true);
+    } catch (error) {
+      toast.error(error.response?.data?.message || error.message || "Treasury accounts could not be loaded.");
+    } finally {
+      setPaymentAccountsBusy(false);
+    }
+  };
+
+  const submitAdminBankPayment = async (event) => {
+    event.preventDefault();
+    if (!canControlOrders || !canRecordOrderPayment || paymentBusy || !paymentIdempotencyKey) return;
+    setPaymentBusy(true);
+    try {
+      const { data } = await axios.post(
+        `${backendUrl}/api/order/admin/control/${encodeURIComponent(orderId)}/bank-payment`,
+        { ...paymentForm, idempotencyKey: paymentIdempotencyKey },
+        { headers: { token } },
+      );
+      if (!data.success) throw new Error(data.message || "Bank/QR payment recording failed.");
+      toast.success(data.message || "Bank/QR payment recorded.");
+      setPaymentDialogOpen(false);
+      await refreshOrderControlDetails();
+    } catch (error) {
+      toast.error(error.response?.data?.message || error.message || "Bank/QR payment recording failed.");
+    } finally {
+      setPaymentBusy(false);
+    }
+  };
 
   const openFulfillmentDialog = () => {
     const notes = parseFulfillmentNotes(controlDetails?.order?.orderAssignment?.notes);
@@ -1169,6 +1280,51 @@ export const AdminOrderDetail = ({ token }) => {
       packagingChecklist: notes.packagingChecklist || {},
     });
     setFulfillmentDialogOpen(true);
+  };
+
+  const openAddressDialog = () => {
+    const address = controlDetails?.order?.address || {};
+    setAddressForm({
+      firstName: address.firstName || "",
+      lastName: address.lastName || "",
+      phone: address.phone || "",
+      street: address.street || address.address || "",
+      landmark: address.landmark || "",
+      city: address.city || "",
+      district: address.district || "",
+      state: address.state || address.province || "",
+      zipcode: address.zipcode || "",
+      deliveryInstruction: address.deliveryInstruction || "",
+      ncmBranch: address.ncmBranch || "",
+    });
+    setAddressReason("");
+    setAddressDialogOpen(true);
+  };
+
+  const submitAdminAddressUpdate = async (event) => {
+    event.preventDefault();
+    if (!canControlOrders || addressBusy || addressReason.trim().length < 10) return;
+    setAddressBusy(true);
+    try {
+      const response = await axios.patch(
+        `${backendUrl}/api/order/admin/control/${encodeURIComponent(orderId)}/address`,
+        { address: addressForm, reason: addressReason.trim() },
+        { headers: { token } },
+      );
+      if (!response.data.success) throw new Error(response.data.message || "Delivery address update failed.");
+      toast.success(response.data.message || "Delivery address updated.");
+      setAddressDialogOpen(false);
+      const { data } = await axios.get(`${backendUrl}/api/order/admin/control/${encodeURIComponent(orderId)}`, {
+        headers: { token },
+      });
+      if (!data.success) throw new Error(data.message || "The address was updated but order details could not be refreshed.");
+      setControlDetails(data);
+      setOrder(toAdminOrderCardData(data.order));
+    } catch (error) {
+      toast.error(error.response?.data?.message || error.message || "Delivery address update failed.");
+    } finally {
+      setAddressBusy(false);
+    }
   };
 
   const submitAdminCancellation = async (event) => {
@@ -1327,6 +1483,26 @@ export const AdminOrderDetail = ({ token }) => {
     const deliveryControlLocked = Boolean(delivery || ["cancelled", "delivered"].includes(String(operational.status || "").toLowerCase()));
     const paperBill = getPaperBillSummary(assignment || {});
     const ncmCodPaid = isDeliveredNcmCodOrder(operational);
+    const orderIsTerminal = ["cancelled", "delivered", "returned"].includes(String(operational.status || "").toLowerCase());
+    const handedOffStates = ["NCM_SUBMISSION_STARTED", "NCM_CREATED", "PICKUP_CONFIRMED", "PICKED_UP", "IN_TRANSIT", "ARRIVED_AT_DESTINATION", "OUT_FOR_DELIVERY", "DELIVERED", "RETURN_REQUESTED"];
+    const assignmentHandedOffStates = ["dispatched", "on_the_way", "out_for_delivery", "delivered"];
+    const beforeCarrierHandoff = !orderIsTerminal &&
+      !delivery?.ncmOrderId &&
+      !handedOffStates.includes(String(delivery?.state || "").toUpperCase()) &&
+      !assignment?.dispatchedAt &&
+      !assignmentHandedOffStates.includes(String(assignment?.status || "").toLowerCase());
+    const canAdjustOrderPrice = canControlOrders &&
+      beforeCarrierHandoff &&
+      !operational.payment &&
+      !operational.adminPaymentReceipt;
+    const canRecordBankPayment = canControlOrders &&
+      canRecordOrderPayment &&
+      beforeCarrierHandoff &&
+      !operational.payment &&
+      !operational.adminPaymentReceipt &&
+      String(operational.orderType || "").toUpperCase() === "ONLINE_STORE";
+    const priceAdjustments = operational.adminPriceAdjustments || [];
+    const paymentReceipt = operational.adminPaymentReceipt;
 
     return (
       <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
@@ -1336,6 +1512,25 @@ export const AdminOrderDetail = ({ token }) => {
             <p className="mt-1 text-xs text-slate-500">Current operational state and recorded delivery, payment, and Admin audit events.</p>
           </div>
           <div className="flex flex-wrap gap-2">
+            {canAdjustOrderPrice && (
+              <button
+                type="button"
+                onClick={openPriceAdjustmentDialog}
+                className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+              >
+                Adjust price
+              </button>
+            )}
+            {canRecordBankPayment && (
+              <button
+                type="button"
+                onClick={openBankPaymentDialog}
+                disabled={paymentAccountsBusy}
+                className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+              >
+                {paymentAccountsBusy ? "Loading accounts..." : "Record bank / QR payment"}
+              </button>
+            )}
             {assignment && fulfillmentChoices.length > 0 && !deliveryControlLocked && (
               <button
                 type="button"
@@ -1368,6 +1563,7 @@ export const AdminOrderDetail = ({ token }) => {
             ["Assignment", assignment ? `${assignment.status} · ${assignment.distributor?.name || assignment.manufacturer?.name || "Hub not identified"}` : "Not assigned"],
             ["Delivery", delivery ? `${delivery.state} · ${delivery.ncmStatus || delivery.deliveryType || "NCM"}` : "No carrier delivery record"],
             ["Order value", `${currency}${Number(operational.amount || 0).toLocaleString()}`],
+            ["COD due", paymentReceipt || operational.payment || ncmCodPaid ? `${currency}0` : `${currency}${Number(operational.amount || 0).toLocaleString()}`],
             ["Delivery fee", `${currency}${Number(operational.deliveryFee || 0).toLocaleString()}`],
             ["Last updated", dateTime(operational.updatedAt)],
           ].map(([label, value]) => (
@@ -1385,6 +1581,65 @@ export const AdminOrderDetail = ({ token }) => {
           {paperBill.issuedAt && <p className="mt-1 text-xs text-slate-500">Issued: {dateTime(paperBill.issuedAt)}</p>}
           {paperBill.voidedAt && <p className="mt-1 text-xs text-amber-700">Voided: {dateTime(paperBill.voidedAt)}{paperBill.voidReason ? ` · ${paperBill.voidReason}` : ""}</p>}
           {paperBill.adjustedAt && <p className="mt-1 text-xs text-amber-700">Adjusted: {dateTime(paperBill.adjustedAt)}{paperBill.adjustmentReason ? ` · ${paperBill.adjustmentReason}` : ""}</p>}
+        </div>
+
+        {(paymentReceipt || priceAdjustments.length > 0) && (
+          <div className="grid gap-3 lg:grid-cols-2">
+            {paymentReceipt && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
+                <h3 className="text-xs font-bold uppercase tracking-wide text-emerald-800">Verified Admin payment record</h3>
+                <p className="mt-2 text-sm font-bold text-emerald-950">{currency}{Number(paymentReceipt.amount || 0).toLocaleString()} · {String(paymentReceipt.tenderMethod || "").replace(/_/g, " ")}</p>
+                <p className="mt-1 text-xs text-emerald-900">Bank / QR reference: {paymentReceipt.externalPaymentReference}</p>
+                <p className="mt-1 text-[11px] text-emerald-800">Received {dateTime(paymentReceipt.receivedAt)} · COD due is zero.</p>
+                {paymentReceipt.appliedAt
+                  ? <p className="mt-1 text-[11px] text-emerald-800">Advance applied to the delivered-sale receivable {dateTime(paymentReceipt.appliedAt)}.</p>
+                  : <p className="mt-1 text-[11px] text-emerald-800">Held as a customer advance until the order is delivered.</p>}
+              </div>
+            )}
+            {priceAdjustments.length > 0 && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3">
+                <h3 className="text-xs font-bold uppercase tracking-wide text-amber-900">Admin price adjustments</h3>
+                <ul className="mt-2 space-y-2">
+                  {priceAdjustments.map((adjustment) => (
+                    <li key={adjustment.id} className="text-xs text-amber-950">
+                      <strong>{adjustment.kind === "DISCOUNT" ? "Discount" : "Increase"} {currency}{Number(adjustment.amount || 0).toLocaleString()}</strong>
+                      <span className="block text-[11px]">{adjustment.reason} · {dateTime(adjustment.createdAt)}</span>
+                      <span className="block text-[10px] text-amber-800">Total {currency}{Number(adjustment.previousTotal || 0).toLocaleString()} → {currency}{Number(adjustment.adjustedTotal || 0).toLocaleString()}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="rounded-xl border border-slate-200 bg-white p-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="text-xs font-bold uppercase tracking-wide text-slate-600">Customer delivery address</h3>
+              <p className="mt-2 text-sm font-semibold text-slate-900">
+                {[operational.address?.firstName, operational.address?.lastName].filter(Boolean).join(" ") || "—"}
+              </p>
+              <p className="text-xs text-slate-600">{operational.address?.phone || "—"}</p>
+              <p className="mt-1 text-xs text-slate-700">{operational.address?.street || operational.address?.address || "—"}</p>
+              <p className="text-xs text-slate-600">
+                {[operational.address?.city, operational.address?.district, operational.address?.state || operational.address?.province].filter(Boolean).join(", ")}
+              </p>
+            </div>
+            {delivery?.ncmOrderId ? (
+              <p className="max-w-sm text-xs text-sky-800">
+                NCM already has this parcel. Use the NCM delivery details redirect action so the carrier and local address remain synchronized.
+              </p>
+            ) : !["cancelled", "delivered", "returned"].includes(String(operational.status || "").toLowerCase()) && (
+              <button
+                type="button"
+                onClick={openAddressDialog}
+                className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
+              >
+                Update / reroute address
+              </button>
+            )}
+          </div>
         </div>
 
         {operational.cancelledAt && (
@@ -1516,7 +1771,7 @@ export const AdminOrderDetail = ({ token }) => {
           <form onSubmit={submitAdminCancellation} className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-5 shadow-2xl">
             <div>
               <h2 className="text-base font-bold text-slate-900">Cancel order</h2>
-              <p className="mt-1 text-xs text-slate-600">This releases eligible stock and gift reservations. Cancellation is blocked after an NCM handoff/ambiguous carrier request and for paid orders, which must use the refund workflow.</p>
+              <p className="mt-1 text-xs text-slate-600">This releases eligible stock and gift reservations. Cancellation is blocked after NCM handoff, self-delivery dispatch, or for paid orders, which must use the refund workflow.</p>
             </div>
             <label className="block text-xs font-semibold text-slate-700">
               Cancellation reason
@@ -1540,6 +1795,200 @@ export const AdminOrderDetail = ({ token }) => {
                 className="rounded-lg bg-rose-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
               >
                 {cancellationBusy ? "Cancelling..." : "Confirm cancellation"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {priceDialogOpen && canControlOrders && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <form onSubmit={submitAdminPriceAdjustment} className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-5 shadow-2xl">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">Adjust order price</h2>
+              <p className="mt-1 text-xs text-slate-600">The fixed NPR change applies to the final total, including delivery. Original item prices stay unchanged. Adjustments are locked after payment or carrier handoff.</p>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="text-xs font-semibold text-slate-700">
+                Adjustment
+                <select
+                  required
+                  value={priceForm.kind}
+                  onChange={(event) => setPriceForm((current) => ({ ...current, kind: event.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-normal"
+                >
+                  <option value="DISCOUNT">Discount</option>
+                  <option value="INCREASE">Increase</option>
+                </select>
+              </label>
+              <label className="text-xs font-semibold text-slate-700">
+                Fixed amount ({currency})
+                <input
+                  type="number"
+                  required
+                  min="0.01"
+                  step="0.01"
+                  value={priceForm.amount}
+                  onChange={(event) => setPriceForm((current) => ({ ...current, amount: event.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-normal"
+                />
+              </label>
+            </div>
+            <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
+              Current final total: <strong>{currency}{Number(controlDetails?.order?.amount || 0).toLocaleString()}</strong>
+            </p>
+            <label className="block text-xs font-semibold text-slate-700">
+              Reason
+              <textarea
+                required
+                minLength={10}
+                maxLength={500}
+                rows={3}
+                value={priceForm.reason}
+                onChange={(event) => setPriceForm((current) => ({ ...current, reason: event.target.value }))}
+                placeholder="Record the reason for this price change."
+                className="mt-1 w-full rounded-lg border border-slate-200 p-3 text-sm font-normal"
+              />
+            </label>
+            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+              <button type="button" onClick={() => setPriceDialogOpen(false)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600">Cancel</button>
+              <button type="submit" disabled={priceAdjustmentBusy || !priceForm.amount || priceForm.reason.trim().length < 10} className="rounded-lg bg-amber-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-50">
+                {priceAdjustmentBusy ? "Saving..." : "Apply price adjustment"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {paymentDialogOpen && canControlOrders && canRecordOrderPayment && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <form onSubmit={submitAdminBankPayment} className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-5 shadow-2xl">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">Record bank / QR prepayment</h2>
+              <p className="mt-1 text-xs text-slate-600">Verify the money reached the selected Treasury account before recording it. This accepts the full order total only and is locked after carrier handoff.</p>
+            </div>
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm">
+              <span className="text-xs font-semibold text-emerald-800">Full payment to record</span>
+              <strong className="mt-1 block text-lg text-emerald-950">{currency}{Number(controlDetails?.order?.amount || 0).toLocaleString()}</strong>
+            </div>
+            <label className="block text-xs font-semibold text-slate-700">
+              Payment method
+              <select
+                required
+                value={paymentForm.tenderMethod}
+                onChange={(event) => setPaymentForm((current) => ({ ...current, tenderMethod: event.target.value }))}
+                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-normal"
+              >
+                <option value="BANK_TRANSFER">Bank transfer</option>
+                <option value="QR_PAYMENT">QR payment</option>
+              </select>
+            </label>
+            <label className="block text-xs font-semibold text-slate-700">
+              Deposit to Treasury account
+              <select
+                required
+                value={paymentForm.financialAccountId}
+                onChange={(event) => setPaymentForm((current) => ({ ...current, financialAccountId: event.target.value }))}
+                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-normal"
+              >
+                <option value="">Select an active mapped bank / wallet account</option>
+                {paymentAccounts.map((account) => (
+                  <option key={account.id} value={account.id}>{account.accountName} · {account.accountingAccount.accountCode}</option>
+                ))}
+              </select>
+            </label>
+            <label className="block text-xs font-semibold text-slate-700">
+              Bank transaction / QR reference
+              <input
+                required
+                minLength={3}
+                maxLength={191}
+                value={paymentForm.evidenceReference}
+                onChange={(event) => setPaymentForm((current) => ({ ...current, evidenceReference: event.target.value }))}
+                placeholder="Transaction ID or verified payment reference"
+                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-normal"
+              />
+            </label>
+            <p className="rounded-lg bg-slate-50 p-3 text-[11px] text-slate-600">This records the order as paid, sets its COD due to zero, and leaves the delivery status unchanged. The receipt is held as a customer advance until the sale is recognized on delivery.</p>
+            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+              <button type="button" onClick={() => setPaymentDialogOpen(false)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600">Cancel</button>
+              <button
+                type="submit"
+                disabled={paymentBusy || !paymentForm.financialAccountId || paymentForm.evidenceReference.trim().length < 3 || paymentAccounts.length === 0}
+                className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
+              >
+                {paymentBusy ? "Recording..." : "Confirm verified payment"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {addressDialogOpen && canControlOrders && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <form onSubmit={submitAdminAddressUpdate} className="max-h-[94vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">Update delivery address</h2>
+              <p className="mt-1 text-xs text-slate-600">For self-delivery already with the rider, this updates the active destination and notifies the assigned hub. NCM-booked parcels must be redirected in NCM delivery details.</p>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {[
+                ["firstName", "First name"],
+                ["lastName", "Last name"],
+                ["phone", "Phone"],
+                ["landmark", "Landmark"],
+                ["city", "City"],
+                ["district", "District"],
+                ["state", "Province"],
+                ["zipcode", "Postal code"],
+                ["ncmBranch", "NCM destination branch"],
+              ].map(([field, label]) => (
+                <label key={field} className="text-xs font-semibold text-slate-700">
+                  {label}{["firstName", "phone", "city", "district", "state"].includes(field) ? " *" : ""}
+                  <input
+                    required={["firstName", "phone", "city", "district", "state"].includes(field)}
+                    maxLength={field === "phone" ? 40 : field === "zipcode" ? 20 : 120}
+                    value={addressForm[field] || ""}
+                    onChange={(event) => setAddressForm((current) => ({ ...current, [field]: event.target.value }))}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-normal"
+                  />
+                </label>
+              ))}
+              <label className="text-xs font-semibold text-slate-700 sm:col-span-2">
+                Street address *
+                <textarea
+                  required
+                  maxLength={500}
+                  rows={2}
+                  value={addressForm.street || ""}
+                  onChange={(event) => setAddressForm((current) => ({ ...current, street: event.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-slate-200 p-3 text-sm font-normal"
+                />
+              </label>
+              <label className="text-xs font-semibold text-slate-700 sm:col-span-2">
+                Delivery instructions
+                <textarea
+                  maxLength={500}
+                  rows={2}
+                  value={addressForm.deliveryInstruction || ""}
+                  onChange={(event) => setAddressForm((current) => ({ ...current, deliveryInstruction: event.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-slate-200 p-3 text-sm font-normal"
+                />
+              </label>
+            </div>
+            <label className="block text-xs font-semibold text-slate-700">
+              Reason for address change
+              <textarea
+                required
+                minLength={10}
+                maxLength={500}
+                rows={3}
+                value={addressReason}
+                onChange={(event) => setAddressReason(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-200 p-3 text-sm font-normal"
+              />
+            </label>
+            <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+              <button type="button" onClick={() => setAddressDialogOpen(false)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600">Cancel</button>
+              <button type="submit" disabled={addressBusy || addressReason.trim().length < 10} className="rounded-lg bg-indigo-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-50">
+                {addressBusy ? "Saving..." : "Save address"}
               </button>
             </div>
           </form>

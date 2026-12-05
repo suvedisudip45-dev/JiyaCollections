@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { deterministicRouteSequence } from "../services/distributorLogisticsService.js";
+import {
+  createRouteManifest,
+  deterministicRouteSequence,
+} from "../services/distributorLogisticsService.js";
 
 test("deterministic route sequencing prioritizes urgent stops and time windows", () => {
   const sequenced = deterministicRouteSequence([
@@ -20,4 +23,36 @@ test("route fallback is deterministic by priority, window, district, and city", 
   ]);
   assert.equal(first[0].address.district, "Kathmandu");
   assert.equal(first[1].address.district, "Lalitpur");
+});
+
+test("manifest creation snapshots null and non-object order addresses as empty objects", async () => {
+  let createdManifest;
+  const assignments = [
+    { id: "assignment-1", orderId: "order-1", order: { address: null } },
+    { id: "assignment-2", orderId: "order-2", order: { address: "null" } },
+  ];
+  const client = {
+    $transaction: (callback) => callback({
+      orderAssignment: { findMany: async () => assignments },
+      deliveryRouteManifest: {
+        findUnique: async () => null,
+        create: async ({ data }) => {
+          createdManifest = data;
+          return data;
+        },
+      },
+    }),
+  };
+
+  await createRouteManifest({
+    distributorId: "distributor-1",
+    actorAccountId: "account-1",
+    body: { assignmentIds: assignments.map(({ id }) => id) },
+    client,
+  });
+
+  assert.deepEqual(
+    createdManifest.stops.create.map(({ addressSnapshot }) => addressSnapshot),
+    [{}, {}],
+  );
 });

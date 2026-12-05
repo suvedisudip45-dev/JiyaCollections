@@ -1,6 +1,5 @@
 import { prisma } from "../config/db.js";
 import {
-  ensureStandardChartOfAccounts,
   ensureFiscalYearAndPeriod,
 } from "../services/accountingPostingEngine.js";
 import { getPagination, paginatedResponse } from "../utils/pagination.js";
@@ -42,6 +41,7 @@ import { buildMarketingCpaPayableReconciliation } from "../services/marketingCpa
 import { buildFixedAssetReconciliation } from "../services/fixedAssetReconciliationService.js";
 import { buildInventoryValuationReconciliation } from "../services/inventoryValuationReconciliationService.js";
 import { loadPlatformInventoryValuationSources } from "../services/inventoryValuationSourceService.js";
+import { buildAccountingDocumentIntegrityReconciliation } from "../services/accountingDocumentIntegrityReconciliationService.js";
 import {
   createAccountingPeriodClosePack,
   getAccountingPeriodCloseChecklist,
@@ -88,8 +88,6 @@ const buildPostedLedgerReportBasis = ({ start, end }) => ({
 
 export const getChartOfAccounts = async (req, res) => {
   try {
-    await ensureStandardChartOfAccounts();
-
     const accounts = await prisma.account.findMany({
       include: {
         parentAccount: { select: { id: true, accountCode: true, accountName: true } },
@@ -1117,6 +1115,7 @@ export const getSubledgerReconciliation = async (req, res) => {
       marketingCpaJournalEntries,
       marketingCpaDocuments,
       marketingCpaRedemptionEvents,
+      accountingDocuments,
     ] = await Promise.all([
       prisma.account.findUnique({ where: { accountCode: "1130" } }),
       prisma.account.findUnique({ where: { accountCode: "2110" } }),
@@ -1359,6 +1358,32 @@ export const getSubledgerReconciliation = async (req, res) => {
         where: { eventType: "BENEFIT_REDEEMED" },
         select: { id: true, eventType: true, referenceId: true, metadata: true },
       }),
+      prisma.accountingDocument.findMany({
+        select: {
+          id: true,
+          documentType: true,
+          documentNumber: true,
+          side: true,
+          sourceType: true,
+          sourceId: true,
+          currency: true,
+          originalAmount: true,
+          allocatedAmount: true,
+          remainingAmount: true,
+          status: true,
+          allocations: {
+            select: {
+              id: true,
+              documentId: true,
+              cashTransactionId: true,
+              journalEntryId: true,
+              allocationType: true,
+              amount: true,
+              reversesAllocationId: true,
+            },
+          },
+        },
+      }),
     ]);
 
     const {
@@ -1430,6 +1455,23 @@ export const getSubledgerReconciliation = async (req, res) => {
         }),
       ])
       : [[], []];
+    const accountingDocumentJournalIds = [
+      ...new Set(
+        accountingDocuments
+          .flatMap((document) => document.allocations.map((allocation) => allocation.journalEntryId))
+          .filter(Boolean),
+      ),
+    ];
+    const accountingDocumentJournals = accountingDocumentJournalIds.length
+      ? await prisma.journalEntry.findMany({
+        where: { id: { in: accountingDocumentJournalIds } },
+        select: { id: true },
+      })
+      : [];
+    const accountingDocumentIntegrityReconciliation = buildAccountingDocumentIntegrityReconciliation({
+      documents: accountingDocuments,
+      journalEntryIds: accountingDocumentJournals.map((entry) => entry.id),
+    });
 
     const arControlBalance = accountingDecimal(arAccount?.currentBalance ?? "0");
     const sumReceivables = receivables.reduce(
@@ -1501,8 +1543,8 @@ export const getSubledgerReconciliation = async (req, res) => {
       success: true,
       coverageStatus: "PARTIAL",
       coverageGaps: [
-        "Legacy AR checks only account 1130; collaboration fee invoices are checked separately below, while COD, gateway, and other receivables remain incomplete.",
-        "Legacy AP checks account 2110; accepted-production, local-freight, and platform-funded customer refund sources are checked separately below, while settlement clearing, legacy delivery accruals, and other manufacturer, marketing-partner, and carrier balances remain incomplete.",
+        "Legacy AR/AP-to-control checks remain partial. The document-integrity panel checks AccountingDocument arithmetic and allocation links, but does not establish source-event completeness or map every document to a GL control.",
+        "COD, gateway, settlement clearing, legacy delivery accruals, opening balances, and other receivable/payable sources remain incomplete or source-scoped.",
         "Marketing CPA redemption-event, journal, and bill matching is source-scoped below; historical rates, legacy settlements, payouts, and the full 2170 control remain unresolved.",
         "Party-level checks below cover only the listed NCM and distributor sources; carrier-fee accrual, bill, allocation, and remittance clearing is checked separately below, while historical and other-party documents remain incomplete.",
         "Delivery-sale accounting events are tracked below; other source events without journals are not yet exhaustively reconciled.",
@@ -1512,8 +1554,8 @@ export const getSubledgerReconciliation = async (req, res) => {
       reconciliation: {
         coverageStatus: "PARTIAL",
         coverageGaps: [
-          "Legacy AR checks only account 1130; collaboration fee invoices are checked separately below, while COD, gateway, and other receivables remain incomplete.",
-          "Legacy AP checks account 2110; accepted-production, local-freight, and platform-funded customer refund sources are checked separately below, while settlement clearing, legacy delivery accruals, and other manufacturer, marketing-partner, and carrier balances remain incomplete.",
+          "Legacy AR/AP-to-control checks remain partial. The document-integrity panel checks AccountingDocument arithmetic and allocation links, but does not establish source-event completeness or map every document to a GL control.",
+          "COD, gateway, settlement clearing, legacy delivery accruals, opening balances, and other receivable/payable sources remain incomplete or source-scoped.",
           "Marketing CPA journal-to-bill matching is source-scoped below; missing accruals, legacy settlements, payouts, and the full 2170 control remain unresolved.",
           "Party-level checks below cover only the listed NCM and distributor sources; carrier-fee accrual, bill, allocation, and remittance clearing is checked separately below, while historical and other-party documents remain incomplete.",
           "Delivery-sale accounting events are tracked below; other source events without journals are not yet exhaustively reconciled.",
@@ -1536,6 +1578,7 @@ export const getSubledgerReconciliation = async (req, res) => {
           variance: apVariance.toString(),
           isReconciled: apVariance.isZero(),
         },
+        accountingDocumentIntegrityReconciliation,
         partySubledgers,
         generalLedgerBalances,
         accountingControlCoverage,
@@ -1719,7 +1762,12 @@ const periodCloseErrorResponse = (res, error, defaultMessage) => {
 const requestIdempotencyKey = (req) => req.headers["idempotency-key"] || req.body?.idempotencyKey;
 
 export const getPeriodCloseChecklist = async (_req, res) => {
-  return res.json({ success: true, checklist: getAccountingPeriodCloseChecklist() });
+  try {
+    const checklist = await getAccountingPeriodCloseChecklist();
+    return res.json({ success: true, checklistVersion: checklist.version, checklist: checklist.items });
+  } catch (error) {
+    return periodCloseErrorResponse(res, error, "Unable to load accounting period close checklist.");
+  }
 };
 
 export const getPeriodClosePackController = async (req, res) => {
@@ -1739,6 +1787,7 @@ export const submitPeriodCloseController = async (req, res) => {
     const result = await submitAccountingPeriodClose({
       periodId: req.body?.periodId,
       checklist: req.body?.checklist,
+      checklistVersion: req.body?.checklistVersion,
       idempotencyKey: requestIdempotencyKey(req),
       actor: periodCloseActor(req),
     });

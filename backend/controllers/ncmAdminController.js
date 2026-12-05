@@ -35,6 +35,7 @@ import {
   testWebhook,
   closeVendorTicket,
 } from "../services/ncmClient.js";
+import { normalizeDeliveryStatus } from "../services/deliveryService.js";
 
 const inputError = (message) => Object.assign(new Error(message), { statusCode: 400, code: "INVALID_NCM_INPUT" });
 
@@ -50,6 +51,26 @@ const requiredText = (value, field, maxLength) => {
   if (!text) throw inputError(`${field} is required.`);
   if (text.length > maxLength) throw inputError(`${field} cannot exceed ${maxLength} characters.`);
   return text;
+};
+
+const summarizeProviderRejection = (value) => String(value || "")
+  .replace(/[\u0000-\u001f\u007f]/g, " ")
+  .replace(/\s+/g, " ")
+  .trim()
+  .slice(0, 240);
+
+const getProviderRejectionReason = (response) => {
+  const reason = response?.detail ?? response?.message ?? response?.error ?? response?.Error;
+  if (reason !== undefined && reason !== null && reason !== "") {
+    return summarizeProviderRejection(typeof reason === "object" ? JSON.stringify(reason) : reason);
+  }
+  if (response && typeof response === "object" && !Array.isArray(response)) {
+    const fields = Object.entries(response)
+      .map(([field, value]) => `${field}: ${Array.isArray(value) ? value.join(", ") : value}`)
+      .join("; ");
+    return summarizeProviderRejection(fields);
+  }
+  return "";
 };
 
 const validateWebhookUrl = (value, { allowEmpty = false } = {}) => {
@@ -356,8 +377,9 @@ export const postNcmAdminOrderComment = async (req, res) => {
 };
 
 export const postNcmAdminRedirectOrder = async (req, res) => {
+  let stage = "load_delivery";
+  const deliveryId = String(req.params.deliveryId || "");
   try {
-    const deliveryId = String(req.params.deliveryId || "");
     const delivery = await prisma.deliveryOrder.findUnique({
       where: { id: deliveryId },
       select: {
@@ -376,6 +398,7 @@ export const postNcmAdminRedirectOrder = async (req, res) => {
         message: "A linked NCM delivery order is required.",
       });
     }
+
     const name = requiredText(req.body?.name, "name", 120);
     const phone = requiredText(req.body?.phone, "phone", 40);
     const address = requiredText(req.body?.address, "address", 500);
@@ -389,6 +412,7 @@ export const postNcmAdminRedirectOrder = async (req, res) => {
 
     let destinationBranchName = null;
     if (destination !== undefined) {
+      stage = "verify_destination";
       const branchResponse = await getBranches();
       const matchedBranch = getNcmBranchRows(branchResponse).find(
         (branch) => Number(branch?.pk ?? branch?.id) === destination,
@@ -406,16 +430,22 @@ export const postNcmAdminRedirectOrder = async (req, res) => {
       ...(destination !== undefined ? { destination } : {}),
       ...(codCharge !== undefined ? { cod_charge: codCharge } : {}),
     };
+    stage = "submit_redirect";
     const result = await redirectOrder(payload);
     const responseData = result?.data;
-    if (getNcmResponseRejection(responseData)) {
-      return res.status(502).json({
+    const rejection = getNcmResponseRejection(responseData);
+    if (rejection) {
+      const reason = summarizeProviderRejection(rejection);
+      return res.status(422).json({
         success: false,
-        code: "NCM_OPERATION_REJECTED",
-        message: "NCM rejected the redirect request.",
+        code: "NCM_REDIRECT_REJECTED",
+        message: reason
+          ? `NCM rejected the redirect request: ${reason}`
+          : "NCM rejected the redirect request.",
       });
     }
 
+    stage = "sync_local_state";
     const responseOrder = responseData?.data && typeof responseData.data === "object"
       ? responseData.data
       : responseData;
@@ -489,6 +519,42 @@ export const postNcmAdminRedirectOrder = async (req, res) => {
     }
     return res.json({ success: true, data: responseData ?? null });
   } catch (error) {
+    logger.error("NCM admin redirect request failed.", {
+      deliveryId,
+      stage,
+      correlationId: req.correlationId || null,
+      errorCode: error.code || null,
+      httpStatus: error.httpStatus || null,
+      outcomeUnknown: Boolean(error.outcomeUnknown),
+    });
+
+    if (stage === "verify_destination" && (error.httpStatus || error.outcomeUnknown)) {
+      return res.status(502).json({
+        success: false,
+        code: "NCM_REDIRECT_BRANCH_LOOKUP_FAILED",
+        message: "Could not verify the destination branch with NCM. The redirect was not submitted; try again later.",
+      });
+    }
+
+    if (stage === "submit_redirect" && Number(error.httpStatus) === 400) {
+      const reason = getProviderRejectionReason(error.response);
+      return res.status(422).json({
+        success: false,
+        code: "NCM_REDIRECT_REJECTED",
+        message: reason
+          ? `NCM rejected the redirect request: ${reason}`
+          : "NCM rejected the redirect request (HTTP 400). Check the destination and redirect details.",
+      });
+    }
+
+    if (stage === "submit_redirect" && error.outcomeUnknown) {
+      return res.status(502).json({
+        success: false,
+        code: "NCM_REDIRECT_OUTCOME_UNKNOWN",
+        message: "NCM did not confirm the redirect. It may have been accepted; verify the order in NCM before retrying.",
+      });
+    }
+
     return errorResponse(res, error);
   }
 };
@@ -681,10 +747,31 @@ export const postNcmAdminCompareStatuses = async (req, res) => {
     });
     const localIds = localRecords.map((record) => record.ncmOrderId);
     const remote = localIds.length ? await getBulkOrderStatuses(localIds) : { data: [] };
+    const ncmData = remote?.data ?? null;
+    const remoteStatuses = ncmData?.result && typeof ncmData.result === "object"
+      ? ncmData.result
+      : {};
+    const statusComparison = localRecords.map((record) => {
+      const rawNcmStatus = remoteStatuses[String(record.ncmOrderId)];
+      const localState = normalizeDeliveryStatus(record.state).deliveryState;
+      const ncmState = typeof rawNcmStatus === "string"
+        ? normalizeDeliveryStatus(rawNcmStatus).deliveryState
+        : "NEEDS_RECONCILIATION";
+      const recognized = ncmState !== "NEEDS_RECONCILIATION";
+      return {
+        deliveryId: record.id,
+        ncmOrderId: record.ncmOrderId,
+        localState: record.state,
+        ncmStatus: typeof rawNcmStatus === "string" ? rawNcmStatus : null,
+        normalizedNcmState: recognized ? ncmState : null,
+        matches: recognized ? localState === ncmState : null,
+      };
+    });
     return res.json({
       success: true,
       local: localRecords,
-      ncm: remote?.data ?? null,
+      ncm: ncmData,
+      statusComparison,
       unmatchedDeliveryIds: ids.filter((id) => !localRecords.some((record) => record.id === id)),
     });
   } catch (error) {

@@ -114,6 +114,13 @@ The listed permissions gate both the route content and sidebar link; a route wit
 | `/audit-history` | `access:audit_read` |
 | `/change-password`, `*` | No route-level permission gate; authentication shell is still required. |
 
+The configured `ADMIN_EMAIL` account is labeled **Primary Admin**. Only this
+account can create Admins, edit Admin profiles, assign Admin roles, or change
+Admin account status; the UI hides these controls from other Admins and the
+backend enforces the restriction. The Primary Admin itself cannot be edited,
+reassigned, or deactivated through this page. Admin accounts have no hard-delete
+endpoint.
+
 ### Catalog, merchandising, and sales
 
 | Route / page | Screen content, components, forms, and actions | API calls |
@@ -199,7 +206,6 @@ The listed permissions gate both the route content and sidebar link; a route wit
 | `ShippingLabelModal` | One or batch 4×6 label preview/print; sender location form and up to five saved senders in local storage; batch preview navigation. |
 | `CustomerReturnRequestsPanel` | Embedded order-detail return request listing and review actions. |
 | `ExchangeRequestsPanel` | Embedded order-detail exchange request listing, create/review interactions. |
-| `NcmWebhookMockPanel` | Auxiliary NCM webhook mock panel; not a standalone routed page. |
 | `Customer360Panel` | CRM detail presentation for account/address, purchase metrics, orders and delivery/COD events, product/reviews, returns/exchanges, and account status controls. |
 | `Login` | Standalone multi-step login and 2FA form. |
 | `Navbar`, `Sidebar`, `Breadcrumbs` | Shared authenticated shell/navigation components. |
@@ -281,7 +287,7 @@ Design a polished, dependable back-office console for Aama Clothings, a Nepal-ba
 2. Use consistent page headers, filters, tables, forms, detail panels, dialogs, status chips, and feedback states across all modules.
 3. Keep high-risk actions visually distinct, show consequences and record context before confirmation, and never use color alone to convey status.
 4. Keep information architecture and all current page capabilities. Do not remove data fields, workflows, role gates, status steps, NCM/self-delivery distinction, print flows, or accounting records while redesigning.
-5. Do not automatically load customer lists on the CRM page. Customer information must remain search-first.
+5. Load the first page of customer records automatically, with newest customer accounts first and pagination; allow search and filters to narrow the list.
 6. Use Nepal context: `Rs` currency, Nepal provinces/districts, NPT timestamps, and clear English labels (preserve Nepali fields and text as data rather than translating or removing them).
 
 ### Recommended visual direction

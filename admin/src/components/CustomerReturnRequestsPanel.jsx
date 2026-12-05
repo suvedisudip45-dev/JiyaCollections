@@ -80,6 +80,8 @@ const CustomerReturnRequestsPanel = ({ token }) => {
         ));
         const retryPickupAddress = String(record.ncmSubmissionError || "").startsWith("NCM_RETURN_PICKUP_ADDRESS_UPDATE_FAILED:");
         const items = Array.isArray(record.items) ? record.items : [];
+        const requestEvent = record.events?.find((event) => ["REQUESTED", "AUTO_APPROVED_BY_POLICY"].includes(event.eventType));
+        const marketingCardReward = requestEvent?.metadata?.marketingCardReward;
         return (
           <article key={record.id} className="border border-slate-200 rounded-lg bg-white p-4 space-y-3">
             <div className="flex flex-wrap items-start justify-between gap-2">
@@ -101,6 +103,28 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                     : "The original delivery route is not recorded on this request. Verify the delivered order route before approving."}
               </p>
             </div>
+            {marketingCardReward && (
+              <div className={`rounded-md border p-3 text-xs ${marketingCardReward.rewardSuspended ? "border-amber-300 bg-amber-50 text-amber-950" : "border-slate-200 bg-slate-50 text-slate-800"}`}>
+                <p className="font-bold">Marketing card / reward status at return request</p>
+                <p className="mt-1">
+                  Card {marketingCardReward.cardCode || marketingCardReward.cardId} · Physical status: {readable(marketingCardReward.cardStatus)} · Reward: {marketingCardReward.benefitName || "No benefit"} · Status: {readable(marketingCardReward.rewardStatus)}
+                </p>
+                {marketingCardReward.rewardSuspended && (
+                  <p className="mt-1 font-semibold">The card reward was automatically suspended when this return was submitted. Previous reward status: {readable(marketingCardReward.previousRewardStatus)}.</p>
+                )}
+                {marketingCardReward.partnerBenefitProvided && (
+                  <p className="mt-1 font-bold text-rose-800">Partner benefit already provided before the return request{marketingCardReward.benefitProvidedAt ? ` on ${new Date(marketingCardReward.benefitProvidedAt).toLocaleString()}` : ""}. Review this when deciding the return; the partner benefit cannot be recalled automatically.</p>
+                )}
+                {marketingCardReward.ownStoreBenefitApplied && (
+                  <p className="mt-1 font-semibold">
+                    {marketingCardReward.ownStoreRewardEntitlementStatus === "ASSIGNED"
+                      ? "The Own Store gift has already been assigned to another order; the suspended card reward cannot be used again."
+                      : "The Own Store reward was already applied at checkout"}
+                    {marketingCardReward.benefitProvidedAt ? ` on ${new Date(marketingCardReward.benefitProvidedAt).toLocaleString()}` : ""}.
+                  </p>
+                )}
+              </div>
+            )}
             <div className="grid gap-2 text-xs sm:grid-cols-3">
               <p><span className="text-slate-400">Cause</span><br /><span className="text-slate-800">{record.reason}</span></p>
               {isNcmRoute && <>

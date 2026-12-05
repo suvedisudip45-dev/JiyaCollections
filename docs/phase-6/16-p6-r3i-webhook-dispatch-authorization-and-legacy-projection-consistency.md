@@ -156,9 +156,6 @@ P6-R3I-specific coverage:
 - legacy reservation/release consistency
 - legacy mismatch rejection
 
-Existing NCM simulator tests pass and demonstrate that linked stock-transfer,
-delivery, return and exchange IDs are refused for staging simulation.
-
 ## 7. Remaining limitations
 
 - The HTTP webhook secret remains the machine identity boundary; a different
