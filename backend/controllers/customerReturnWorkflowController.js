@@ -8,8 +8,8 @@ import {
   listManufacturerCustomerReturns,
   markCustomerReturnRefunded,
   reconcileCustomerReturnNcmStatus,
+  registerNcmCustomerReturnWaybill,
   resolveUnknownCustomerReturn,
-  submitApprovedCustomerReturn,
 } from "../services/customerReturnWorkflowService.js";
 import {
   reviewDistributorCustomerRefund,
@@ -120,12 +120,13 @@ export const adminDecideReturnRequest = async (req, res) => {
   }
 };
 
-export const adminRetryReturnSubmission = async (req, res) => {
+export const adminRegisterReturnNcmWaybill = async (req, res) => {
   try {
-    const returnRecord = await submitApprovedCustomerReturn({
+    const returnRecord = await registerNcmCustomerReturnWaybill({
       returnId: req.params.id,
       adminId: req.adminId,
-      retry: true,
+      ncmReturnOrderId: req.body.ncmReturnOrderId,
+      reason: req.body.reason,
     });
     return res.json({ success: true, returnRecord });
   } catch (error) {
@@ -238,6 +239,7 @@ export const adminResolveUnknownReturn = async (req, res) => {
       adminId: req.adminId,
       outcome: req.body.outcome,
       reason: req.body.reason,
+      ncmReturnOrderId: req.body.ncmReturnOrderId,
     });
     return res.json({ success: true, returnRecord });
   } catch (error) {

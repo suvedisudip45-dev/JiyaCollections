@@ -1118,7 +1118,7 @@ const findOtherCustomerNcmRecords = async (ncmId) => {
         lifecycleStatus: {
           in: ["APPROVED_BY_ADMIN", "SUBMITTING", "NCM_SUBMISSION_UNKNOWN", "NCM_RETURN_INITIATED", "RETURN_IN_TRANSIT"],
         },
-        OR: [{ originalNcmOrderId: numericId }, { ncmReturnOrderId: numericId }],
+        ncmReturnOrderId: numericId,
       },
       select: { id: true },
       take: 2,
@@ -1154,6 +1154,23 @@ export const applyNcmStatus = async ({
       select: { id: true },
       take: 2,
     });
+    const appliedReturnStatus = await applyCustomerReturnNcmStatus({
+      ncmOrderId: trimmedId,
+      status: payload.status,
+      event: payload.event,
+      timestamp: payload.timestamp,
+      source,
+      actorId,
+      actorRole: "SYSTEM",
+    });
+    if (appliedReturnStatus) {
+      results.push({
+        ncmId: trimmedId,
+        customerReturn: true,
+        stockTransferShipment: stockTransferShipments.length === 1,
+      });
+      continue;
+    }
     if (stockTransferShipments.length > 1) {
       logger.error("Ambiguous NCM webhook identifier matches multiple stock-transfer shipments", {
         ncmId: trimmedId,
@@ -1208,20 +1225,6 @@ export const applyNcmStatus = async ({
       results.push({ ncmId: trimmedId, ambiguous: true });
       continue;
     }
-    const appliedReturnStatus = await applyCustomerReturnNcmStatus({
-      ncmOrderId: trimmedId,
-      status: payload.status,
-      event: payload.event,
-      timestamp: payload.timestamp,
-      source,
-      actorId,
-      actorRole: "SYSTEM",
-    });
-    if (appliedReturnStatus) {
-      results.push({ ncmId: trimmedId, customerReturn: true });
-      continue;
-    }
-
     // Resolve delivery order by NCM ID, vendor reference, order ID, or delivery ID.
     const delivery = deliveryOrders[0] || null;
 

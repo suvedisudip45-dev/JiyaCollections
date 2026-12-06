@@ -1,0 +1,401 @@
+import { createHash, randomUUID } from "node:crypto";
+import { prisma } from "../config/db.js";
+import { applyInventoryMovement, ensureInventoryLocation, ensureInventorySku } from "./inventoryLedgerService.js";
+import { syncProductStock } from "./stockSyncService.js";
+
+const fail = (message, code, status = 409) => Object.assign(new Error(message), { code, status });
+
+const parseItems = (items) => {
+  if (Array.isArray(items)) return items;
+  if (typeof items !== "string") return [];
+  try {
+    const parsed = JSON.parse(items);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const groupReturnItems = async (tx, items) => {
+  const grouped = new Map();
+  for (const item of parseItems(items)) {
+    const productId = String(item.productId || "").trim();
+    const quantity = Number(item.quantity);
+    if (!productId || !Number.isSafeInteger(quantity) || quantity <= 0) {
+      throw fail("Customer return items must have a product and positive whole-number quantities.", "CUSTOMER_RETURN_INVENTORY_ITEMS_INVALID");
+    }
+    const sku = await ensureInventorySku(tx, {
+      productId,
+      size: item.size || "Standard",
+      color: item.color || "Standard",
+    });
+    const current = grouped.get(sku.id) || { inventorySkuId: sku.id, productId, quantity: 0 };
+    current.quantity += quantity;
+    grouped.set(sku.id, current);
+  }
+  if (!grouped.size) throw fail("Customer return has no inventory lines to transfer.", "CUSTOMER_RETURN_INVENTORY_ITEMS_EMPTY");
+  return [...grouped.values()];
+};
+
+const eventKey = (returnId, eventType, timestamp) => createHash("sha256")
+  .update(`${returnId}:${eventType}:${timestamp || ""}`)
+  .digest("hex");
+
+export const createCustomerReturnStockTransfer = async (
+  tx,
+  { returnRecord, ncmOrderId, ncmPayload, adminId },
+) => {
+  const existing = await tx.stockTransfer.findUnique({
+    where: { customerReturnId: returnRecord.id },
+    include: { lines: true, shipments: { include: { lines: true } } },
+  });
+  if (existing) {
+    const existingShipment = existing.shipments.find((shipment) => shipment.ncmOrderId === String(ncmOrderId));
+    if (!existingShipment) {
+      throw fail("This customer return is already linked to a different stock transfer shipment.", "CUSTOMER_RETURN_TRANSFER_CONFLICT");
+    }
+    return { transfer: existing, shipment: existingShipment, replayed: true };
+  }
+
+  const lines = await groupReturnItems(tx, returnRecord.items);
+  const distributorLocation = await ensureInventoryLocation(tx, {
+    kind: "DISTRIBUTOR",
+    distributorId: returnRecord.distributorId,
+    name: `Distributor return stock ${returnRecord.distributorId}`,
+  });
+  const transferId = randomUUID();
+  const shipmentId = randomUUID();
+  const transitLocation = await ensureInventoryLocation(tx, {
+    kind: "IN_TRANSIT",
+    referenceId: shipmentId,
+    name: `Customer return shipment ${returnRecord.id}`,
+  });
+  const now = new Date();
+  const transferLines = lines.map((line) => ({
+    id: randomUUID(),
+    stockTransferId: transferId,
+    inventorySkuId: line.inventorySkuId,
+    requestedQuantity: line.quantity,
+    approvedQuantity: line.quantity,
+  }));
+  const bookingRequestHash = createHash("sha256")
+    .update(JSON.stringify({ returnId: returnRecord.id, ncmOrderId, ncmPayload }))
+    .digest("hex");
+
+  const transfer = await tx.stockTransfer.create({
+    data: {
+      id: transferId,
+      customerReturnId: returnRecord.id,
+      transferKind: "CUSTOMER_RETURN",
+      distributorId: returnRecord.distributorId,
+      sourceLocationId: transitLocation.id,
+      destinationLocationId: distributorLocation.id,
+      status: "APPROVED",
+      requestedByAccountId: adminId || null,
+      reviewedByAccountId: adminId || null,
+      reviewedAt: now,
+      adminNote: `NCM customer-return shipment ${ncmOrderId}; return stock will enter inventory only through receipt inspection.`,
+      availabilityPassed: true,
+      qualityPassed: true,
+      colorPassed: true,
+      sizePassed: true,
+      packagingPassed: true,
+      lines: { create: transferLines },
+    },
+    include: { lines: true },
+  });
+  const shipment = await tx.stockTransferShipment.create({
+    data: {
+      id: shipmentId,
+      stockTransferId: transfer.id,
+      status: "BOOKED",
+      bookingMode: "NCM",
+      bookingIdempotencyKey: `customer-return:${returnRecord.id}:ncm-waybill`,
+      bookingRequestHash,
+      deliveryPartner: "NCM",
+      trackingNumber: String(ncmOrderId),
+      externalReference: String(ncmOrderId),
+      ncmOrderId: String(ncmOrderId),
+      ncmStatus: "Created",
+      ncmStatusHistory: [{ status: "Created", timestamp: now.toISOString() }],
+      packageWeight: Number(ncmPayload.weight),
+      packageType: ncmPayload.package_type,
+      productType: "Customer Return",
+      productDescription: ncmPayload.package,
+      deliveryInstruction: ncmPayload.instruction,
+      bookedAt: now,
+      lines: {
+        create: transfer.lines.map((line) => ({
+          stockTransferLineId: line.id,
+          quantity: line.approvedQuantity,
+          uncostedQuantity: line.approvedQuantity,
+        })),
+      },
+    },
+    include: { lines: true },
+  });
+  await tx.stockTransferShipmentEvent.create({
+    data: {
+      shipmentId: shipment.id,
+      eventKey: `customer-return:${returnRecord.id}:ncm-booked`,
+      source: "NCM_API",
+      eventType: "RETURN_SHIPMENT_BOOKED",
+      status: "BOOKED",
+      payload: { ncmOrderId: Number(ncmOrderId), codCharge: "0" },
+      occurredAt: now,
+    },
+  });
+  return { transfer, shipment, replayed: false };
+};
+
+export const markCustomerReturnStockTransferDispatched = async (
+  tx,
+  { returnRecord, status, timestamp },
+) => {
+  const transfer = await tx.stockTransfer.findUnique({
+    where: { customerReturnId: returnRecord.id },
+    include: { lines: true, shipments: { include: { lines: true } } },
+  });
+  if (!transfer) return null;
+  const shipment = transfer.shipments.find(
+    (candidate) => candidate.ncmOrderId === String(returnRecord.ncmReturnOrderId),
+  );
+  if (!shipment) throw fail("NCM return waybill has no linked stock-transfer shipment.", "CUSTOMER_RETURN_SHIPMENT_MISSING");
+  if (["DELIVERED", "DISCREPANCY", "LOST", "CANCELLED"].includes(shipment.status)) return shipment;
+
+  const transitLocation = await tx.inventoryLocation.findUnique({
+    where: { id: transfer.sourceLocationId },
+  });
+  if (!transitLocation || transitLocation.kind !== "IN_TRANSIT") {
+    throw fail("Customer return transit inventory location is missing.", "CUSTOMER_RETURN_TRANSIT_LOCATION_MISSING");
+  }
+  for (const line of shipment.lines) {
+    const transferLine = transfer.lines.find((candidate) => candidate.id === line.stockTransferLineId);
+    if (!transferLine) throw fail("Customer return shipment line is not linked to its stock transfer.", "CUSTOMER_RETURN_SHIPMENT_LINE_INVALID");
+    await applyInventoryMovement(tx, {
+      inventorySkuId: transferLine.inventorySkuId,
+      destinationLocationId: transitLocation.id,
+      quantity: line.quantity,
+      movementType: "RETURN",
+      referenceType: "CUSTOMER_RETURN_NCM_SHIPMENT",
+      referenceId: returnRecord.id,
+      idempotencyKey: `customer-return:${returnRecord.id}:transit:${transferLine.inventorySkuId}`,
+      actorId: "NCM_WEBHOOK",
+      actorRole: "SYSTEM",
+      reason: `Customer return ${returnRecord.id} was picked up by NCM.`,
+    });
+    await tx.stockTransferLine.update({
+      where: { id: transferLine.id },
+      data: { dispatchedQuantity: line.quantity },
+    });
+  }
+  const happenedAt = timestamp && !Number.isNaN(new Date(timestamp).getTime())
+    ? new Date(timestamp)
+    : new Date();
+  const nextShipmentStatus = shipment.status === "BOOKED" ? "DISPATCHED" : shipment.status;
+  const updatedShipment = await tx.stockTransferShipment.update({
+    where: { id: shipment.id },
+    data: {
+      status: nextShipmentStatus,
+      dispatchedAt: shipment.dispatchedAt || happenedAt,
+      ncmStatus: String(status || "Pickup Complete").slice(0, 191),
+      ncmLastSyncedAt: happenedAt,
+      ncmLastEventAt: happenedAt,
+    },
+  });
+  await tx.stockTransfer.update({
+    where: { id: transfer.id },
+    data: {
+      status: "IN_TRANSIT",
+      dispatchedAt: transfer.dispatchedAt || happenedAt,
+    },
+  });
+  await tx.stockTransferShipmentEvent.upsert({
+    where: { eventKey: `customer-return:${eventKey(returnRecord.id, status, timestamp)}` },
+    create: {
+      shipmentId: shipment.id,
+      eventKey: `customer-return:${eventKey(returnRecord.id, status, timestamp)}`,
+      source: "NCM_WEBHOOK",
+      eventType: "RETURN_PICKUP_COMPLETE",
+      status: String(status || "Pickup Complete").slice(0, 191),
+      payload: { returnId: returnRecord.id, ncmOrderId: returnRecord.ncmReturnOrderId },
+      occurredAt: happenedAt,
+    },
+    update: {},
+  });
+  return updatedShipment;
+};
+
+export const recordCustomerReturnStockTransferReceipt = async (
+  tx,
+  { returnRecord, inspection, notes, adminId },
+) => {
+  const transfer = await tx.stockTransfer.findUnique({
+    where: { customerReturnId: returnRecord.id },
+    include: {
+      distributor: { select: { name: true } },
+      lines: { include: { inventorySku: { select: { productId: true } } } },
+      shipments: { include: { lines: true, receipts: { include: { lines: true } } } },
+    },
+  });
+  const shipment = transfer?.shipments.find(
+    (candidate) => candidate.ncmOrderId === String(returnRecord.ncmReturnOrderId),
+  );
+  if (!transfer || !shipment || shipment.status !== "DISPATCHED") {
+    throw fail("The NCM return shipment must be dispatched and physically received before distributor inspection.", "CUSTOMER_RETURN_SHIPMENT_NOT_RECEIVABLE");
+  }
+  const receiptLines = shipment.lines.map((line) => ({
+    shipmentLineId: line.id,
+    goodQuantity: inspection === "RESTOCKABLE" ? line.quantity : 0,
+    damagedQuantity: inspection === "DAMAGED" ? line.quantity : 0,
+    missingQuantity: inspection === "MISSING" ? line.quantity : 0,
+    damageType: inspection === "DAMAGED" ? "OTHER_DAMAGE" : null,
+    note: notes || null,
+  }));
+  const requestHash = createHash("sha256").update(JSON.stringify({ inspection, notes, receiptLines })).digest("hex");
+  const receipt = await tx.stockTransferReceipt.create({
+    data: {
+      shipmentId: shipment.id,
+      idempotencyKey: `${shipment.id}:customer-return:${returnRecord.id}:inspection`,
+      requestHash,
+      status: inspection === "RESTOCKABLE" ? "CONFIRMED" : "DISPUTED",
+      receivedBy: adminId,
+      notes: notes || `Customer return ${inspection.toLowerCase()} inspection.`,
+      lines: { create: receiptLines },
+    },
+    include: { lines: true },
+  });
+  const transitLocation = await tx.inventoryLocation.findUnique({
+    where: { id: transfer.sourceLocationId },
+  });
+  if (!transitLocation) throw fail("Customer return transit location is missing.", "CUSTOMER_RETURN_TRANSIT_LOCATION_MISSING");
+  const destinationLocation = await tx.inventoryLocation.findUnique({
+    where: { id: transfer.destinationLocationId },
+  });
+  if (!destinationLocation || destinationLocation.kind !== "DISTRIBUTOR" || destinationLocation.distributorId !== transfer.distributorId) {
+    throw fail("Customer return distributor inventory location is invalid.", "CUSTOMER_RETURN_DESTINATION_INVALID");
+  }
+  const damagedLocation = inspection === "DAMAGED"
+    ? await ensureInventoryLocation(tx, {
+        kind: "DAMAGED",
+        distributorId: transfer.distributorId,
+        name: `Damaged stock ${transfer.distributor.name}`,
+      })
+    : null;
+  const lostLocation = inspection === "MISSING"
+    ? await ensureInventoryLocation(tx, {
+        kind: "LOST",
+        distributorId: transfer.distributorId,
+        name: `Lost stock ${transfer.distributor.name}`,
+      })
+    : null;
+  for (const receiptLine of receipt.lines) {
+    const shipmentLine = shipment.lines.find((line) => line.id === receiptLine.shipmentLineId);
+    const transferLine = transfer.lines.find((line) => line.id === shipmentLine?.stockTransferLineId);
+    if (!transferLine) throw fail("Customer return receipt line has no inventory SKU.", "CUSTOMER_RETURN_RECEIPT_LINE_INVALID");
+    const movementBase = {
+      inventorySkuId: transferLine.inventorySkuId,
+      sourceLocationId: transitLocation.id,
+      referenceType: "STOCK_TRANSFER_RECEIPT",
+      referenceId: receipt.id,
+      actorId: adminId,
+      actorRole: "ADMIN",
+    };
+    if (receiptLine.goodQuantity > 0) {
+      await applyInventoryMovement(tx, {
+        ...movementBase,
+        destinationLocationId: destinationLocation.id,
+        quantity: receiptLine.goodQuantity,
+        movementType: "TRANSFER_RECEIPT",
+        idempotencyKey: `${receipt.id}:${shipmentLine.id}:good`,
+        reason: `Customer return ${returnRecord.id} accepted into distributor inventory.`,
+      });
+    }
+    if (receiptLine.damagedQuantity > 0) {
+      await applyInventoryMovement(tx, {
+        ...movementBase,
+        destinationLocationId: damagedLocation.id,
+        quantity: receiptLine.damagedQuantity,
+        movementType: "DAMAGE",
+        idempotencyKey: `${receipt.id}:${shipmentLine.id}:damaged`,
+        reason: `Customer return ${returnRecord.id} inspected as damaged.`,
+      });
+      await tx.inventoryDiscrepancy.create({
+        data: {
+          stockTransferId: transfer.id,
+          shipmentId: shipment.id,
+          receiptId: receipt.id,
+          distributorId: transfer.distributorId,
+          inventoryLocationId: damagedLocation.id,
+          inventorySkuId: transferLine.inventorySkuId,
+          discrepancyType: "OTHER_DAMAGE",
+          custodyStage: "CUSTOMER_RETURN_INSPECTION",
+          quantity: receiptLine.damagedQuantity,
+          status: "OPEN",
+          reportedBy: adminId,
+          reportedByRole: "ADMIN",
+          details: notes || `Customer return ${returnRecord.id} was inspected as damaged.`,
+          idempotencyKey: `customer-return:${returnRecord.id}:damaged:${transferLine.inventorySkuId}`,
+        },
+      });
+    }
+    if (receiptLine.missingQuantity > 0) {
+      await applyInventoryMovement(tx, {
+        ...movementBase,
+        destinationLocationId: lostLocation.id,
+        quantity: receiptLine.missingQuantity,
+        movementType: "LOSS",
+        idempotencyKey: `${receipt.id}:${shipmentLine.id}:missing`,
+        reason: `Customer return ${returnRecord.id} was reported missing at distributor receipt.`,
+      });
+      await tx.inventoryDiscrepancy.create({
+        data: {
+          stockTransferId: transfer.id,
+          shipmentId: shipment.id,
+          receiptId: receipt.id,
+          distributorId: transfer.distributorId,
+          inventoryLocationId: lostLocation.id,
+          inventorySkuId: transferLine.inventorySkuId,
+          discrepancyType: "MISSING",
+          custodyStage: "CUSTOMER_RETURN_RECEIPT",
+          quantity: receiptLine.missingQuantity,
+          status: "OPEN",
+          reportedBy: adminId,
+          reportedByRole: "ADMIN",
+          details: notes || `Customer return ${returnRecord.id} was reported missing at distributor receipt.`,
+          idempotencyKey: `customer-return:${returnRecord.id}:missing:${transferLine.inventorySkuId}`,
+        },
+      });
+    }
+  }
+  const hasDiscrepancy = inspection !== "RESTOCKABLE";
+  await tx.stockTransferShipment.update({
+    where: { id: shipment.id },
+    data: {
+      status: hasDiscrepancy ? "DISCREPANCY" : "DELIVERED",
+      deliveredAt: new Date(),
+    },
+  });
+  await tx.stockTransfer.update({
+    where: { id: transfer.id },
+    data: {
+      status: hasDiscrepancy ? "DISCREPANCY" : "RECEIVED",
+      completedAt: new Date(),
+    },
+  });
+  const productIds = [...new Set(
+    transfer.lines.map((line) => line.inventorySku.productId),
+  )];
+  if (inspection === "RESTOCKABLE") {
+    await Promise.all(productIds.map((productId) =>
+      syncProductStock(productId, { client: tx, throwOnError: true })
+    ));
+  }
+  return { transfer, shipment, receipt };
+};
+
+export const findCustomerReturnStockTransfer = (returnId, client = prisma) =>
+  client.stockTransfer.findUnique({
+    where: { customerReturnId: returnId },
+    include: { lines: true, shipments: { include: { lines: true, receipts: { include: { lines: true } } } } },
+  });

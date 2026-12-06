@@ -1255,23 +1255,25 @@ test("manual NCM return request does not mark the order physically returned", as
   }
 });
 
-test("NCM Sent to Vendor confirms warehouse receipt without completing return accounting", async () => {
+test("NCM return delivery confirms distributor receipt without completing return accounting", async () => {
   const attemptedAt = new Date("2026-10-16T10:00:00.000Z");
   const occurredAt = new Date("2026-10-16T11:00:00.000Z");
   const customerReturn = {
     id: "customer-return-ncm-received",
     requestKey: "return-request-key",
-    originalNcmOrderId: 12355,
+    originalNcmOrderId: 12354,
     ncmReturnOrderId: 12355,
     lifecycleStatus: "NCM_RETURN_INITIATED",
     returnPickupStatus: "AWAITING_PICKUP",
     ncmSubmissionAttemptedAt: attemptedAt,
     returnPickupCompletedAt: null,
     manufacturerReceivedAt: null,
+    distributorReceivedAt: null,
   };
   let returnUpdate = null;
   let returnEvent = null;
   const tx = {
+    stockTransfer: { findUnique: async () => null },
     customerReturn: {
       update: async ({ data }) => {
         returnUpdate = data;
@@ -1286,7 +1288,7 @@ test("NCM Sent to Vendor confirms warehouse receipt without completing return ac
     },
   };
   const restore = replaceMethods([
-    [prisma.stockTransferShipment, "findMany", async () => []],
+    [prisma.stockTransferShipment, "findMany", async () => [{ id: "customer-return-stock-transfer-shipment" }]],
     [prisma.deliveryOrder, "findMany", async () => []],
     [prisma.customerReturn, "findFirst", async () => customerReturn],
     [prisma, "$transaction", async (callback) => callback(tx)],
@@ -1303,9 +1305,11 @@ test("NCM Sent to Vendor confirms warehouse receipt without completing return ac
     });
 
     assert.equal(result.customerReturn, true);
+    assert.equal(result.stockTransferShipment, true);
     assert.equal(returnUpdate.lifecycleStatus, "RECEIVED_AT_WAREHOUSE");
-    assert.equal(returnUpdate.returnPickupStatus, "DELIVERED_TO_MANUFACTURER");
-    assert.equal(returnUpdate.manufacturerReceivedAt.toISOString(), occurredAt.toISOString());
+    assert.equal(returnUpdate.returnPickupStatus, "DELIVERED_TO_DISTRIBUTOR");
+    assert.equal(returnUpdate.distributorReceivedAt.toISOString(), occurredAt.toISOString());
+    assert.equal(returnUpdate.manufacturerReceivedAt, undefined);
     assert.equal(returnUpdate.inspectedAt, undefined);
     assert.equal(returnUpdate.refundStatus, undefined);
     assert.equal(returnEvent.toStatus, "RECEIVED_AT_WAREHOUSE");
@@ -1319,16 +1323,18 @@ test("Admin NCM return reconciliation replays timestamped statuses oldest-first"
   const initialReturn = {
     id: "customer-return-ncm-poll",
     deliveryRoute: "NCM",
-    originalNcmOrderId: 12356,
+    originalNcmOrderId: 12357,
     ncmReturnOrderId: 12356,
     lifecycleStatus: "NCM_RETURN_INITIATED",
     returnPickupStatus: "AWAITING_PICKUP",
     ncmSubmissionAttemptedAt: attemptedAt,
     returnPickupCompletedAt: null,
     manufacturerReceivedAt: null,
+    distributorReceivedAt: null,
   };
   let lifecycleStatus = initialReturn.lifecycleStatus;
   let returnPickupStatus = initialReturn.returnPickupStatus;
+  let distributorReceivedAt = initialReturn.distributorReceivedAt;
   const returnEvents = [];
   let fetchedUrl = "";
   const originalFetch = global.fetch;
@@ -1355,11 +1361,13 @@ test("Admin NCM return reconciliation replays timestamped statuses oldest-first"
     return new Response(JSON.stringify(statusHistory), { status: 200, headers: { "Content-Type": "application/json" } });
   };
   const tx = {
+    stockTransfer: { findUnique: async () => null },
     customerReturn: {
       update: async ({ data }) => {
         lifecycleStatus = data.lifecycleStatus;
         returnPickupStatus = data.returnPickupStatus;
-        return { ...initialReturn, lifecycleStatus, returnPickupStatus, ...data };
+        distributorReceivedAt = data.distributorReceivedAt || distributorReceivedAt;
+        return { ...initialReturn, lifecycleStatus, returnPickupStatus, distributorReceivedAt, ...data };
       },
     },
     customerReturnEvent: {
@@ -1374,11 +1382,13 @@ test("Admin NCM return reconciliation replays timestamped statuses oldest-first"
       ...initialReturn,
       lifecycleStatus,
       returnPickupStatus,
+      distributorReceivedAt,
     })],
     [prisma.customerReturn, "findFirst", async () => ({
       ...initialReturn,
       lifecycleStatus,
       returnPickupStatus,
+      distributorReceivedAt,
     })],
     [prisma, "$transaction", async (callback) => callback(tx)],
   ]);
@@ -1391,7 +1401,8 @@ test("Admin NCM return reconciliation replays timestamped statuses oldest-first"
 
     assert.match(fetchedUrl, /\/api\/v1\/order\/status\?id=12356$/);
     assert.equal(result.returnRecord.lifecycleStatus, "RECEIVED_AT_WAREHOUSE");
-    assert.equal(result.returnRecord.returnPickupStatus, "DELIVERED_TO_MANUFACTURER");
+    assert.equal(result.returnRecord.returnPickupStatus, "DELIVERED_TO_DISTRIBUTOR");
+    assert.equal(result.returnRecord.distributorReceivedAt.toISOString(), "2026-10-16T10:50:00.000Z");
     assert.equal(result.latestNcmStatus, "Sent to Vendor");
     assert.equal(result.processedStatusCount, 104);
     assert.equal(result.skippedStatusCount, 1);

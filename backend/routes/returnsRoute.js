@@ -21,7 +21,7 @@ import {
   adminInspectReturn,
   adminListReturnRequests,
   adminReconcileCustomerReturnNcmStatus,
-  adminRetryReturnSubmission,
+  adminRegisterReturnNcmWaybill,
   adminResolveUnknownReturn,
   adminReviewDistributorCustomerRefund,
   adminSettleDistributorRefundPayable,
@@ -90,7 +90,7 @@ returnsRouter.post("/customer/create", authenticate, authorize("returns:admin_cr
 returnsRouter.get("/customer/admin/requests", authenticate, authorize("returns:admin_read"), adminListReturnRequests);
 returnsRouter.post("/customer/admin/:id/decision", authenticate, authorize("returns:admin_review"), adminDecideReturnRequest);
 returnsRouter.post("/customer/admin/:id/reconcile-ncm", authenticate, authorize("returns:admin_review"), adminReconcileCustomerReturnNcmStatus);
-returnsRouter.post("/customer/admin/:id/retry-ncm", authenticate, authorize("returns:admin_review"), adminRetryReturnSubmission);
+returnsRouter.post("/customer/admin/:id/ncm-waybill", authenticate, authorize("returns:admin_review"), adminRegisterReturnNcmWaybill);
 returnsRouter.post("/customer/admin/:id/resolve-ncm", authenticate, authorize("returns:admin_review"), adminResolveUnknownReturn);
 returnsRouter.post("/customer/admin/:id/inspection", authenticate, authorize("returns:admin_inspect"), adminInspectReturn);
 returnsRouter.post("/customer/admin/:id/refunded", authenticate, authorize("returns:admin_refund"), adminCompleteReturnRefund);

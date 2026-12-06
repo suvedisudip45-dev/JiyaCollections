@@ -777,16 +777,16 @@ test("return webhooks ignore original delivery completion until the return leg s
     returnPickupStatus: "PICKUP_COMPLETE",
   });
   assert.deepEqual(nextCustomerReturnNcmState({ currentStatus: "NCM_RETURN_INITIATED", status: "Delivered" }), {
-    lifecycleStatus: "NCM_RETURN_INITIATED",
-    returnPickupStatus: undefined,
+    lifecycleStatus: "RECEIVED_AT_WAREHOUSE",
+    returnPickupStatus: "DELIVERED_TO_DISTRIBUTOR",
   });
   assert.deepEqual(nextCustomerReturnNcmState({ currentStatus: "NCM_RETURN_INITIATED", status: "Sent to Vendor" }), {
     lifecycleStatus: "RECEIVED_AT_WAREHOUSE",
-    returnPickupStatus: "DELIVERED_TO_MANUFACTURER",
+    returnPickupStatus: "DELIVERED_TO_DISTRIBUTOR",
   });
   assert.deepEqual(nextCustomerReturnNcmState({ currentStatus: "NCM_RETURN_INITIATED", status: "RETURNED" }), {
     lifecycleStatus: "RECEIVED_AT_WAREHOUSE",
-    returnPickupStatus: "DELIVERED_TO_MANUFACTURER",
+    returnPickupStatus: "DELIVERED_TO_DISTRIBUTOR",
   });
   assert.deepEqual(nextCustomerReturnNcmState({ currentStatus: "RETURN_IN_TRANSIT", status: "sent_for_delivery" }), {
     lifecycleStatus: "RETURN_IN_TRANSIT",
@@ -802,7 +802,7 @@ test("return webhooks ignore original delivery completion until the return leg s
   });
   assert.deepEqual(nextCustomerReturnNcmState({ currentStatus: "RETURN_IN_TRANSIT", status: "Delivered" }), {
     lifecycleStatus: "RECEIVED_AT_WAREHOUSE",
-    returnPickupStatus: "DELIVERED_TO_MANUFACTURER",
+    returnPickupStatus: "DELIVERED_TO_DISTRIBUTOR",
   });
   assert.deepEqual(resolveCustomerReturnNcmState({
     currentStatus: "RETURN_IN_TRANSIT",

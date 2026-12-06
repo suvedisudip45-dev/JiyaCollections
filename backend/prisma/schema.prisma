@@ -1538,6 +1538,7 @@ model CustomerReturn {
   returnPickupStatus                String?                    @db.VarChar(64)
   returnPickupCompletedAt           DateTime?
   manufacturerReceivedAt            DateTime?
+  distributorReceivedAt             DateTime?
   inspectedAt                       DateTime?
   inspectionResult                  String?                    @db.VarChar(64)
   inspectionEvidenceUrl             String?                    @db.Text
@@ -1549,6 +1550,7 @@ model CustomerReturn {
   updatedAt                         DateTime                   @updatedAt
   events                            CustomerReturnEvent[]
   ncmAttempts                       ReturnExchangeNcmAttempt[]
+  stockTransfer                     StockTransfer?
   distributorCashEvents             DistributorCashEvent[]
   refundPolicySnapshot              Json?
   approvedRefundAmount              Decimal?                   @db.Decimal(20, 2)
@@ -3369,6 +3371,7 @@ model InventoryLedgerEntry {
 
 model StockTransfer {
   id                    String                          @id @default(uuid())
+  customerReturnId      String?                         @unique
   manufacturerId        String?
   distributorId         String
   transferKind          String                          @default("FACTORY_TO_DISTRIBUTOR") // FACTORY_TO_DISTRIBUTOR | PEER_DISTRIBUTOR
@@ -3393,6 +3396,7 @@ model StockTransfer {
   createdAt             DateTime                        @default(now())
   updatedAt             DateTime                        @updatedAt
   manufacturer          Manufacturer?                   @relation(fields: [manufacturerId], references: [id], onDelete: Restrict)
+  customerReturn        CustomerReturn?                  @relation(fields: [customerReturnId], references: [id], onDelete: Restrict)
   distributor           Distributor                     @relation("TransferDestinationDistributor", fields: [distributorId], references: [id], onDelete: Restrict)
   sourceDistributor     Distributor?                    @relation("TransferSourceDistributor", fields: [sourceDistributorId], references: [id], onDelete: Restrict)
   sourceLocation        InventoryLocation               @relation("TransferSourceLocation", fields: [sourceLocationId], references: [id], onDelete: Restrict)
