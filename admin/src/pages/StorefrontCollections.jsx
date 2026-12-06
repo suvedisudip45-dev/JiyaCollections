@@ -5,6 +5,31 @@ import { Layers, Plus, RefreshCw, Save } from "lucide-react";
 import { backendUrl } from "../App";
 import { toast } from "react-toastify";
 
+const COLLECTION_IMAGE_EXTENSIONS = {
+  "image/jpeg": [".jpg", ".jpeg", ".jfif"],
+  "image/png": [".png"],
+  "image/webp": [".webp"],
+};
+const MAX_COLLECTION_IMAGE_SIZE = 10 * 1024 * 1024;
+const COLLECTION_IMAGE_ACCEPT = "image/jpeg,.jpg,.jpeg,.jfif,image/png,.png,image/webp,.webp";
+
+const validateCollectionImageFile = (file) => {
+  const dotIndex = file.name.lastIndexOf(".");
+  const extension = dotIndex >= 0 ? file.name.slice(dotIndex).toLowerCase() : "";
+  const mimeType = String(file.type || "").toLowerCase();
+  if (!COLLECTION_IMAGE_EXTENSIONS[mimeType]?.includes(extension)) {
+    return "Choose a JPG, PNG, or WebP image with a matching file extension.";
+  }
+  const baseName = file.name.slice(0, -extension.length);
+  if (!baseName) return "Choose an image with a valid filename.";
+  if (baseName.includes(".")) {
+    return "Files with multiple extensions are not allowed.";
+  }
+  if (!file.size) return "The selected image is empty.";
+  if (file.size > MAX_COLLECTION_IMAGE_SIZE) return "Images must be 10 MB or smaller.";
+  return "";
+};
+
 const EMPTY_FORM = {
   name: "",
   slug: "",
@@ -36,6 +61,7 @@ const StorefrontCollections = ({ token }) => {
   const [editingId, setEditingId] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState("");
 
   const fetchCollections = useCallback(async () => {
     setLoading(true);
@@ -58,6 +84,40 @@ const StorefrontCollections = ({ token }) => {
 
   const updateField = (field, value) => {
     setForm((current) => ({ ...current, [field]: value }));
+  };
+
+  const uploadCollectionImage = async (event, field) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+
+    const validationError = validateCollectionImageFile(file);
+    if (validationError) {
+      toast.error(validationError);
+      input.value = "";
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append("image", file);
+    setUploadingImage(field);
+    try {
+      const response = await axios.post(
+        `${backendUrl}/api/storefront-collections/admin/upload-image`,
+        formData,
+        { headers: { token, "Content-Type": "multipart/form-data" } },
+      );
+      if (!response.data?.success || !response.data.imageUrl) {
+        throw new Error(response.data?.message || "Unable to upload the selected image.");
+      }
+      updateField(field, response.data.imageUrl);
+      toast.success("Collection image uploaded to Cloudinary.");
+    } catch (error) {
+      toast.error(error.response?.data?.message || error.message || "Unable to upload the selected image.");
+    } finally {
+      setUploadingImage("");
+      input.value = "";
+    }
   };
 
   const resetForm = () => {
@@ -142,7 +202,12 @@ const StorefrontCollections = ({ token }) => {
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <h2 className="text-sm font-bold text-slate-900">{editingId ? "Edit collection" : "Create collection"}</h2>
           {editingId && (
-            <button type="button" onClick={resetForm} className="text-xs font-semibold text-slate-500 hover:text-slate-900">
+            <button
+              type="button"
+              onClick={resetForm}
+              disabled={Boolean(uploadingImage)}
+              className="text-xs font-semibold text-slate-500 hover:text-slate-900 disabled:opacity-50"
+            >
               Cancel editing
             </button>
           )}
@@ -191,24 +256,58 @@ const StorefrontCollections = ({ token }) => {
               className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
             />
           </label>
-          <label className="text-xs font-semibold text-slate-700">
-            Card image URL
+          <div className="text-xs font-semibold text-slate-700">
+            <label htmlFor="collection-card-image">Card image</label>
             <input
-              type="url"
-              value={form.cardImage}
-              onChange={(event) => updateField("cardImage", event.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+              id="collection-card-image"
+              type="file"
+              accept={COLLECTION_IMAGE_ACCEPT}
+              disabled={saving || Boolean(uploadingImage)}
+              onChange={(event) => uploadCollectionImage(event, "cardImage")}
+              className="mt-1 block w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs disabled:opacity-50"
             />
-          </label>
-          <label className="text-xs font-semibold text-slate-700 sm:col-span-2">
-            Banner image URL
+            <p className="mt-1 text-[10px] font-normal text-slate-500">JPG, PNG, or WebP · maximum 10 MB</p>
+            {uploadingImage === "cardImage" && <p className="mt-1 text-[10px] text-indigo-600">Uploading card image...</p>}
+            {form.cardImage && (
+              <div className="mt-2 flex items-center gap-2">
+                <img src={form.cardImage} alt="Collection card preview" className="h-16 w-24 rounded-md object-cover" />
+                <button
+                  type="button"
+                  onClick={() => updateField("cardImage", "")}
+                  disabled={saving || Boolean(uploadingImage)}
+                  className="text-[10px] font-bold text-rose-600 hover:text-rose-800 disabled:opacity-50"
+                >
+                  Remove
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="text-xs font-semibold text-slate-700 sm:col-span-2">
+            <label htmlFor="collection-banner-image">Banner image</label>
             <input
-              type="url"
-              value={form.bannerImage}
-              onChange={(event) => updateField("bannerImage", event.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+              id="collection-banner-image"
+              type="file"
+              accept={COLLECTION_IMAGE_ACCEPT}
+              disabled={saving || Boolean(uploadingImage)}
+              onChange={(event) => uploadCollectionImage(event, "bannerImage")}
+              className="mt-1 block w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs disabled:opacity-50"
             />
-          </label>
+            <p className="mt-1 text-[10px] font-normal text-slate-500">JPG, PNG, or WebP · maximum 10 MB</p>
+            {uploadingImage === "bannerImage" && <p className="mt-1 text-[10px] text-indigo-600">Uploading banner image...</p>}
+            {form.bannerImage && (
+              <div className="mt-2 flex items-center gap-2">
+                <img src={form.bannerImage} alt="Collection banner preview" className="h-20 w-40 rounded-md object-cover" />
+                <button
+                  type="button"
+                  onClick={() => updateField("bannerImage", "")}
+                  disabled={saving || Boolean(uploadingImage)}
+                  className="text-[10px] font-bold text-rose-600 hover:text-rose-800 disabled:opacity-50"
+                >
+                  Remove
+                </button>
+              </div>
+            )}
+          </div>
           <label className="text-xs font-semibold text-slate-700">
             Sort order
             <input
@@ -308,7 +407,7 @@ const StorefrontCollections = ({ token }) => {
 
         <button
           type="submit"
-          disabled={saving}
+          disabled={saving || Boolean(uploadingImage)}
           className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-700 disabled:opacity-50"
         >
           {editingId ? <Save className="h-4 w-4" /> : <Plus className="h-4 w-4" />}

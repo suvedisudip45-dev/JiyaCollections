@@ -300,6 +300,7 @@ The application exposes modules such as:
 
 - `/finance`, `/treasury`, `/assets`, `/partners`, `/expenses`, `/tax`
 - `/returns`, `/payables`, `/statements`, `/chart-of-accounts`
+- **Storefront Collections** lets Admins manage curated, collaboration, and handmade storefront groupings. Card and banner images are selected from the device, validated as JPG, PNG, or WebP up to 10 MB, uploaded to Cloudinary, and previewed before saving the collection.
 - Finance dashboard and financial statements accept inclusive Bikram Sambat date ranges (`YYYY-MM-DD`); the backend converts them to Asia/Kathmandu day boundaries before filtering reports. Fiscal periods, journal-entry filters/manual journal dates, general ledger, and trial balance use the same configured BS calendar.
 - Fiscal-year creation uses the shared BS year/month/day selectors for its start and end dates; selectable day values follow the configured month lengths.
 - `/nepali-calendar` lets finance-configure admins add a BS year, Gregorian Baisakh 1 date, and all 12 BS month lengths; saved years are immutable to protect historical date labels, and date ranges validate against saved mappings while weekdays derive from Gregorian dates.

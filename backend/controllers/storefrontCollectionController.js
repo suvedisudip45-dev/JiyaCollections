@@ -1,3 +1,5 @@
+import { v2 as cloudinary } from "cloudinary";
+import { unlink } from "node:fs/promises";
 import { prisma } from "../config/db.js";
 import {
   buildActiveStorefrontCollectionWhere,
@@ -32,6 +34,43 @@ const respondWithError = (res, error, context) => {
     message: "The collection operation could not be completed.",
     code: "STOREFRONT_COLLECTION_ERROR",
   });
+};
+
+export const uploadStorefrontCollectionImage = async (req, res) => {
+  const file = req.file;
+  if (!file) {
+    return res.status(400).json({
+      success: false,
+      message: "Choose a JPG, PNG, or WebP image to upload.",
+      code: "COLLECTION_IMAGE_REQUIRED",
+    });
+  }
+
+  try {
+    const uploaded = await cloudinary.uploader.upload(file.path, {
+      resource_type: "image",
+      folder: "storefront-collections",
+    });
+    if (!uploaded?.secure_url) {
+      throw new Error("Cloudinary did not return a secure image URL.");
+    }
+    return res.json({ success: true, imageUrl: uploaded.secure_url });
+  } catch (error) {
+    console.error("Unable to upload storefront collection image:", error);
+    return res.status(502).json({
+      success: false,
+      message: "Unable to upload the collection image to Cloudinary.",
+      code: "COLLECTION_IMAGE_UPLOAD_FAILED",
+    });
+  } finally {
+    try {
+      await unlink(file.path);
+    } catch (error) {
+      if (error.code !== "ENOENT") {
+        console.error("Unable to remove temporary collection image:", error);
+      }
+    }
+  }
 };
 
 export const listStorefrontCollections = async (req, res) => {
