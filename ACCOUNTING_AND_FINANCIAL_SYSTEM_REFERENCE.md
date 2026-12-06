@@ -246,7 +246,7 @@ The legacy earnings payout request and Admin-issued unified net-balance request 
 
 ## 7. NCM COD and carrier charges
 
-The GL has NCM COD receivable 1170, NCM carrier payable 2180, and NCM remittance variance suspense payable 2185. Delivered COD sales debit NCM COD receivable. At NCM remittance, the batch poster records actual cash received, carrier fees, and any variance:
+The GL has NCM COD receivable 1170, NCM carrier payable 2180, and NCM remittance variance suspense payable 2185. Delivered COD sales debit NCM COD receivable. An unpaid Nepal COD order with no return or exchange request is marked paid when NCM reports `DELIVERED`; this changes the order payment marker but does not recognize cash or settle the NCM receivable. At NCM remittance, the batch poster records actual cash received, carrier fees, and any variance:
 
 ```text
 DR cash/bank                   actual net deposit

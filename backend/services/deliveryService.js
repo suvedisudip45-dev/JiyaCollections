@@ -255,6 +255,12 @@ const parseJson = (value, fallback) => {
   }
 };
 
+const isNepalOrder = (order) => {
+  const address = parseJson(order?.address, {});
+  const country = String(address.country || address.countryCode || "").trim().toLowerCase();
+  return ["nepal", "np", "npl"].includes(country);
+};
+
 export const parseBoolean = (value, fallback = false) => {
   if (typeof value === "boolean") return value;
   if (typeof value === "number") return value === 1;
@@ -433,7 +439,7 @@ const findDeliveryOrdersForNcmId = async (ncmId) => {
   return prisma.deliveryOrder.findMany({
     where: { OR: candidates },
     include: {
-      order: { select: { id: true, items: true, paymentMethod: true, payment: true } },
+      order: { select: { id: true, items: true, paymentMethod: true, payment: true, address: true } },
       events: {
         where: { source: { in: ["NCM_WEBHOOK", "ADMIN_RECONCILIATION", "SCHEDULED_RECONCILIATION", "ADMIN_RECONCILIATION_DECISION"] } },
         orderBy: { occurredAt: "desc" },
@@ -1112,7 +1118,7 @@ const findOtherCustomerNcmRecords = async (ncmId) => {
         lifecycleStatus: {
           in: ["APPROVED_BY_ADMIN", "SUBMITTING", "NCM_SUBMISSION_UNKNOWN", "NCM_RETURN_INITIATED", "RETURN_IN_TRANSIT"],
         },
-        OR: [{ originalNcmOrderId: numericId }, { ncmReturnOrderId: numericId }],
+        ncmReturnOrderId: numericId,
       },
       select: { id: true },
       take: 2,
@@ -1148,6 +1154,23 @@ export const applyNcmStatus = async ({
       select: { id: true },
       take: 2,
     });
+    const appliedReturnStatus = await applyCustomerReturnNcmStatus({
+      ncmOrderId: trimmedId,
+      status: payload.status,
+      event: payload.event,
+      timestamp: payload.timestamp,
+      source,
+      actorId,
+      actorRole: "SYSTEM",
+    });
+    if (appliedReturnStatus) {
+      results.push({
+        ncmId: trimmedId,
+        customerReturn: true,
+        stockTransferShipment: stockTransferShipments.length === 1,
+      });
+      continue;
+    }
     if (stockTransferShipments.length > 1) {
       logger.error("Ambiguous NCM webhook identifier matches multiple stock-transfer shipments", {
         ncmId: trimmedId,
@@ -1202,20 +1225,6 @@ export const applyNcmStatus = async ({
       results.push({ ncmId: trimmedId, ambiguous: true });
       continue;
     }
-    const appliedReturnStatus = await applyCustomerReturnNcmStatus({
-      ncmOrderId: trimmedId,
-      status: payload.status,
-      event: payload.event,
-      timestamp: payload.timestamp,
-      source,
-      actorId,
-      actorRole: "SYSTEM",
-    });
-    if (appliedReturnStatus) {
-      results.push({ ncmId: trimmedId, customerReturn: true });
-      continue;
-    }
-
     // Resolve delivery order by NCM ID, vendor reference, order ID, or delivery ID.
     const delivery = deliveryOrders[0] || null;
 
@@ -1343,6 +1352,26 @@ export const applyNcmStatus = async ({
 
         if (deliveryState === "DELIVERED") {
           orderUpdateData.status = "Delivered";
+          const isUnpaidNepalCod = isNepalOrder(delivery.order) &&
+            String(delivery.order?.paymentMethod || "COD").trim().toUpperCase() === "COD" &&
+            !delivery.order?.payment;
+          if (isUnpaidNepalCod) {
+            const [returnRequest, deliveryReturn, exchangeRequest] = await Promise.all([
+              tx.customerReturn.findFirst({
+                where: { orderId: delivery.orderId },
+                select: { id: true },
+              }),
+              tx.deliveryReturn.findFirst({
+                where: { orderId: delivery.orderId },
+                select: { id: true },
+              }),
+              tx.orderExchangeRequest.findFirst({
+                where: { orderId: delivery.orderId },
+                select: { id: true },
+              }),
+            ]);
+            if (!returnRequest && !deliveryReturn && !exchangeRequest) orderUpdateData.payment = true;
+          }
         } else if (deliveryState === "CUSTOMER_NOT_FOUND") {
           orderUpdateData.status = "Customer Not Found";
         } else if (

@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { isBeforeNcmHandoff } from "../services/orderCancellationService.js";
 import { calculateCustomerReturnRefundPolicy, decideCustomerReturnRequest, nextCustomerReturnNcmState, resolveCustomerReturnNcmState, returnItemsFromOrder, validateNcmReturnResponse } from "../services/customerReturnWorkflowService.js";
-import { applyExchangeNcmStatus, buildExchangeNcmReturnComment, decideCustomerExchangeRequest, isExchangeReturnReceiptConfirmed, listAdminExchangeRequests, mapExchangeNcmStatus, reconcileCustomerExchange, requestHashFor, snapshotReplacementItems, toAdminExchangeRequestDto } from "../services/orderExchangeService.js";
+import { applyExchangeNcmStatus, buildExchangeNcmReturnComment, decideCustomerExchangeRequest, isExchangeReturnReceiptConfirmed, listAdminExchangeRequests, mapExchangeNcmStatus, normalizeNcmExchangeCodAmount, reconcileCustomerExchange, requestHashFor, snapshotReplacementItems, toAdminExchangeRequestDto } from "../services/orderExchangeService.js";
 import { resolveReturnExchangeRoute } from "../services/returnExchangeRouting.js";
 import {
   createReturnExchangeSettlementPayable,
@@ -554,6 +554,14 @@ test("exchange request fingerprint is stable regardless of item order", () => {
   }));
 });
 
+test("Admin NCM exchange COD is non-negative, cent-precision, and capped at the upgrade difference", () => {
+  assert.equal(normalizeNcmExchangeCodAmount("0", "63.00").toFixed(2), "0.00");
+  assert.equal(normalizeNcmExchangeCodAmount("12.34", "63.00").toFixed(2), "12.34");
+  assert.throws(() => normalizeNcmExchangeCodAmount("-1", "63.00"), { code: "NCM_EXCHANGE_COD_AMOUNT_INVALID" });
+  assert.throws(() => normalizeNcmExchangeCodAmount("63.01", "63.00"), { code: "NCM_EXCHANGE_COD_AMOUNT_INVALID" });
+  assert.throws(() => normalizeNcmExchangeCodAmount("1.001", "63.00"), { code: "NCM_EXCHANGE_COD_AMOUNT_INVALID" });
+});
+
 test("admin exchange DTO serializes BigInt order timestamps as strings", () => {
   const dto = toAdminExchangeRequestDto({
     id: "exchange-1",
@@ -615,16 +623,16 @@ test("admin exchange requests resolve accounting period and fiscal year by their
   });
 });
 
-test("NCM exchange approval requires an allocated replacement bill for unequal-value physical bills", async (t) => {
+test("NCM exchange approval keeps the original bill without requiring a replacement bill", async (t) => {
   const current = {
     id: "exchange-ncm-1",
     orderId: "order-1",
-    customerId: "customer-1",
-    manufacturerId: "manufacturer-1",
-    deliveryRoute: "NCM",
+    customerId: null,
+    manufacturerId: null,
+    deliveryRoute: null,
     settlementDistributorId: "dist-1",
     status: "REQUESTED",
-    priceDifference: 100,
+    priceDifference: new Prisma.Decimal("-100.00"),
     replacementStockReservedAt: null,
     replacementStockReleasedAt: null,
     replacementItems: [],
@@ -634,15 +642,15 @@ test("NCM exchange approval requires an allocated replacement bill for unequal-v
       deliveryOrder: { ncmOrderId: 123, vendorReference: "vendor-order-1" },
     },
   };
-  stubMethod(t, prisma, "$transaction", (callback) => callback({
-    taxRegistrationVersion: {
-      findFirst: async () => ({ taxStatus: "VAT_REGISTERED", vatNumber: "123456789" }),
-    },
-    vatRateVersion: {
-      findFirst: async () => ({ vatRate: "13.00" }),
-    },
+  const updatedRequest = { ...current };
+  let decisionEvent;
+  const tx = {
     orderExchangeRequest: {
-      findUnique: async () => current,
+      findUnique: async () => updatedRequest,
+      updateMany: async ({ data }) => {
+        Object.assign(updatedRequest, data);
+        return { count: 1 };
+      },
     },
     orderAssignment: {
       findUnique: async () => ({
@@ -660,29 +668,28 @@ test("NCM exchange approval requires an allocated replacement bill for unequal-v
         address: "Main Road",
       }),
     },
-  }));
+    shippingConfig: { findFirst: async () => null },
+    orderExchangeEvent: {
+      create: async ({ data }) => {
+        decisionEvent = data;
+        return data;
+      },
+    },
+  };
+  stubMethod(t, prisma, "$transaction", (callback) => callback(tx));
 
-  await assert.rejects(
-    decideCustomerExchangeRequest({
-      requestId: current.id,
-      adminId: "admin-1",
-      decision: "APPROVE",
-      reason: "Approved after review",
-      replacementPaperBillNumber: "VAT-0011",
-      replacementPaperBillAttached: false,
-    }),
-    { code: "EXCHANGE_REPLACEMENT_BILL_NOT_ATTACHED" },
-  );
-  await assert.rejects(
-    decideCustomerExchangeRequest({
-      requestId: current.id,
-      adminId: "admin-1",
-      decision: "APPROVE",
-      reason: "Approved after review",
-      replacementPaperBillAttached: true,
-    }),
-    { code: "PAPER_BILL_NUMBER_REQUIRED" },
-  );
+  const result = await decideCustomerExchangeRequest({
+    requestId: current.id,
+    adminId: "admin-1",
+    decision: "APPROVE",
+    reason: "Approved after review",
+  });
+
+  assert.equal(result.request.status, "APPROVED");
+  assert.equal(result.ncmSubmission, "AWAITING_DISTRIBUTOR_SETTLEMENT");
+  assert.equal(updatedRequest.settlementDistributorId, "dist-1");
+  assert.equal(updatedRequest.replacementPaperBillNumber, undefined);
+  assert.equal(decisionEvent.metadata.replacementPaperBillNumber, undefined);
 });
 
 test("NCM exchange downgrade approval defers carrier submission until the distributor refund is verified", async (t) => {
@@ -777,16 +784,16 @@ test("return webhooks ignore original delivery completion until the return leg s
     returnPickupStatus: "PICKUP_COMPLETE",
   });
   assert.deepEqual(nextCustomerReturnNcmState({ currentStatus: "NCM_RETURN_INITIATED", status: "Delivered" }), {
-    lifecycleStatus: "NCM_RETURN_INITIATED",
-    returnPickupStatus: undefined,
+    lifecycleStatus: "RECEIVED_AT_WAREHOUSE",
+    returnPickupStatus: "DELIVERED_TO_DISTRIBUTOR",
   });
   assert.deepEqual(nextCustomerReturnNcmState({ currentStatus: "NCM_RETURN_INITIATED", status: "Sent to Vendor" }), {
     lifecycleStatus: "RECEIVED_AT_WAREHOUSE",
-    returnPickupStatus: "DELIVERED_TO_MANUFACTURER",
+    returnPickupStatus: "DELIVERED_TO_DISTRIBUTOR",
   });
   assert.deepEqual(nextCustomerReturnNcmState({ currentStatus: "NCM_RETURN_INITIATED", status: "RETURNED" }), {
     lifecycleStatus: "RECEIVED_AT_WAREHOUSE",
-    returnPickupStatus: "DELIVERED_TO_MANUFACTURER",
+    returnPickupStatus: "DELIVERED_TO_DISTRIBUTOR",
   });
   assert.deepEqual(nextCustomerReturnNcmState({ currentStatus: "RETURN_IN_TRANSIT", status: "sent_for_delivery" }), {
     lifecycleStatus: "RETURN_IN_TRANSIT",
@@ -802,7 +809,7 @@ test("return webhooks ignore original delivery completion until the return leg s
   });
   assert.deepEqual(nextCustomerReturnNcmState({ currentStatus: "RETURN_IN_TRANSIT", status: "Delivered" }), {
     lifecycleStatus: "RECEIVED_AT_WAREHOUSE",
-    returnPickupStatus: "DELIVERED_TO_MANUFACTURER",
+    returnPickupStatus: "DELIVERED_TO_DISTRIBUTOR",
   });
   assert.deepEqual(resolveCustomerReturnNcmState({
     currentStatus: "RETURN_IN_TRANSIT",

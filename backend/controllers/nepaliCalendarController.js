@@ -32,16 +32,17 @@ export const saveNepaliCalendarYearAdmin = async (req, res) => {
     const savedYear = await saveNepaliCalendarYear(
       { ...req.body, year },
       prisma,
-      (created, tx) => recordSystemAudit(
+      (saved, tx, { updated, beforeState }) => recordSystemAudit(
         { actorId, actorRole: "ADMIN", portalSource: "ADMIN" },
         {
-          action: "NEPALI_CALENDAR_YEAR_CREATED",
+          action: updated ? "NEPALI_CALENDAR_YEAR_UPDATED" : "NEPALI_CALENDAR_YEAR_CREATED",
           entityType: "NepaliCalendarYear",
-          entityId: String(created.year),
+          entityId: String(saved.year),
+          ...(updated ? { beforeState } : {}),
           afterState: {
-            year: Number(created.year),
-            adStartDate: created.adStartDate,
-            monthDays: created.monthDays,
+            year: Number(saved.year),
+            adStartDate: saved.adStartDate,
+            monthDays: saved.monthDays,
           },
         },
         { client: tx },

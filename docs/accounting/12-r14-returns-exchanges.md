@@ -39,7 +39,7 @@ The following are proposed implementation invariants, not newly approved fee or 
 4. A return cannot exceed original eligible quantity or remaining consideration after prior returns/credits.
 5. Refund total must not exceed the approved return amount after documented prior payments and adjustments. An unallocated difference is an exception, not a silent rounding plug.
 6. Only physical inspected and accepted units can be restored to sellable inventory. Damage/loss follows evidence-backed movement and discrepancy handling; it does not become ordinary restock.
-7. Revenue/tax adjustments and refund settlement are separate events. The journal cutoff for the adjustment and the bank/cash cutoff for the refund must both remain visible.
+7. For returns, revenue/tax adjustments and refund settlement are separate events. Exchange price-difference and GL events are tracked separately while the original bill remains unchanged.
 8. Use existing accounting Decimal utilities for monetary operations and exact quantity types for units. Do not convert a Decimal amount to JavaScript `Number` to compare, allocate, cap, sort or serialize.
 9. Preserve posted journals. Corrections must be linked compensating events and must restore inventory/subledger/cash only if the corresponding original effect occurred.
 
@@ -50,11 +50,13 @@ The following are proposed implementation invariants, not newly approved fee or 
 | Eligibility/request | Customer/Admin/Distributor exchange request records original order/item, proposed replacement, key and price snapshots; a delivered-order window is enforced by current policy code. | Do not assume request window is an accounting-period rule. Duplicate and simultaneous exchange requests must be checked against already returned/committed quantity. |
 | Old item handoff/inspection | Original product must be physically received and inspected before restock/return effects. | Same accepted/damaged/missing evidence rules as returns; no stock increment based only on request approval. |
 | Replacement reservation/dispatch | Replacement quantity is reserved and fulfilled through route-specific inventory/delivery workflow. | If replacement is not delivered, define reservation release and compensation without repeating original sale accounting. |
-| Price difference | Service records difference and route-specific collection/credit. | Collect the customer-upward difference once; downward difference becomes an explicit customer credit/refund obligation. Define delivery-fee and tax treatment. Existing treatment is not a universal policy decision. |
-| Accounting | Poster creates exchange revenue/tax/inventory effects and invoice adjustment linked to request. | Ensure old-sale reversal and replacement sale effects are not double-counted. Both legs must retain original and replacement line identity and cost basis. |
-| Completion/replay | NCM attempt/status reconciliation and keyed processing exist in selected paths. | **GAP:** no universal cancellation/reversal across inventory reservation, physical return, difference receipt/credit, invoice adjustment and journal. Retry must reproduce the same completed effect, not create a second replacement or adjustment. |
+| Price difference | Service records difference and route-specific collection/credit. | Collect the customer-upward difference once; downward difference becomes an explicit customer credit/refund obligation. The original bill remains the only bill; exchanges do not create an invoice adjustment. |
+| Accounting | Poster creates exchange price-difference/inventory GL effects linked to the request, without rewriting the original bill. | Ensure old-sale reversal and replacement sale effects are not double-counted. Both legs must retain original and replacement line identity and cost basis. |
+| Completion/replay | NCM attempt/status reconciliation and keyed processing exist in selected paths. | **GAP:** no universal cancellation/reversal across inventory reservation, physical return, difference receipt/credit and journal. Retry must reproduce the same completed effect, not create a second replacement or accounting effect. |
 
-**NEEDS BUSINESS DECISION:** exchange cancellation after approval, after handoff, after replacement dispatch, and after price-difference collection; exchanges with lower replacement value; original/replacement delivery fees; return-window extension; treatment of no-delivery/rejected replacement; and whether a replacement is a linked adjustment or a new sale plus credit. Until decided, do not add a generic “exchange reversal” endpoint.
+**CONFIRMED POLICY:** the original bill remains the only bill for an exchange, regardless of item price difference. Exchange COD/refunds and GL postings are tracked separately; no replacement bill or invoice adjustment is issued.
+
+**NEEDS BUSINESS DECISION:** exchange cancellation after approval, after handoff, after replacement dispatch, and after price-difference collection; exchanges with lower replacement value; original/replacement delivery fees; and return-window extension. Until decided, do not add a generic “exchange reversal” endpoint.
 
 ## 5. Reporting and reconciliation
 
@@ -64,7 +66,7 @@ At one explicit cutoff, a complete return/exchange reconciliation should compare
 2. Eligible requested and approved return/exchange quantities.
 3. Physical receipt and inspection quantities (accepted, damaged, missing, rejected).
 4. Inventory ledger movements and cost-layer quantities/cost reversals.
-5. Posted sales/tax/COGS adjustment journal lines.
+5. Posted exchange GL/COGS journal lines, separately from the original bill.
 6. Refund/customer-credit obligation and all allocations.
 7. Actual refund/price-difference receipt evidence and Treasury journal lines.
 8. In-flight, failed, canceled, duplicate or unallocated cases as explicit exceptions.
@@ -84,6 +86,7 @@ An analytics total that subtracts a return snapshot from sales is not the same a
 | Distributor-funded refund | Evidence, reviewer actor, earnings reversal and settlement are linked, replay-safe | Distributor workflow test |
 | Discounted/taxed sale | Original snapshots drive refund and adjustment; no current-price/tax lookup | Accounting poster test |
 | Exchange higher/lower value | Difference collected or customer credit is exact and one-time | Exchange service/poster test |
+| Exchange bill treatment | Original bill remains the only bill; no replacement bill or invoice adjustment is created for unequal values | Exchange service/poster test |
 | Exchange cancellation at each stage | Only completed effects are compensated; no fabricated receipt/refund | Lifecycle tests after policy decision |
 | Period boundary | Original sale and later return/refund appear in their correct cutoff reports with source linkage | Report test with Kathmandu date boundary where applicable |
 
@@ -94,7 +97,7 @@ These are recommended cases; R14 did not execute them. No persisted source-to-jo
 **P1**
 
 - Return routes do not all use the canonical inventory ledger; some legacy stock writes can diverge from balances/cost layers.
-- A complete exchange cancellation/reversal spanning stock, price difference, invoice adjustment and journal is absent.
+- A complete exchange cancellation/reversal spanning stock, price difference and journal is absent.
 - Refund obligation, approval, paid payout, actual cash evidence and sales analytics are distinct populations and are not universally reconciled.
 
 **P2**

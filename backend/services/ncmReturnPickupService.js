@@ -14,12 +14,14 @@ export const NCM_DISTRIBUTOR_PICKUP_SELECT = {
   phone: true,
   address: true,
   street: true,
+  landmark: true,
   city: true,
   province: true,
   district: true,
   pickupAddress: true,
   pickupContactName: true,
   pickupContactPhone: true,
+  ncmPickupBranch: true,
 };
 
 const responseData = (response) => (
@@ -196,33 +198,49 @@ const redirectAndVerify = async ({
 export const getDistributorNcmPickupRecipient = (distributor) => {
   const name = String(distributor?.pickupContactName || distributor?.name || "").trim();
   const phone = String(distributor?.pickupContactPhone || distributor?.phone || "").trim();
-  const pickupAddress = String(
-    distributor?.pickupAddress || distributor?.street || distributor?.address || "",
-  ).trim();
-  const addressParts = pickupAddress
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean);
-
-  for (const part of [distributor?.city, distributor?.district, distributor?.province]) {
-    const normalizedPart = String(part || "").trim();
-    if (
-      normalizedPart &&
-      !addressParts.some((existing) => existing.toLowerCase() === normalizedPart.toLowerCase())
-    ) {
-      addressParts.push(normalizedPart);
+  const addressParts = [];
+  const seenAddressParts = new Set();
+  for (const value of [
+    distributor?.pickupAddress,
+    distributor?.street,
+    distributor?.landmark,
+    distributor?.address,
+    distributor?.city,
+    distributor?.district,
+    distributor?.province,
+  ]) {
+    for (const part of String(value || "").split(",")) {
+      const normalizedPart = part.trim().replace(/\s+/g, " ");
+      const key = normalizedText(normalizedPart);
+      if (normalizedPart && !seenAddressParts.has(key)) {
+        seenAddressParts.add(key);
+        addressParts.push(normalizedPart);
+      }
     }
   }
-
   const address = addressParts.join(", ");
   if (!name || !phone || !address) {
     throw fail(
-      "Configure the assigned distributor's pickup contact, phone, and address before submitting this NCM return.",
+      "Configure the assigned distributor's full address, pickup contact, and phone before submitting this NCM return.",
       "NCM_DISTRIBUTOR_PICKUP_PROFILE_INCOMPLETE",
     );
   }
 
   return { name, phone, address };
+};
+
+export const verifyNcmCustomerReturnLabel = ({ label, expectedOrderId, expectedRecipient }) => {
+  const actualOrderId = Number(label?.orderid ?? label?.order_id ?? label?.id);
+  if (!Number.isSafeInteger(actualOrderId) || actualOrderId !== Number(expectedOrderId)) {
+    throw fail("NCM returned an invalid label for the newly created return shipment.", "NCM_RETURN_LABEL_INVALID", 502);
+  }
+  if (!recipientMatches(label, expectedRecipient)) {
+    throw fail("NCM return shipment label does not match the distributor's full address and contact.", "NCM_RETURN_RECIPIENT_MISMATCH", 502);
+  }
+  if (codAmount(label) !== 0) {
+    throw fail("NCM return shipment label does not confirm COD 0.", "NCM_RETURN_COD_NOT_ZERO", 502);
+  }
+  return label;
 };
 
 export const buildNcmDistributorPickupRedirectPayload = ({

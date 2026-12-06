@@ -39,8 +39,7 @@ const ExchangeRequestsPanel = ({ token }) => {
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState("");
   const [decisionReasons, setDecisionReasons] = useState({});
-  const [replacementBillNumbers, setReplacementBillNumbers] = useState({});
-  const [replacementBillAttached, setReplacementBillAttached] = useState({});
+  const [replacementCodAmounts, setReplacementCodAmounts] = useState({});
   const [inspectionForms, setInspectionForms] = useState({});
   const [ncmResolutionForms, setNcmResolutionForms] = useState({});
   const [createForm, setCreateForm] = useState({ orderId: "", productId: "", size: "", color: "", quantity: 1, reasonCode: "DEFECTIVE", reasonDetails: "" });
@@ -154,7 +153,12 @@ const ExchangeRequestsPanel = ({ token }) => {
       {requests.map((request) => {
         const items = Array.isArray(request.items) ? request.items : [];
         const decisionReason = decisionReasons[request.id] || "";
-        const replacementBillNumber = replacementBillNumbers[request.id] || "";
+        const replacementCodAmount = replacementCodAmounts[request.id] ??
+          String(request.priceDifferenceCodAmount ?? Math.max(0, Number(request.priceDifference || 0)));
+        const waivedUpgradeAmount = Math.max(
+          0,
+          Number(request.priceDifference || 0) - Number(request.priceDifferenceCodAmount || 0),
+        );
         const inspection = inspectionForms[request.id] || { result: "RESTOCKABLE", notes: "" };
         const ncmResolution = ncmResolutionForms[request.id] || { outcome: "FOUND", ncmReturnOrderId: "", ncmReplacementOrderId: "", reason: "" };
         const isNcmRoute = request.deliveryRoute === "NCM";
@@ -252,9 +256,9 @@ const ExchangeRequestsPanel = ({ token }) => {
                 <p><span className="text-slate-400">Requested item value</span><br /><span className="font-semibold text-slate-800">{formatMoney(request.originalTotalValue)} · Difference {formatMoney(request.priceDifference)}</span></p>
                 <p><span className="text-slate-400">Route / logistics</span><br /><span className="font-semibold text-slate-800">{isNcmRoute ? "NCM Courier" : isDistributorRoute ? "Distributor Self-Delivery" : "Unconfirmed"} · {formatMoney(request.ncmTotalCharge ?? request.logisticsSettlementAmount)}</span><br /><span className="text-slate-500">Payer: {isNcmRoute ? request.ncmChargePayer || "MERCHANT" : isDistributorRoute ? "MERCHANT" : "Unconfirmed"}</span></p>
               </div>
-              {isNcmRoute && Number(request.priceDifferenceCodAmount || 0) > 0 && (
+              {isNcmRoute && Number(request.priceDifference || 0) > 0 && (
                 <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
-                  Customer upgrade COD: {formatMoney(request.priceDifferenceCodAmount)} on replacement waybill #{request.ncmReplacementOrderId || "created after approval"}. NCM collects this amount from the customer at delivery. The return waybill remains zero COD; reconcile NCM&apos;s actual remittance separately from the original order.
+                  Customer upgrade COD: {formatMoney(request.priceDifferenceCodAmount)} on replacement waybill #{request.ncmReplacementOrderId || "created after approval"}. NCM collects this amount from the customer at delivery; waived upgrade difference: {formatMoney(waivedUpgradeAmount)}. The return waybill remains zero COD; reconcile NCM&apos;s actual remittance separately from the original order.
                 </p>
               )}
               {isNcmRoute && Number(request.priceDifference || 0) < 0 && (
@@ -285,7 +289,6 @@ const ExchangeRequestsPanel = ({ token }) => {
                     Journal {request.journalEntry.journalNumber}
                   </Link>
                   <span className="text-emerald-700">Posted to period: {periodLabel(request.journalEntry)}</span>
-                  {request.taxCreditNoteNumber && <span className="text-slate-600">Credit note: {request.taxCreditNoteNumber}</span>}
                 </div>
               ) : (
                 <p className="mt-3 border-t border-slate-200 pt-2 text-xs font-semibold text-amber-800">Exchange accounting journal not posted yet.</p>
@@ -325,16 +328,34 @@ const ExchangeRequestsPanel = ({ token }) => {
             {request.originalPaperBillRequested && (
               <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-700">
                 Original {request.originalPaperBillDocumentType === "VAT_TAX_INVOICE" ? "VAT invoice" : "PAN bill"}: {request.originalPaperBillNumber || "requested; number not recorded"}
-                {request.requiresReplacementPaperBill && (
-                  <span className="block">
-                    Replacement bill: {request.replacementPaperBillNumber || "not recorded"}
-                    {request.replacementPaperBillNumber && request.replacementPaperBillIssuedAt
-                      ? ` · recorded ${formatDate(request.replacementPaperBillIssuedAt)}`
-                      : ""}
+                <span className="block">The original bill remains the only bill for this exchange.</span>
+                {request.replacementPaperBillNumber && (
+                  <span className="block text-amber-800">
+                    Legacy replacement-bill record: {request.replacementPaperBillNumber}
                   </span>
                 )}
-                {!request.requiresReplacementPaperBill && <span className="block">Same-value exchange keeps the original bill.</span>}
               </div>
+            )}
+            {isNcmRoute && request.status === "REQUESTED" && Number(request.priceDifference || 0) > 0 && (
+              <label className="block rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+                Replacement-waybill COD (maximum {formatMoney(request.priceDifference)})
+                <span className="mt-1 block text-[11px] font-normal">
+                  Enter the amount NCM should collect. Any uncollected upgrade difference is waived and reflected in the exchange accounting.
+                </span>
+                <input
+                  type="number"
+                  min="0"
+                  max={Number(request.priceDifference)}
+                  step="0.01"
+                  value={replacementCodAmount}
+                  onChange={(event) => setReplacementCodAmounts({
+                    ...replacementCodAmounts,
+                    [request.id]: event.target.value,
+                  })}
+                  className="mt-2 block w-full rounded-md border border-amber-300 bg-white px-3 py-2 text-xs"
+                  aria-label="Replacement-waybill COD"
+                />
+              </label>
             )}
             {isNcmRoute && (request.ncmSubmissionError || request.ncmAttempts?.length > 0) && (
               <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-[11px] text-rose-900 space-y-1">
@@ -371,31 +392,6 @@ const ExchangeRequestsPanel = ({ token }) => {
 
             {request.status === "REQUESTED" && (
               <div className="flex flex-col gap-2 border-t border-slate-100 pt-3">
-                {isNcmRoute && request.requiresReplacementPaperBill && (
-                  <label className="block rounded-md border border-sky-200 bg-sky-50 p-3 text-xs text-sky-950">
-                    Replacement {request.originalPaperBillDocumentType === "VAT_TAX_INVOICE" ? "VAT invoice" : "PAN bill"} number
-                    <span className="mt-1 block text-[11px] font-normal">
-                      This unequal-value exchange needs a new number from the allocated range for distributor {request.settlementDistributorId || request.distributorId || "(not assigned)"}. Confirm the physical serial with the distributor before approving; NCM submission starts immediately.
-                    </span>
-                    <input
-                      required
-                      value={replacementBillNumber}
-                      onChange={(event) => setReplacementBillNumbers({ ...replacementBillNumbers, [request.id]: event.target.value })}
-                      maxLength={191}
-                      className="mt-2 block w-full rounded-md border border-sky-300 bg-white px-3 py-2 text-xs"
-                      placeholder="Allocated replacement bill number"
-                    />
-                    <span className="mt-2 flex items-start gap-2">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(replacementBillAttached[request.id])}
-                        onChange={(event) => setReplacementBillAttached({ ...replacementBillAttached, [request.id]: event.target.checked })}
-                        className="mt-0.5"
-                      />
-                      <span>I confirm this bill is physically attached to the replacement parcel before NCM submission.</span>
-                    </span>
-                  </label>
-                )}
                 <div className="flex flex-col gap-2 sm:flex-row">
                 <input
                   value={decisionReason}
@@ -403,7 +399,7 @@ const ExchangeRequestsPanel = ({ token }) => {
                   className="min-w-0 flex-1 border border-slate-300 rounded-md px-3 py-2 text-xs"
                   placeholder="Decision note (required)"
                 />
-                <button disabled={busyId === request.id || decisionReason.trim().length < 3 || (isNcmRoute && request.requiresReplacementPaperBill && (!replacementBillNumber.trim() || !replacementBillAttached[request.id]))} onClick={() => postAction(request.id, "decision", { decision: "APPROVE", reason: decisionReason, ...(isNcmRoute && request.requiresReplacementPaperBill ? { replacementPaperBillNumber: replacementBillNumber.trim(), replacementPaperBillAttached: Boolean(replacementBillAttached[request.id]) } : {}) }, isDistributorRoute ? "Exchange approved and assigned to distributor" : "Exchange approved and submitted to NCM")} className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-bold disabled:opacity-50">Approve</button>
+                <button disabled={busyId === request.id || decisionReason.trim().length < 3} onClick={() => postAction(request.id, "decision", { decision: "APPROVE", reason: decisionReason, ...(isNcmRoute && Number(request.priceDifference || 0) > 0 ? { replacementCodAmount: Number(replacementCodAmount) } : {}) }, isDistributorRoute ? "Exchange approved and assigned to distributor" : "Exchange approved and submitted to NCM")} className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-bold disabled:opacity-50">Approve</button>
                 <button disabled={busyId === request.id || decisionReason.trim().length < 3} onClick={() => postAction(request.id, "decision", { decision: "REJECT", reason: decisionReason }, "Exchange request rejected")} className="px-3 py-2 rounded-md bg-rose-700 text-white text-xs font-bold disabled:opacity-50">Reject</button>
                 </div>
               </div>

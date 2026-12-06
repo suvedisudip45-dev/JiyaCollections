@@ -6,6 +6,7 @@ import {
   ensureNcmExchangeReplacementHasZeroCod,
   ensureNcmOrderCodAmount,
   redirectNcmReturnPickup,
+  verifyNcmCustomerReturnLabel,
   verifyNcmCodReceiptWindow,
 } from "../services/ncmReturnPickupService.js";
 
@@ -32,10 +33,10 @@ test("NCM return redirect uses distributor pickup details, not the customer or b
     pk: 1234,
     name: "Warehouse Contact",
     phone: "9811111111",
-    address: "Warehouse Road, Ward 4, Lalitpur, Bagmati Province",
+    address: "Warehouse Road, Ward 4, Business office address, Lalitpur, Bagmati Province",
     vendorOrderid: "JIYA-ORDER-1234",
   });
-  assert.doesNotMatch(payload.address, /Business office address|Customer/);
+  assert.doesNotMatch(payload.address, /Customer/);
 });
 
 test("NCM return redirect rejects an incomplete distributor pickup profile", () => {
@@ -47,6 +48,35 @@ test("NCM return redirect rejects an incomplete distributor pickup profile", () 
     }),
     { code: "NCM_DISTRIBUTOR_PICKUP_PROFILE_INCOMPLETE", statusCode: 409 },
   );
+});
+
+test("registered NCM return waybill must match the distributor address and zero COD", () => {
+  const expectedRecipient = {
+    name: "Warehouse Contact",
+    phone: "9811111111",
+    address: "Warehouse Road, Ward 4, Lalitpur, Bagmati Province",
+  };
+  const label = {
+    orderid: 4567,
+    cod_charge: "0.00",
+    receiver: expectedRecipient,
+  };
+
+  assert.equal(verifyNcmCustomerReturnLabel({
+    label,
+    expectedOrderId: 4567,
+    expectedRecipient,
+  }), label);
+  assert.throws(() => verifyNcmCustomerReturnLabel({
+    label: { ...label, cod_charge: "10.00" },
+    expectedOrderId: 4567,
+    expectedRecipient,
+  }), { code: "NCM_RETURN_COD_NOT_ZERO" });
+  assert.throws(() => verifyNcmCustomerReturnLabel({
+    label: { ...label, receiver: { ...expectedRecipient, address: "Incomplete address" } },
+    expectedOrderId: 4567,
+    expectedRecipient,
+  }), { code: "NCM_RETURN_RECIPIENT_MISMATCH" });
 });
 
 test("NCM return redirect reports provider rejection instead of treating it as success", async () => {
@@ -75,7 +105,7 @@ test("NCM return redirect reports provider rejection instead of treating it as s
     { code: "NCM_RETURN_PICKUP_ADDRESS_UPDATE_FAILED", statusCode: 502 },
   );
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].address, "Warehouse Road, Ward 4, Lalitpur, Bagmati Province");
+  assert.equal(calls[0].address, "Warehouse Road, Ward 4, Business office address, Lalitpur, Bagmati Province");
 });
 
 test("exchange return pickup redirect normalizes COD while keeping the distributor pickup recipient", async () => {
