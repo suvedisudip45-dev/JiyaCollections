@@ -1568,6 +1568,39 @@ export const storeAndApplyWebhook = async (payload, {
     });
     return { duplicate, updated };
   } catch (error) {
+    if (normalizeDeliveryStatus(payload.status, payload.event).deliveryState === "DELIVERED") {
+      const queuedDeliveryIds = new Set();
+      for (const ncmId of ids) {
+        try {
+          const deliveries = await findDeliveryOrdersForNcmId(ncmId);
+          for (const delivery of deliveries) {
+            if (
+              delivery.state === "DELIVERED" ||
+              delivery.deliveredAt ||
+              delivery.ncmReconciliationRequired ||
+              queuedDeliveryIds.has(delivery.id)
+            ) {
+              continue;
+            }
+            await markNcmReconciliationRequired({
+              delivery,
+              reason: "NCM webhook reported Delivered, but its local status transaction failed. Admin review is required.",
+              ncmStatus: "Delivered",
+              source,
+            });
+            queuedDeliveryIds.add(delivery.id);
+          }
+        } catch (queueError) {
+          logger.error("Unable to queue a failed delivered NCM webhook for Admin review", {
+            ncmId,
+            errorName: queueError.name,
+            errorCode: queueError.code || null,
+            errorMessage: queueError.message,
+          });
+        }
+      }
+    }
+
     try {
       await prisma.ncmWebhookEvent.update({
         where: { eventKey },
@@ -1720,8 +1753,11 @@ export const reconcileDelivery = async (deliveryId, {
   } catch (error) {
     logger.error("NCM status lookup failed during delivery reconciliation", {
       deliveryId: delivery.id,
+      ncmOrderId: delivery.ncmOrderId,
       errorName: error.name,
       errorCode: error.code,
+      httpStatus: error.httpStatus || null,
+      attemptCount: Array.isArray(error.attemptHistory) ? error.attemptHistory.length : null,
     });
     const reason = "NCM status lookup failed; verify the carrier status and resolve this delivery manually.";
     await markNcmReconciliationRequired({ delivery, reason, source });
@@ -1740,16 +1776,57 @@ export const reconcileDelivery = async (deliveryId, {
     return prisma.deliveryOrder.findUnique({ where: { id: delivery.id }, include: { events: { orderBy: { occurredAt: "desc" } } } });
   }
 
-  await applyNcmStatus({
-    payload: {
-      order_id: String(delivery.ncmOrderId),
-      ...(status ? { status } : {}),
-      ...(event ? { event } : {}),
-      timestamp,
-    },
-    source,
-    actorId,
-  });
+  const normalizedStatus = normalizeDeliveryStatus(status, event);
+  try {
+    await applyNcmStatus({
+      payload: {
+        order_id: String(delivery.ncmOrderId),
+        ...(status ? { status } : {}),
+        ...(event ? { event } : {}),
+        timestamp,
+      },
+      source,
+      actorId,
+    });
+  } catch (error) {
+    logger.error("NCM status was retrieved but could not be applied to the delivery", {
+      deliveryId: delivery.id,
+      orderId: delivery.orderId,
+      ncmOrderId: delivery.ncmOrderId,
+      ncmStatus: normalizedStatus.canonicalStatus,
+      errorName: error.name,
+      errorCode: error.code || null,
+      errorMessage: error.message,
+    });
+
+    const reason = `NCM reported "${normalizedStatus.canonicalStatus}", but the status could not be safely applied. Admin review is required.`;
+    try {
+      await markNcmReconciliationRequired({
+        delivery,
+        reason,
+        ncmStatus: normalizedStatus.canonicalStatus,
+        source,
+      });
+    } catch (queueError) {
+      logger.error("Unable to queue the unapplied NCM delivery status for Admin review", {
+        deliveryId: delivery.id,
+        ncmOrderId: delivery.ncmOrderId,
+        applyErrorCode: error.code || null,
+        queueErrorName: queueError.name,
+        queueErrorCode: queueError.code || null,
+        queueErrorMessage: queueError.message,
+      });
+      throw Object.assign(
+        new Error("NCM status could not be applied or queued for Admin review."),
+        { code: "NCM_STATUS_APPLY_AND_QUEUE_FAILED" },
+      );
+    }
+
+    throw Object.assign(
+      new Error("NCM status could not be safely applied; this delivery was added to the Admin reconciliation queue."),
+      { code: "NCM_STATUS_APPLY_FAILED" },
+    );
+  }
   return prisma.deliveryOrder.findUnique({
     where: { id: delivery.id },
     include: { events: { orderBy: { occurredAt: "desc" } } },

@@ -15,13 +15,18 @@ const escapeXml = (value) =>
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&apos;");
 
-export const buildSitemapXml = (siteUrl, { categories = [], productIds = [] } = {}) => {
+export const buildSitemapXml = (siteUrl, {
+  categories = [],
+  productIds = [],
+  collectionSlugs = [],
+} = {}) => {
   const origin = new URL(siteUrl).origin;
   const paths = new Set([
     "/",
     "/shop",
     "/shop?featured=new",
     "/shop?featured=bestseller",
+    "/collections",
     "/about",
     "/contact",
   ]);
@@ -38,6 +43,12 @@ export const buildSitemapXml = (siteUrl, { categories = [], productIds = [] } = 
       paths.add(`/product/${encodeURIComponent(id.trim())}`);
     });
 
+  collectionSlugs
+    .filter((slug) => typeof slug === "string" && slug.trim())
+    .forEach((slug) => {
+      paths.add(`/collections/${encodeURIComponent(slug.trim())}`);
+    });
+
   if (paths.size > 50_000) {
     throw new Error("The generated storefront sitemap exceeds the 50,000 URL limit.");
   }
@@ -52,6 +63,7 @@ export const buildSitemapXml = (siteUrl, { categories = [], productIds = [] } = 
 const getPublicCatalog = async (backendUrl) => {
   const products = [];
   const categories = new Set();
+  const collectionSlugs = [];
   let page = 1;
   let totalPages = 1;
 
@@ -83,9 +95,22 @@ const getPublicCatalog = async (backendUrl) => {
     page += 1;
   } while (page <= totalPages);
 
+  try {
+    const response = await fetch(new URL("/api/storefront-collections", backendUrl));
+    if (!response.ok) throw new Error(`Collection request returned HTTP ${response.status}.`);
+    const result = await response.json();
+    if (result.success !== true || !Array.isArray(result.collections)) {
+      throw new Error("Collection response did not contain a public collection list.");
+    }
+    collectionSlugs.push(...result.collections.map((collection) => collection.slug).filter(Boolean));
+  } catch (error) {
+    console.warn(`SEO sitemap will omit collection detail URLs: ${error.message}`);
+  }
+
   return {
     categories: [...categories],
     productIds: products.map((product) => product._id || product.id).filter(Boolean),
+    collectionSlugs,
   };
 };
 

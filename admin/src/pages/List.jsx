@@ -56,6 +56,8 @@ const List = ({ token }) => {
   const [editIsUnisex, setEditIsUnisex] = useState(false);
   const [editLowStockAlert, setEditLowStockAlert] = useState(false);
   const [editPublished, setEditPublished] = useState(true);
+  const [storefrontCollections, setStorefrontCollections] = useState([]);
+  const [editCollectionIds, setEditCollectionIds] = useState([]);
 
   // Varieties in edit modal
   const [editVariants, setEditVariants] = useState([]);
@@ -233,6 +235,10 @@ const List = ({ token }) => {
     setEditIsUnisex(Boolean(product.isUnisex || product.unisex || false));
     setEditLowStockAlert(Boolean(product.lowStockAlert));
     setEditPublished(product.published !== undefined ? product.published : true);
+    setEditCollectionIds(
+      product.collectionIds ||
+      (product.collectionMemberships || []).map((membership) => membership.collectionId)
+    );
 
     // Parse existing variants
     let existingVars = [];
@@ -555,6 +561,7 @@ const List = ({ token }) => {
       formData.append("isUnisex", editIsUnisex);
       formData.append("lowStockAlert", editLowStockAlert);
       formData.append("published", editPublished);
+      formData.append("collectionIds", JSON.stringify(editCollectionIds));
 
       const allSizes = [...new Set(editVariants.map((v) => v.size))];
       const allColors = [...new Set(editVariants.map((v) => v.color))];
@@ -640,6 +647,21 @@ const List = ({ token }) => {
 
   useEffect(() => {
     fetchColorsAndCategories();
+  }, [token]);
+
+  useEffect(() => {
+    let active = true;
+    axios.get(backendUrl + "/api/storefront-collections/admin", { headers: { token } })
+      .then((response) => {
+        if (!response.data.success) throw new Error(response.data.message || "Unable to load storefront collections.");
+        if (active) setStorefrontCollections(response.data.collections || []);
+      })
+      .catch((error) => {
+        if (active) toast.error(error.response?.data?.message || "Unable to load storefront collections.");
+      });
+    return () => {
+      active = false;
+    };
   }, [token]);
 
   const filteredList = list;
@@ -1007,6 +1029,41 @@ const List = ({ token }) => {
                     max="100"
                   />
                 </div>
+              </div>
+
+              <div className="rounded-2xl border border-indigo-100 bg-indigo-50/50 p-3">
+                <div className="mb-2">
+                  <label className="font-bold text-slate-700">Storefront Collections</label>
+                  <p className="mt-0.5 text-[10px] text-slate-500">
+                    These are merchandising labels; product category and inventory remain unchanged.
+                  </p>
+                </div>
+                {storefrontCollections.length ? (
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {storefrontCollections.map((collection) => (
+                      <label key={collection.id} className="flex cursor-pointer items-start gap-2 rounded-xl border border-slate-200 bg-white p-2.5">
+                        <input
+                          type="checkbox"
+                          checked={editCollectionIds.includes(collection.id)}
+                          onChange={(event) => setEditCollectionIds((current) => (
+                            event.target.checked
+                              ? [...current, collection.id]
+                              : current.filter((id) => id !== collection.id)
+                          ))}
+                          className="mt-0.5 h-4 w-4 accent-indigo-600"
+                        />
+                        <span>
+                          <span className="block text-xs font-semibold text-slate-800">{collection.name}</span>
+                          <span className="mt-0.5 block text-[10px] uppercase tracking-wide text-slate-500">
+                            {collection.type} · {collection.isPublished ? "Published" : "Draft"}
+                          </span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500">No storefront collections created yet.</p>
+                )}
               </div>
 
               {/* Categories & Unisex */}

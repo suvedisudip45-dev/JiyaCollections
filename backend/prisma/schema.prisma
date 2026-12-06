@@ -634,11 +634,50 @@ model Product {
   inventorySkus                    InventorySku[]
   deliveryChargeNegotiations       DistributorDeliveryChargeNegotiation[]
   marketingCampaignRule            MarketingCampaignProductRule?
+  collectionMemberships            StorefrontCollectionProduct[]
 
   @@index([published])
   @@index([category])
   @@index([bestseller])
   @@index([deletedAt])
+}
+
+model StorefrontCollection {
+  id                    String                      @id @default(uuid())
+  name                  String                      @db.VarChar(191)
+  slug                  String                      @unique @db.VarChar(191)
+  type                  String                      @default("CURATED") @db.VarChar(24) // CURATED | COLLABORATION | HANDMADE
+  description           String?                     @db.Text
+  cardImage             String?                     @db.Text
+  bannerImage           String?                     @db.Text
+  isFeatured            Boolean                     @default(false)
+  isPublished           Boolean                     @default(false)
+  sortOrder             Int                         @default(0)
+  startsAt              DateTime?
+  endsAt                DateTime?
+  rightsHolderName      String?                     @db.VarChar(191)
+  rightsReference       String?                     @db.VarChar(191)
+  rightsApprovedAt      DateTime?
+  rightsValidUntil      DateTime?
+  createdAt             DateTime                    @default(now())
+  updatedAt             DateTime                    @updatedAt
+  products              StorefrontCollectionProduct[]
+
+  @@index([isPublished, isFeatured, sortOrder])
+  @@index([type, isPublished])
+}
+
+model StorefrontCollectionProduct {
+  collectionId String              @db.VarChar(191)
+  productId    String              @db.VarChar(191)
+  sortOrder    Int                 @default(0)
+  createdAt    DateTime            @default(now())
+  collection   StorefrontCollection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  product      Product             @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([collectionId, productId])
+  @@index([productId, sortOrder])
+  @@index([collectionId, sortOrder])
 }
 
 model ComboBundle {

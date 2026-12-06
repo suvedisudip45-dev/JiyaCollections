@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { prisma } from "../config/db.js";
-import { applyNcmStatus, reconcileActiveDeliveries, reconcileDelivery, reconcileDueActiveDeliveries, requestDeliveryReturn } from "../services/deliveryService.js";
+import { applyNcmStatus, reconcileActiveDeliveries, reconcileDelivery, reconcileDueActiveDeliveries, requestDeliveryReturn, storeAndApplyWebhook } from "../services/deliveryService.js";
 import { reconcileCustomerReturnNcmStatus } from "../services/customerReturnWorkflowService.js";
 
 const replaceMethods = (replacements) => {
@@ -407,6 +407,136 @@ test("Admin reconciliation fetches NCM status and queues an unrecognized provide
     else process.env.NCM_API_TOKEN = originalToken;
     if (originalBaseUrl === undefined) delete process.env.NCM_API_BASE_URL;
     else process.env.NCM_API_BASE_URL = originalBaseUrl;
+  }
+});
+
+test("Admin reconciliation queues a delivered status when local fulfillment processing fails", async () => {
+  const delivery = {
+    id: "delivery-ncm-apply-failure",
+    orderId: "order-ncm-apply-failure",
+    state: "OUT_FOR_DELIVERY",
+    ncmOrderId: 12352,
+    ncmStatus: "Sent for Delivery",
+    ncmReconciliationRequired: false,
+    order: { id: "order-ncm-apply-failure", items: [], paymentMethod: "COD", payment: false },
+    events: [],
+  };
+  const originalFetch = global.fetch;
+  const originalToken = process.env.NCM_API_TOKEN;
+  const originalBaseUrl = process.env.NCM_API_BASE_URL;
+  const originalAttempts = process.env.NCM_HTTP_MAX_ATTEMPTS;
+  process.env.NCM_API_TOKEN = "test-ncm-token";
+  process.env.NCM_API_BASE_URL = "https://ncm.test";
+  process.env.NCM_HTTP_MAX_ATTEMPTS = "1";
+  global.fetch = async () => new Response(JSON.stringify({
+    data: [{ status: "Delivered", added_time: "2026-12-06T03:00:00.000Z" }],
+  }), { status: 200, headers: { "Content-Type": "application/json" } });
+
+  let transactionCount = 0;
+  let queuedUpdate = null;
+  const tx = {
+    deliveryEvent: { create: async () => ({ id: "delivery-event-review" }) },
+    deliveryOrder: {
+      update: async ({ data }) => {
+        queuedUpdate = data;
+        return { ...delivery, ...data };
+      },
+    },
+    order: { update: async () => { throw new Error("Simulated delivered-transition failure"); } },
+    orderAssignment: { updateMany: async () => ({ count: 1 }) },
+  };
+  const restore = replaceMethods([
+    [prisma.stockTransferShipment, "findMany", async () => []],
+    [prisma.deliveryOrder, "findUnique", async () => delivery],
+    [prisma.deliveryOrder, "findMany", async () => [delivery]],
+    [prisma.customerReturn, "findFirst", async () => null],
+    [prisma, "$transaction", async (callback) => {
+      transactionCount += 1;
+      if (transactionCount === 1) throw Object.assign(new Error("Simulated delivered-transition failure"), { code: "SIMULATED_FAILURE" });
+      return callback(tx);
+    }],
+  ]);
+
+  try {
+    await assert.rejects(
+      reconcileDelivery(delivery.id, { actorId: "admin-1" }),
+      (error) => error.code === "NCM_STATUS_APPLY_FAILED",
+    );
+    assert.equal(transactionCount, 2);
+    assert.equal(queuedUpdate.state, undefined);
+    assert.equal(queuedUpdate.ncmStatus, "Delivered");
+    assert.equal(queuedUpdate.ncmReconciliationRequired, true);
+    assert.match(queuedUpdate.ncmReconciliationReason, /could not be safely applied/i);
+  } finally {
+    restore();
+    global.fetch = originalFetch;
+    if (originalToken === undefined) delete process.env.NCM_API_TOKEN;
+    else process.env.NCM_API_TOKEN = originalToken;
+    if (originalBaseUrl === undefined) delete process.env.NCM_API_BASE_URL;
+    else process.env.NCM_API_BASE_URL = originalBaseUrl;
+    if (originalAttempts === undefined) delete process.env.NCM_HTTP_MAX_ATTEMPTS;
+    else process.env.NCM_HTTP_MAX_ATTEMPTS = originalAttempts;
+  }
+});
+
+test("failed delivered NCM webhooks are queued while remaining retryable by NCM", async () => {
+  const delivery = {
+    id: "delivery-ncm-webhook-apply-failure",
+    orderId: "order-ncm-webhook-apply-failure",
+    state: "OUT_FOR_DELIVERY",
+    ncmOrderId: 12353,
+    ncmStatus: "Sent for Delivery",
+    ncmReconciliationRequired: false,
+    order: { id: "order-ncm-webhook-apply-failure", items: [], paymentMethod: "COD", payment: false },
+    events: [],
+  };
+  let transactionCount = 0;
+  let queuedUpdate = null;
+  let failedWebhookRecord = null;
+  const tx = {
+    deliveryEvent: { create: async () => ({ id: "delivery-event-webhook-review" }) },
+    deliveryOrder: {
+      update: async ({ data }) => {
+        queuedUpdate = data;
+        return { ...delivery, ...data };
+      },
+    },
+    order: { update: async () => { throw new Error("Simulated delivered-transition failure"); } },
+    orderAssignment: { updateMany: async () => ({ count: 1 }) },
+  };
+  const restore = replaceMethods([
+    [prisma.stockTransferShipment, "findMany", async () => []],
+    [prisma.deliveryOrder, "findMany", async () => [delivery]],
+    [prisma.customerReturn, "findFirst", async () => null],
+    [prisma.ncmWebhookEvent, "create", async () => ({ id: "webhook-event-1" })],
+    [prisma.ncmWebhookEvent, "update", async ({ data }) => {
+      failedWebhookRecord = data;
+      return { id: "webhook-event-1", ...data };
+    }],
+    [prisma, "$transaction", async (callback) => {
+      transactionCount += 1;
+      if (transactionCount === 1) throw Object.assign(new Error("Simulated delivered-transition failure"), { code: "SIMULATED_FAILURE" });
+      return callback(tx);
+    }],
+  ]);
+
+  try {
+    await assert.rejects(
+      storeAndApplyWebhook({
+        order_id: 12353,
+        status: "Delivered",
+        event: "delivery_completed",
+        timestamp: "2026-12-06T03:00:00.000Z",
+      }),
+      /Simulated delivered-transition failure/,
+    );
+    assert.equal(transactionCount, 2);
+    assert.equal(queuedUpdate.ncmReconciliationRequired, true);
+    assert.equal(queuedUpdate.ncmStatus, "Delivered");
+    assert.equal(failedWebhookRecord.processingStatus, "FAILED");
+    assert.match(failedWebhookRecord.processingError, /Simulated delivered-transition failure/);
+  } finally {
+    restore();
   }
 });
 

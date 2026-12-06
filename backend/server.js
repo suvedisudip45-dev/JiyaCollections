@@ -47,6 +47,7 @@ import productSalesAnalyticsRouter from "./routes/productSalesAnalyticsRoute.js"
 import discountAnalyticsRouter from "./routes/discountAnalyticsRoute.js";
 import platformFeatureRouter from "./routes/platformFeatureRoute.js";
 import storefrontContentRouter from "./routes/storefrontContentRoute.js";
+import storefrontCollectionRouter from "./routes/storefrontCollectionRoute.js";
 import authRouter from "./routes/authRoute.js";
 import accessManagementRouter from "./routes/accessManagementRoute.js";
 import locationPricingRouter from "./routes/locationPricingRoute.js";
@@ -206,6 +207,7 @@ app.use("/api/admin/story-letter", storyLetterAdminRouter);
 app.use("/api/marketing-cards", marketingCardRouter);
 app.use("/api/features", platformFeatureRouter);
 app.use("/api/storefront-content", storefrontContentRouter);
+app.use("/api/storefront-collections", storefrontCollectionRouter);
 app.use("/webhooks", deliveryRouter);
 app.use("/api/ncm-webhook", deliveryRouter);
 

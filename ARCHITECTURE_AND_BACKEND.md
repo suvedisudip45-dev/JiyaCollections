@@ -105,6 +105,7 @@ The backend mounts the following major route groups in `backend/server.js`:
 | `/api/portal-notifications` | RBAC-protected, account/role-scoped inbox for Customer, Admin, Manufacturer, Distributor, Driver, and Marketing Partner workspaces; paginated listing, unread count, mark-one-read, and mark-all-read |
 | `/api/user` | User profile / account management |
 | `/api/product` | Product creation, listing, publish toggles, stock adjustments |
+| `/api/storefront-collections` | Public published-collection directory/detail and permission-protected Admin collection management; product memberships are managed through the existing product create/update endpoints |
 | `/api/cart` | Cart add/update/remove flows |
 | `/api/order` | Orders, admin order lookup, customer order reads, admin create order |
 | `/api/order/admin/control/:orderId` | Permission-protected Admin order detail with bounded split-shipment, carrier, cash/accounting, and audit history; address and price adjustments are audited and locked after carrier/driver handoff; `POST /:orderId/bank-payment` records a full verified storefront bank/QR prepayment before handoff; `POST /:orderId/cod-receipt` records a full customer COD receipt into a selected Treasury account, clears local COD and verifies NCM COD zeroing before NCM out-for-delivery; receipt routes require `order:control`, `finance:receivable_collect`, and `finance:treasury_read` |
@@ -391,6 +392,8 @@ continues to reconcile already-recorded collaboration sales.
 - `GET /api/returns/customer/manufacturer` for the manufacturer's inbound return queue
 - `POST /api/returns/exchange/admin` for an admin-created exchange case
 - `GET /api/delivery/admin`
+- `POST /api/delivery/admin/:id/reconcile` polls NCM and applies the returned status. NCM lookup failures return 502; if the provider status is retrieved but its local inventory/accounting transition fails, the transaction is rolled back, the delivery is queued for Admin reconciliation, and the API returns 500.
+- `POST /api/delivery/webhook/ncm/order-status` stores and applies NCM status callbacks. A failed `Delivered` transition is queued for Admin review while the webhook still returns 500 so NCM can retry.
 - `POST /api/delivery/admin/reconcile-active` reads and applies current NCM status for up to 25 active customer deliveries per request; supports keyset continuation via `afterId`.
 - Optional `npm run delivery:ncm-reconcile` is an externally scheduled, disabled-by-default one-shot poll for stale active NCM deliveries. It skips records flagged for Admin review and uses `SCHEDULED_RECONCILIATION` audit events.
 - `GET /api/delivery/admin/ncm/deliveries` and `/api/delivery/admin/self-deliveries` provide separate paginated, database-backed admin monitors with Kathmandu-local date filters; `GET` detail routes load order, status-event, return/exchange, distributor-rating, and settlement data on demand.

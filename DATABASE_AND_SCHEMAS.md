@@ -35,13 +35,17 @@ forward migration and recovery plan; do not mark a migration applied based only
 on its name, edit an already-deployed migration, or use `db push`, `db:sync`, or
 `db:reset` to reconcile production.
 
+Storefront merchandising collections use the additive
+`20261206091500_storefront_merchandising_collections` migration. Apply it and
+regenerate Prisma Client before deploying the collection API or portal changes.
+
 ## 2. Core Model Families
 
 | Domain | Representative models | Purpose |
 | --- | --- | --- |
 | Authentication | `AuthAccount`, `AuthSession`, `Role`, `Permission`, `OtpChallenge`, `AdminTwoFactorChallenge`, `AuthAuditLog` | identity, sessions, RBAC, MFA, audit |
 | Users & profiles | `User`, `Admin`, `Manufacturer`, `Distributor`, `DeliveryDriver`, `MarketingPartner` | customer and portal profiles; `DeliveryDriver.accountId` is the optional unique link for restricted driver authentication; `User.isDisabled` and its audit metadata retain an administratively disabled customer identity |
-| Catalog | `Product`, `Category`, `SubCategory`, `Color`, `ComboBundle`, `Review`, `SpecialOffer` | products, variants, bundles, reviews |
+| Catalog | `Product`, `Category`, `SubCategory`, `Color`, `StorefrontCollection`, `StorefrontCollectionProduct`, `ComboBundle`, `Review`, `SpecialOffer` | products, variants, merchandising collections, bundles, reviews |
 | Orders | `Order`, `OrderAssignment`, `DeliveryOrder`, `DeliveryEvent`, `DeliveryComment` | ordering, fulfillment, shipping lifecycle |
 | Returns & exchanges | `CustomerReturn`, `CustomerReturnEvent`, `OrderExchangeRequest`, `OrderExchangeEvent`, `ReturnExchangeNcmAttempt`, `DeliveryReturn` | customer requests, approvals, inspections, carrier attempts, and audit history |
 | Inventory | `InventorySku`, `InventoryLocation`, `InventoryBalance`, `InventoryLedgerEntry`, `DistributorStockReturn`, `DistributorStockReturnLine`, `DistributorStockReturnCollection`, `DistributorStockReturnCollectionLine`, `DistributorStockReturnInspection`, `DistributorStockReturnInspectionLine`, `DistributorStockReturnEvent`, `ManufacturerInventory`, `DistributorGiftInventory`, `ManufacturerGiftInventory`, `GiftMovementLog`, `DistributorGiftMovementLog`, `StockLog`, `InboundShipment` | distributor hub product stock uses the ledger; dead-stock retrieval custody and inspection are separate from customer returns and replenishment transfers; legacy manufacturer product/gift records remain distinct |
@@ -117,6 +121,8 @@ for audit history.
 | Model | Core fields | Notes |
 | --- | --- | --- |
 | `Product` | `name`, `description`, `price`, `category`, `subCategory`, `sizes`, `colors`, `variants`, `stockQuantity`, `lowStockAlert`, `published` | `lowStockAlert` is an Admin-controlled storefront display flag only; it does not change stock or inventory thresholds, and out-of-stock status takes precedence. `description` stores About and Fabric & Care as legacy plain text or structured paragraph/list/table blocks, plus an optional product-specific `sizeChart` (title, subtitle/unit, editable measurement headers/rows, and fit tip). Existing `sizeFit` descriptions are read as legacy size charts; whitespace and line breaks are preserved. Catalog stock is projected from unreserved stock held at active distributor hubs; factory and in-transit stock are excluded |
+| `StorefrontCollection` | `name`, `slug`, `type`, public copy/images, publish/sort/schedule fields, internal rights record | Independent storefront merchandising layer for CURATED, COLLABORATION, and HANDMADE edits. A published collaboration requires recorded rights holder, reference, approval date, and an unexpired validity date; those rights fields are admin-only and never included in public collection/product responses |
+| `StorefrontCollectionProduct` | `collectionId`, `productId`, `sortOrder` | Many-to-many product assignment; it does not duplicate or alter product variants, stock balances, or inventory-ledger movements |
 | `Category` | `name` | root category |
 | `SubCategory` | `name`, `categoryId` | nested category structure |
 | `Color` | `name`, `nepaliName` | color catalog |
@@ -125,10 +131,13 @@ for audit history.
 | `DistributorReview` | `orderId`, `userId`, `distributorId`, `rating`, `comment` | one verified hub review per delivered customer order; updates the distributor's aggregate rating |
 | `SpecialOffer` | `title`, `startDate`, `endDate`, `discount`, `productIds`, `themeColor`, `themeColorSecondary` | time-bound offers; admin-selected six-digit hex start/end colors theme the storefront offer banner gradient |
 
-New collaboration activity is disabled. Older notes refer to
-`20261028094400_disable_marketing_collaborations`, which is absent from the
-checked-in migration history. Legacy collaboration rows and posted accounting
-history must be preserved; confirm the target database state before deployment.
+Legacy MarketingPartner commercial-collaboration activity remains disabled.
+Storefront apparel collections use the separate `StorefrontCollection` models;
+they do not create partner sales, fees, or accounting entries. Older notes
+refer to `20261028094400_disable_marketing_collaborations`, which is absent
+from the checked-in migration history. Legacy collaboration rows and posted
+accounting history must be preserved; confirm the target database state before
+deployment.
 
 ### 3.4 Orders, fulfillment, and delivery
 

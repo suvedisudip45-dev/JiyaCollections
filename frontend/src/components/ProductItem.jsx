@@ -34,6 +34,7 @@ const ProductItem = ({
   rating,
   reviewCount,
   bestseller,
+  collections: suppliedCollections,
   compactBestsellerBadge = false,
   isUnisex,
   lowStockAlert,
@@ -47,6 +48,15 @@ const ProductItem = ({
   const product = products.find(
     (item) => String(item._id || item.id) === String(id)
   );
+  const collections = product?.collections || suppliedCollections || [];
+  const badgeCollection = collections.find((collection) => (
+    collection.type === "COLLABORATION" || collection.type === "HANDMADE"
+  )) || collections[0];
+  const collectionBadge = badgeCollection?.type === "COLLABORATION"
+    ? "Collaboration"
+    : badgeCollection?.type === "HANDMADE"
+      ? "Handmade"
+      : badgeCollection?.name;
   const isWishlisted = wishlist.includes(id);
   const finalPrice = discount > 0 ? Math.round(price * (1 - discount / 100)) : price;
 
@@ -151,6 +161,11 @@ const ProductItem = ({
           <div className="absolute left-2 top-2 z-10">
             <BestSellerBadge compact={compactBestsellerBadge} />
           </div>
+        )}
+        {!isQuickAddOpen && collectionBadge && (
+          <span className="absolute left-2 top-9 z-10 max-w-[calc(100%-1rem)] truncate rounded-sm bg-white/95 px-2 py-1 text-[9px] font-bold uppercase tracking-[0.08em] text-[var(--ink)] shadow-sm">
+            {collectionBadge}
+          </span>
         )}
 
         {!isQuickAddOpen && isOutOfStock && discount > 0 && (

@@ -1,7 +1,7 @@
 import { prisma } from "../config/db.js";
 import {
   getVisibleStorefrontOfferProducts,
-  STOREFRONT_PRODUCT_CARD_SELECT,
+  getStorefrontProductCardSelect,
   toStorefrontProductCard,
 } from "../utils/storefrontProductResponse.js";
 
@@ -62,7 +62,7 @@ const getActiveOffer = async (req, res) => {
             published: true,
             id: { in: campaignProductIds },
           },
-          select: STOREFRONT_PRODUCT_CARD_SELECT,
+          select: getStorefrontProductCardSelect(now),
         })
         : [];
       const productsById = new Map(rawProducts.map((product) => [
@@ -97,7 +97,7 @@ const getActiveOffer = async (req, res) => {
     const rawProducts = await prisma.product.findMany({
       where: { published: true, isSpecialOffer: true },
       take: 10,
-      select: STOREFRONT_PRODUCT_CARD_SELECT,
+      select: getStorefrontProductCardSelect(),
     });
     const products = rawProducts.map(toStorefrontProductCard);
     if (products.length === 0) {

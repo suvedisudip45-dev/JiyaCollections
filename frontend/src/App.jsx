@@ -4,6 +4,7 @@ import React, { useContext, useLayoutEffect } from "react";
 import { Routes, Route, Navigate, Outlet, useLocation } from "react-router-dom";
 import Home from "./pages/Home";
 import Collection from "./pages/Collection";
+import StorefrontCollections from "./pages/StorefrontCollections";
 import ComboBundle from "./pages/ComboBundle";
 import ComboBundleDirectory from "./components/ComboBundleDirectory";
 import About from "./pages/About";
@@ -77,6 +78,8 @@ const App = () => {
         <Route path="/" element={<Home />} />
         <Route path="/shop" element={<Collection />} />
         <Route path="/collection" element={<Navigate to="/shop" replace />} />
+        <Route path="/collections" element={<StorefrontCollections />} />
+        <Route path="/collections/:slug" element={<StorefrontCollections />} />
         <Route path="/combo-bundles" element={<ComboBundleDirectory />} />
         <Route path="/combo-bundles/:slug" element={<ComboBundle />} />
         <Route path="/about" element={<About />} />

@@ -138,6 +138,7 @@ const Navbar = () => {
         <NavLink to="/shop?category=Unisex" className="whitespace-nowrap py-2 font-extrabold text-[var(--accent)] transition-colors hover:text-[var(--ink)]">
           Unisex
         </NavLink>
+        <NavLink to="/collections" className="whitespace-nowrap py-2 transition-colors hover:text-[var(--ink)]">Collections</NavLink>
         <NavLink to="/shop?featured=new" className="py-2 transition-colors hover:text-[var(--ink)]">New Arrivals</NavLink>
         <NavLink to="/shop?featured=bestseller" className="py-2 transition-colors hover:text-[var(--ink)]">Best Sellers</NavLink>
         <NavLink to="/about" className="py-2 transition-colors hover:text-[var(--ink)]">The Journal</NavLink>
@@ -221,6 +222,9 @@ const Navbar = () => {
           <Link onClick={() => setVisible(false)} to="/shop?category=Unisex" className="flex min-h-14 items-center justify-between border-b border-[var(--line)] px-5 py-5 text-sm font-bold uppercase tracking-[0.08em] text-[var(--accent)]">
             <span>Unisex Catalog</span>
             <span className="rounded-sm bg-[var(--accent)]/10 px-2 py-0.5 text-xs font-bold">UNISEX</span>
+          </Link>
+          <Link onClick={() => setVisible(false)} to="/collections" className="min-h-14 border-b border-[var(--line)] px-5 py-5 text-sm font-bold uppercase tracking-[0.08em] text-[var(--ink)]">
+            Collections
           </Link>
           <Link onClick={() => setVisible(false)} to="/shop?featured=bestseller" className="border-b border-[var(--line)] px-5 py-5 text-sm font-medium uppercase tracking-[0.08em] text-[var(--muted)]">
             Best sellers

@@ -83,6 +83,8 @@ The storefront app is bootstrapped through `frontend/src/App.jsx` and includes r
 | --- | --- |
 | `/` | Home |
 | `/shop` | Product collection |
+| `/collections` | Published collaboration, handmade, and curated collection directory |
+| `/collections/:slug` | Collection landing page with category filters and assigned products |
 | `/combo-bundles` | Bundle directory |
 | `/combo-bundles/:slug` | Single bundle view |
 | `/product/:productId` | Product detail |
@@ -101,7 +103,7 @@ The home-page hero always includes four fixed destinations: Shop Men, Shop Women
 
 ### Storefront SEO
 
-- The storefront sets route-specific titles, descriptions, canonical URLs, Open Graph/Twitter metadata, and JSON-LD for the online store, product offers, breadcrumbs, and loaded collection items. Product ratings are included only when verified review data exists; private customer routes use `noindex,nofollow`.
+- The storefront sets route-specific titles, descriptions, canonical URLs, Open Graph/Twitter metadata, and JSON-LD for the online store, product offers, breadcrumbs, and loaded collection items. Public collection pages and their product links are included in the generated sitemap when the collection API is reachable. Product ratings are included only when verified review data exists; private customer routes use `noindex,nofollow`.
 - `frontend/public/robots.txt` allows public crawling. When a canonical site URL is configured, the production build generates `sitemap.xml` from public landing pages and, when the public backend catalog is reachable, published products and their categories. A catalog fetch failure is reported and leaves a landing-page-only sitemap.
 - Set `VITE_SITE_URL` to the finalized HTTPS storefront origin in Netlify. Until then, the primary Netlify `URL` is used during builds and the current browser origin is used for runtime canonical links.
 - Configure real customer contact details in Admin > Storefront Content. Legacy placeholder US/Aama contact details are cleared and blank values are permitted.
@@ -129,6 +131,7 @@ The cart logic includes stock checks by size and color, quantity validation, loc
 The component tree includes:
 
 - `Navbar`
+- `StorefrontCollections` — customer-facing collection directory/detail pages; collection badges link to collection pages, while product category and inventory behavior remains unchanged
 - `OurPolicy`
 - `SearchBar`
 - `Footer`

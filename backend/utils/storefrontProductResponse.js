@@ -1,4 +1,25 @@
-export const STOREFRONT_PRODUCT_SELECT = {
+import { buildActiveStorefrontCollectionWhere } from "../services/storefrontCollectionService.js";
+
+const publicCollectionSelect = {
+  id: true,
+  name: true,
+  slug: true,
+  type: true,
+  description: true,
+  cardImage: true,
+  bannerImage: true,
+};
+
+const collectionMembershipSelect = (now) => ({
+  where: { collection: buildActiveStorefrontCollectionWhere(now) },
+  orderBy: { sortOrder: "asc" },
+  select: {
+    sortOrder: true,
+    collection: { select: publicCollectionSelect },
+  },
+});
+
+const productFields = {
   id: true,
   name: true,
   nepaliName: true,
@@ -20,7 +41,12 @@ export const STOREFRONT_PRODUCT_SELECT = {
   date: true,
 };
 
-export const STOREFRONT_PRODUCT_CARD_SELECT = {
+export const getStorefrontProductSelect = (now = new Date()) => ({
+  ...productFields,
+  collectionMemberships: collectionMembershipSelect(now),
+});
+
+export const getStorefrontProductCardSelect = (now = new Date()) => ({
   id: true,
   name: true,
   price: true,
@@ -30,7 +56,8 @@ export const STOREFRONT_PRODUCT_CARD_SELECT = {
   newInStore: true,
   discount: true,
   stockQuantity: true,
-};
+  collectionMemberships: collectionMembershipSelect(now),
+});
 
 export const getVisibleStorefrontOfferProducts = (productIds, productsById) =>
   productIds
@@ -50,6 +77,7 @@ export const toStorefrontProductCard = (product) => ({
   newInStore: Boolean(product.newInStore),
   discount: Number(product.discount || 0),
   stockQuantity: Number(product.stockQuantity || 0),
+  collections: toPublicCollections(product.collectionMemberships),
 });
 
 const toJsonArray = (value) => {
@@ -98,6 +126,22 @@ export const toStorefrontProduct = (product, { rating = 0, reviewCount = 0 } = {
   discount: Number(product.discount || 0),
   stockQuantity: Number(product.stockQuantity || 0),
   date: Number(product.date),
+  collections: toPublicCollections(product.collectionMemberships),
   rating,
   reviewCount,
 });
+
+const toPublicCollections = (memberships) => (Array.isArray(memberships)
+  ? memberships
+    .map((membership) => membership?.collection)
+    .filter(Boolean)
+    .map((collection) => ({
+      id: collection.id,
+      name: collection.name,
+      slug: collection.slug,
+      type: collection.type,
+      description: collection.description,
+      cardImage: collection.cardImage,
+      bannerImage: collection.bannerImage,
+    }))
+  : []);
