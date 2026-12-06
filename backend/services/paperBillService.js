@@ -401,7 +401,7 @@ export const listPaperBillOrderReport = async ({
     });
     if (!orders.length) break;
     const orderIds = orders.map(({ id }) => id);
-    const [assignments, returns, exchanges] = await Promise.all([
+    const [assignments, returns] = await Promise.all([
       client.orderAssignment.findMany({
         where: { orderId: { in: orderIds } },
         include: {
@@ -413,18 +413,6 @@ export const listPaperBillOrderReport = async ({
         where: { orderId: { in: orderIds } },
         select: { id: true, orderId: true, lifecycleStatus: true, taxCreditNoteNumber: true, approvedRefundAmount: true, vatRefunded: true, completedAt: true },
       }),
-      client.orderExchangeRequest.findMany({
-        where: { orderId: { in: orderIds }, status: "COMPLETED" },
-        select: {
-          id: true,
-          orderId: true,
-          taxCreditNoteNumber: true,
-          priceDifference: true,
-          replacementPaperBillNumber: true,
-          replacementPaperBillIssuedAt: true,
-          completedAt: true,
-        },
-      }),
     ]);
     const assignmentsByOrder = new Map(assignments.map((assignment) => [assignment.orderId, assignment]));
     const returnsByOrder = new Map();
@@ -432,12 +420,6 @@ export const listPaperBillOrderReport = async ({
       const list = returnsByOrder.get(record.orderId) || [];
       list.push(record);
       returnsByOrder.set(record.orderId, list);
-    }
-    const exchangesByOrder = new Map();
-    for (const record of exchanges) {
-      const list = exchangesByOrder.get(record.orderId) || [];
-      list.push(record);
-      exchangesByOrder.set(record.orderId, list);
     }
     for (const order of orders) {
       const assignment = assignmentsByOrder.get(order.id);
@@ -479,7 +461,6 @@ export const listPaperBillOrderReport = async ({
           } : null,
           salesInvoice: order.salesInvoice,
           returns: returnsByOrder.get(order.id) || [],
-          exchanges: exchangesByOrder.get(order.id) || [],
           hasVatBill,
         });
       }

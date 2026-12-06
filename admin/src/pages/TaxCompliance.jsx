@@ -1149,9 +1149,10 @@ const TaxCompliance = ({ token }) => {
                   <td className="py-3 pr-3">{record.billStatus === "VOIDED" ? "Bill voided / reverted" : record.billClassification === "VAT_BILL" ? "VAT bill issued" : record.billClassification === "PAN_BILL" ? "PAN bill issued" : record.billStatus === "NOT_SELECTED" ? "Choice not recorded" : "No bill issued"}<span className="mt-1 block text-[10px] text-slate-500">{record.salesInvoice?.status === "PAPER_BILL_TYPE_MISMATCH" ? "Tax registration mismatch — review required" : record.billStatus}</span></td>
                   <td className="py-3 pr-3 font-mono">{record.billNumber || "—"}</td>
                   <td className="py-3 pr-3">{[
-                    ...(record.salesInvoice?.adjustments || []).map((item) => `${item.sourceType} ${item.status}${item.externalDocumentNumber ? ` · ${item.externalDocumentNumber}` : ""}`),
+                    ...(record.salesInvoice?.adjustments || [])
+                      .filter((item) => item.sourceType !== "ORDER_EXCHANGE")
+                      .map((item) => `${item.sourceType} ${item.status}${item.externalDocumentNumber ? ` · ${item.externalDocumentNumber}` : ""}`),
                     ...(record.returns || []).map((item) => `Return ${item.taxCreditNoteNumber || item.lifecycleStatus}`),
-                    ...(record.exchanges || []).map((item) => `Exchange ${item.taxCreditNoteNumber || item.priceDifference || "same-value"}${item.replacementPaperBillNumber ? ` · replacement bill ${item.replacementPaperBillNumber}` : ""}`),
                     ...(record.billVoidReason ? [record.billVoidReason] : []),
                     ...(record.billAdjustmentReason ? [record.billAdjustmentReason] : []),
                   ].join("; ") || "—"}</td>

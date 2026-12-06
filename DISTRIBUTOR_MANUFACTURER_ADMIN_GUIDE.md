@@ -41,21 +41,16 @@ does not remove the internal sale/tax record.
 
 The Admin Tax page reports distributor orders by order-placement date as “with
 VAT bill” or “without VAT bill”; the latter can include PAN bills and orders
-with no physical copy, which are distinguished in the table. Returns and
-exchanges append adjustments to the original invoice and mark note follow-up.
-Same-value exchanges retain the original bill; an unequal-value exchange for an
-order with a requested physical copy requires a new allocated number before
-replacement dispatch. For NCM exchanges, Admin must record that number from the
-settlement distributor's allocation before approval because approval submits
-the exchange to NCM immediately; the distributor portal is limited to recording
-the NCM cash settlement and must not run distributor-only inspection or dispatch
-actions. Admin approval records an explicit confirmation that the replacement
-bill is physically attached before NCM submission. The original bill remains in the audit trail and the
-accounting adjustment is recorded; replacement number capture does not itself
-generate a replacement invoice document or formally void the original paper
-invoice. The original bill number is never reused. This is physical-number
-recordkeeping, not statutory document generation, printing, IRD submission, or
-legal advice.
+with no physical copy, which are distinguished in the table. Returns can append
+adjustments to the original invoice and mark note follow-up. Exchanges retain
+the original bill as the only bill regardless of the item price difference;
+Admin and distributors do not issue or attach a replacement bill for an
+exchange. Exchange COD, refunds, inventory movements, and GL postings are
+tracked separately from the original bill. NCM exchange approval submits
+immediately; the distributor portal records NCM cash settlement and must not
+run distributor-only inspection or dispatch actions. This is operational
+exchange handling, not statutory document generation, printing, IRD submission,
+or legal advice.
 
 Customer return submission suspends the reward on the order's marketing card;
 Admin sees whether a partner benefit was already provided. Rejecting the return
@@ -787,7 +782,7 @@ transfer flow:
      - Admin-approved self-delivery exchanges are listed for the original distributor hub and reserve replacement stock from its platform-owned inventory ledger. The distributor must receive and inspect the returned items before dispatching the replacement; dispatched stock is consumed from its reservation and the exchange is closed only after the distributor confirms delivery.
      - `POST /api/distributor/orders/:id/return`: Conducts customer return QA. Restockable items increment good stock with `RETURN` ledger entries; damaged items move to the distributor's `DAMAGED` location with `DAMAGE` ledger entries and open `InventoryDiscrepancy` records. Inspection posts the cost journal immediately and idempotently: restockable cost debits inventory (1140), while defective cost debits damaged/scrap loss (5500); both credit sold COGS (5100). Inspection is blocked if the original unit cost is absent or invalid. The journal ID is recorded separately from the later refund/credit-note journal. Admin review of distributor refund evidence posts the sales/VAT reversal and distributor payable only, so it cannot post the item cost twice.
      - Admin Shipping Rate Settings include separate company-paid settlement rates for NCM and distributor returns and exchanges. The selected rate is fixed on admin approval. On completion, distributor logistics charges are recorded as source-linked bills in the distributor accounting balance; NCM charges remain in Accounts Payable and use a reported carrier charge when available, otherwise the configured rate estimate. NCM return charges assigned to the customer do not accrue as company payables. These amounts do not affect customer shipping charges.
-     - Return and exchange accounting uses the current period rather than backdating to the original sale. NCM return inspection posts sales/VAT and cost adjustments together after the return-linked stock-transfer receipt records inventory/discrepancy movements; distributor return inspection posts its inventory/COGS or damaged-loss/COGS journal immediately, while verified distributor refund accounting posts sales/VAT and distributor payable separately. Both journal references and the credit-note reference are retained on the return. Distributor-paid exchange downgrades remain distributor payables for settlement; distributor exchange upgrades remain COD receivables. For both NCM and self-delivery exchanges, the responsible distributor submits exact-amount customer collection/refund evidence and a JPG/PNG screenshot in Self-Delivery Management; Admin verifies or rejects it in the Exchange Requests panel. Self-delivery replacement dispatch may proceed, but delivery/completion is blocked until Admin verifies the evidence. Rejected evidence can be corrected and resubmitted. Verification records the evidence status but does not itself clear the distributor receivable/payable. The NCM exchange-create request accepts `pk` only and does not transmit a COD amount.
+     - Return accounting uses the current period rather than backdating to the original sale. NCM return inspection posts sales/VAT and cost adjustments together after the return-linked stock-transfer receipt records inventory/discrepancy movements; distributor return inspection posts its inventory/COGS or damaged-loss/COGS journal immediately, while verified distributor refund accounting posts sales/VAT and distributor payable separately. Return journal references and any applicable credit-note reference are retained on the return. Exchanges retain the original bill as the only bill and create no invoice adjustment. Distributor-paid exchange downgrades remain distributor payables for settlement; distributor exchange upgrades remain COD receivables. For both NCM and self-delivery exchanges, the responsible distributor submits exact-amount customer collection/refund evidence and a JPG/PNG screenshot in Self-Delivery Management; Admin verifies or rejects it in the Exchange Requests panel. Self-delivery replacement dispatch may proceed, but delivery/completion is blocked until Admin verifies the evidence. Rejected evidence can be corrected and resubmitted. Verification records the evidence status but does not itself clear the distributor receivable/payable. The NCM exchange-create request accepts `pk` only and does not transmit a COD amount.
    - Admins can enter the same package details used by the fulfillment workflow
      from Order Assignments and request NCM booking for a distributor-assigned
      order. The confirmed NCM order and carrier webhook events are stored in

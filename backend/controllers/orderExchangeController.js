@@ -68,7 +68,6 @@ export const distributorProcessExchangeRequest = async (req, res) => {
       action: req.body.action,
       inspectedItems: req.body.items,
       notes: req.body.notes,
-      replacementPaperBillNumber: req.body.replacementPaperBillNumber,
     });
     return res.json({ success: true, request });
   } catch (error) {
@@ -144,8 +143,7 @@ export const adminDecideExchangeRequest = async (req, res) => {
       adminId: req.adminId,
       decision: req.body.decision,
       reason: req.body.reason,
-      replacementPaperBillNumber: req.body.replacementPaperBillNumber,
-      replacementPaperBillAttached: req.body.replacementPaperBillAttached,
+      replacementCodAmount: req.body.replacementCodAmount,
     });
     return res.json({ success: true, ...result });
   } catch (error) {

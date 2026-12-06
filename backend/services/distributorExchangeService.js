@@ -4,7 +4,6 @@ import { ensureInventoryLocation, applyInventoryMovement } from "./inventoryLedg
 import { syncProductStock } from "./stockSyncService.js";
 import { postOrderExchangeAccounting } from "./accountingPostingEngine.js";
 import { accrueDistributorServiceCharge } from "./distributorServiceEarningService.js";
-import { validatePaperBillChoice } from "./paperBillService.js";
 import { releaseMarketingCardExchangeLock } from "./marketingCardRewardSuspensionService.js";
 
 const parseArray = (value) => {
@@ -157,7 +156,6 @@ export const processDistributorExchange = async ({
   action,
   inspectedItems,
   notes,
-  replacementPaperBillNumber,
   accrueServiceCharge = accrueDistributorServiceCharge,
   postExchangeAccounting = postOrderExchangeAccounting,
 }) => {
@@ -282,35 +280,10 @@ export const processDistributorExchange = async ({
       }
       const assignment = await tx.orderAssignment.findFirst({
         where: { orderId: request.orderId, distributorId },
-        select: {
-          id: true,
-          paperBillRequested: true,
-          paperBillNumber: true,
-          paperBillDocumentType: true,
-        },
+        select: { id: true },
       });
       if (!assignment) {
         throw fail("The original distributor assignment is missing for this exchange.", "EXCHANGE_ASSIGNMENT_MISSING", 409);
-      }
-      const hasPriceDifference = !new Prisma.Decimal(String(request.priceDifference || 0)).isZero();
-      let replacementPaperBill = null;
-      if (assignment?.paperBillRequested && hasPriceDifference) {
-        const documentType = assignment.paperBillDocumentType;
-        if (!documentType) {
-          throw fail("The original physical bill type is missing; Admin must review this exchange.", "EXCHANGE_PAPER_BILL_TYPE_MISSING", 409);
-        }
-        if (String(replacementPaperBillNumber || "").trim() === assignment.paperBillNumber) {
-          throw fail("An exchange with a different value must use a new bill number from the distributor allocation.", "EXCHANGE_REPLACEMENT_BILL_REQUIRED", 409);
-        }
-        replacementPaperBill = await validatePaperBillChoice({
-          client: tx,
-          distributorId,
-          documentType,
-          billNumber: replacementPaperBillNumber,
-          exchangeRequestId: request.id,
-        });
-      } else if (replacementPaperBillNumber) {
-        throw fail("A replacement bill number is only accepted for a requested physical bill with a price difference.", "UNEXPECTED_EXCHANGE_PAPER_BILL", 400);
       }
       const approval = await tx.orderExchangeEvent.findFirst({
         where: { exchangeRequestId: request.id, eventType: "APPROVE" },
@@ -325,12 +298,6 @@ export const processDistributorExchange = async ({
         data: {
           replacementStatus: "DISPATCHED",
           replacementStockConsumedAt: now,
-          ...(replacementPaperBill ? {
-            replacementPaperBillNumber: replacementPaperBill.paperBillNumber,
-            replacementPaperBillAllocationId: replacementPaperBill.paperBillAllocationId,
-            replacementPaperBillIssuedAt: now,
-            replacementPaperBillIssuedBy: String(actorId).slice(0, 191),
-          } : {}),
         },
       });
       await addEvent(tx, {
@@ -342,7 +309,6 @@ export const processDistributorExchange = async ({
         reason: "Reserved replacement stock dispatched from distributor hub.",
         metadata: {
           replacementItems: parseArray(request.replacementItems),
-          ...(replacementPaperBill ? { replacementPaperBillNumber: replacementPaperBill.paperBillNumber } : {}),
         },
       });
       return updated;

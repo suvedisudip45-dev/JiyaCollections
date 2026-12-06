@@ -1931,11 +1931,11 @@ model SalesInvoiceAdjustment {
   id                     String       @id @default(uuid())
   salesInvoiceId         String
   salesInvoice           SalesInvoice @relation(fields: [salesInvoiceId], references: [id], onDelete: Restrict)
-  sourceType             String       @db.VarChar(32) // CUSTOMER_RETURN | ORDER_EXCHANGE
+  sourceType             String       @db.VarChar(32) // CUSTOMER_RETURN | ORDER_EXCHANGE (legacy)
   sourceId               String       @db.VarChar(191)
   idempotencyKey         String       @unique @db.VarChar(191)
-  adjustmentType         String       @db.VarChar(32) // CREDIT_NOTE | DEBIT_NOTE | SAME_VALUE_EXCHANGE
-  status                 String       @db.VarChar(32) // REVERSED | CREDIT_NOTE_REQUIRED | DEBIT_NOTE_REQUIRED | SAME_BILL_RETAINED
+  adjustmentType         String       @db.VarChar(32) // CREDIT_NOTE | DEBIT_NOTE | SAME_VALUE_EXCHANGE (legacy)
+  status                 String       @db.VarChar(32) // REVERSED | CREDIT_NOTE_REQUIRED | DEBIT_NOTE_REQUIRED | SAME_BILL_RETAINED (legacy)
   amount                 Decimal      @default(0) @db.Decimal(20, 2)
   vatAmount              Decimal      @default(0) @db.Decimal(20, 2)
   internalReference      String?      @db.VarChar(128)

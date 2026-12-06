@@ -2767,11 +2767,14 @@ export const postNcmExchangeCodReceivable = async ({
   const codAmount = new Prisma.Decimal(String(
     exchangeRequest.priceDifferenceCodAmount ?? exchangeRequest.priceDifference ?? 0,
   )).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-  if (!codAmount.isFinite() || !codAmount.isPositive()) return null;
+  if (!codAmount.isFinite() || codAmount.isNegative()) {
+    throw new Error("NCM exchange COD must be a valid non-negative amount.");
+  }
+  if (codAmount.isZero()) return null;
   const approvedDifference = new Prisma.Decimal(String(exchangeRequest.priceDifference ?? codAmount))
     .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-  if (!approvedDifference.equals(codAmount)) {
-    throw new Error("NCM exchange COD does not match the approved exchange price difference.");
+  if (approvedDifference.isNegative() || codAmount.greaterThan(approvedDifference)) {
+    throw new Error("NCM exchange COD cannot exceed the approved exchange upgrade difference.");
   }
 
   const ncmParty = await ensureAccountingParty({
@@ -2866,13 +2869,40 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
     return { net, vat: gross.minus(net) };
   };
   const originalAmounts = vatForGross(originalGross, originalVatRate);
-  const replacementAmounts = vatForGross(replacementGross, replacementVatRate);
+  const legacyNcmUpgradeCollection = exchangeRequest.deliveryRoute === "NCM" &&
+    (replacementGross.minus(originalGross)).isPositive() &&
+    await client.distributorCashEvent?.findFirst?.({
+      where: {
+        orderExchangeRequestId: exchangeRequest.id,
+        eventType: "EXCHANGE_UPGRADE_COLLECTION",
+        status: { in: ["VERIFIED", "POSTED"] },
+      },
+      select: { id: true },
+    });
+  const recordedCodAmount = new Prisma.Decimal(String(
+    exchangeRequest.priceDifferenceCodAmount ?? replacementGross.minus(originalGross),
+  )).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  const ncmUpgradeWaived = exchangeRequest.deliveryRoute === "NCM" &&
+    replacementGross.greaterThan(originalGross) &&
+    !legacyNcmUpgradeCollection;
+  if (
+    ncmUpgradeWaived &&
+    (recordedCodAmount.isNegative() || recordedCodAmount.greaterThan(replacementGross.minus(originalGross)))
+  ) {
+    throw new Error("Recorded NCM exchange COD must be between zero and the approved upgrade difference.");
+  }
+  const accountingReplacementGross = ncmUpgradeWaived
+    ? originalGross.plus(recordedCodAmount)
+    : replacementGross;
+  const replacementAmounts = vatForGross(accountingReplacementGross, replacementVatRate);
   const revenueChange = replacementAmounts.net.minus(originalAmounts.net)
     .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   const vatChange = replacementAmounts.vat.minus(originalAmounts.vat)
     .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-  const grossChange = replacementGross.minus(originalGross)
+  const grossChange = accountingReplacementGross.minus(originalGross)
     .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  const hasGrossIncrease = grossChange.greaterThan(0);
+  const hasGrossDecrease = grossChange.lessThan(0);
 
   const lines = [];
   const exchangeItemKey = (item) => JSON.stringify([
@@ -2898,7 +2928,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
     select: { name: true },
   });
   const customerName = customer?.name || "Customer";
-  if (revenueChange.isPositive()) {
+  if (revenueChange.greaterThan(0)) {
     lines.push({
       mappingKey: "PRODUCT_SALES_REVENUE",
       debit: 0,
@@ -2907,7 +2937,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
       customerId: order.userId,
       customerName,
     });
-  } else if (revenueChange.isNegative()) {
+  } else if (revenueChange.lessThan(0)) {
     lines.push({
       mappingKey: "SALES_RETURNS",
       debit: revenueChange.abs(),
@@ -2931,18 +2961,8 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
   const settlementDistributorId = isDistributorRoute
     ? exchangeRequest.distributorId
     : exchangeRequest.settlementDistributorId;
-  const legacyNcmUpgradeCollection = exchangeRequest.deliveryRoute === "NCM" &&
-    grossChange.isPositive() &&
-    await client.distributorCashEvent?.findFirst?.({
-      where: {
-        orderExchangeRequestId: exchangeRequest.id,
-        eventType: "EXCHANGE_UPGRADE_COLLECTION",
-        status: { in: ["VERIFIED", "POSTED"] },
-      },
-      select: { id: true },
-    });
-  const distributorCollectsDifference = isDistributorRoute || grossChange.isNegative() || Boolean(legacyNcmUpgradeCollection);
-  if ((grossChange.isPositive() || grossChange.isNegative()) && distributorCollectsDifference) {
+  const distributorCollectsDifference = isDistributorRoute || hasGrossDecrease || Boolean(legacyNcmUpgradeCollection);
+  if ((hasGrossIncrease || hasGrossDecrease) && distributorCollectsDifference) {
     if (!settlementDistributorId) {
       throw new Error("A distributor must be assigned to settle an exchange price difference.");
     }
@@ -2958,7 +2978,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
     }, { client });
   }
   const ncmCodReceivableWasPosted = exchangeRequest.deliveryRoute === "NCM" &&
-    grossChange.isPositive() &&
+    hasGrossIncrease &&
     !distributorParty &&
     Boolean(await client.journalEntry?.findUnique?.({
       where: { idempotencyKey: `NCM_EXCHANGE_COD_RECEIVABLE:${exchangeRequest.id}` },
@@ -2980,7 +3000,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
       }, { client })
     : null;
 
-  if (grossChange.isPositive() && distributorParty) {
+  if (hasGrossIncrease && distributorParty) {
     lines.push({
       mappingKey: "DISTRIBUTOR_COD_RECEIVABLE",
       debit: grossChange,
@@ -2990,7 +3010,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
       customerId: order.userId,
       customerName,
     });
-  } else if (grossChange.isPositive() && ncmPartyForClearing) {
+  } else if (hasGrossIncrease && ncmPartyForClearing) {
     lines.push({
       accountCode: "2186",
       debit: grossChange,
@@ -3000,7 +3020,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
       customerId: order.userId,
       customerName,
     });
-  } else if (grossChange.isPositive()) {
+  } else if (hasGrossIncrease) {
     lines.push({
       mappingKey: "NCM_COD_RECEIVABLE",
       debit: grossChange,
@@ -3009,7 +3029,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
       customerId: order.userId,
       customerName,
     });
-  } else if (grossChange.isNegative() && distributorParty) {
+  } else if (hasGrossDecrease && distributorParty) {
     lines.push({
       mappingKey: "DISTRIBUTOR_PAYABLE",
       debit: 0,
@@ -3019,7 +3039,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
       customerId: order.userId,
       customerName,
     });
-  } else if (grossChange.isNegative()) {
+  } else if (hasGrossDecrease) {
     lines.push({
       accountCode: "2110",
       debit: 0,
@@ -3131,7 +3151,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
   if (totalDebits.isZero() && totalCredits.isZero()) return null;
 
   const sourceId = `EXCHANGE-${exchangeRequest.id}`;
-  const refundAmount = grossChange.isNegative() ? grossChange.abs() : new Prisma.Decimal(0);
+  const refundAmount = hasGrossDecrease ? grossChange.abs() : new Prisma.Decimal(0);
   const entry = await postJournalEntry({
     transactionDate,
     sourceType: "ORDER_EXCHANGE",
@@ -3143,7 +3163,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
     lines,
     client,
     afterPost: async (tx, postedEntry) => {
-      if (grossChange.isPositive() && distributorParty) {
+      if (hasGrossIncrease && distributorParty) {
         const document = await createAccountingDocument({
           documentType: "INVOICE",
           documentNumber: `DEX-${crypto.createHash("sha256").update(exchangeRequest.id).digest("hex").slice(0, 24).toUpperCase()}`,
@@ -3164,7 +3184,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
           },
           data: { accountingDocumentId: document.id, journalEntryId: postedEntry.id },
         });
-      } else if (grossChange.isPositive()) {
+      } else if (hasGrossIncrease) {
         const ncmParty = await ensureAccountingParty({
           partyType: "CARRIER",
           sourceEntityId: "NCM",
@@ -3183,7 +3203,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
           notes: `NCM exchange upgrade COD for replacement waybill ${exchangeRequest.ncmReplacementOrderId || "pending"}.`,
         }, { client: tx });
       }
-      if (grossChange.isNegative() && distributorParty) {
+      if (hasGrossDecrease && distributorParty) {
         const document = await createAccountingDocument({
           documentType: "BILL",
           documentNumber: `DEXR-${crypto.createHash("sha256").update(exchangeRequest.id).digest("hex").slice(0, 23).toUpperCase()}`,
@@ -3205,7 +3225,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
           data: { accountingDocumentId: document.id, journalEntryId: postedEntry.id },
         });
       }
-      if (grossChange.isNegative() && !distributorParty) {
+      if (hasGrossDecrease && !distributorParty) {
         const existingPayable = await tx.accountPayable.findFirst({
           where: { referenceType: "CUSTOMER_EXCHANGE_REFUND", referenceId: exchangeRequest.id },
           select: { id: true },
@@ -3228,69 +3248,6 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
           });
         }
       }
-      if (
-        exchangeRequest.orderId &&
-        tx.salesInvoice?.findUnique &&
-        tx.salesInvoiceAdjustment?.upsert
-      ) {
-        const invoice = await tx.salesInvoice.findUnique({
-          where: { orderId: exchangeRequest.orderId },
-          select: { id: true, status: true },
-        });
-        if (invoice) {
-          const sameBillRetained = grossChange.isZero() && vatChange.isZero();
-          const adjustmentType = sameBillRetained
-            ? "SAME_VALUE_EXCHANGE"
-            : grossChange.isNegative() || (grossChange.isZero() && vatChange.isNegative())
-              ? "CREDIT_NOTE"
-              : "DEBIT_NOTE";
-          const externalDocumentNumber = sameBillRetained
-            ? null
-            : exchangeRequest.taxCreditNoteNumber ||
-              `${adjustmentType === "CREDIT_NOTE" ? "CN" : "DN"}-${postedEntry.journalNumber}`;
-          await tx.salesInvoiceAdjustment.upsert({
-            where: { idempotencyKey: `ORDER_EXCHANGE:${exchangeRequest.id}` },
-            create: {
-              salesInvoiceId: invoice.id,
-              sourceType: "ORDER_EXCHANGE",
-              sourceId: String(exchangeRequest.id),
-              idempotencyKey: `ORDER_EXCHANGE:${exchangeRequest.id}`,
-              adjustmentType,
-              status: sameBillRetained
-                ? "SAME_BILL_RETAINED"
-                : !["PAPER_ISSUED", "PAPER_BILL_TYPE_MISMATCH"].includes(invoice.status)
-                  ? "REVERSED"
-                  : adjustmentType === "CREDIT_NOTE"
-                    ? "CREDIT_NOTE_REQUIRED"
-                    : "DEBIT_NOTE_REQUIRED",
-              amount: grossChange.abs().isZero() ? vatChange.abs() : grossChange.abs(),
-              vatAmount: vatChange.abs(),
-              internalReference: postedEntry.journalNumber,
-              externalDocumentNumber,
-              occurredAt: transactionDate,
-            },
-            update: {},
-          });
-          const assignment = await tx.orderAssignment.findUnique({
-            where: { orderId: exchangeRequest.orderId },
-            select: { id: true, paperBillNumber: true },
-          });
-          if (assignment?.paperBillNumber && !sameBillRetained) {
-            await tx.orderAssignment.update({
-              where: { id: assignment.id },
-              data: {
-                paperBillStatus: "PARTIALLY_CREDITED",
-                paperBillAdjustedAt: new Date(),
-                paperBillAdjustmentReason: `Exchange adjustment ${externalDocumentNumber || postedEntry.journalNumber}`.slice(0, 500),
-              },
-            });
-            await tx.salesInvoice.update({
-              where: { id: invoice.id },
-              data: { status: "PARTIALLY_CREDITED" },
-            });
-          }
-        }
-      }
       return postedEntry;
     },
   });
@@ -3300,7 +3257,6 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
     data: {
       exchangeJournalEntryId: entry.id,
       ...(hasScrap ? { scrapJournalEntryId: entry.id } : {}),
-      ...(grossChange.isNegative() ? { taxCreditNoteNumber: `CN-${entry.journalNumber}` } : {}),
     },
   });
   return entry;

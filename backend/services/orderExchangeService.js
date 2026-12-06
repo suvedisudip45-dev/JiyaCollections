@@ -18,7 +18,6 @@ import {
   postNcmExchangeCodReceivable,
   postOrderExchangeAccounting,
 } from "./accountingPostingEngine.js";
-import { validatePaperBillChoice } from "./paperBillService.js";
 import {
   createReturnExchangeSettlementPayable,
   postReturnExchangeSettlementAccounting,
@@ -56,7 +55,8 @@ const resolveNcmExchangeReplacementCodAmount = async (tx, request) => {
     },
     select: { id: true },
   });
-  return legacyDistributorCollection ? 0 : Number(difference.toFixed(2));
+  if (legacyDistributorCollection) return 0;
+  return Number(new Prisma.Decimal(String(request.priceDifferenceCodAmount ?? difference)).toFixed(2));
 };
 
 const getNcmCustomerRecipient = (order) => {
@@ -150,6 +150,29 @@ const normalizeNcmExchangeWaybills = async ({
 const normalized = (value) => String(value || "").trim().toLowerCase();
 const itemKey = (item) => [item.productId, normalized(item.size), normalized(item.color)].join("|");
 const fail = (message, code, status = 400) => Object.assign(new Error(message), { code, status });
+
+export const normalizeNcmExchangeCodAmount = (value, maximumAmount) => {
+  let amount;
+  try {
+    amount = new Prisma.Decimal(String(value));
+  } catch {
+    throw fail("Enter a valid replacement COD amount.", "NCM_EXCHANGE_COD_AMOUNT_INVALID");
+  }
+  const maximum = new Prisma.Decimal(String(maximumAmount || 0)).toDecimalPlaces(2);
+  const normalizedAmount = amount.toDecimalPlaces(2);
+  if (
+    !amount.isFinite() ||
+    amount.isNegative() ||
+    !amount.equals(normalizedAmount) ||
+    normalizedAmount.greaterThan(maximum)
+  ) {
+    throw fail(
+      `Replacement COD must be between 0 and ${maximum.toFixed(2)}.`,
+      "NCM_EXCHANGE_COD_AMOUNT_INVALID",
+    );
+  }
+  return normalizedAmount;
+};
 
 const addEvent = (tx, {
   exchangeRequestId,
@@ -826,10 +849,6 @@ export const listAdminExchangeRequests = async ({ status, skip = 0, take = 30 })
         originalPaperBillRequested: Boolean(assignmentsByOrder.get(request.orderId)?.paperBillRequested),
         originalPaperBillNumber: assignmentsByOrder.get(request.orderId)?.paperBillNumber || null,
         originalPaperBillDocumentType: assignmentsByOrder.get(request.orderId)?.paperBillDocumentType || null,
-        requiresReplacementPaperBill: Boolean(
-          assignmentsByOrder.get(request.orderId)?.paperBillRequested &&
-          !new Prisma.Decimal(String(request.priceDifference || 0)).isZero(),
-        ),
         journalEntry: journalsById.get(request.exchangeJournalEntryId) || null,
       },
       returnedUnitsByCustomer.get(request.customerId) || 0,
@@ -878,13 +897,11 @@ export const listDistributorExchangeRequests = async ({ distributorId }) => {
   const assignmentsByOrder = new Map(assignments.map((assignment) => [assignment.orderId, assignment]));
   return requests.map((request) => {
     const assignment = assignmentsByOrder.get(request.orderId);
-    const hasPriceDifference = !new Prisma.Decimal(String(request.priceDifference || 0)).isZero();
     return {
       ...request,
       originalPaperBillRequested: Boolean(assignment?.paperBillRequested),
       originalPaperBillNumber: assignment?.paperBillNumber || null,
       originalPaperBillDocumentType: assignment?.paperBillDocumentType || null,
-      requiresReplacementPaperBill: Boolean(assignment?.paperBillRequested && hasPriceDifference),
     };
   });
 };
@@ -894,8 +911,7 @@ export const decideCustomerExchangeRequest = async ({
   adminId,
   decision,
   reason,
-  replacementPaperBillNumber,
-  replacementPaperBillAttached,
+  replacementCodAmount,
 }) => {
   const normalizedDecision = String(decision || "").trim().toUpperCase();
   const decisionReason = String(reason || "").trim();
@@ -924,6 +940,12 @@ export const decideCustomerExchangeRequest = async ({
       ? assignment?.distributorId || current.settlementDistributorId || null
       : route?.distributorId || null;
     const priceDifference = new Prisma.Decimal(String(current.priceDifference || 0)).toDecimalPlaces(2);
+    const approvedNcmCodAmount = normalizedDecision === "APPROVE" && route?.route === "NCM"
+      ? normalizeNcmExchangeCodAmount(
+        replacementCodAmount ?? current.priceDifferenceCodAmount ?? (priceDifference.isPositive() ? priceDifference : 0),
+        priceDifference.isPositive() ? priceDifference : 0,
+      )
+      : null;
     const requiresDistributorSettlement = priceDifference.isNegative();
     if (normalizedDecision === "APPROVE" && (
       !route ||
@@ -947,31 +969,6 @@ export const decideCustomerExchangeRequest = async ({
         vendorReference: current.order.deliveryOrder?.vendorReference,
         distributor,
       });
-    }
-    const needsNcmReplacementBill = normalizedDecision === "APPROVE" &&
-      route.route === "NCM" &&
-      Boolean(assignment?.paperBillRequested) &&
-      !new Prisma.Decimal(String(current.priceDifference || 0)).isZero();
-    let replacementPaperBill = null;
-    if (needsNcmReplacementBill) {
-      if (!assignment.paperBillDocumentType || !settlementDistributorId) {
-        throw fail("The original bill type or allocated distributor is missing; Admin must review this exchange.", "EXCHANGE_PAPER_BILL_TYPE_MISSING", 409);
-      }
-      if (replacementPaperBillAttached !== true) {
-        throw fail("Confirm that the replacement physical bill is attached before submitting this NCM exchange.", "EXCHANGE_REPLACEMENT_BILL_NOT_ATTACHED", 409);
-      }
-      if (String(replacementPaperBillNumber || "").trim() === assignment.paperBillNumber) {
-        throw fail("An exchange with a different value must use a new bill number from the distributor allocation.", "EXCHANGE_REPLACEMENT_BILL_REQUIRED", 409);
-      }
-      replacementPaperBill = await validatePaperBillChoice({
-        client: tx,
-        distributorId: settlementDistributorId,
-        documentType: assignment.paperBillDocumentType,
-        billNumber: replacementPaperBillNumber,
-        exchangeRequestId: current.id,
-      });
-    } else if (replacementPaperBillNumber) {
-      throw fail("A replacement bill number is only accepted for an NCM exchange with a requested physical bill and a price difference.", "UNEXPECTED_EXCHANGE_PAPER_BILL", 400);
     }
     const nextStatus = normalizedDecision === "APPROVE"
       ? route.route === "DISTRIBUTOR" ? "APPROVED_FOR_DISTRIBUTOR" : "APPROVED"
@@ -1012,12 +1009,7 @@ export const decideCustomerExchangeRequest = async ({
         ...(normalizedDecision === "APPROVE" && ((route.route === "NCM" && current.manufacturerId) || route.route === "DISTRIBUTOR") && !current.replacementStockReservedAt ? { replacementStockReservedAt: now } : {}),
         ...(normalizedDecision === "REJECT" && current.replacementStockReservedAt && !current.replacementStockReleasedAt ? { replacementStockReleasedAt: now } : {}),
         ...(normalizedDecision === "APPROVE" && route.route === "NCM" ? { ncmChargePayer: "MERCHANT" } : {}),
-        ...(replacementPaperBill ? {
-          replacementPaperBillNumber: replacementPaperBill.paperBillNumber,
-          replacementPaperBillAllocationId: replacementPaperBill.paperBillAllocationId,
-          replacementPaperBillIssuedAt: now,
-          replacementPaperBillIssuedBy: String(adminId).slice(0, 191),
-        } : {}),
+        ...(approvedNcmCodAmount ? { priceDifferenceCodAmount: approvedNcmCodAmount } : {}),
         ...(normalizedDecision === "APPROVE" ? {
           logisticsSettlementAmount: resolveReturnExchangeSettlementRate(shippingConfig, route.route, "EXCHANGE"),
         } : {}),
@@ -1050,10 +1042,9 @@ export const decideCustomerExchangeRequest = async ({
       metadata: normalizedDecision === "APPROVE" ? {
         deliveryRoute: route.route,
         distributorId: route.distributorId,
-        ...(replacementPaperBill ? {
-          replacementPaperBillNumber: replacementPaperBill.paperBillNumber,
-          replacementPaperBillAllocationId: replacementPaperBill.paperBillAllocationId,
-          replacementPaperBillAttached: true,
+        ...(approvedNcmCodAmount && priceDifference.isPositive() ? {
+          replacementCodAmount: approvedNcmCodAmount.toFixed(2),
+          waivedUpgradeAmount: priceDifference.minus(approvedNcmCodAmount).toFixed(2),
         } : {}),
         ...(distributorReplacementReservations.length ? { replacementReservations: distributorReplacementReservations } : {}),
       } : undefined,
