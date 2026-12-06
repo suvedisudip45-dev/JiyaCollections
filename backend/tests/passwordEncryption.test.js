@@ -46,6 +46,17 @@ test("password encryption key publishes only a public RSA key and stable key id"
   assert.equal(keyInfo.keyId.length, 64);
 });
 
+test("password encryption configuration errors distinguish missing and invalid keys", () => {
+  assert.throws(
+    () => getPasswordEncryptionKey({ env: {} }),
+    { code: "PASSWORD_ENCRYPTION_KEY_MISSING", statusCode: 503 },
+  );
+  assert.throws(
+    () => getPasswordEncryptionKey({ env: { PASSWORD_ENCRYPTION_PRIVATE_KEY: "not-a-private-key" } }),
+    { code: "PASSWORD_ENCRYPTION_KEY_INVALID", statusCode: 503 },
+  );
+});
+
 test("password envelopes decrypt only for their declared purpose", () => {
   const envelope = createEnvelope("A-Strong9");
 

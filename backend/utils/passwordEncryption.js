@@ -26,7 +26,7 @@ const readKeyPair = (env) => {
   if (!rawPrivateKey) {
     throw createError(
       "Password encryption is not configured.",
-      "PASSWORD_ENCRYPTION_NOT_CONFIGURED",
+      "PASSWORD_ENCRYPTION_KEY_MISSING",
       503,
     );
   }
@@ -44,8 +44,8 @@ const readKeyPair = (env) => {
     return { privateKey, publicKey, keyId };
   } catch {
     throw createError(
-      "Password encryption is not configured.",
-      "PASSWORD_ENCRYPTION_NOT_CONFIGURED",
+      "Password encryption key is invalid.",
+      "PASSWORD_ENCRYPTION_KEY_INVALID",
       503,
     );
   }
