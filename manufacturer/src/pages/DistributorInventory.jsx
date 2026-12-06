@@ -84,12 +84,12 @@ const DistributorInventory = () => {
       item.variants.map((variant) => ({
         inventorySkuId: variant.inventorySkuId,
         label: `${item.productName} — ${variant.size} / ${variant.color}`,
-        systemQuantity: Math.max(0, Number(variant.availableQty || 0)),
+        systemQuantity: Math.max(0, Number(variant.quantity || 0)),
         countedQuantity: "",
         note: "",
       })),
     );
-    setCycleCountCode(`CC-${Date.now().toString(36).toUpperCase()}`);
+    setCycleCountCode(`CC-${crypto.randomUUID().replace(/-/g, "").slice(0, 12).toUpperCase()}`);
     setCycleCountLines(lines);
     setCycleCountOpen(true);
   };
@@ -306,7 +306,7 @@ const DistributorInventory = () => {
                 <div key={line.inventorySkuId} className="grid grid-cols-1 gap-2 rounded-lg border border-slate-200 p-3 sm:grid-cols-[1fr_110px_1fr]">
                   <div>
                     <p className="text-xs font-bold text-slate-800">{line.label}</p>
-                    <p className="text-[10px] text-slate-500">System available: {line.systemQuantity}</p>
+                    <p className="text-[10px] text-slate-500">System on hand: {line.systemQuantity}</p>
                   </div>
                   <input
                     type="number"

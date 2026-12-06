@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   barcodeScanIdempotencyKey,
+  cycleCountSubmissionMatches,
   normalizeCycleCountInput,
   normalizePrePackInput,
   normalizeWarehouseScanInput,
@@ -67,6 +68,34 @@ test("cycle count calculates non-negative physical counts and unique SKU lines",
       { inventorySkuId: "sku-m", countedQuantity: 8 },
     ],
   }), /unique/);
+});
+
+test("cycle count retries replay only the same distributor submission", () => {
+  const input = normalizeCycleCountInput({
+    countCode: "CC-RETRY",
+    notes: "Morning count",
+    lines: [
+      { inventorySkuId: "sku-a", countedQuantity: 3, note: "A" },
+      { inventorySkuId: "sku-b", countedQuantity: 0 },
+    ],
+  });
+  const existing = {
+    distributorId: "dist-1",
+    countCode: input.countCode,
+    notes: input.notes,
+    lines: [
+      { inventorySkuId: "sku-a", countedQuantity: 3, note: "A" },
+      { inventorySkuId: "sku-b", countedQuantity: 0, note: null },
+    ],
+  };
+  assert.equal(cycleCountSubmissionMatches(existing, "dist-1", input), true);
+  assert.equal(cycleCountSubmissionMatches(existing, "dist-2", input), false);
+  assert.equal(cycleCountSubmissionMatches(existing, "dist-1", {
+    ...input,
+    lines: input.lines.map((line) => line.inventorySkuId === "sku-a"
+      ? { ...line, countedQuantity: 4 }
+      : line),
+  }), false);
 });
 
 test("barcode scan idempotency identity is stable for the same operation", () => {

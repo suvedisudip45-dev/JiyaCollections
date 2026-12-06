@@ -36,6 +36,7 @@ import {
   isStockTransferEditable,
   isSameProfileOwner,
   isPositiveLocalFreightCharge,
+  normalizeLocalFreightContactPhone,
   planCostLayerAllocations,
   planReceivedCostLayerAllocations,
   normalizeDispatchRequestLines,
@@ -70,6 +71,7 @@ const transferInclude = {
         include: {
           shipment: { select: {
             id: true, status: true, bookingMode: true, deliveryPartner: true,
+            deliveryContactPhone: true,
             trackingNumber: true, externalReference: true, ncmOrderId: true,
             freightCharge: true, freightPaidAmount: true, freightSettlementStatus: true, packageWeight: true,
             packageType: true, productType: true, productDescription: true,
@@ -230,6 +232,7 @@ const normalizeFreightCharge = (value) => {
 const shipmentHashPayload = ({
   bookingMode,
   deliveryPartner,
+  deliveryContactPhone,
   trackingNumber,
   externalReference,
   freightCharge,
@@ -240,6 +243,7 @@ const shipmentHashPayload = ({
 }) => ({
   bookingMode,
   deliveryPartner: deliveryPartner || null,
+  ...(deliveryContactPhone ? { deliveryContactPhone } : {}),
   trackingNumber: trackingNumber || null,
   externalReference: externalReference || null,
   freightCharge: freightCharge === null ? null : String(freightCharge),
@@ -460,6 +464,7 @@ const createTransferShipment = async (tx, transfer, {
   bookingIdempotencyKey,
   bookingRequestHash,
   deliveryPartner = null,
+  deliveryContactPhone = null,
   trackingNumber = null,
   externalReference = null,
   freightCharge = null,
@@ -472,6 +477,7 @@ const createTransferShipment = async (tx, transfer, {
     bookingIdempotencyKey,
     bookingRequestHash,
     deliveryPartner,
+    deliveryContactPhone,
     trackingNumber,
     externalReference,
     freightCharge,
@@ -1201,6 +1207,10 @@ export const dispatchManualStockTransfer = async (req, res) => {
     const idempotencyKey = requestKeyFor(req);
     if (!idempotencyKey || idempotencyKey.length > 140) throw fail("Provide a valid Idempotency-Key for this shipment.");
     const deliveryPartner = clean(req.body?.deliveryPartner);
+    const submittedContactPhone = clean(req.body?.deliveryContactPhone);
+    const deliveryContactPhone = submittedContactPhone
+      ? normalizeLocalFreightContactPhone(submittedContactPhone)
+      : null;
     const trackingNumber = clean(req.body?.trackingNumber) || null;
     const externalReference = clean(req.body?.externalReference) || null;
     if (!deliveryPartner || deliveryPartner.length > 191) throw fail("A manual shipment carrier name is required.");
@@ -1221,6 +1231,7 @@ export const dispatchManualStockTransfer = async (req, res) => {
       const requestHash = buildShipmentRequestHash(shipmentHashPayload({
         bookingMode: "MANUAL",
         deliveryPartner,
+        deliveryContactPhone,
         trackingNumber,
         externalReference,
         freightCharge,
@@ -1233,6 +1244,7 @@ export const dispatchManualStockTransfer = async (req, res) => {
         if (existing.bookingRequestHash !== requestHash) throw fail("The shipment idempotency key was used for different shipment details.", "IDEMPOTENCY_CONFLICT", 409);
         return { shipment: existing, replayed: true };
       }
+      const requiredContactPhone = normalizeLocalFreightContactPhone(deliveryContactPhone);
       if (!["APPROVED", "IN_TRANSIT", "PARTIALLY_RECEIVED"].includes(transfer.status)) {
         throw fail("This transfer is not available for dispatch.", "TRANSFER_STATE_CONFLICT", 409);
       }
@@ -1243,6 +1255,7 @@ export const dispatchManualStockTransfer = async (req, res) => {
         bookingIdempotencyKey: fullIdempotencyKey,
         bookingRequestHash: requestHash,
         deliveryPartner,
+        deliveryContactPhone: requiredContactPhone,
         trackingNumber,
         externalReference,
         freightCharge,

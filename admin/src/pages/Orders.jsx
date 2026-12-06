@@ -6,6 +6,7 @@ import { backendUrl, currency } from "../App";
 import { toast } from "react-toastify";
 import { assets } from "../assets/assets";
 import ShippingLabelModal from "../components/ShippingLabelModal";
+import OrderReportModal from "../components/OrderReportModal";
 import Pagination from "../components/Pagination";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { usePermissions } from "../auth/PermissionsContext";
@@ -605,6 +606,8 @@ const Orders = ({ token }) => {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedOrderIds, setSelectedOrderIds] = useState(new Set());
   const [printOrdersList, setPrintOrdersList] = useState(null);
+  const [reportOrders, setReportOrders] = useState(null);
+  const [loadingReport, setLoadingReport] = useState(false);
   const [customerLoyaltyMap, setCustomerLoyaltyMap] = useState({});
 
   // Monitor-specific filters
@@ -685,6 +688,48 @@ const Orders = ({ token }) => {
       toast.error(error.response?.data?.message || error.message);
     } finally {
       setLoadingMonitor(false);
+    }
+  };
+
+  const handleOpenOrderReport = async () => {
+    if (!token) return;
+    setLoadingReport(true);
+    try {
+      const isAdminOrdersTab = activeTab === "admin";
+      const endpoint = isAdminOrdersTab ? "/api/order/admin-list" : "/api/order/list";
+      const params = isAdminOrdersTab
+        ? {
+            status: selectedStatus === "All" ? undefined : selectedStatus,
+            search: searchQuery.trim() || undefined,
+          }
+        : {
+            fulfillmentStatus: monitorFulfillmentFilter === "All" ? undefined : monitorFulfillmentFilter,
+            search: monitorSearchQuery.trim() || undefined,
+          };
+      const orders = [];
+      let totalPages = 1;
+      for (let page = 1; page <= totalPages; page += 1) {
+        const response = await axios.post(
+          `${backendUrl}${endpoint}`,
+          {},
+          { headers: { token }, params: { ...params, page, limit: 50 } },
+        );
+        if (!response.data.success) {
+          throw new Error(response.data.message || "Could not load orders for the report.");
+        }
+        orders.push(...(response.data.orders || []));
+        totalPages = Math.max(1, Number(response.data.pagination?.totalPages) || 1);
+      }
+      const reportRows = isAdminOrdersTab ? orders : orders.filter((order) => !isAdminCreatedOrder(order));
+      if (!reportRows.length) {
+        toast.info("No orders match the current list filters.");
+        return;
+      }
+      setReportOrders(reportRows);
+    } catch (error) {
+      toast.error(error.response?.data?.message || error.message || "Could not prepare the order report.");
+    } finally {
+      setLoadingReport(false);
     }
   };
 
@@ -790,6 +835,17 @@ const Orders = ({ token }) => {
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={handleOpenOrderReport}
+            disabled={loadingReport}
+            className="flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-xs transition hover:bg-slate-50 disabled:cursor-wait disabled:opacity-60"
+          >
+            <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 9V2h12v7M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2M6 14h12v8H6z" />
+            </svg>
+            {loadingReport ? "Preparing..." : "Print Order Report"}
+          </button>
           {activeTab === "admin" && (
             <>
               <Link
@@ -1152,6 +1208,14 @@ const Orders = ({ token }) => {
       )}
 
       {/* 4x6 Courier Shipping Label Modal */}
+      {reportOrders && (
+        <OrderReportModal
+          orders={reportOrders}
+          currency={currency}
+          title={activeTab === "admin" ? "Admin Created Orders Report" : "Website Orders Report"}
+          onClose={() => setReportOrders(null)}
+        />
+      )}
       {printOrdersList && (
         <ShippingLabelModal
           orders={printOrdersList}

@@ -590,8 +590,10 @@ transactional; exact retries reuse the existing request and changed payloads
 conflict. This increment has mock unit-test evidence only; it does not establish
 persisted concurrency or source-to-journal reconciliation.
 
-Manual local stock-transfer dispatch posts delivery expense 6430 and manufacturer
-payable 2160 together with an idempotent shipment-linked payable bill.
+Manual local stock-transfer dispatch requires and stores the carrier contact
+phone for follow-up by Admin, manufacturer, and distributor users. It posts
+delivery expense 6430 and manufacturer payable 2160 together with an idempotent
+shipment-linked payable bill.
 Manufacturer logistics payouts allocate against these freight bills separately
 from production bills; unmatched paid amounts remain explicitly unallocated.
 Accounting Health reports source-scoped 2160 journal-to-bill comparisons for

@@ -69,10 +69,13 @@ const List = ({ token }) => {
   const [newGalleryImages, setNewGalleryImages] = useState([]);
   const [editFeaturedGalleryId, setEditFeaturedGalleryId] = useState("");
   const galleryPreviewUrls = useRef(new Set());
+  const colorPreviewUrls = useRef(new Set());
 
   useEffect(() => () => {
     galleryPreviewUrls.current.forEach((url) => URL.revokeObjectURL(url));
     galleryPreviewUrls.current.clear();
+    colorPreviewUrls.current.forEach((url) => URL.revokeObjectURL(url));
+    colorPreviewUrls.current.clear();
   }, []);
 
   // Color options
@@ -205,6 +208,8 @@ const List = ({ token }) => {
   };
 
   const openEditModal = (product) => {
+    colorPreviewUrls.current.forEach((url) => URL.revokeObjectURL(url));
+    colorPreviewUrls.current.clear();
     setEditingProduct(product);
     setEditName(product.name || "");
     setEditNepaliName(product.nepaliName || "");
@@ -325,13 +330,21 @@ const List = ({ token }) => {
 
     if (newVarImageFile) {
       const key = color.toLowerCase();
+      const previousPreview = editColorImages[key]?.newImagePreview;
+      if (previousPreview) {
+        URL.revokeObjectURL(previousPreview);
+        colorPreviewUrls.current.delete(previousPreview);
+      }
+      const preview = URL.createObjectURL(newVarImageFile);
+      colorPreviewUrls.current.add(preview);
       setEditColorImages((prev) => ({
         ...prev,
         [key]: {
-          color,
+          ...prev[key],
+          color: prev[key]?.color || color,
           image: prev[key]?.image || null,
           newImageFile: newVarImageFile,
-          newImagePreview: URL.createObjectURL(newVarImageFile),
+          newImagePreview: preview,
         },
       }));
     }
@@ -351,9 +364,65 @@ const List = ({ token }) => {
     );
     if (!stillHasColor) {
       const map = { ...editColorImages };
+      const preview = map[target.color.toLowerCase()]?.newImagePreview;
+      if (preview) {
+        URL.revokeObjectURL(preview);
+        colorPreviewUrls.current.delete(preview);
+      }
       delete map[target.color.toLowerCase()];
       setEditColorImages(map);
     }
+  };
+
+  const handleEditColorImageChange = (color, event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      toast.error("Choose a JPG, PNG, or WebP image.");
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      toast.error("Product images must be 10 MB or smaller.");
+      return;
+    }
+
+    const key = color.trim().toLowerCase();
+    const previousPreview = editColorImages[key]?.newImagePreview;
+    if (previousPreview) {
+      URL.revokeObjectURL(previousPreview);
+      colorPreviewUrls.current.delete(previousPreview);
+    }
+    const preview = URL.createObjectURL(file);
+    colorPreviewUrls.current.add(preview);
+    setEditColorImages((prev) => ({
+      ...prev,
+      [key]: {
+        ...prev[key],
+        color: prev[key]?.color || color,
+        image: prev[key]?.image || null,
+        newImageFile: file,
+        newImagePreview: preview,
+      },
+    }));
+  };
+
+  const handleNewVarImageChange = (event) => {
+    const file = event.target.files?.[0] || null;
+    event.target.value = "";
+    if (!file) {
+      setNewVarImageFile(null);
+      return;
+    }
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      toast.error("Choose a JPG, PNG, or WebP image.");
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      toast.error("Product images must be 10 MB or smaller.");
+      return;
+    }
+    setNewVarImageFile(file);
   };
 
   const releaseGalleryPreview = (previewUrl) => {
@@ -416,6 +485,8 @@ const List = ({ token }) => {
   const closeEditModal = () => {
     galleryPreviewUrls.current.forEach((url) => URL.revokeObjectURL(url));
     galleryPreviewUrls.current.clear();
+    colorPreviewUrls.current.forEach((url) => URL.revokeObjectURL(url));
+    colorPreviewUrls.current.clear();
     setNewGalleryImages([]);
     setEditingProduct(null);
   };
@@ -1144,6 +1215,16 @@ const List = ({ token }) => {
                     + Add Variety
                   </button>
                 </div>
+                <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-dashed border-slate-300 bg-white px-3 py-2 text-[11px] font-semibold text-slate-600 hover:border-slate-500">
+                  <Camera className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                  <span>{newVarImageFile ? newVarImageFile.name : "Add a color photo (optional)"}</span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,.jfif,image/png,image/webp"
+                    onChange={handleNewVarImageChange}
+                    className="sr-only"
+                  />
+                </label>
 
                 {/* Varieties List */}
                 <div className="space-y-1.5 max-h-40 overflow-y-auto">
@@ -1165,6 +1246,45 @@ const List = ({ token }) => {
                     </div>
                   ))}
                 </div>
+                {Object.values(editColorImages).some((entry) => (
+                  editVariants.some((variant) => variant.color.trim().toLowerCase() === entry.color.trim().toLowerCase())
+                )) && (
+                  <div className="space-y-2 border-t border-slate-200 pt-3">
+                    <p className="text-[11px] font-bold text-slate-700">Color photos</p>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {Object.values(editColorImages)
+                        .filter((entry) => editVariants.some(
+                          (variant) => variant.color.trim().toLowerCase() === entry.color.trim().toLowerCase()
+                        ))
+                        .map((entry) => (
+                          <div key={entry.color.toLowerCase()} className="flex min-w-0 items-center gap-2 rounded-lg border border-slate-200 bg-white p-2">
+                            {(entry.newImagePreview || entry.image) ? (
+                              <img
+                                src={entry.newImagePreview || entry.image}
+                                alt={`${entry.color} color`}
+                                className="h-11 w-11 shrink-0 rounded-md border border-slate-200 object-cover"
+                              />
+                            ) : (
+                              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-slate-100 text-[9px] font-semibold text-slate-400">
+                                No photo
+                              </div>
+                            )}
+                            <span className="min-w-0 flex-1 truncate font-semibold text-slate-700">{entry.color}</span>
+                            <label className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-slate-100 px-2 py-1.5 text-[10px] font-bold text-slate-700 hover:bg-slate-200">
+                              <Camera className="h-3 w-3" aria-hidden="true" />
+                              {entry.image || entry.newImageFile ? "Replace" : "Add photo"}
+                              <input
+                                type="file"
+                                accept="image/jpeg,.jfif,image/png,image/webp"
+                                onChange={(event) => handleEditColorImageChange(entry.color, event)}
+                                className="sr-only"
+                              />
+                            </label>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Submit / Cancel Actions */}

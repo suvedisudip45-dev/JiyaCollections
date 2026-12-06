@@ -241,6 +241,21 @@ export const isPositiveLocalFreightCharge = (value) => {
   return Number.isFinite(amount) && amount > 0;
 };
 
+export const normalizeLocalFreightContactPhone = (value) => {
+  const phone = String(value ?? "").trim();
+  const digits = phone.replace(/\D/g, "");
+  if (
+    !phone ||
+    phone.length > 32 ||
+    !/^\+?[0-9 ()-]+$/.test(phone) ||
+    digits.length < 7 ||
+    digits.length > 15
+  ) {
+    throw fail("Enter a valid local freight contact number.", "LOCAL_FREIGHT_CONTACT_REQUIRED");
+  }
+  return phone;
+};
+
 export const normalizeNcmOrderId = (value) => {
   const id = String(value ?? "").trim();
   if (!/^\d+$/.test(id)) return null;

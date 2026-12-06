@@ -369,6 +369,14 @@ const StockTransfers = ({ token }) => {
                     {shipment.ncmLastSyncedAt && ` · Updated ${new Date(shipment.ncmLastSyncedAt).toLocaleString()}`}
                   </span>
                 </div>
+                {shipment.deliveryContactPhone && (
+                  <p className="mt-2 text-xs text-slate-600">
+                    Local freight contact:{" "}
+                    <a className="font-semibold text-blue-700 underline" href={`tel:${shipment.deliveryContactPhone}`}>
+                      {shipment.deliveryContactPhone}
+                    </a>
+                  </p>
+                )}
                 {shipment.bookingMode === "NCM" && (
                   <div className="mt-2 flex flex-wrap items-center gap-2">
                     {shipment.packageType && (

@@ -1,12 +1,14 @@
 import { prisma } from "../config/db.js";
 import {
   barcodeScanIdempotencyKey,
+  cycleCountSubmissionMatches,
   normalizeCycleCountInput,
   normalizePrePackInput,
   normalizeWarehouseScanInput,
   resolveDistributorBarcode,
   fail,
 } from "../services/distributorWarehouseService.js";
+import { logger } from "../utils/logger.js";
 
 const respondError = (res, error) => res.status(error.statusCode || 500).json({
   success: false,
@@ -151,14 +153,33 @@ export const recordDistributorWarehouseScan = async (req, res) => {
 };
 
 export const createDistributorCycleCount = async (req, res) => {
+  let input;
   try {
-    const input = normalizeCycleCountInput(req.body);
-    const count = await prisma.$transaction(async (tx) => {
+    input = normalizeCycleCountInput(req.body);
+    const outcome = await prisma.$transaction(async (tx) => {
+      const existing = await tx.warehouseCycleCount.findUnique({
+        where: { countCode: input.countCode },
+        include: { lines: true },
+      });
+      if (existing) {
+        if (!cycleCountSubmissionMatches(existing, req.distributorId, input)) {
+          throw fail("This cycle count code is already in use for different count details.", "CYCLE_COUNT_CODE_CONFLICT", 409);
+        }
+        return { count: existing, replayed: true };
+      }
+
       const destination = await tx.inventoryLocation.findFirst({
         where: { kind: "DISTRIBUTOR", distributorId: req.distributorId, isActive: true },
         select: { id: true },
       });
       if (!destination) throw fail("No active distributor inventory location was found.", "DISTRIBUTOR_LOCATION_NOT_FOUND", 409);
+      const activeSkus = await tx.inventorySku.findMany({
+        where: { id: { in: input.lines.map((line) => line.inventorySkuId) }, isActive: true },
+        select: { id: true },
+      });
+      if (activeSkus.length !== input.lines.length) {
+        throw fail("The cycle count includes an unknown or inactive SKU.", "INVALID_CYCLE_COUNT_SKU", 400);
+      }
       const balances = await tx.inventoryBalance.findMany({
         where: {
           locationId: destination.id,
@@ -167,7 +188,7 @@ export const createDistributorCycleCount = async (req, res) => {
         select: { inventorySkuId: true, quantityOnHand: true, reservedQuantity: true },
       });
       const balanceBySku = new Map(balances.map((balance) => [balance.inventorySkuId, balance]));
-      return tx.warehouseCycleCount.create({
+      const count = await tx.warehouseCycleCount.create({
         data: {
           distributorId: req.distributorId,
           countCode: input.countCode,
@@ -176,9 +197,7 @@ export const createDistributorCycleCount = async (req, res) => {
           lines: {
             create: input.lines.map((line) => {
               const balance = balanceBySku.get(line.inventorySkuId);
-              const systemQuantity = balance
-                ? Math.max(0, Number(balance.quantityOnHand) - Number(balance.reservedQuantity))
-                : 0;
+              const systemQuantity = balance ? Number(balance.quantityOnHand) : 0;
               return {
                 inventorySkuId: line.inventorySkuId,
                 systemQuantity,
@@ -191,9 +210,54 @@ export const createDistributorCycleCount = async (req, res) => {
         },
         include: { lines: { include: { inventorySku: { include: { product: true } } } } },
       });
+      return { count, replayed: false };
     }, { isolationLevel: "Serializable" });
-    return res.status(201).json({ success: true, cycleCount: count });
+    return res.status(outcome.replayed ? 200 : 201).json({
+      success: true,
+      cycleCount: outcome.count,
+      ...(outcome.replayed ? { replayed: true } : {}),
+    });
   } catch (error) {
+    if (error.code === "P2002" && input) {
+      try {
+        const existing = await prisma.warehouseCycleCount.findUnique({
+          where: { countCode: input.countCode },
+          include: { lines: true },
+        });
+        if (cycleCountSubmissionMatches(existing, req.distributorId, input)) {
+          return res.status(200).json({ success: true, cycleCount: existing, replayed: true });
+        }
+        if (existing) {
+          return res.status(409).json({
+            success: false,
+            code: "CYCLE_COUNT_CODE_CONFLICT",
+            message: "This cycle count code is already in use for different count details.",
+          });
+        }
+      } catch (lookupError) {
+        logger.error("Distributor cycle count replay lookup failed.", {
+          errorCode: lookupError.code || null,
+          errorMessage: lookupError.message,
+          correlationId: req.correlationId || null,
+        });
+      }
+    }
+    if (error.code === "P2003") {
+      error = fail("The cycle count includes an unknown SKU.", "INVALID_CYCLE_COUNT_SKU", 400);
+    } else if (error.code === "P2002") {
+      error = fail("The cycle count code or SKU lines conflict with an existing count. Start a new count.", "CYCLE_COUNT_CODE_CONFLICT", 409);
+    } else if (error.code === "P2021" || error.code === "P2022") {
+      error = fail("Warehouse cycle-count storage is unavailable; apply the warehouse database migration.", "WAREHOUSE_SCHEMA_NOT_READY", 503);
+    } else if (error.code === "P2034") {
+      error = fail("The warehouse inventory changed while the count was being recorded. Retry the same count.", "CYCLE_COUNT_RETRY", 409);
+    }
+    if (!error.statusCode) {
+      logger.error("Distributor cycle count failed.", {
+        errorCode: error.code || null,
+        errorMessage: error.message,
+        correlationId: req.correlationId || null,
+      });
+    }
     return respondError(res, error);
   }
 };

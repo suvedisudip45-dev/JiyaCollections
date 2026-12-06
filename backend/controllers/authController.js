@@ -300,7 +300,7 @@ export const verifyPasswordResetOtp = async (req, res) => {
 export const resetPasswordWithTfaToken = async (req, res) => {
   try {
     const portal = String(req.body?.portal || "").trim().toUpperCase();
-    const encryptedPortals = new Set(["ADMIN", "MANUFACTURER", "DISTRIBUTOR", "DRIVER", "MARKETING_PARTNER"]);
+    const encryptedPortals = new Set(["CUSTOMER", "ADMIN", "MANUFACTURER", "DISTRIBUTOR", "DRIVER", "MARKETING_PARTNER"]);
     const newPassword = encryptedPortals.has(portal)
       ? decryptPasswordEnvelope(req.body?.newPasswordEnvelope, { expectedPurpose: "PASSWORD_RESET_NEW" })
       : req.body?.newPassword;

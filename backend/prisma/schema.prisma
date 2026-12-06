@@ -3413,6 +3413,7 @@ model StockTransferShipment {
   bookingIdempotencyKey   String?                      @unique @db.VarChar(191)
   bookingRequestHash      String?                      @db.VarChar(64)
   deliveryPartner         String?                      @db.VarChar(191)
+  deliveryContactPhone    String?                      @db.VarChar(32)
   trackingNumber          String?                      @db.VarChar(191)
   externalReference       String?                      @db.VarChar(191)
   ncmOrderId              String?                      @unique @db.VarChar(64)

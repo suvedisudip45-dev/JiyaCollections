@@ -250,7 +250,7 @@ const Login = () => {
     }
   }, [token, redirectTo]);
 
-  const passwordResetEnabled = import.meta.env.VITE_PASSWORD_RESET_ENABLED === "true";
+  const passwordResetEnabled = import.meta.env.VITE_PASSWORD_RESET_ENABLED !== "false";
 
   if (passwordResetEnabled && showForgotPassword) {
     return (

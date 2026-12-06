@@ -599,10 +599,12 @@ saving, and dispatch remains blocked until all checks have been saved as passed.
    and packaging notes are also captured. The backend stores these details and
    maps them to NCM's documented `package`, `instruction`, and `weight` fields.
    Package type/dimensions are not sent as undocumented API fields. The local
-   path requires an `Idempotency-Key`, carrier name, optional
-   tracking/external reference/freight, and lines/quantities. Both paths check
-   the request belongs to the logged-in manufacturer and quantities remain
-   approved/available.
+   path requires an `Idempotency-Key`, carrier name, local freight contact
+   number, positive freight charge, and lines/quantities; tracking and external
+   reference are optional. The contact number is saved on the shipment and
+   shown to Admin, manufacturer, and distributor users for follow-up. Both
+   paths check the request belongs to the logged-in manufacturer and quantities
+   remain approved/available.
    NCM origin and destination branches are checked against the active
    synchronized NCM branch catalog. A matching `UNVERIFIED` selection is
    automatically marked verified; an explicitly `REJECTED` branch or a branch
@@ -610,8 +612,8 @@ saving, and dispatch remains blocked until all checks have been saved as passed.
    contact alone does not establish a carrier branch.
 3. Dispatch moves units out of the factory stock and into in-transit stock using
    ledger entries; cost layers may also be allocated to shipment lines.
-4. `StockTransferShipment` records the carrier/booking, package details,
-   tracking data, freight, and shipment state. NCM booking and uncertain
+4. `StockTransferShipment` records the carrier/booking, local freight contact
+   number, package details, tracking data, freight, and shipment state. NCM booking and uncertain
    booking outcomes have a separate admin-resolution endpoint. Saved package
    details are visible to admin, manufacturer, and distributor users.
 5. If the distributor and manufacturer profiles belong to the same account,

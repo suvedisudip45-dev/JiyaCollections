@@ -1,6 +1,7 @@
 /* eslint-disable react/prop-types */
 import { useState } from "react";
 import axios from "axios";
+import { encryptPassword, getPasswordPolicyError } from "../utils/passwordEncryption";
 
 const PasswordResetFlow = ({ backendUrl, onBack, onComplete }) => {
   const [step, setStep] = useState("phone");
@@ -40,11 +41,24 @@ const PasswordResetFlow = ({ backendUrl, onBack, onComplete }) => {
         setTfaToken(response.data.tfaToken);
         setStep("password");
       } else {
+        const policyError = getPasswordPolicyError(newPassword);
+        if (policyError) {
+          setError(policyError);
+          return;
+        }
+        if (newPassword !== confirmPassword) {
+          setError("New passwords do not match.");
+          return;
+        }
+        const [newPasswordEnvelope, confirmPasswordEnvelope] = await Promise.all([
+          encryptPassword(newPassword, "PASSWORD_RESET_NEW", backendUrl),
+          encryptPassword(confirmPassword, "PASSWORD_RESET_CONFIRM", backendUrl),
+        ]);
         const response = await axios.post(`${backendUrl}/api/auth/password-reset/complete`, {
           challengeId,
           tfaToken,
-          newPassword,
-          confirmPassword,
+          newPasswordEnvelope,
+          confirmPasswordEnvelope,
           portal: "CUSTOMER",
         });
         if (response.data.success) onComplete();
@@ -97,7 +111,7 @@ const PasswordResetFlow = ({ backendUrl, onBack, onComplete }) => {
               placeholder="98XXXXXXXX"
               className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm outline-none focus:border-black"
             />
-            <p className="text-xs leading-5 text-gray-500">Both details must match an active customer account. We send a code by SMS only. Password reset is limited to once every 7 days and three times per month.</p>
+            <p className="text-xs leading-5 text-gray-500">Both details must match an active customer account. We send a code by SMS only. Requests are limited to once every 7 days and three times per month.</p>
           </>
         )}
         {step === "otp" && (
@@ -130,9 +144,10 @@ const PasswordResetFlow = ({ backendUrl, onBack, onComplete }) => {
               maxLength={128}
               value={newPassword}
               onChange={(event) => setNewPassword(event.target.value)}
-              placeholder="At least 8 characters"
+              placeholder="At least 8 characters with upper/lowercase, number, and symbol"
               className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm outline-none focus:border-black"
             />
+            <p className="text-xs leading-5 text-gray-500">Use at least 8 characters with uppercase and lowercase letters, a number, and a special character.</p>
             <label htmlFor="customer-confirm-password" className="block text-sm font-medium">Confirm new password</label>
             <input
               id="customer-confirm-password"

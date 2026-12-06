@@ -532,6 +532,17 @@ const FactoryTransfers = () => {
       toast.error("Enter the manual carrier name.");
       return;
     }
+    const contactPhone = String(details.deliveryContactPhone || "").trim();
+    const contactPhoneDigits = contactPhone.replace(/\D/g, "");
+    if (mode === "MANUAL" && (
+      contactPhone.length > 32 ||
+      !/^\+?[0-9 ()-]+$/.test(contactPhone) ||
+      contactPhoneDigits.length < 7 ||
+      contactPhoneDigits.length > 15
+    )) {
+      toast.error("Enter a valid local freight contact number.");
+      return;
+    }
     if (mode === "MANUAL" && (!Number.isFinite(Number(details.freightCharge)) || Number(details.freightCharge) <= 0)) {
       toast.error("Enter a positive local delivery cost paid by the manufacturer.");
       return;
@@ -568,6 +579,7 @@ const FactoryTransfers = () => {
             lines: requestLines.map(({ lineId, quantity }) => ({ lineId, quantity })),
             ...(mode === "MANUAL" ? {
               deliveryPartner: details.deliveryPartner,
+              deliveryContactPhone: details.deliveryContactPhone,
               trackingNumber: details.trackingNumber,
               externalReference: details.externalReference,
               freightCharge: details.freightCharge || null,
@@ -895,6 +907,19 @@ const FactoryTransfers = () => {
                         aria-label="Local delivery cost paid by manufacturer"
                       />
                     </label>
+                    <label className="text-xs font-medium text-slate-700">
+                      Local freight contact number *
+                      <input
+                        type="tel"
+                        required
+                        maxLength={32}
+                        value={carrierDetails[transfer.id]?.deliveryContactPhone || ""}
+                        onChange={(event) => updateCarrier(transfer.id, "deliveryContactPhone", event.target.value)}
+                        placeholder="Carrier contact number"
+                        className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                        aria-label="Local freight contact number"
+                      />
+                    </label>
                   </>
                 )}
                 <button onClick={() => dispatch(transfer)} disabled={savingId === transfer.id || !checklistReady(transfer, checklistDrafts[transfer.id])} className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
@@ -936,6 +961,14 @@ const FactoryTransfers = () => {
                     {shipment.freightPaidAmount !== null && shipment.freightPaidAmount !== undefined && ` · Paid NPR ${Number(shipment.freightPaidAmount).toFixed(2)} · outstanding NPR ${Math.max(0, Number(shipment.freightCharge || 0) - Number(shipment.freightPaidAmount || 0)).toFixed(2)}`}
                     {shipment.freightSettlementStatus && ` · Reimbursement ${shipment.freightSettlementStatus.replaceAll("_", " ")}`}
                     {shipment.ncmPaymentStatus && ` · NCM payment ${shipment.ncmPaymentStatus}`}
+                    {shipment.deliveryContactPhone && (
+                      <p className="mt-1 text-xs">
+                        Local freight contact:{" "}
+                        <a className="font-semibold text-blue-700 underline" href={`tel:${shipment.deliveryContactPhone}`}>
+                          {shipment.deliveryContactPhone}
+                        </a>
+                      </p>
+                    )}
                   </div>
                 )}
                 {shipment.lines?.some((line) => line.uncostedQuantity > 0) && (
