@@ -1,8 +1,6 @@
-import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
 import { prisma } from "../config/db.js";
-import { decryptAES } from "../utils/crypto.js";
 import {
   getPartnerById,
   getPartnerCampaigns,
@@ -14,7 +12,10 @@ import {
   validatePartnerQr,
 } from "../services/marketingPartnerService.js";
 import { assignAccountRole } from "../services/rbacService.js";
-import { setRefreshCookie } from "../utils/refreshCookie.js";
+import { login as unifiedLogin } from "./authController.js";
+import { decryptPasswordEnvelope } from "../utils/passwordEncryption.js";
+import { validateStrongPassword } from "../utils/passwordPolicy.js";
+import { logAuthEvent } from "../services/authService.js";
 
 const sendError = (res, error) => {
   const status =
@@ -28,66 +29,22 @@ const sendError = (res, error) => {
 };
 
 // POST /partner/login
-export const partnerLogin = async (req, res) => {
-  const ipAddress = req.ip || req.headers["x-forwarded-for"] || "";
-  const userAgent = req.headers["user-agent"] || "";
-  try {
-    const { email, password, encryptedPassword, iv } = req.body;
-    if (!email) return res.status(400).json({ success: false, message: "Email is required." });
-
-    let plainPassword;
-    if (encryptedPassword && iv) {
-      try {
-        plainPassword = decryptAES(encryptedPassword, iv);
-      } catch {
-        return res.status(400).json({ success: false, message: "Invalid encrypted credentials." });
-      }
-    } else if (password) {
-      plainPassword = password;
-    } else {
-      return res.status(400).json({ success: false, message: "Password is required." });
-    }
-
-    const { authenticateAccount } = await import("../services/authService.js");
-    const authResult = await authenticateAccount({
-      identifier: email,
-      password: plainPassword,
-      targetPortal: "MARKETING_PARTNER",
-      ipAddress,
-      userAgent,
-      correlationId: req.correlationId || null,
-    });
-
-    setRefreshCookie(res, "MARKETING_PARTNER", authResult.refreshToken, authResult.refreshTokenExpiresAt);
-    return res.json({
-      success: true,
-      token: authResult.accessToken,
-      accessToken: authResult.accessToken,
-      refreshTokenExpiresAt: authResult.refreshTokenExpiresAt,
-      partner: {
-        id: authResult.profile.id,
-        code: authResult.profile.code,
-        name: authResult.profile.name,
-        email: authResult.profile.email,
-        status: authResult.profile.status,
-      },
-    });
-  } catch (error) {
-    console.log(error);
-    const status = error.message?.includes("pending") || error.message?.includes("suspended") ? 403 : 401;
-    return res.status(status).json({ success: false, message: error.message || "Login failed. Please try again." });
-  }
+export const partnerLogin = (req, res) => {
+  req.body = { ...(req.body || {}), portal: "MARKETING_PARTNER", targetPortal: "MARKETING_PARTNER" };
+  return unifiedLogin(req, res);
 };
 
 // POST /partner/signup
 export const partnerSignup = async (req, res) => {
   try {
-    const { name, email, password, contactPhone, website, address } = req.body || {};
+    const { name, email, passwordEnvelope, contactPhone, website, address } = req.body || {};
     const normalizedEmail = String(email || "").trim().toLowerCase();
-    if (!String(name || "").trim() || !normalizedEmail || !password) {
+    if (!String(name || "").trim() || !normalizedEmail || !passwordEnvelope) {
       return res.status(400).json({ success: false, message: "Business name, email, and password are required." });
     }
-    if (String(password).length < 8) return res.status(400).json({ success: false, message: "Password must be at least 8 characters." });
+    const password = decryptPasswordEnvelope(passwordEnvelope, { expectedPurpose: "PARTNER_SIGNUP" });
+    const policyError = validateStrongPassword(password);
+    if (policyError) return res.status(400).json({ success: false, message: policyError });
 
     const existing = await prisma.authAccount.findUnique({ where: { email: normalizedEmail }, select: { id: true } });
     if (existing) return res.status(409).json({ success: false, message: "An account with this email already exists." });
@@ -127,8 +84,12 @@ export const partnerSignup = async (req, res) => {
     return res.status(201).json({ success: true, message: "Signup submitted. An administrator must verify your account and assign your partner code before login." });
   } catch (error) {
     if (error.code === "P2002") return res.status(409).json({ success: false, message: "An account with this email already exists." });
-    console.log(error);
-    return res.status(500).json({ success: false, message: error.message || "Signup failed. Please try again." });
+    const statusCode = error.statusCode || (error.code === "INVALID_PASSWORD_ENVELOPE" ? 400 : 500);
+    return res.status(statusCode).json({
+      success: false,
+      message: statusCode >= 500 ? "Signup could not be completed." : error.message || "Signup failed.",
+      code: error.code,
+    });
   }
 };
 
@@ -257,26 +218,65 @@ export const updateProfile = async (req, res) => {
 // POST /partner/change-password
 export const changePassword = async (req, res) => {
   try {
-    const { currentPassword, newPassword } = req.body;
+    const currentPassword = decryptPasswordEnvelope(req.body?.currentPasswordEnvelope, {
+      expectedPurpose: "PASSWORD_CHANGE_CURRENT",
+    });
+    const newPassword = decryptPasswordEnvelope(req.body?.newPasswordEnvelope, {
+      expectedPurpose: "PASSWORD_CHANGE_NEW",
+    });
     if (!currentPassword || !newPassword) {
       return res.status(400).json({ success: false, message: "Both current and new password are required." });
     }
+    const policyError = validateStrongPassword(newPassword);
+    if (policyError) return res.status(400).json({ success: false, message: policyError });
+
     const partner = await prisma.marketingPartner.findUnique({
       where: { id: req.partnerId },
-      select: { id: true, passwordHash: true },
+      select: { id: true, accountId: true },
     });
-    if (!partner || !partner.passwordHash) {
+    const account = partner?.accountId
+      ? await prisma.authAccount.findUnique({ where: { id: partner.accountId } })
+      : null;
+    if (!partner || !account) {
       return res.status(404).json({ success: false, message: "Partner not found." });
     }
-    const isMatch = await bcrypt.compare(currentPassword, partner.passwordHash);
+    const isMatch = await bcrypt.compare(currentPassword, account.passwordHash);
     if (!isMatch) {
       return res.status(400).json({ success: false, message: "Incorrect current password." });
     }
+    if (currentPassword === newPassword) {
+      return res.status(400).json({ success: false, message: "New password must be different from the current password." });
+    }
+
     const newHash = await bcrypt.hash(newPassword, 10);
-    await prisma.marketingPartner.update({
-      where: { id: req.partnerId },
-      data: { passwordHash: newHash },
+    const now = new Date();
+    await prisma.$transaction([
+      prisma.authAccount.update({
+        where: { id: account.id },
+        data: { passwordHash: newHash, passwordChangedAt: now, mustChangePassword: false },
+      }),
+      prisma.marketingPartner.update({
+        where: { id: req.partnerId },
+        data: { passwordHash: newHash },
+      }),
+    ]);
+    await logAuthEvent({
+      accountId: account.id,
+      identifier: account.email,
+      action: "PASSWORD_CHANGED",
+      role: "MARKETING_PARTNER",
+      portal: "MARKETING_PARTNER",
+      ipAddress: req.ip || "",
+      userAgent: req.headers["user-agent"] || "",
+      correlationId: req.correlationId || null,
+      status: "SUCCESS",
     });
     return res.json({ success: true, message: "Password updated successfully." });
-  } catch (error) { return sendError(res, error); }
+  } catch (error) {
+    return res.status(error.statusCode || (error.code === "INVALID_PASSWORD_ENVELOPE" ? 400 : 500)).json({
+      success: false,
+      message: error.statusCode >= 500 ? "Password could not be changed." : error.message || "Password could not be changed.",
+      code: error.code,
+    });
+  }
 };

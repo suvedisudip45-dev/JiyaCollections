@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import axios from "axios";
 import { ArrowLeft, ArrowRight, CheckCircle2, KeyRound, Loader2, MessageSquareText } from "lucide-react";
 import OtpInput from "./OtpInput";
+import { encryptPassword, getPasswordPolicyError } from "../utils/passwordEncryption";
 
 const PasswordResetFlow = ({ backendUrl, portal, onBack, onComplete }) => {
   const portalLabel = {
@@ -48,11 +49,24 @@ const PasswordResetFlow = ({ backendUrl, portal, onBack, onComplete }) => {
         setTfaToken(response.data.tfaToken);
         setStep("password");
       } else {
+        const policyError = getPasswordPolicyError(newPassword);
+        if (policyError) {
+          setError(policyError);
+          return;
+        }
+        if (newPassword !== confirmPassword) {
+          setError("New passwords do not match.");
+          return;
+        }
+        const [newPasswordEnvelope, confirmPasswordEnvelope] = await Promise.all([
+          encryptPassword(newPassword, "PASSWORD_RESET_NEW", backendUrl),
+          encryptPassword(confirmPassword, "PASSWORD_RESET_CONFIRM", backendUrl),
+        ]);
         const response = await axios.post(`${backendUrl}/api/auth/password-reset/complete`, {
           challengeId,
           tfaToken,
-          newPassword,
-          confirmPassword,
+          newPasswordEnvelope,
+          confirmPasswordEnvelope,
           portal,
         });
         if (response.data.success) onComplete();
@@ -164,6 +178,7 @@ const PasswordResetFlow = ({ backendUrl, portal, onBack, onComplete }) => {
                 placeholder="At least 8 characters"
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-sm text-white outline-none focus:border-emerald-500"
               />
+              <p className="text-xs leading-5 text-slate-400">Use at least 8 characters with uppercase and lowercase letters, a number, and a special character.</p>
               <label className="block text-sm font-medium text-slate-200" htmlFor="reset-confirm-password">Confirm new password</label>
               <input
                 id="reset-confirm-password"

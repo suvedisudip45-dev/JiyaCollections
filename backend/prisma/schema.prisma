@@ -633,11 +633,51 @@ model Product {
   manufacturerProductionCostLayers ManufacturerInventoryCostLayer[]
   inventorySkus                    InventorySku[]
   deliveryChargeNegotiations       DistributorDeliveryChargeNegotiation[]
+  marketingCampaignRule            MarketingCampaignProductRule?
+  collectionMemberships            StorefrontCollectionProduct[]
 
   @@index([published])
   @@index([category])
   @@index([bestseller])
   @@index([deletedAt])
+}
+
+model StorefrontCollection {
+  id                    String                      @id @default(uuid())
+  name                  String                      @db.VarChar(191)
+  slug                  String                      @unique @db.VarChar(191)
+  type                  String                      @default("CURATED") @db.VarChar(24) // CURATED | COLLABORATION | HANDMADE
+  description           String?                     @db.Text
+  cardImage             String?                     @db.Text
+  bannerImage           String?                     @db.Text
+  isFeatured            Boolean                     @default(false)
+  isPublished           Boolean                     @default(false)
+  sortOrder             Int                         @default(0)
+  startsAt              DateTime?
+  endsAt                DateTime?
+  rightsHolderName      String?                     @db.VarChar(191)
+  rightsReference       String?                     @db.VarChar(191)
+  rightsApprovedAt      DateTime?
+  rightsValidUntil      DateTime?
+  createdAt             DateTime                    @default(now())
+  updatedAt             DateTime                    @updatedAt
+  products              StorefrontCollectionProduct[]
+
+  @@index([isPublished, isFeatured, sortOrder])
+  @@index([type, isPublished])
+}
+
+model StorefrontCollectionProduct {
+  collectionId String              @db.VarChar(191)
+  productId    String              @db.VarChar(191)
+  sortOrder    Int                 @default(0)
+  createdAt    DateTime            @default(now())
+  collection   StorefrontCollection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  product      Product             @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([collectionId, productId])
+  @@index([productId, sortOrder])
+  @@index([collectionId, sortOrder])
 }
 
 model ComboBundle {
@@ -775,7 +815,7 @@ model OrderAdminPaymentReceipt {
   orderId                   String   @unique
   idempotencyKey            String   @unique @db.VarChar(191)
   amount                    Decimal  @db.Decimal(20, 2)
-  tenderMethod              String   @db.VarChar(32) // BANK_TRANSFER | QR_PAYMENT
+  tenderMethod              String   @db.VarChar(32) // CASH | BANK_TRANSFER | QR_PAYMENT
   externalPaymentReference  String   @db.VarChar(191)
   financialAccountId        String   @db.VarChar(191)
   cashTransactionId         String   @unique @db.VarChar(191)
@@ -3412,6 +3452,7 @@ model StockTransferShipment {
   bookingIdempotencyKey   String?                      @unique @db.VarChar(191)
   bookingRequestHash      String?                      @db.VarChar(64)
   deliveryPartner         String?                      @db.VarChar(191)
+  deliveryContactPhone    String?                      @db.VarChar(32)
   trackingNumber          String?                      @db.VarChar(191)
   externalReference       String?                      @db.VarChar(191)
   ncmOrderId              String?                      @unique @db.VarChar(64)
@@ -3791,10 +3832,22 @@ model MarketingCampaign {
   batches             MarketingCardBatch[]
   cards               MarketingCard[]
   benefits            MarketingBenefit[]
+  productRules        MarketingCampaignProductRule[]
   settlements         MarketingPartnerSettlement[]
 
   @@index([marketingPartnerId, status])
   @@index([targetScopeType, targetProvince, targetDistrict], map: "MktCampaign_scope_province_district_idx")
+}
+
+model MarketingCampaignProductRule {
+  productId  String            @id
+  campaignId String
+  createdAt  DateTime          @default(now())
+  updatedAt  DateTime          @updatedAt
+  product    Product           @relation(fields: [productId], references: [id], onDelete: Cascade)
+  campaign   MarketingCampaign @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+
+  @@index([campaignId])
 }
 
 model MarketingCardBatch {
@@ -3821,6 +3874,7 @@ model MarketingCard {
   isPublic               Boolean                      @default(false)
   campaignId             String
   batchId                String
+  serialNumber           Int                          @default(0)
   assignedManufacturerId String?
   assignedDistributorId  String?
   hasBenefit             Boolean                      @default(false)
@@ -3848,6 +3902,7 @@ model MarketingCard {
   benefitRedemptions     MarketingBenefitRedemption[]
 
   @@index([campaignId, physicalStatus])
+  @@index([campaignId, physicalStatus, serialNumber])
   @@index([partnerId, campaignId, physicalStatus])
   @@index([assignedManufacturerId, physicalStatus])
   @@index([assignedDistributorId, physicalStatus])
@@ -3988,6 +4043,7 @@ model MarketingCardEvent {
 
   @@index([cardId, createdAt])
   @@index([eventType, createdAt])
+  @@index([referenceId, eventType, cardId])
 }
 
 model MarketingPartnerSettlement {

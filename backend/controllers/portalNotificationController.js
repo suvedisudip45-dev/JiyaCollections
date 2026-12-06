@@ -1,6 +1,7 @@
 import {
   getPortalNotificationUnreadCount,
   listPortalNotifications,
+  markAllPortalNotificationsRead,
   markPortalNotificationRead,
 } from "../services/portalNotificationService.js";
 
@@ -54,6 +55,23 @@ export const markPortalNotificationReadController = async (req, res) => {
     return res.status(error.statusCode || 500).json({
       success: false,
       message: error.statusCode ? error.message : "Unable to update notification.",
+      ...(error.code ? { code: error.code } : {}),
+    });
+  }
+};
+
+export const markAllPortalNotificationsReadController = async (req, res) => {
+  try {
+    const result = await markAllPortalNotificationsRead({
+      recipientAccountId: req.auth.accountId,
+      recipientRole: req.auth.role,
+    });
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    logControllerError("markAllPortalNotificationsRead", error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.statusCode ? error.message : "Unable to update notifications.",
       ...(error.code ? { code: error.code } : {}),
     });
   }

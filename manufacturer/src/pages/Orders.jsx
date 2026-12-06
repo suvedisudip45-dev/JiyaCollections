@@ -19,6 +19,7 @@ import {
 import { useManufacturer } from "../context/ManufacturerContext";
 import StatusBadge from "../components/StatusBadge";
 import ShippingLabelModal from "../components/ShippingLabelModal";
+import OrderReportModal from "../components/OrderReportModal";
 import Pagination from "../components/Pagination";
 
 const Orders = () => {
@@ -62,6 +63,8 @@ const Orders = () => {
 
   // Shipping Label Print State
   const [printOrdersList, setPrintOrdersList] = useState(null);
+  const [reportOrders, setReportOrders] = useState(null);
+  const [loadingReport, setLoadingReport] = useState(false);
   const [selectedOrderIds, setSelectedOrderIds] = useState(new Set());
 
   const fetchOrders = useCallback(async () => {
@@ -115,6 +118,60 @@ const Orders = () => {
   }, [fetchOrders]);
 
   const handlePageChange = (nextPage) => setPage(nextPage);
+
+  const handleOpenOrderReport = async () => {
+    if (!token) return;
+    setLoadingReport(true);
+    try {
+      const assignmentsForReport = [];
+      let totalPages = 1;
+      for (let requestedPage = 1; requestedPage <= totalPages; requestedPage += 1) {
+        const response = await axios.get(`${backendUrl}/api/order-assignment/my`, {
+          headers: { token },
+          params: { page: requestedPage, limit: 50 },
+        });
+        if (!response.data.success) {
+          throw new Error(response.data.message || "Could not load orders for the report.");
+        }
+        assignmentsForReport.push(...(response.data.assignments || []));
+        totalPages = Math.max(1, Number(response.data.pagination?.totalPages) || 1);
+      }
+
+      const productionStatuses = ["accepted", "preparing", "quality_check", "letter_ready", "checklist_complete"];
+      const readyStatuses = ["packed", "package_details_complete", "ready_for_pickup"];
+      const completedStatuses = ["picked_up", "in_transit", "arrived_at_destination", "out_for_delivery", "delivered"];
+      const rejectedStatuses = ["rejected", "cancelled"];
+      const query = searchTerm.toLowerCase();
+      const reportRows = assignmentsForReport.filter((item) => {
+        if (activeTab === "pending" && item.status !== "assigned") return false;
+        if (activeTab === "delivery_queue" && item.status !== "on_hold") return false;
+        if (activeTab === "production" && !productionStatuses.includes(item.status)) return false;
+        if (activeTab === "ready" && !readyStatuses.includes(item.status)) return false;
+        if (activeTab === "completed" && !completedStatuses.includes(item.status)) return false;
+        if (activeTab === "rejected" && !rejectedStatuses.includes(item.status)) return false;
+        if (query) {
+          const order = item.order || {};
+          const address = order.address || {};
+          const orderId = (order.id || item.orderId || "").toLowerCase();
+          const name = (address.name || address.firstName || "").toLowerCase();
+          const phone = (address.phone || "").toLowerCase();
+          const city = (address.city || "").toLowerCase();
+          if (![orderId, name, phone, city].some((value) => value.includes(query))) return false;
+        }
+        return true;
+      });
+
+      if (!reportRows.length) {
+        toast.info("No orders match the current list filters.");
+        return;
+      }
+      setReportOrders(reportRows);
+    } catch (error) {
+      toast.error(error.response?.data?.message || error.message || "Could not prepare the order report.");
+    } finally {
+      setLoadingReport(false);
+    }
+  };
 
   const handleRejectSubmit = async (e) => {
     e.preventDefault();
@@ -227,6 +284,15 @@ const Orders = () => {
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleOpenOrderReport}
+            disabled={loadingReport}
+            className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-xs hover:bg-slate-50 disabled:cursor-wait disabled:opacity-60"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            {loadingReport ? "Preparing..." : "Print Order Report"}
+          </button>
           {selectedOrderIds.size > 0 && (
             <button
               onClick={handlePrintSelected}
@@ -702,6 +768,14 @@ const Orders = () => {
       )}
 
       {/* 4x6 Thermal Courier Label Modal */}
+      {reportOrders && (
+        <OrderReportModal
+          orders={reportOrders}
+          currency={currency}
+          title="Distributor Orders Report"
+          onClose={() => setReportOrders(null)}
+        />
+      )}
       {printOrdersList && (
         <ShippingLabelModal
           orders={printOrdersList}

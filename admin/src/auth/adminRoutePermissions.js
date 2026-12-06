@@ -18,6 +18,7 @@ export const ADMIN_ROUTE_PERMISSIONS = {
   "/accounting-health": ["accounting:coa_read", "accounting:journal_read", "accounting:subledger_read"],
   "/add": ["product:create"],
   "/list": ["product:list_admin", "product:create", "product:update", "product:delete"],
+  "/collections": ["product:list_admin", "product:create", "product:update"],
   "/inventory": ["inventory:admin_read_all"],
   "/cogs": ["cogs:read"],
   "/special-offers": ["offer:list", "offer:create", "offer:update", "offer:delete"],
@@ -62,7 +63,7 @@ export const ADMIN_ROUTE_PERMISSIONS = {
 };
 
 export const ADMIN_SECTION_PERMISSIONS = {
-  catalog: ["product:create", "product:update", "product:delete", "category:create", "category:delete", "combo_bundle:create", "combo_bundle:update", "combo_bundle:delete", "subcategory:create", "subcategory:update", "subcategory:delete", "color:create", "color:delete", "offer:list", "offer:create", "offer:update", "offer:delete"],
+  catalog: ["product:create", "product:update", "product:delete", "product:list_admin", "category:create", "category:delete", "combo_bundle:create", "combo_bundle:update", "combo_bundle:delete", "subcategory:create", "subcategory:update", "subcategory:delete", "color:create", "color:delete", "offer:list", "offer:create", "offer:update", "offer:delete"],
   sales: ["order:list_admin", "order:control", "order:admin_create", "product:sales_analytics_read"],
   supply: ["assignment:admin_list", "order:control", "delivery:admin_list", "manufacturer:admin_list", "manufacturer:admin_detail", "manufacturer:production_admin", "distributor:admin_list", "distributor:admin_stock_return", "inventory:admin_read_all", "inventory:admin_low_stock", "transfer:admin_read"],
   marketing: ["marketing_card:admin_manage", "marketing_card:own_store_manage", "marketing_card:custom_assign"],

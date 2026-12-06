@@ -3,6 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 
 const LABELS = {
   shop: "Shop",
+  collections: "Collections",
   "combo-bundles": "Combo Bundles",
   about: "About",
   contact: "Contact",
@@ -21,6 +22,7 @@ const Breadcrumbs = () => {
   const { pathname } = useLocation();
   const segments = pathname.split("/").filter(Boolean);
   if (segments[0] === "login" || segments[0] === "product") return null;
+  if (segments[0] === "collections" && segments.length > 1) return null;
   const crumbs = [{ label: "Home", to: "/" }];
   let path = "";
 

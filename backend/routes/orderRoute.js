@@ -14,6 +14,7 @@ import {
   updateAdminOrderAddressControl,
   adjustAdminOrderPriceControl,
   recordAdminOrderBankPaymentControl,
+  recordAdminOrderCodReceiptControl,
   cancelAdminOrderControl,
 } from "../controllers/adminOrderControlController.js";
 import { authenticate, authorize } from "../middleware/unifiedAuth.js";
@@ -66,6 +67,15 @@ orderRouter.post(
   authorize("order:control"),
   authorize("finance:receivable_collect"),
   recordAdminOrderBankPaymentControl,
+);
+orderRouter.post(
+  "/admin/control/:orderId/cod-receipt",
+  authenticate,
+  requireAdminOrderControl,
+  authorize("order:control"),
+  authorize("finance:receivable_collect"),
+  authorize("finance:treasury_read"),
+  recordAdminOrderCodReceiptControl,
 );
 orderRouter.post(
   "/admin/control/:orderId/cancel",

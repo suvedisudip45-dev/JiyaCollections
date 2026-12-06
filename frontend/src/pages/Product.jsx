@@ -937,6 +937,15 @@ const Product = () => {
                   {productData.subCategory}
                 </span>
               )}
+              {(productData.collections || []).map((collection) => (
+                <Link
+                  key={collection.id}
+                  to={`/collections/${collection.slug}`}
+                  className="rounded-md border border-[var(--line)] bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[var(--ink)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                >
+                  {collection.name}
+                </Link>
+              ))}
               {Boolean(productData.isUnisex || productData.unisex) && (
                 <span className="text-[11px] font-bold uppercase tracking-widest text-indigo-700 bg-indigo-50 border border-indigo-200/80 px-2.5 py-0.5 rounded-md flex items-center gap-1">
                   <span>Unisex</span>

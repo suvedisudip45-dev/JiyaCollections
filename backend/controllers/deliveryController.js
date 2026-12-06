@@ -314,10 +314,15 @@ export const adminReconcileDelivery = async (req, res) => {
     const delivery = await reconcileDelivery(req.params.id, { actorId: req.auth?.accountId || null });
     res.json({ success: true, delivery });
   } catch (error) {
-    res.status(error.code === "DELIVERY_NOT_FOUND" ? 404 : 502).json({
+    const statusCode = error.code === "DELIVERY_NOT_FOUND"
+      ? 404
+      : error.code === "NCM_RECONCILIATION_FETCH_FAILED"
+        ? 502
+        : error.statusCode || 500;
+    res.status(statusCode).json({
       success: false,
       code: error.code || "NCM_RECONCILIATION_FAILED",
-      message: error.message,
+      message: error.message || "Unable to reconcile this delivery.",
     });
   }
 };

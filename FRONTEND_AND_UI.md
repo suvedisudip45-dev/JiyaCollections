@@ -83,6 +83,8 @@ The storefront app is bootstrapped through `frontend/src/App.jsx` and includes r
 | --- | --- |
 | `/` | Home |
 | `/shop` | Product collection |
+| `/collections` | Published collaboration, handmade, and curated collection directory |
+| `/collections/:slug` | Collection landing page with category filters and assigned products |
 | `/combo-bundles` | Bundle directory |
 | `/combo-bundles/:slug` | Single bundle view |
 | `/product/:productId` | Product detail |
@@ -101,13 +103,13 @@ The home-page hero always includes four fixed destinations: Shop Men, Shop Women
 
 ### Storefront SEO
 
-- The storefront sets route-specific titles, descriptions, canonical URLs, Open Graph/Twitter metadata, and JSON-LD for the online store, product offers, breadcrumbs, and loaded collection items. Product ratings are included only when verified review data exists; private customer routes use `noindex,nofollow`.
+- The storefront sets route-specific titles, descriptions, canonical URLs, Open Graph/Twitter metadata, and JSON-LD for the online store, product offers, breadcrumbs, and loaded collection items. Public collection pages and their product links are included in the generated sitemap when the collection API is reachable. Product ratings are included only when verified review data exists; private customer routes use `noindex,nofollow`.
 - `frontend/public/robots.txt` allows public crawling. When a canonical site URL is configured, the production build generates `sitemap.xml` from public landing pages and, when the public backend catalog is reachable, published products and their categories. A catalog fetch failure is reported and leaves a landing-page-only sitemap.
 - Set `VITE_SITE_URL` to the finalized HTTPS storefront origin in Netlify. Until then, the primary Netlify `URL` is used during builds and the current browser origin is used for runtime canonical links.
 - Configure real customer contact details in Admin > Storefront Content. Legacy placeholder US/Aama contact details are cleared and blank values are permitted.
 - Search visibility depends on the final production domain, useful product/category copy, performance, external reputation, and Google Search Console; these technical changes do not guarantee a particular ranking.
 
-Customer, manufacturer, distributor, and driver login screens expose a **Forgot password?** flow. Recovery collects the account email and phone number, which must both match the active account for the selected portal; driver recovery also requires an active linked driver and distributor. It shows the masked SMS destination returned by the API, verifies the SMS code, requires matching new-password and confirmation fields, and returns the user to normal sign-in. It does not offer email recovery or automatically log the user in. Driver recovery and provisioning remain restricted outside development and test until production SMS delivery, shared rate limiting, staging verification, and the operational recovery procedure are complete.
+Customer, manufacturer, distributor, and driver login screens expose a **Forgot password?** flow (the customer entry is enabled unless `VITE_PASSWORD_RESET_ENABLED=false`). Customer sign-in does not require OTP-based login 2FA; SMS OTP is used only in its password-recovery flow. Recovery collects the account email and phone number, which must both match the active account for the selected portal; driver recovery also requires an active linked driver and distributor. It shows the masked SMS destination returned by the API, verifies the SMS code, and encrypts the matching new-password and confirmation fields using the portal's password envelope before submission. Passwords must contain at least 8 characters, including uppercase and lowercase letters, a number, and a special character. Reset requests are limited to one every rolling 7 days and three per UTC calendar month per account; request, verification, and completion endpoints also enforce IP rate limits. The flow returns the user to normal sign-in; it does not offer email recovery or automatically log the user in. Driver recovery and provisioning remain restricted outside development and test until production SMS delivery, shared rate limiting, staging verification, and the operational recovery procedure are complete.
 
 ### Key client state
 
@@ -129,6 +131,7 @@ The cart logic includes stock checks by size and color, quantity validation, loc
 The component tree includes:
 
 - `Navbar`
+- `StorefrontCollections` — customer-facing collection directory/detail pages; collection badges link to collection pages, while product category and inventory behavior remains unchanged
 - `OurPolicy`
 - `SearchBar`
 - `Footer`
@@ -136,7 +139,7 @@ The component tree includes:
 - `LatestCollection`
 - `BestSeller`
 - `CategoryShowcase`
-- `ProductItem` — product cards swap to the next non-color gallery image on hover and reveal quick add; the inline size/color selector uses existing cart stock validation. Low-stock badges honor the Admin display flag and actual stock, while zero stock always shows out of stock.
+- `ProductItem` — product cards swap to the next non-color gallery image on hover; narrow screens show a plus control on the product-title row, while wider screens reveal an “Add to cart” button over the image on hover. The size/color selector opens as a compact panel anchored to the image bottom and uses existing cart stock validation. Low-stock badges honor the Admin display flag and actual stock, while zero stock always shows out of stock.
 - `RelatedProducts`
 - `ReviewSection`
 - `NepalMapModal`
@@ -152,12 +155,16 @@ The storefront checkout is designed around server-authoritative pricing rather t
 Storefront checkout submits COD; Admin social-media order entry remains COD.
 In Admin order control, authorized staff can make a fixed-NPR discount or
 increase to the final amount including delivery, and can record a full bank
-transfer/QR prepayment for an unpaid storefront order. Both actions require a
-reason/reference and are locked after payment or carrier/driver handoff.
-Recording payment marks the order paid and clears COD, but leaves delivery
-status unchanged; only confirmed fulfillment marks it delivered. Marketing
-cards are promotional benefits, not payment cards, and no payment gateway or
-payment-provider callback is part of this release.
+transfer/QR prepayment for an unpaid storefront order before handoff. Admins
+can also record a full COD receipt into a selected active Treasury account
+before delivery; self-delivery receipts remain available until delivery
+completes, while NCM receipts are available only before the parcel is sent out
+for delivery and require verified zero COD on the carrier waybill. Receipts
+require a Treasury account and payment reference, post as customer advances,
+and do not change delivery status. Customer order details show **Paid** for
+these recorded receipts. Marketing cards are promotional benefits, not
+payment cards, and no payment gateway or payment-provider callback is part of
+this release.
 
 In Admin order control, a delivered NCM COD order is shown as paid by the
 customer via NCM. The order's recorded-payment flag remains separate from the
@@ -268,7 +275,8 @@ The admin app is structured as a protected workspace with a sidebar layout (`Sid
 
 The top navigation includes a notification bell backed by `/api/portal-notifications`.
 It polls the unread count, loads newest-first batches of ten as the user scrolls,
-and marks a notification read when opened. Admin inbox entries are account-scoped;
+marks a notification read when opened, and can mark all unread notifications
+read for the signed-in Admin account. Admin inbox entries are account-scoped;
 the notification service fans Admin events out only to active Admin accounts.
 The top-right account menu shows the signed-in Admin and profile image, supports
 image updates, and contains logout; the notification bell sits immediately to
@@ -279,11 +287,12 @@ top navigation. It shows order lifecycle updates and new-product announcements
 for active customer accounts. Product announcements are shared records merged
 into the customer feed; opening one records a read receipt for that customer
 without generating a notification row for every customer at publish time. The
-Marketing Partner header also provides the account-scoped inbox. Both use the
-same unread badge, newest-first ten-item scroll pagination, and mark-read
-behavior; neither renders for logged-out visitors. The storefront refreshes its
-unread badge on load, when returning to a visible tab, when opening the inbox,
-and after marking an item read instead of polling continuously.
+customer and Marketing Partner inboxes use the same unread badge, newest-first
+ten-item scroll pagination, and mark-read behavior; both can mark all unread
+items read, including shared product announcements for customers. Neither
+renders for logged-out visitors. The storefront refreshes its unread badge on
+load, when returning to a visible tab, when opening the inbox, and after
+marking items read instead of polling continuously.
 
 ### Admin routes and modules
 
@@ -291,6 +300,7 @@ The application exposes modules such as:
 
 - `/finance`, `/treasury`, `/assets`, `/partners`, `/expenses`, `/tax`
 - `/returns`, `/payables`, `/statements`, `/chart-of-accounts`
+- **Storefront Collections** lets Admins manage curated, collaboration, and handmade storefront groupings. Card and banner images are selected from the device, validated as JPG, PNG, or WebP up to 10 MB, uploaded to Cloudinary, and previewed before saving the collection.
 - Finance dashboard and financial statements accept inclusive Bikram Sambat date ranges (`YYYY-MM-DD`); the backend converts them to Asia/Kathmandu day boundaries before filtering reports. Fiscal periods, journal-entry filters/manual journal dates, general ledger, and trial balance use the same configured BS calendar.
 - Fiscal-year creation uses the shared BS year/month/day selectors for its start and end dates; selectable day values follow the configured month lengths.
 - `/nepali-calendar` lets finance-configure admins add a BS year, Gregorian Baisakh 1 date, and all 12 BS month lengths; saved years are immutable to protect historical date labels, and date ranges validate against saved mappings while weekdays derive from Gregorian dates.
@@ -370,6 +380,7 @@ Legacy balances are intentionally not auto-converted; Finance review and an appr
 - In the NCM batch history, an Admin with `finance:payable_settle` can open **Correct** on a batch and must distinguish an unexecuted remittance from returned funds, provide the external evidence reference and reason, then confirm. The backend reverses all linked journals, cash movements, subledger allocations, and batch-only fee/suspense documents; restores delivery settlement states; and leaves a `REVERSED` batch and audit trail. Legacy batches missing the original delivery state are not automatically corrected.
 - NCM COD remittance confirmation and variance collection/refund/offset are submitted as maker-checker approval requests; neither the Treasury balance nor the settlement/subledger state changes until an independent Admin approves.
 - an authenticated visit to `/` redirects to `/orders`; unmatched admin paths render a 404 page with a return-to-orders link
+- Admin Order Management can print a tabular report for the active Admin-created-orders or website-order monitor scope. The report loads every page matching the active status/search filters, then supports inclusive date range, minimum/maximum order amount, and delivery-status filters before printing or saving as PDF.
 - `/marketing-cards` guides admins through a three-step setup: configure a campaign and offers, generate and print a card batch, then distribute cards. Campaign dates and optional promo media are grouped under collapsed advanced settings; promo uploads are limited to JPEG, PNG, WebP, MP4, or WebM, with backend content validation. Own Store public, partner, and custom-organization assignments use the configured per-account scan cap (default one), plus the existing weekly and organization caps; these cards do not require a delivered order. Distributor stock is separate: an attached Own Store card is bound to the corresponding order, and only that order's customer can scan and claim it after delivery. Distributor-issued cards bypass scan caps, so separate cards attached to multiple delivered orders can each yield one customer claim. Customer-order card attachment and delivery handoff validate distributor ownership against the order's `OrderAssignment`, including automatically allocated orders that do not store a direct `Order.distributorId`. If an attached order card's campaign ends or the card expires before fulfillment, the distributor portal releases it, attempts to attach an available card from an active, unexpired campaign, and blocks fulfillment until a valid replacement is attached. The marketing-partner card list also provides an `Expired` category that automatically includes cards whose campaign status is expired, campaign end date has passed, or card expiry date has passed, without changing their physical inventory status.
 - Marketing partner overview/approval UI is isolated in a reusable component. Partner rows link to `/marketing-partners/:partnerId`, a separate detail page with current/expired campaign filters and campaign, distributor, scan-location, and distribution-location tables. The page requests its partner-scoped aggregate payload from a dedicated API module; analytics access is guarded by `marketing_card:analytics_read`. Admin-created partner credentials are removed; public partner signup and admin approval remain.
 - integrates `react-toastify` for action feedback
@@ -391,7 +402,7 @@ Legacy balances are intentionally not auto-converted; Finance review and an appr
 - Inventory shows on-hand/reserved/available quantities plus total retail/cost estimates based on current product prices, labelled as estimates rather than historical cost-layer valuation. Finance separates balances from paginated transaction and settlement-request histories, exposes monthly target progress and itemized settlement snapshots, and shows delivery units with their locked per-unit rates. Delivery history displays assignment status, self-delivery/NCM type, COD, and recent delivery events.
 - `/manufacturers` retains the existing searchable directory and opens `/manufacturers/:manufacturerId` for dedicated manufacturer details. Profile, factory ledger inventory, production, distributor transfers, finance, accounting transactions, and payable requests are separate permission-filtered sections; history is paginated and loaded per section. Registration and profile editing capture the manufacturer's PAN/VAT type and 9-digit tax ID alongside business/contact/pickup and contract-date fields, synchronize linked login email changes, and leave contract/account status controls to their existing workflow.
 - Distributor Management includes a Service-area coverage tab for assigning active distributors province/district coverage. Allocation prefers stocked exact-district hubs, then stocked same-province hubs, then review-ranked nationwide hubs. The customer Orders page lets customers rate the assigned hub after delivery; order allocation still requires every ordered variant and quantity to be available in distributor-ledger stock.
-- Distributor Hub Orders retains delivery-queued, courier-booked, and delivered assignments so the distributor can open their details, including saved packaging specifications. After queue handoff or carrier booking, the assignment detail is view-only and backend status updates reject fulfillment edits.
+- Distributor Hub Orders retains delivery-queued, courier-booked, and delivered assignments so the distributor can open their details, including saved packaging specifications. After queue handoff or carrier booking, the assignment detail is view-only and backend status updates reject fulfillment edits. Its tabular order report includes all pages matching the active tab and search, with date-range, amount, and delivery-status filters before printing or saving as PDF.
 
 ## 4. Manufacturer and Distributor Portal (`manufacturer/`)
 
@@ -408,6 +419,7 @@ Turning a flag off does not delete loyalty or personalized-letter history. Its r
 The shared top navigation includes a notification bell for Manufacturer,
 Distributor, and Driver workspaces. It displays the current workspace's unread
 count and loads newest-first batches of ten on scroll; clicking an item marks it
+read, and the menu can mark all unread notifications in the active workspace as
 read. Switching workspaces clears and reloads the inbox so notifications remain
 separated by account and active role. Drivers receive manifest assignment
 notifications. Marketing Partners use the separate header bell in their portal.
@@ -490,6 +502,10 @@ the sum of its variants. Expanding a product shows its size/color SKUs, and each
 SKU's details show current counts and the authenticated hub's paginated
 inventory movement history. Existing SKU-oriented inventory consumers retain
 the default API response; Hub Inventory requests product grouping explicitly.
+Cycle counts compare physical counts to on-hand quantities (including reserved
+units) and record variances only; they do not adjust stock, determine
+responsibility, or post accounting entries. Unknown/stale SKU IDs are rejected,
+so refresh the inventory list before recording a count.
 
 Distributor self-delivery and NCM order lists allow selecting orders for a shared compact 80 mm thermal parcel slip. The slip includes recipient and sender contact/location, order and carrier references where available, item variants, quantities, unit and line prices, assigned gifts, totals, and the amount to collect. Print slips separately from dispatch or NCM booking; attach each printed slip to the outside of its parcel. The browser print dialog should use the printer's 80 mm roll setting.
 
@@ -558,7 +574,8 @@ This portal is clearly structured around the backend `marketing-cards` router an
 5. Route access is checked against the route-permission map.
 6. Each module calls the backend APIs for product, order, accounting, or access-management actions.
 7. Marketing Cards includes an Own Store Analytics tab with date, campaign, province, and district filters. It reports campaign and offer redemption totals and actual checkout discounts recorded in Own Store orders; it does not infer a currency amount for partner-store redemptions.
-8. The Returns page displays the distributor assigned to each distributor-handled order, its fulfillment status, and return-received date alongside evidence; settling a verified distributor refund still requires selecting the company treasury payout account.
+8. The Marketing Cards page also lets Admins set, edit, or remove a preferred campaign for each product. A preferred campaign with active stock overrides its minimum-order and geographic targeting rules. Distributor order detail can attach or refresh a card before delivery handoff; campaign choice remains random among matching product preferences, while card serials are consumed in order.
+9. The Returns page displays the distributor assigned to each distributor-handled order, its fulfillment status, and return-received date alongside evidence; settling a verified distributor refund still requires selecting the company treasury payout account.
 
 ### Manufacturer flow
 

@@ -315,6 +315,7 @@ export const decreaseDistributorInventory = async (req, res) => {
           quantity: input.quantity,
           reportedBy: req.auth.accountId,
           reportedByRole: "DISTRIBUTOR",
+          financialResponsibleParty: "UNDETERMINED",
           evidence: [input.evidenceUrl],
           details: input.reason,
         },

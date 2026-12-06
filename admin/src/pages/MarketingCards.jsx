@@ -140,6 +140,7 @@ const TABS = [
   { key: "overview",  label: "📊 Overview & Stats" },
   { key: "analytics", label: "📈 Own Store Analytics" },
   { key: "tracker",   label: "🗃️ Card Tracker" },
+  { key: "product-rules", label: "🎯 Product Campaign Rules" },
   { key: "setup",     label: "⚙️ Setup & Generate" },
 ];
 
@@ -153,6 +154,14 @@ const MarketingCards = ({ token }) => {
   const [partners, setPartners] = useState([]);
   const [campaigns, setCampaigns] = useState([]);
   const [distributors, setDistributors] = useState([]);
+  const [productRules, setProductRules] = useState([]);
+  const [productRulesLoading, setProductRulesLoading] = useState(false);
+  const [productSearch, setProductSearch] = useState("");
+  const [productOptions, setProductOptions] = useState([]);
+  const [productOptionsLoading, setProductOptionsLoading] = useState(false);
+  const [selectedRuleProduct, setSelectedRuleProduct] = useState(null);
+  const [newRuleCampaignId, setNewRuleCampaignId] = useState("");
+  const [savingRuleProductId, setSavingRuleProductId] = useState("");
   const [metrics, setMetrics] = useState(null);
   const [stats, setStats] = useState(null);
 
@@ -216,6 +225,61 @@ const MarketingCards = ({ token }) => {
     } finally { setLoading(false); }
   }, [token]);
 
+  const loadProductRules = useCallback(async () => {
+    setProductRulesLoading(true);
+    try {
+      const response = await axios.get(`${backendUrl}/api/marketing-cards/admin/product-campaign-rules`, {
+        headers: { token },
+      });
+      setProductRules(response.data.rules || []);
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Unable to load product campaign rules.");
+    } finally {
+      setProductRulesLoading(false);
+    }
+  }, [token]);
+
+  const searchCampaignProducts = async () => {
+    const search = productSearch.trim();
+    if (search.length < 2) {
+      toast.error("Enter at least two characters to search products.");
+      return;
+    }
+    setProductOptionsLoading(true);
+    try {
+      const response = await axios.get(`${backendUrl}/api/marketing-cards/admin/product-options`, {
+        headers: { token },
+        params: { search },
+      });
+      setProductOptions(response.data.products || []);
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Unable to search products.");
+    } finally {
+      setProductOptionsLoading(false);
+    }
+  };
+
+  const saveProductCampaignRule = async (productId, campaignId) => {
+    if (!productId || savingRuleProductId) return false;
+    setSavingRuleProductId(productId);
+    try {
+      const response = await axios.put(
+        `${backendUrl}/api/marketing-cards/admin/product-campaign-rules/${encodeURIComponent(productId)}`,
+        { campaignId: campaignId || null },
+        { headers: { token } },
+      );
+      if (!response.data.success) throw new Error(response.data.message || "Unable to update product campaign.");
+      await loadProductRules();
+      toast.success(response.data.message || "Product campaign updated.");
+      return true;
+    } catch (error) {
+      toast.error(error.response?.data?.message || error.message || "Unable to update product campaign.");
+      return false;
+    } finally {
+      setSavingRuleProductId("");
+    }
+  };
+
   // ── Paginated cards load ──────────────────────────────────────────────────
   const loadCards = useCallback(async (page = 1, f = filters) => {
     setCardsLoading(true);
@@ -239,6 +303,7 @@ const MarketingCards = ({ token }) => {
 
   useEffect(() => { loadBase(); }, [loadBase]);
   useEffect(() => { if (tab === "tracker") loadCards(1, filters); }, [tab]); // eslint-disable-line
+  useEffect(() => { if (tab === "product-rules") loadProductRules(); }, [tab, loadProductRules]);
 
   // ── Campaigns filtered by partner ─────────────────────────────────────────
   const filteredCampaigns = useMemo(() =>
@@ -443,10 +508,10 @@ const MarketingCards = ({ token }) => {
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1">
+      <div className="flex gap-1 overflow-x-auto rounded-xl border border-slate-200 bg-slate-50 p-1">
         {TABS.map(({ key, label }) => (
           <button key={key} onClick={() => setTab(key)}
-            className={`flex-1 rounded-lg py-2 text-xs font-bold transition-all ${tab === key ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>
+            className={`flex-none whitespace-nowrap rounded-lg px-3 py-2 text-xs font-bold transition-all ${tab === key ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>
             {label}
           </button>
         ))}
@@ -610,6 +675,163 @@ const MarketingCards = ({ token }) => {
 
       {!loading && tab === "analytics" && (
         <MarketingCardAnalytics token={token} campaigns={campaigns} />
+      )}
+
+      {!loading && tab === "product-rules" && (
+        <div className="space-y-4">
+          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <h2 className="text-sm font-black text-slate-900">Product-specific campaign control</h2>
+            <p className="mt-1 text-xs leading-5 text-slate-500">
+              Choose a preferred campaign for a product. When a matching product is purchased, distributors use
+              that active campaign while received card stock is available, even if its minimum-order or geographic
+              targeting rules would otherwise exclude the order; otherwise an eligible campaign is selected.
+              Campaign choice is randomized and cards are attached in campaign serial order.
+            </p>
+            <div className="mt-4 grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(14rem,1fr)_auto]">
+              <div>
+                <label htmlFor="campaign-product-search" className="text-[11px] font-bold uppercase text-slate-500">Product</label>
+                <div className="mt-1 flex gap-2">
+                  <input
+                    id="campaign-product-search"
+                    value={selectedRuleProduct?.name || productSearch}
+                    onChange={(event) => {
+                      setSelectedRuleProduct(null);
+                      setProductSearch(event.target.value);
+                      setProductOptions([]);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void searchCampaignProducts();
+                      }
+                    }}
+                    placeholder="Search product name..."
+                    className="min-w-0 flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void searchCampaignProducts()}
+                    disabled={productOptionsLoading}
+                    className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    {productOptionsLoading ? "Searching..." : "Search"}
+                  </button>
+                </div>
+                {productOptions.length > 0 && (
+                  <div className="mt-2 max-h-48 overflow-y-auto rounded-lg border border-slate-200">
+                    {productOptions.map((product) => (
+                      <button
+                        key={product.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedRuleProduct(product);
+                          setProductSearch(product.name);
+                          setProductOptions([]);
+                        }}
+                        className="block w-full border-b border-slate-100 px-3 py-2 text-left last:border-0 hover:bg-slate-50"
+                      >
+                        <span className="block text-xs font-semibold text-slate-800">{product.name}</span>
+                        <span className="mt-0.5 block text-[10px] text-slate-500">{product.category}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div>
+                <label htmlFor="product-campaign-select" className="text-[11px] font-bold uppercase text-slate-500">Preferred campaign</label>
+                <select
+                  id="product-campaign-select"
+                  value={newRuleCampaignId}
+                  onChange={(event) => setNewRuleCampaignId(event.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+                >
+                  <option value="">Select an active campaign</option>
+                  {campaigns.filter((item) => item.status === "ACTIVE").map((item) => (
+                    <option key={item.id} value={item.id}>{item.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-end">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!selectedRuleProduct) return toast.error("Search and select a product first.");
+                    if (!newRuleCampaignId) return toast.error("Select an active campaign.");
+                    const saved = await saveProductCampaignRule(selectedRuleProduct.id, newRuleCampaignId);
+                    if (saved) {
+                      setSelectedRuleProduct(null);
+                      setProductSearch("");
+                      setProductOptions([]);
+                      setNewRuleCampaignId("");
+                    }
+                  }}
+                  disabled={!selectedRuleProduct || !newRuleCampaignId || Boolean(savingRuleProductId)}
+                  className="w-full rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50 md:w-auto"
+                >
+                  Set campaign
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div className="border-b border-slate-100 px-5 py-4">
+              <h3 className="text-sm font-black text-slate-900">Configured product campaigns</h3>
+              <p className="mt-1 text-xs text-slate-500">Change or remove a product rule at any time. Changes affect cards attached after the update.</p>
+            </div>
+            {productRulesLoading ? (
+              <p className="p-5 text-sm text-slate-500">Loading product rules...</p>
+            ) : productRules.length === 0 ? (
+              <p className="p-5 text-sm text-slate-500">No product campaign rules have been configured.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="min-w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-[10px] uppercase tracking-wider text-slate-400">
+                    <tr>
+                      <th className="px-5 py-3">Product</th>
+                      <th className="px-5 py-3">Preferred campaign</th>
+                      <th className="px-5 py-3">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {productRules.map((rule) => (
+                      <tr key={rule.productId}>
+                        <td className="px-5 py-3">
+                          <p className="font-bold text-slate-800">{rule.product?.name || "Product unavailable"}</p>
+                          <p className="mt-0.5 text-[10px] text-slate-500">{rule.product?.category || ""}</p>
+                        </td>
+                        <td className="px-5 py-3">
+                          <select
+                            value={rule.campaignId}
+                            disabled={Boolean(savingRuleProductId)}
+                            onChange={(event) => void saveProductCampaignRule(rule.productId, event.target.value)}
+                            className="w-full min-w-56 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs disabled:opacity-50"
+                          >
+                            {campaigns.map((item) => (
+                              <option key={item.id} value={item.id} disabled={item.status !== "ACTIVE"}>
+                                {item.name}{item.status !== "ACTIVE" ? ` (${item.status})` : ""}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="px-5 py-3">
+                          <button
+                            type="button"
+                            onClick={() => void saveProductCampaignRule(rule.productId, "")}
+                            disabled={Boolean(savingRuleProductId)}
+                            className="rounded-lg border border-rose-200 px-3 py-2 text-[11px] font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+                          >
+                            Remove rule
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
       )}
 
       {/* ══ TRACKER TAB ═══════════════════════════════════════════════════════ */}

@@ -63,7 +63,7 @@ export const normalizeWarehouseScanInput = (body = {}) => {
 };
 
 export const normalizeCycleCountInput = (body = {}) => {
-  const countCode = clean(body.countCode || `CC-${Date.now().toString(36).toUpperCase()}`, 64);
+  const countCode = clean(body.countCode || `CC-${crypto.randomUUID().slice(0, 12).toUpperCase()}`, 64);
   const notes = clean(body.notes || "", 4000);
   if (!Array.isArray(body.lines) || body.lines.length < 1 || body.lines.length > 500) {
     throw fail("A cycle count must contain between 1 and 500 SKU lines.");
@@ -86,6 +86,24 @@ export const normalizeCycleCountInput = (body = {}) => {
     };
   });
   return { countCode, notes: notes || null, lines };
+};
+
+export const cycleCountSubmissionMatches = (existing, distributorId, input) => {
+  if (
+    !existing ||
+    existing.distributorId !== distributorId ||
+    existing.countCode !== input.countCode ||
+    (existing.notes || null) !== input.notes ||
+    existing.lines?.length !== input.lines.length
+  ) return false;
+
+  const existingLines = new Map(existing.lines.map((line) => [line.inventorySkuId, line]));
+  return input.lines.every((line) => {
+    const existingLine = existingLines.get(line.inventorySkuId);
+    return existingLine &&
+      existingLine.countedQuantity === line.countedQuantity &&
+      (existingLine.note || null) === line.note;
+  });
 };
 
 export const resolveDistributorBarcode = async ({ tx, distributorId, code }) => {

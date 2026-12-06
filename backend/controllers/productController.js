@@ -14,11 +14,15 @@ import {
   parseStructuredDescription,
 } from "../utils/nepaliTransliteration.js";
 import {
-  STOREFRONT_PRODUCT_SELECT,
+  getStorefrontProductSelect,
   toStorefrontProduct,
 } from "../utils/storefrontProductResponse.js";
 import { parseProductVariants } from "../utils/productVariants.js";
 import { createStorefrontProductAnnouncement } from "../services/portalNotificationService.js";
+import {
+  buildActiveStorefrontCollectionWhere,
+  parseProductCollectionIds,
+} from "../services/storefrontCollectionService.js";
 
 // Helper: safely convert Prisma JSON field to plain array
 const toImageArray = (val) => {
@@ -180,6 +184,27 @@ const addProduct = async (req, res) => {
       });
     }
     const parsedVariants = variantsResult.variants;
+    const collectionIdsResult = parseProductCollectionIds(req.body.collectionIds);
+    if (collectionIdsResult.error) {
+      return res.status(400).json({
+        success: false,
+        message: collectionIdsResult.error,
+        code: "INVALID_COLLECTION_ASSIGNMENTS",
+      });
+    }
+    const collectionIds = collectionIdsResult.value || [];
+    if (collectionIds.length > 0) {
+      const collectionCount = await prisma.storefrontCollection.count({
+        where: { id: { in: collectionIds } },
+      });
+      if (collectionCount !== collectionIds.length) {
+        return res.status(400).json({
+          success: false,
+          message: "One or more selected collections do not exist.",
+          code: "INVALID_COLLECTION_ASSIGNMENTS",
+        });
+      }
+    }
     let parsedColorImages = normalizeColorImages(colorImages);
     const uploadImage = createRequestImageUploader();
 
@@ -310,6 +335,14 @@ const addProduct = async (req, res) => {
       colors: [...new Set(parsedVariants.map((variant) => variant.color))],
       colorImages: parsedColorImages.map(({ color, image }) => ({ color, image })),
       variants: parsedVariants,
+      ...(collectionIds.length > 0 && {
+        collectionMemberships: {
+          create: collectionIds.map((collectionId, sortOrder) => ({
+            collection: { connect: { id: collectionId } },
+            sortOrder,
+          })),
+        },
+      }),
       published: published === "false" || published === false ? false : true,
       date: BigInt(Date.now()),
     };
@@ -374,6 +407,7 @@ const updateProduct = async (req, res) => {
       featuredType,
       featuredIndex,
       existingImages,
+      collectionIds: requestedCollectionIds,
     } = req.body;
 
     if (description !== undefined) {
@@ -396,6 +430,28 @@ const updateProduct = async (req, res) => {
     });
     if (!existingProduct || existingProduct.deletedAt) {
       return res.json({ success: false, message: "Product not found" });
+    }
+
+    const collectionIdsResult = parseProductCollectionIds(requestedCollectionIds);
+    if (collectionIdsResult.error) {
+      return res.status(400).json({
+        success: false,
+        message: collectionIdsResult.error,
+        code: "INVALID_COLLECTION_ASSIGNMENTS",
+      });
+    }
+    const collectionIds = collectionIdsResult.value;
+    if (collectionIds && collectionIds.length > 0) {
+      const collectionCount = await prisma.storefrontCollection.count({
+        where: { id: { in: collectionIds } },
+      });
+      if (collectionCount !== collectionIds.length) {
+        return res.status(400).json({
+          success: false,
+          message: "One or more selected collections do not exist.",
+          code: "INVALID_COLLECTION_ASSIGNMENTS",
+        });
+      }
     }
 
     const variantsResult = parseProductVariants(variants);
@@ -571,6 +627,15 @@ const updateProduct = async (req, res) => {
       ...(existingProduct.collaborationLink
         ? { published: false }
         : published !== undefined && { published: published === "true" || published === true }),
+      ...(collectionIds !== undefined && {
+        collectionMemberships: {
+          deleteMany: {},
+          create: collectionIds.map((collectionId, sortOrder) => ({
+            collection: { connect: { id: collectionId } },
+            sortOrder,
+          })),
+        },
+      }),
     };
 
     await prisma.product.update({
@@ -681,7 +746,7 @@ const getSubcategoryBestsellers = async (req, res) => {
     const products = await prisma.product.findMany({
       where: whereCondition,
       orderBy: { date: "desc" },
-      ...(!isAdmin ? { select: STOREFRONT_PRODUCT_SELECT } : {}),
+      ...(!isAdmin ? { select: getStorefrontProductSelect() } : {}),
     });
 
     const formatted = products.map((item) => {
@@ -719,6 +784,7 @@ const listProducts = async (req, res) => {
     const requestedFeatured = String(req.query.featured || "").trim().toLowerCase();
     const requestedBestseller = String(req.query.bestseller || "").trim().toLowerCase();
     const search = String(req.query.search || "").trim();
+    const requestedCollection = String(req.query.collection || "").trim();
     const requestedProductIds = String(req.query.ids || "")
       .split(",")
       .map((id) => id.trim())
@@ -751,6 +817,16 @@ const listProducts = async (req, res) => {
     if (requestedProductIds.length > 0) {
       whereCondition.id = { in: requestedProductIds };
     }
+    if (requestedCollection) {
+      whereCondition.collectionMemberships = {
+        some: {
+          collection: {
+            slug: requestedCollection,
+            ...buildActiveStorefrontCollectionWhere(),
+          },
+        },
+      };
+    }
     if (search) {
       whereCondition.AND = [
         ...(whereCondition.AND || []),
@@ -771,7 +847,16 @@ const listProducts = async (req, res) => {
         orderBy: [{ updatedAt: "desc" }, { date: "desc" }],
         skip: pagination.skip,
         take: pagination.limit,
-        ...(!isAdmin ? { select: STOREFRONT_PRODUCT_SELECT } : {}),
+        ...(!isAdmin
+          ? { select: getStorefrontProductSelect() }
+          : {
+              include: {
+                collectionMemberships: {
+                  orderBy: { sortOrder: "asc" },
+                  include: { collection: true },
+                },
+              },
+            }),
       }),
       prisma.product.count({ where: whereCondition }),
     ]);
@@ -809,6 +894,7 @@ const listProducts = async (req, res) => {
         image: toImageArray(item.image),
         categories: cats,
         category: cats.join(", "),
+        collectionIds: item.collectionMemberships.map((membership) => membership.collectionId),
         newInStore: Boolean(item.newInStore),
         showInNavigation: Boolean(item.showInNavigation),
         costPrice: Number(item.costPrice || 0),
@@ -879,10 +965,18 @@ const singleProduct = async (req, res) => {
     const rawProduct = await prisma.product.findUnique({
       where: { id: productId },
       ...(isAdmin
-        ? { include: { collaborationLink: { select: { id: true } } } }
+        ? {
+            include: {
+              collaborationLink: { select: { id: true } },
+              collectionMemberships: {
+                orderBy: { sortOrder: "asc" },
+                include: { collection: true },
+              },
+            },
+          }
         : {
             select: {
-              ...STOREFRONT_PRODUCT_SELECT,
+              ...getStorefrontProductSelect(),
               published: true,
               deletedAt: true,
               collaborationLink: { select: { id: true } },

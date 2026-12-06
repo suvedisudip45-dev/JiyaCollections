@@ -779,6 +779,14 @@ const DistributorDemandReceipt = () => {
                             </span>
                             <span className="text-[11px] text-[#575757]">Shipment: {shipment.status.replaceAll("_", " ")}</span>
                           </div>
+                          {shipment.deliveryContactPhone && (
+                            <p className="text-[11px] text-[#575757]">
+                              Local freight contact:{" "}
+                              <a className="font-semibold text-blue-700 underline" href={`tel:${shipment.deliveryContactPhone}`}>
+                                {shipment.deliveryContactPhone}
+                              </a>
+                            </p>
+                          )}
                           {shipment.bookingMode === "NCM" && (
                             <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] text-sky-900">
                               <p>Carrier status: {shipment.ncmStatus || "Awaiting NCM update"}</p>

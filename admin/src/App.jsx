@@ -9,6 +9,7 @@ import Breadcrumbs from "./components/Breadcrumbs";
 import { Routes, Route, Navigate, useNavigate } from "react-router-dom";
 import Add from "./pages/Add";
 import List from "./pages/List";
+import StorefrontCollections from "./pages/StorefrontCollections";
 import Orders, { AdminOrderDetail } from "./pages/Orders";
 import Categories from "./pages/Categories";
 import ComboBundles from "./pages/ComboBundles";
@@ -240,6 +241,7 @@ const App = () => {
                   <Route path="/accounting-health" element={withPermission("/accounting-health", <AccountingHealth token={token} />)} />
                   <Route path="/add" element={withPermission("/add", <Add token={token} />)} />
                   <Route path="/list" element={withPermission("/list", <List token={token} />)} />
+                  <Route path="/collections" element={withPermission("/collections", <StorefrontCollections token={token} />)} />
                   <Route path="/inventory" element={withPermission("/inventory", <Inventory token={token} />)} />
                   <Route path="/cogs" element={withPermission("/cogs", <CogsCalculator token={token} />)} />
                   <Route path="/special-offers" element={withPermission("/special-offers", <SpecialOffers token={token} />)} />

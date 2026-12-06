@@ -9,11 +9,14 @@ test("sitemap contains absolute public pages and catalog routes", () => {
   const sitemap = buildSitemapXml("https://store.example/", {
     categories: ["Men", "Women"],
     productIds: ["product-123"],
+    collectionSlugs: ["handmade-edit"],
   });
 
   assert.match(sitemap, /<loc>https:\/\/store\.example\/<\/loc>/);
   assert.match(sitemap, /<loc>https:\/\/store\.example\/shop\?category=Men<\/loc>/);
   assert.match(sitemap, /<loc>https:\/\/store\.example\/product\/product-123<\/loc>/);
+  assert.match(sitemap, /<loc>https:\/\/store\.example\/collections\/handmade-edit<\/loc>/);
+  assert.match(sitemap, /<loc>https:\/\/store\.example\/collections<\/loc>/);
   assert.doesNotMatch(sitemap, /localhost|YOUR_DOMAIN/);
 });
 
@@ -21,10 +24,12 @@ test("sitemap encodes category query values and product path segments", () => {
   const sitemap = buildSitemapXml("https://store.example", {
     categories: ["Men & Women"],
     productIds: ["product/123"],
+    collectionSlugs: ["limited/drop"],
   });
 
   assert.match(sitemap, /category=Men%20%26%20Women/);
   assert.match(sitemap, /product\/product%2F123/);
+  assert.match(sitemap, /collections\/limited%2Fdrop/);
 });
 
 test("sitemap generation writes crawl instructions for the configured canonical origin", async () => {

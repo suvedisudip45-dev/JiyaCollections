@@ -61,8 +61,9 @@ values from authenticated context. Order placement, assignment, fulfillment,
 delivery, cancellation, and return/exchange changes notify relevant customers,
 assigned workspaces or drivers, and Admins where appropriate. Publishing a
 product stores one shared announcement; customer feed requests merge it with
-personal notifications, and a per-customer read receipt is written only when
-that customer opens it. This avoids creating one notification row per customer.
+personal notifications, and per-customer read receipts are written when a
+customer opens an announcement or marks all notifications as read. This avoids
+creating one notification row per customer.
 `portal_notifications:read` and
 `portal_notifications:mark_read` are seeded for supported roles.
 
@@ -101,12 +102,13 @@ The backend mounts the following major route groups in `backend/server.js`:
 | `/api/distributor/gifts` | Distributor gift-stock inbox, allocation decisions, order options, and return/loss recording |
 | `/api/distributor` | Distributor direct orders, ledger-backed inventory reads, transfers, delivery, finance, and workspace profile |
 | `/api/notifications` | Notification service endpoints |
-| `/api/portal-notifications` | RBAC-protected, account/role-scoped inbox for Customer, Admin, Manufacturer, Distributor, Driver, and Marketing Partner workspaces; paginated listing, unread count, and mark-read |
+| `/api/portal-notifications` | RBAC-protected, account/role-scoped inbox for Customer, Admin, Manufacturer, Distributor, Driver, and Marketing Partner workspaces; paginated listing, unread count, mark-one-read, and mark-all-read |
 | `/api/user` | User profile / account management |
 | `/api/product` | Product creation, listing, publish toggles, stock adjustments |
+| `/api/storefront-collections` | Public published-collection directory/detail and permission-protected Admin collection management; card/banner images upload to Cloudinary through a secure JPG/PNG/WebP endpoint (10 MB max) that validates MIME type, extension, file signature, and decoded image content; product memberships are managed through the existing product create/update endpoints |
 | `/api/cart` | Cart add/update/remove flows |
 | `/api/order` | Orders, admin order lookup, customer order reads, admin create order |
-| `/api/order/admin/control/:orderId` | Permission-protected Admin order detail with bounded split-shipment, carrier, cash/accounting, and audit history; address and price adjustments are audited and locked after carrier/driver handoff; `POST /:orderId/bank-payment` records a full verified storefront bank/QR prepayment before handoff, requiring both `order:control` and `finance:receivable_collect` |
+| `/api/order/admin/control/:orderId` | Permission-protected Admin order detail with bounded split-shipment, carrier, cash/accounting, and audit history; address and price adjustments are audited and locked after carrier/driver handoff; `POST /:orderId/bank-payment` records a full verified storefront bank/QR prepayment before handoff; `POST /:orderId/cod-receipt` records a full customer COD receipt into a selected Treasury account, clears local COD and verifies NCM COD zeroing before NCM out-for-delivery; receipt routes require `order:control`, `finance:receivable_collect`, and `finance:treasury_read` |
 | `/api/order-assignment/admin/control` | Permission-protected Admin failed-order assignment override; reasoned and ledger-reserved |
 | `/api/returns` | Customer and supplier return workflows; Admin supplier-credit reconciliation, eligible later-bill lookup, and audited credit application; exchange lifecycle |
 | `/api/shipping` | Shipping config and dynamic rate calculation; checkout quotes return the stock-eligible probable distributor and fail rather than invent a generic rate when no shipping origin can be resolved |
@@ -117,7 +119,7 @@ The backend mounts the following major route groups in `backend/server.js`:
 | `/api/manufacturer-inventory` | Manufacturer stock and inventory adjustments |
 | `/api/assignment` and `/api/order-assignment` | Assignment flow |
 | `/api/delivery` and `/api/delivery-job` | Delivery lifecycle, NCM webhooks, settlements |
-| `/api/marketing-cards` | Marketing card lifecycle, partner/customer operations, and Own Store campaigns |
+| `/api/marketing-cards` | Marketing card lifecycle, partner/customer operations, Own Store campaigns, Admin product-to-campaign preferences, and distributor pre-handoff card refresh |
 | `/api/features` | Public feature flags and admin-only platform feature updates |
 | `/api/storefront-content` | Public storefront announcement, shared header/footer logo, card, footer, About, and terms content with permission-protected admin updates/image uploads |
 | `/webhooks`, `/api/ncm-webhook` | Delivery/NCM webhook receivers |
@@ -390,6 +392,8 @@ continues to reconcile already-recorded collaboration sales.
 - `GET /api/returns/customer/manufacturer` for the manufacturer's inbound return queue
 - `POST /api/returns/exchange/admin` for an admin-created exchange case
 - `GET /api/delivery/admin`
+- `POST /api/delivery/admin/:id/reconcile` polls NCM and applies the returned status. If the live lookup fails or has no processable status, it can replay the latest recognized failed webhook payload for the same NCM order through the normal delivery transaction. Without a usable stored event, lookup failures return 502; local inventory/accounting transition failures are rolled back, queued for Admin review, and return 500.
+- `POST /api/delivery/webhook/ncm/order-status` stores and applies NCM status callbacks. A failed `Delivered` transition is queued for Admin review while the webhook still returns 500 so NCM can retry.
 - `POST /api/delivery/admin/reconcile-active` reads and applies current NCM status for up to 25 active customer deliveries per request; supports keyset continuation via `afterId`.
 - Optional `npm run delivery:ncm-reconcile` is an externally scheduled, disabled-by-default one-shot poll for stale active NCM deliveries. It skips records flagged for Admin review and uses `SCHEDULED_RECONCILIATION` audit events.
 - `GET /api/delivery/admin/ncm/deliveries` and `/api/delivery/admin/self-deliveries` provide separate paginated, database-backed admin monitors with Kathmandu-local date filters; `GET` detail routes load order, status-event, return/exchange, distributor-rating, and settlement data on demand.
@@ -475,9 +479,14 @@ transaction, and allocates the amount to the distributor's receivable documents.
 
 Storefront and Admin-created customer orders default to COD. Admin may record a
 manually verified full bank/QR prepayment for an unpaid storefront order before
-carrier/driver handoff; this does not change delivery status and is not a
-payment-provider integration. Marketing cards remain promotional benefits and
-do not process or represent payment.
+carrier/driver handoff, or record a full COD receipt into a selected Treasury
+account while delivery is still pending. NCM COD receipts are accepted only
+before the parcel is sent out for delivery; the linked waybill is updated and
+verified at zero COD before the local receipt posts. Self-delivery COD can be
+received by Admin until delivery completes. Both receipt paths post an atomic
+customer advance and do not change delivery status. These are manual
+accounting workflows, not payment-provider integrations. Marketing cards
+remain promotional benefits and do not process or represent payment.
 
 Admin return approval snapshots the configured percentage charge against
 returned product value; the original delivery fee is excluded. For distributor
@@ -584,8 +593,10 @@ transactional; exact retries reuse the existing request and changed payloads
 conflict. This increment has mock unit-test evidence only; it does not establish
 persisted concurrency or source-to-journal reconciliation.
 
-Manual local stock-transfer dispatch posts delivery expense 6430 and manufacturer
-payable 2160 together with an idempotent shipment-linked payable bill.
+Manual local stock-transfer dispatch requires and stores the carrier contact
+phone for follow-up by Admin, manufacturer, and distributor users. It posts
+delivery expense 6430 and manufacturer payable 2160 together with an idempotent
+shipment-linked payable bill.
 Manufacturer logistics payouts allocate against these freight bills separately
 from production bills; unmatched paid amounts remain explicitly unallocated.
 Accounting Health reports source-scoped 2160 journal-to-bill comparisons for
@@ -703,6 +714,7 @@ Own Store percentage discounts may set an optional `MarketingBenefit.maxDiscount
 - Privileged-portal MFA is enabled by default and controlled by the backend `MFA_ENABLED` environment variable (`true` or `false`). When enabled, `isMfaEnforced()` and token validation require MFA across login, refresh, workspace switching, and authentication middleware. When explicitly disabled, privileged portals use password-only authentication and MFA challenge endpoints are unavailable. Notification configuration does not change the MFA policy; with MFA enabled, unavailable notification delivery prevents privileged sign-in.
 - The code supports admin two-factor challenges and portal-specific authentication flows.
 - Password-change enforcement is active for admin accounts with `mustChangePassword`.
+- Admin, Manufacturer/Distributor, and Marketing Partner password changes use purpose-bound RSA-OAEP-256 + AES-256-GCM envelopes, require the current password, reject password reuse, and enforce an 8-character minimum with uppercase, lowercase, number, and special-character requirements. Configure `PASSWORD_ENCRYPTION_PRIVATE_KEY` as a backend-only RSA PKCS#8 private key of at least 3072 bits; production and non-loopback environments must use HTTPS. The envelope is transport protection, not a replacement for TLS or browser/XSS controls.
 
 ### Password recovery
 

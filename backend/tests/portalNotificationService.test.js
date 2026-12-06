@@ -9,6 +9,7 @@ import {
   encodePortalNotificationCursor,
   getPortalNotificationUnreadCount,
   listPortalNotifications,
+  markAllPortalNotificationsRead,
   markPortalNotificationRead,
 } from "../services/portalNotificationService.js";
 
@@ -388,4 +389,77 @@ test("reading a shared product announcement creates only the current customer's 
   }]);
   assert.equal(result.changed, true);
   assert.equal(result.notification.isRead, true);
+});
+
+test("mark all read updates only the current non-customer account and workspace", async () => {
+  let updateArgs;
+  const result = await markAllPortalNotificationsRead({
+    client: {
+      portalNotification: {
+        updateMany: async (args) => {
+          updateArgs = args;
+          return { count: 4 };
+        },
+      },
+    },
+    recipientAccountId: "account-1",
+    recipientRole: "DISTRIBUTOR",
+  });
+
+  assert.deepEqual(updateArgs.where, {
+    recipientAccountId: "account-1",
+    recipientRole: "DISTRIBUTOR",
+    isRead: false,
+  });
+  assert.equal(updateArgs.data.isRead, true);
+  assert.ok(updateArgs.data.readAt instanceof Date);
+  assert.deepEqual(result, { changedCount: 4 });
+});
+
+test("mark all read includes shared product announcements for the current customer", async () => {
+  let updateArgs;
+  let announcementQuery;
+  let readArgs;
+  const transactionClient = {
+    portalNotification: {
+      updateMany: async (args) => {
+        updateArgs = args;
+        return { count: 2 };
+      },
+    },
+    storefrontAnnouncement: {
+      findMany: async (args) => {
+        announcementQuery = args;
+        return [{ id: "announcement-1" }, { id: "announcement-2" }];
+      },
+    },
+    storefrontAnnouncementRead: {
+      createMany: async (args) => {
+        readArgs = args;
+        return { count: 2 };
+      },
+    },
+  };
+  const result = await markAllPortalNotificationsRead({
+    client: {
+      $transaction: async (callback) => callback(transactionClient),
+    },
+    recipientAccountId: "customer-account",
+    recipientRole: "CUSTOMER",
+  });
+
+  assert.deepEqual(updateArgs.where, {
+    recipientAccountId: "customer-account",
+    recipientRole: "CUSTOMER",
+    isRead: false,
+  });
+  assert.deepEqual(announcementQuery.where, {
+    reads: { none: { recipientAccountId: "customer-account" } },
+  });
+  assert.deepEqual(readArgs.data, [
+    { announcementId: "announcement-1", recipientAccountId: "customer-account" },
+    { announcementId: "announcement-2", recipientAccountId: "customer-account" },
+  ]);
+  assert.equal(readArgs.skipDuplicates, true);
+  assert.deepEqual(result, { changedCount: 4 });
 });

@@ -2,6 +2,7 @@ import {
   getNcmErrorMessage,
   getNcmResponseRejection,
   getOrderLabel,
+  getOrderStatus,
   redirectOrder,
 } from "./ncmClient.js";
 
@@ -344,3 +345,150 @@ export const ensureNcmExchangeReplacementCod = async ({
 
 export const ensureNcmExchangeReplacementHasZeroCod = (options = {}) =>
   ensureNcmExchangeReplacementCod({ ...options, expectedCod: 0 });
+
+export const ensureNcmOrderCodAmount = async ({
+  ncmOrderId,
+  expectedCod = 0,
+  redirect = redirectOrder,
+  fetchLabel = getOrderLabel,
+} = {}) => {
+  const parsedOrderId = Number(ncmOrderId);
+  const normalizedExpectedCod = Number(Number(expectedCod).toFixed(2));
+  if (!Number.isSafeInteger(parsedOrderId) || parsedOrderId <= 0 ||
+      !Number.isFinite(normalizedExpectedCod) || normalizedExpectedCod < 0) {
+    throw fail("A valid NCM order ID and non-negative COD amount are required.", "NCM_ORDER_COD_INPUT_INVALID");
+  }
+
+  const { label } = await readLabel(parsedOrderId, fetchLabel);
+  const currentCod = codAmount(label);
+  if (currentCod === null) {
+    throw fail(`NCM did not provide a valid COD amount for waybill ${parsedOrderId}.`, "NCM_ORDER_COD_UNAVAILABLE", 502);
+  }
+  const receiver = label.receiver || {};
+  const recipient = {
+    name: String(receiver.name || "").trim(),
+    phone: String(receiver.phone || "").trim(),
+    address: String(receiver.address || "").trim(),
+  };
+  if (!recipient.name || !recipient.phone || !recipient.address) {
+    throw fail(`NCM did not provide complete customer details for waybill ${parsedOrderId}.`, "NCM_ORDER_RECIPIENT_INCOMPLETE", 502);
+  }
+  if (currentCod === normalizedExpectedCod) {
+    return { data: null, verifiedLabel: label, skipped: true };
+  }
+
+  const vendorReference = String(label.description?.vendor_orderid || "").trim();
+  return redirectAndVerify({
+    ncmOrderId: parsedOrderId,
+    payload: {
+      pk: parsedOrderId,
+      ...recipient,
+      ...(vendorReference ? { vendorOrderid: vendorReference } : {}),
+      cod_charge: normalizedExpectedCod,
+    },
+    recipient,
+    expectedCod: normalizedExpectedCod,
+    redirect,
+    fetchLabel,
+    failureCode: "NCM_ORDER_COD_UPDATE_FAILED",
+    waybillRole: "CUSTOMER_DELIVERY",
+  });
+};
+
+export const verifyNcmCodReceiptWindow = async ({
+  ncmOrderId,
+  fetchStatus = getOrderStatus,
+} = {}) => {
+  const parsedOrderId = Number(ncmOrderId);
+  if (!Number.isSafeInteger(parsedOrderId) || parsedOrderId <= 0) {
+    throw fail("A valid NCM order ID is required to verify the delivery state.", "NCM_ORDER_STATUS_INPUT_INVALID");
+  }
+
+  let response;
+  try {
+    response = await fetchStatus(parsedOrderId);
+  } catch (error) {
+    throw fail(
+      `Could not verify whether NCM waybill ${parsedOrderId} has been sent for delivery: ${getNcmErrorMessage(error)}`,
+      "NCM_COD_STATUS_LOOKUP_FAILED",
+      502,
+    );
+  }
+  const outerBody = response?.data ?? response;
+  const responseBody = outerBody?.data ?? outerBody;
+  const history = Array.isArray(responseBody)
+    ? responseBody
+    : Array.isArray(responseBody?.results)
+      ? responseBody.results
+      : Array.isArray(responseBody?.statuses)
+        ? responseBody.statuses
+        : responseBody && typeof responseBody === "object"
+          ? [responseBody]
+          : [];
+  const latest = [...history].sort((left, right) => {
+    const leftTime = new Date(left?.timestamp || left?.added_time || 0).getTime();
+    const rightTime = new Date(right?.timestamp || right?.added_time || 0).getTime();
+    return (Number.isNaN(rightTime) ? 0 : rightTime) - (Number.isNaN(leftTime) ? 0 : leftTime);
+  })[0];
+  const normalizeStatus = (value) => String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ");
+  const rawStatus = normalizeStatus(latest?.status);
+  const rawEvent = normalizeStatus(latest?.event);
+  const status = ["", "update received", "status changed", "order status changed"].includes(rawStatus)
+    ? rawEvent
+    : rawStatus || rawEvent;
+  if (!status) {
+    throw fail(
+      `NCM returned no current status for waybill ${parsedOrderId}; reconcile the delivery before recording COD.`,
+      "NCM_COD_STATUS_UNVERIFIED",
+      502,
+    );
+  }
+
+  const dispatchedStatuses = [
+    "sent for delivery",
+    "out for delivery",
+    "customer not found",
+    "delivery attempt failed",
+    "undelivered",
+    "delivered",
+    "returned",
+    "return requested",
+  ];
+  const alreadyDispatched = dispatchedStatuses.includes(status) ||
+    dispatchedStatuses.includes(rawStatus) ||
+    dispatchedStatuses.includes(rawEvent);
+  if (alreadyDispatched) {
+    throw fail(
+      "COD can be recorded for an NCM order only before it is sent out for delivery.",
+      "NCM_COD_RECEIPT_LOCKED",
+      409,
+    );
+  }
+  const stillInTransit = [
+    "pickup order created",
+    "drop off order created",
+    "sent for pickup",
+    "pickup complete",
+    "pickup completed",
+    "picked up",
+    "order pickup",
+    "dispatched",
+    "order dispatched",
+    "in transit",
+    "arrived",
+    "order arrived",
+    "arrived at destination",
+  ].includes(status) || status.startsWith("arrived at ");
+  if (!stillInTransit) {
+    throw fail(
+      `NCM status "${status}" is not recognized as a pre-delivery state; reconcile the delivery before recording COD.`,
+      "NCM_COD_STATUS_UNVERIFIED",
+      502,
+    );
+  }
+  return { status, dispatched: false };
+};

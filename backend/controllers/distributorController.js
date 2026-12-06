@@ -12,6 +12,8 @@ import {
   createAdminPortalNotifications,
   createPortalNotificationForProfile,
 } from "../services/portalNotificationService.js";
+import { decryptPasswordEnvelope } from "../utils/passwordEncryption.js";
+import { validateStrongPassword } from "../utils/passwordPolicy.js";
 
 const clean = (value) => String(value || "").trim();
 
@@ -120,7 +122,18 @@ export const registerDistributor = async (req, res) => {
   const city = clean(req.body?.city);
   const street = clean(req.body?.street);
   const landmark = clean(req.body?.landmark);
-  const password = String(req.body?.password || "");
+  let password;
+  try {
+    password = decryptPasswordEnvelope(req.body?.passwordEnvelope, {
+      expectedPurpose: "DISTRIBUTOR_SIGNUP",
+    });
+  } catch (error) {
+    return res.status(error.statusCode || 400).json({
+      success: false,
+      message: error.statusCode >= 500 ? "Password encryption is temporarily unavailable." : error.message,
+      code: error.code || "INVALID_PASSWORD_ENVELOPE",
+    });
+  }
   const pickupContactPhone = req.body?.pickupContactPhone
     ? normalizePhoneNumber(req.body.pickupContactPhone)
     : "";
@@ -152,9 +165,8 @@ export const registerDistributor = async (req, res) => {
   } catch (error) {
     return res.status(error.statusCode || 400).json({ success: false, message: error.message });
   }
-  if (password.length < 8) {
-    return res.status(400).json({ success: false, message: "Password must be at least 8 characters long." });
-  }
+  const passwordPolicyError = validateStrongPassword(password);
+  if (passwordPolicyError) return res.status(400).json({ success: false, message: passwordPolicyError });
   if (!isValidMobileNumber(phone)) {
     return res.status(400).json({ success: false, message: "Please enter a valid mobile number starting with 98 or 97." });
   }

@@ -15,12 +15,12 @@ const OtpInput = ({
   const colors = theme === "light"
     ? {
       box: "border-[#dedbd3] bg-white text-[#171717]",
-      active: "border-emerald-700 ring-2 ring-emerald-700/15",
+      active: "border-emerald-700 text-[#171717] ring-2 ring-emerald-700/15",
       empty: "bg-[#dedbd3]",
     }
     : {
       box: "border-slate-700 bg-slate-950 text-white",
-      active: "border-emerald-400 ring-2 ring-emerald-400/20",
+      active: "border-emerald-400 text-white ring-2 ring-emerald-400/20",
       empty: "bg-slate-700",
     };
   const activeIndex = Math.min(value.length, digitCount - 1);

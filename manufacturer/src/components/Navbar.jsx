@@ -6,6 +6,7 @@ import {
   ArrowLeftRight,
   Building,
   Camera,
+  KeyRound,
   LogOut,
   Menu,
   MapPin,
@@ -143,6 +144,11 @@ const Navbar = ({ onToggleSidebar }) => {
     navigate("/pickup-profile");
   };
 
+  const openPasswordSettings = () => {
+    setProfileMenuOpen(false);
+    navigate("/change-password");
+  };
+
   const handleLogout = async () => {
     setProfileMenuOpen(false);
     try {
@@ -271,6 +277,20 @@ const Navbar = ({ onToggleSidebar }) => {
                     <MapPin className="h-4 w-4" aria-hidden="true" />
                   </span>
                   Pickup setup
+                </button>
+              )}
+
+              {!isDriverView && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={openPasswordSettings}
+                  className="flex w-full items-center gap-2 px-4 py-3 text-left text-sm font-medium text-[#383838] transition hover:bg-[#f8f7f4]"
+                >
+                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#f8f7f4] text-[#575757]">
+                    <KeyRound className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  Change password
                 </button>
               )}
 

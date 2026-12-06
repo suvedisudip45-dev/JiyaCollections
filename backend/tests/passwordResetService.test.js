@@ -206,7 +206,10 @@ test("password recovery creates an SMS-only OTP challenge with a masked contact"
 });
 
 test("password recovery generates unpredictable eight-digit OTPs outside development/test", () => {
-  const productionEnv = { NODE_ENV: "production" };
+  const productionEnv = {
+    NODE_ENV: "production",
+    PASSWORD_RESET_DEVELOPMENT_OTP: "111111",
+  };
   const generated = new Set(Array.from({ length: 64 }, () => generatePasswordResetOtp(productionEnv)));
   assert.equal(generated.size, 64);
   for (const otp of generated) assert.match(otp, /^\d{8}$/);

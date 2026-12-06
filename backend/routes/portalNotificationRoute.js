@@ -1,6 +1,7 @@
 import express from "express";
 import { authenticate, authorize } from "../middleware/unifiedAuth.js";
 import {
+  markAllPortalNotificationsReadController,
   listPortalNotificationsController,
   markPortalNotificationReadController,
   unreadPortalNotificationCountController,
@@ -30,6 +31,7 @@ portalNotificationRouter.use(authenticate, (req, res, next) => {
 
 portalNotificationRouter.get("/", authorize("portal_notifications:read"), listPortalNotificationsController);
 portalNotificationRouter.get("/unread-count", authorize("portal_notifications:read"), unreadPortalNotificationCountController);
+portalNotificationRouter.patch("/read-all", authorize("portal_notifications:mark_read"), markAllPortalNotificationsReadController);
 portalNotificationRouter.patch("/:id/read", authorize("portal_notifications:mark_read"), markPortalNotificationReadController);
 
 export default portalNotificationRouter;

@@ -3,7 +3,7 @@
 import React, { useContext, useState } from "react";
 import { ShopContext } from "../context/ShopContext";
 import { Link } from "react-router-dom";
-import { Heart, ShoppingBag, X } from "lucide-react";
+import { Heart, Plus, X } from "lucide-react";
 import BestSellerBadge from "./BestSellerBadge";
 
 const parseArray = (value) => {
@@ -34,6 +34,7 @@ const ProductItem = ({
   rating,
   reviewCount,
   bestseller,
+  collections: suppliedCollections,
   compactBestsellerBadge = false,
   isUnisex,
   lowStockAlert,
@@ -47,6 +48,15 @@ const ProductItem = ({
   const product = products.find(
     (item) => String(item._id || item.id) === String(id)
   );
+  const collections = product?.collections || suppliedCollections || [];
+  const badgeCollection = collections.find((collection) => (
+    collection.type === "COLLABORATION" || collection.type === "HANDMADE"
+  )) || collections[0];
+  const collectionBadge = badgeCollection?.type === "COLLABORATION"
+    ? "Collaboration"
+    : badgeCollection?.type === "HANDMADE"
+      ? "Handmade"
+      : badgeCollection?.name;
   const isWishlisted = wishlist.includes(id);
   const finalPrice = discount > 0 ? Math.round(price * (1 - discount / 100)) : price;
 
@@ -152,6 +162,11 @@ const ProductItem = ({
             <BestSellerBadge compact={compactBestsellerBadge} />
           </div>
         )}
+        {!isQuickAddOpen && collectionBadge && (
+          <span className="absolute left-2 top-9 z-10 max-w-[calc(100%-1rem)] truncate rounded-sm bg-white/95 px-2 py-1 text-[9px] font-bold uppercase tracking-[0.08em] text-[var(--ink)] shadow-sm">
+            {collectionBadge}
+          </span>
+        )}
 
         {!isQuickAddOpen && isOutOfStock && discount > 0 && (
           <div className="absolute inset-x-2 bottom-2 z-10 flex items-center justify-between gap-1">
@@ -188,18 +203,18 @@ const ProductItem = ({
           <button
             type="button"
             onClick={handleQuickAddClick}
-            className={`absolute inset-x-3 bottom-12 z-20 flex min-h-10 items-center justify-center gap-2 bg-white/95 px-3 text-xs font-bold text-[var(--ink)] shadow-md transition duration-200 hover:bg-[var(--accent)] hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
-              isImageHovered ? "opacity-100" : "opacity-100 sm:opacity-0"
+            aria-label={`Add ${name} to cart`}
+            className={`absolute inset-x-0 bottom-0 z-20 hidden min-h-10 items-center justify-center bg-[var(--ink)] px-3 text-xs font-bold uppercase tracking-wide text-white shadow-sm transition-[opacity,transform] duration-700 ease-out hover:bg-[var(--accent)] focus-visible:translate-y-0 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] sm:flex ${
+              isImageHovered ? "translate-y-0 opacity-100" : "translate-y-full opacity-0"
             }`}
           >
-            <ShoppingBag size={15} />
             Add to cart
           </button>
         )}
 
         {isQuickAddOpen && (
-          <div className="absolute inset-0 z-30 flex items-end bg-black/45 p-2">
-            <div className="w-full space-y-2 bg-white p-3 shadow-lg">
+          <div className="absolute inset-x-2 bottom-2 z-30 max-h-[75%] overflow-y-auto bg-white p-3 shadow-lg">
+            <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <p className="text-xs font-bold text-[var(--ink)]">Choose options</p>
                 <button
@@ -283,17 +298,29 @@ const ProductItem = ({
           <div className="h-4"></div>
         )}
 
-        <p className="truncate text-[14px] font-semibold text-[var(--ink)] transition-colors group-hover:text-[var(--accent)]">
-          <Link to={`/product/${id}`}>{name}</Link>
-        </p>
+        <div className="flex items-center justify-between gap-2">
+          <p className="min-w-0 flex-1 truncate text-[14px] font-semibold text-[var(--ink)] transition-colors group-hover:text-[var(--accent)]">
+            <Link to={`/product/${id}`}>{name}</Link>
+          </p>
+          {!isOutOfStock && (
+            <button
+              type="button"
+              onClick={handleQuickAddClick}
+              aria-label={`Add ${name} to cart`}
+              className="flex h-7 w-7 shrink-0 items-center justify-center border border-[var(--ink)] text-[var(--ink)] transition-colors hover:bg-[var(--ink)] hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] sm:hidden"
+            >
+              <Plus size={15} strokeWidth={1.8} />
+            </button>
+          )}
+        </div>
 
         {discount > 0 ? (
           <div className="mt-1 flex items-center gap-2 tabular-nums">
-              <span className="text-sm font-bold text-[var(--accent)]">
+            <span className="text-sm font-bold text-[var(--accent)]">
               {currency}{Number(finalPrice).toLocaleString()}
             </span>
-          <span className="text-xs text-[var(--muted)] line-through">
-            {currency}{Number(price).toLocaleString()}
+            <span className="text-xs text-[var(--muted)] line-through">
+              {currency}{Number(price).toLocaleString()}
             </span>
           </div>
         ) : (

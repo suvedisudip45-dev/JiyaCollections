@@ -1,10 +1,11 @@
 import React, { useState } from "react";
 import {
-  Lock, KeyRound, ShieldCheck, CheckCircle2,
+  KeyRound, ShieldCheck, CheckCircle2,
   AlertCircle, Loader2, Save
 } from "lucide-react";
 import { profileApi } from "../../api";
-import { getErrorMessage } from "../../api/client";
+import { backendUrl, getErrorMessage } from "../../api/client";
+import { encryptPassword, getPasswordPolicyError } from "../../api/passwordEncryption";
 
 const SettingsPage = () => {
   const [currentPassword, setCurrentPassword] = useState("");
@@ -19,19 +20,24 @@ const SettingsPage = () => {
     setSuccess(false);
     setError(null);
 
-    if (newPassword.length < 6) {
-      return setError("New password must be at least 6 characters.");
+    const policyError = getPasswordPolicyError(newPassword);
+    if (policyError) {
+      return setError(policyError);
     }
     if (newPassword !== confirmPassword) {
       return setError("New passwords do not match.");
     }
+    if (newPassword === currentPassword) {
+      return setError("New password must be different from the current password.");
+    }
 
     setSaving(true);
     try {
-      const res = await profileApi.changePassword({
-        currentPassword,
-        newPassword,
-      });
+      const [currentPasswordEnvelope, newPasswordEnvelope] = await Promise.all([
+        encryptPassword(currentPassword, "PASSWORD_CHANGE_CURRENT", backendUrl),
+        encryptPassword(newPassword, "PASSWORD_CHANGE_NEW", backendUrl),
+      ]);
+      const res = await profileApi.changePassword({ currentPasswordEnvelope, newPasswordEnvelope });
 
       if (res.data?.success) {
         setSuccess(true);
@@ -109,10 +115,13 @@ const SettingsPage = () => {
                 type="password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="At least 6 characters"
+                placeholder="At least 8 characters with upper/lowercase, number, and symbol"
                 className="w-full px-4 py-2.5 rounded-xl border border-[var(--mp-line)] text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
                 required
               />
+              <p className="mt-1 text-[11px] text-[var(--mp-muted)]">
+                Use at least 8 characters with uppercase and lowercase letters, a number, and a special character.
+              </p>
             </div>
 
             <div>
@@ -178,9 +187,9 @@ const SettingsPage = () => {
             </p>
           </div>
           <div className="p-3 rounded-2xl bg-[var(--mp-bg)] border border-[var(--mp-line)]">
-            <span className="font-bold text-[var(--mp-ink)]">🔑 AES-256 Payload Encryption</span>
+            <span className="font-bold text-[var(--mp-ink)]">🔑 Encrypted Password Envelopes</span>
             <p className="text-[11px] text-[var(--mp-muted)] mt-0.5">
-              Credentials encrypted in flight before dispatching to API.
+              Passwords use AES-GCM with a backend RSA-wrapped one-time key; HTTPS is still required.
             </p>
           </div>
           <div className="p-3 rounded-2xl bg-[var(--mp-bg)] border border-[var(--mp-line)]">

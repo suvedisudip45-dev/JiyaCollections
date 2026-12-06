@@ -1,10 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
-import axios from "axios";
 import { AuthProvider } from "./auth/AuthContext";
 import ProtectedRoute from "./auth/ProtectedRoute";
 import AppShell from "./components/layout/AppShell";
-import { backendUrl } from "./api/client";
+import api from "./api/client";
 
 // Pages
 import LoginPage from "./pages/auth/LoginPage";
@@ -28,7 +27,7 @@ const MarketingFeatureGate = ({ children }) => {
 
   useEffect(() => {
     let mounted = true;
-    axios.get(`${backendUrl}/api/features`)
+    api.get("/api/features")
       .then((response) => {
         if (!response.data?.success) throw new Error("Feature status is unavailable.");
         if (mounted) setEnabled(Boolean(response.data.features?.marketingCardsEnabled));

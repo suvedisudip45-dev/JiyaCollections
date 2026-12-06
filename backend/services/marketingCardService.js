@@ -379,6 +379,64 @@ export const listCampaigns = () => prisma.marketingCampaign.findMany({
   include: { marketingPartner: true, benefits: true, _count: { select: { cards: true, batches: true } } },
 });
 
+export const searchMarketingCampaignProducts = async ({ client = prisma, search }) => {
+  const searchTerm = String(search || "").trim();
+  if (searchTerm.length < 2) return [];
+  return client.product.findMany({
+    where: {
+      deletedAt: null,
+      OR: [
+        { name: { contains: searchTerm } },
+        { nepaliName: { contains: searchTerm } },
+      ],
+    },
+    select: { id: true, name: true, category: true },
+    orderBy: { name: "asc" },
+    take: 20,
+  });
+};
+
+export const listMarketingCampaignProductRules = ({ client = prisma } = {}) => client.marketingCampaignProductRule.findMany({
+  include: {
+    product: { select: { id: true, name: true, category: true } },
+    campaign: { select: { id: true, name: true, status: true } },
+  },
+  orderBy: { updatedAt: "desc" },
+});
+
+export const setMarketingCampaignProductRule = async ({ client = prisma, productId, campaignId }) => {
+  const normalizedProductId = String(productId || "").trim();
+  const normalizedCampaignId = String(campaignId || "").trim();
+  if (!normalizedProductId) throw new Error("A product is required for a campaign rule.");
+
+  const product = await client.product.findFirst({
+    where: { id: normalizedProductId, deletedAt: null },
+    select: { id: true },
+  });
+  if (!product) throw new Error("Product not found.");
+
+  if (!normalizedCampaignId) {
+    await client.marketingCampaignProductRule.deleteMany({ where: { productId: normalizedProductId } });
+    return null;
+  }
+
+  const campaign = await client.marketingCampaign.findUnique({
+    where: { id: normalizedCampaignId },
+    select: { id: true, status: true },
+  });
+  if (!campaign || campaign.status !== "ACTIVE") throw new Error("Select an active marketing campaign.");
+
+  return client.marketingCampaignProductRule.upsert({
+    where: { productId: normalizedProductId },
+    create: { productId: normalizedProductId, campaignId: normalizedCampaignId },
+    update: { campaignId: normalizedCampaignId },
+    include: {
+      product: { select: { id: true, name: true, category: true } },
+      campaign: { select: { id: true, name: true, status: true } },
+    },
+  });
+};
+
 export const generateBatch = async ({ campaignId, quantity, actorId }) => {
   const count = assertQuantity(quantity);
   const campaign = await prisma.marketingCampaign.findUnique({ where: { id: campaignId }, include: { marketingPartner: true, benefits: true } });
@@ -449,6 +507,7 @@ export const generateBatch = async ({ campaignId, quantity, actorId }) => {
           partnerId: campaign.marketingPartnerId,
           campaignId,
           batchId: batch.id,
+          serialNumber: campaign.generatedQuantity + index,
           hasBenefit: !!assignedBenefitId,
           benefitId: assignedBenefitId,
         },
@@ -1017,181 +1076,236 @@ export const isCardOrderAssignmentOwner = ({ order, assignment, manufacturerId, 
   (!distributorId || !order.distributorId || order.distributorId === distributorId)
 );
 
-export const attachRandomCardToOrder = async ({ orderId, manufacturerId, distributorId }) => {
-  const existingLink = await prisma.$transaction(async (tx) => {
-    await expireCampaignCards({ db: tx });
-    const order = await tx.order.findUnique({
-      where: { id: orderId },
-      include: { marketingCardOrder: { include: { card: { include: { campaign: true } } } } },
-    });
-    if (!order) throw new Error("Order not found or unauthorized.");
-    const assignment = await tx.orderAssignment.findUnique({ where: { orderId } });
-    if (!isCardOrderAssignmentOwner({ order, assignment, manufacturerId, distributorId })) {
-      throw new Error("Order not found or unauthorized.");
+const CARD_CHANGE_LOCKED_STATUSES = new Set([
+  "ON_HOLD",
+  "READY_FOR_PICKUP",
+  "PICKED_UP",
+  "IN_TRANSIT",
+  "ARRIVED_AT_DESTINATION",
+  "OUT_FOR_DELIVERY",
+  "DELIVERED",
+  "RETURN_REQUESTED",
+  "RETURNED",
+]);
+
+const isMarketingCardChangeLocked = (order, assignment) => {
+  const assignmentStatus = String(assignment?.status || "").trim().toUpperCase();
+  const orderStatus = String(order?.fulfillmentStatus || "").trim().toUpperCase();
+  const delivery = order?.deliveryOrder;
+  const deliveryState = String(delivery?.state || "").trim().toUpperCase();
+  return CARD_CHANGE_LOCKED_STATUSES.has(assignmentStatus) ||
+    CARD_CHANGE_LOCKED_STATUSES.has(orderStatus) ||
+    Boolean(delivery?.ncmOrderId || delivery?.pickedUpAt || delivery?.deliveredAt) ||
+    ["SUBMISSION_PENDING", "NCM_SUBMISSION_STARTED", "NCM_CREATED", "PICKUP_CONFIRMED", "PICKED_UP", "IN_TRANSIT", "ARRIVED_AT_DESTINATION", "OUT_FOR_DELIVERY", "DELIVERED"]
+      .includes(deliveryState);
+};
+
+export const attachRandomCardToOrder = async ({
+  orderId,
+  manufacturerId,
+  distributorId,
+  refreshExisting = false,
+}) => prisma.$transaction(async (tx) => {
+  await expireCampaignCards({ db: tx });
+  const order = await tx.order.findUnique({
+    where: { id: orderId },
+    include: {
+      marketingCardOrder: { include: { card: { include: { campaign: true } } } },
+      deliveryOrder: true,
+    },
+  });
+  if (!order) throw new Error("Order not found or unauthorized.");
+  const assignment = await tx.orderAssignment.findUnique({ where: { orderId } });
+  if (!isCardOrderAssignmentOwner({ order, assignment, manufacturerId, distributorId })) {
+    throw new Error("Order not found or unauthorized.");
+  }
+  if (!order.marketingCardRequired) throw new Error("This order does not require a marketing card.");
+
+  const currentLink = order.marketingCardOrder;
+  const currentCardIsValid = Boolean(currentLink && isMarketingCardAttachable(currentLink.card));
+  if (currentCardIsValid && !refreshExisting) return currentLink;
+  if (isMarketingCardChangeLocked(order, assignment)) {
+    const error = new Error("Marketing cards cannot be changed after delivery handoff has started.");
+    error.code = "MARKETING_CARD_REFRESH_LOCKED";
+    throw error;
+  }
+
+  const cardScope = {
+    ...(manufacturerId
+      ? {
+          assignedManufacturerId: manufacturerId,
+          assignments: { some: { manufacturerId, status: "RECEIVED", receipt: { isNot: null } } },
+        }
+      : { assignedDistributorId: distributorId }),
+    physicalStatus: "AVAILABLE",
+    events: {
+      none: {
+        referenceId: orderId,
+        eventType: "CARD_RELEASED_FOR_ORDER_REFRESH",
+      },
+    },
+  };
+  const campaignRows = await tx.marketingCampaign.findMany({
+    where: { cards: { some: cardScope } },
+    include: {
+      cards: {
+        where: cardScope,
+        orderBy: [{ serialNumber: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+        take: 1,
+      },
+    },
+  });
+  const inventory = campaignRows.flatMap(({ cards, ...campaign }) =>
+    cards.length ? [{ ...cards[0], campaign }] : []
+  );
+  const now = new Date();
+  const parsedItems = (() => {
+    if (Array.isArray(order.items)) return order.items;
+    if (typeof order.items === "string") {
+      try { return JSON.parse(order.items); } catch { return []; }
     }
-    if (!order.marketingCardRequired) throw new Error("This order does not require a marketing card.");
+    return [];
+  })();
+  const productIds = [...new Set(parsedItems
+    .map((item) => String(item?.productId || item?._id || item?.id || "").trim())
+    .filter(Boolean))];
+  const productRules = productIds.length
+    ? await tx.marketingCampaignProductRule.findMany({
+      where: { productId: { in: productIds } },
+      select: { campaignId: true },
+    })
+    : [];
+  const preferredCampaignIds = new Set(productRules.map(({ campaignId }) => campaignId));
 
-    const link = order.marketingCardOrder;
-    if (!link) return null;
-    if (isMarketingCardAttachable(link.card)) return link;
+  const orderCategories = new Set(
+    parsedItems
+      .flatMap((item) => [item.category, item.subCategory, item.name])
+      .filter(Boolean)
+      .map((value) => String(value).toLowerCase().trim())
+  );
+  const productPreferredInventory = inventory.filter((card) =>
+    preferredCampaignIds.has(card.campaignId) && isMarketingCardAttachable(card, now)
+  );
+  const eligibleInventory = inventory.filter((card) => {
+    const campaign = card.campaign;
+    return isMarketingCardAttachable(card, now) &&
+      campaignMeetsMinimumOrderValue(campaign, order) &&
+      campaignMatchesOrder(campaign, order);
+  });
+  const fallbackInventory = inventory.filter((card) => isMarketingCardAttachable(card, now));
+  let selectionInventory = productPreferredInventory.length
+    ? productPreferredInventory
+    : eligibleInventory.length
+      ? eligibleInventory
+      : fallbackInventory;
 
-    const reason = link.card?.campaign?.status === "ACTIVE" &&
-      link.card.campaign.endsAt && new Date() > new Date(link.card.campaign.endsAt)
+  if (refreshExisting && currentLink && selectionInventory.length > 1) {
+    const otherCampaigns = selectionInventory.filter((card) => card.campaignId !== currentLink.card.campaignId);
+    if (otherCampaigns.length) selectionInventory = otherCampaigns;
+  }
+  if (!selectionInventory.length) {
+    const error = new Error("No received marketing cards from an active, unexpired campaign are available at this hub.");
+    error.code = "MARKETING_CARD_NOT_ELIGIBLE";
+    throw error;
+  }
+
+  const candidateTiers = {
+    CAT_DISTRICT:   { tier: "CAT_DISTRICT",   weight: 10, cards: [] },
+    CAT_PROVINCE:   { tier: "CAT_PROVINCE",   weight: 8,  cards: [] },
+    CAT_NATIONWIDE: { tier: "CAT_NATIONWIDE", weight: 6,  cards: [] },
+    GEN_DISTRICT:   { tier: "GEN_DISTRICT",   weight: 5,  cards: [] },
+    GEN_PROVINCE:   { tier: "GEN_PROVINCE",   weight: 3,  cards: [] },
+    GEN_NATIONWIDE: { tier: "GEN_NATIONWIDE", weight: 2,  cards: [] },
+  };
+
+  for (const card of selectionInventory) {
+    const campaign = card.campaign;
+    const categoryCheck = campaignMatchesCategory(campaign, orderCategories);
+    const isCategoryMatch = categoryCheck.isTargeted && categoryCheck.matches;
+    const scope = campaign.targetScopeType || "NATIONWIDE";
+    if (isCategoryMatch) {
+      if (scope === "DISTRICT") candidateTiers.CAT_DISTRICT.cards.push(card);
+      else if (scope === "PROVINCE") candidateTiers.CAT_PROVINCE.cards.push(card);
+      else candidateTiers.CAT_NATIONWIDE.cards.push(card);
+    } else if (!categoryCheck.isTargeted) {
+      if (scope === "DISTRICT") candidateTiers.GEN_DISTRICT.cards.push(card);
+      else if (scope === "PROVINCE") candidateTiers.GEN_PROVINCE.cards.push(card);
+      else candidateTiers.GEN_NATIONWIDE.cards.push(card);
+    } else {
+      candidateTiers.GEN_NATIONWIDE.cards.push(card);
+    }
+  }
+
+  const activeTiers = Object.values(candidateTiers).filter((tier) => tier.cards.length > 0);
+  const totalWeight = activeTiers.reduce((sum, tier) => sum + tier.weight, 0);
+  let randomWeight = Math.random() * totalWeight;
+  let chosenTierCards = activeTiers[0].cards;
+  for (const tier of activeTiers) {
+    if (randomWeight < tier.weight) {
+      chosenTierCards = tier.cards;
+      break;
+    }
+    randomWeight -= tier.weight;
+  }
+
+  const selected = chosenTierCards[crypto.randomInt(chosenTierCards.length)];
+  const claimed = await tx.marketingCard.updateMany({
+    where: {
+      id: selected.id,
+      ...(manufacturerId ? { assignedManufacturerId: manufacturerId } : { assignedDistributorId: distributorId }),
+      physicalStatus: "AVAILABLE",
+    },
+    data: { physicalStatus: "ATTACHED", reservedAt: new Date(), attachedAt: new Date() },
+  });
+  if (claimed.count !== 1) throw new Error("Card inventory changed during attachment. Please retry.");
+
+  if (currentLink) {
+    const releaseToAvailable = currentCardIsValid && refreshExisting;
+    const invalidationReason = currentLink.card?.campaign?.status === "ACTIVE" &&
+      currentLink.card.campaign.endsAt && now > new Date(currentLink.card.campaign.endsAt)
       ? "CAMPAIGN_ENDED_BEFORE_ORDER_PLACEMENT"
-      : link.card?.campaign?.cardExpiresAt && new Date() > new Date(link.card.campaign.cardExpiresAt)
+      : currentLink.card?.campaign?.cardExpiresAt && now > new Date(currentLink.card.campaign.cardExpiresAt)
         ? "CARD_EXPIRED_BEFORE_ORDER_PLACEMENT"
         : "CAMPAIGN_NO_LONGER_ACTIVE";
     const released = await tx.marketingCard.updateMany({
-      where: { id: link.cardId, physicalStatus: "ATTACHED" },
-      data: { physicalStatus: "CANCELLED", reservedAt: null, attachedAt: null },
-    });
-    if (released.count === 1) {
-      await addEvent(tx, {
-        cardId: link.cardId,
-        eventType: "CARD_RELEASED_AFTER_CAMPAIGN_INVALIDATION",
-        actorId: manufacturerId || distributorId,
-        actorRole: manufacturerId ? "MANUFACTURER" : "DISTRIBUTOR",
-        fromStatus: "ATTACHED",
-        toStatus: "CANCELLED",
-        referenceId: orderId,
-        metadata: { reason },
-      });
-    }
-    await tx.marketingCardOrder.delete({ where: { id: link.id } });
-    return null;
-  }, { isolationLevel: "Serializable" });
-
-  if (existingLink) return existingLink;
-
-  return prisma.$transaction(async (tx) => {
-    await expireCampaignCards({ db: tx });
-    const order = await tx.order.findUnique({
-      where: { id: orderId },
-      include: { marketingCardOrder: { include: { card: { include: { campaign: true } } } } },
-    });
-    if (!order) throw new Error("Order not found or unauthorized.");
-    const assignment = await tx.orderAssignment.findUnique({ where: { orderId } });
-    if (!isCardOrderAssignmentOwner({ order, assignment, manufacturerId, distributorId })) {
-      throw new Error("Order not found or unauthorized.");
-    }
-    if (!order.marketingCardRequired) throw new Error("This order does not require a marketing card.");
-    if (order.marketingCardOrder) {
-      if (isMarketingCardAttachable(order.marketingCardOrder.card)) return order.marketingCardOrder;
-      const error = new Error("The attached card is no longer valid. Retry attaching a replacement card.");
-      error.code = "MARKETING_CARD_REATTACH_REQUIRED";
-      throw error;
-    }
-
-    const inventory = await tx.marketingCard.findMany({
-      where: {
-        ...(manufacturerId
-          ? { assignedManufacturerId: manufacturerId, assignments: { some: { manufacturerId, status: "RECEIVED", receipt: { isNot: null } } } }
-          : { assignedDistributorId: distributorId }),
-        physicalStatus: "AVAILABLE",
+      where: { id: currentLink.cardId, physicalStatus: "ATTACHED" },
+      data: {
+        physicalStatus: releaseToAvailable ? "AVAILABLE" : "CANCELLED",
+        reservedAt: null,
+        attachedAt: null,
       },
-      select: { id: true, physicalStatus: true, campaign: true },
-      take: 500,
     });
-
-    const now = new Date();
-    const parsedItems = (() => {
-      if (Array.isArray(order.items)) return order.items;
-      if (typeof order.items === "string") {
-        try { return JSON.parse(order.items); } catch { return []; }
-      }
-      return [];
-    })();
-
-    const orderCategories = new Set(
-      parsedItems
-        .flatMap((item) => [item.category, item.subCategory, item.name])
-        .filter(Boolean)
-        .map((str) => String(str).toLowerCase().trim())
-    );
-
-    let eligibleInventory = inventory.filter((card) => {
-      const c = card.campaign;
-      if (!isMarketingCardAttachable(card, now)) return false;
-      if (!campaignMeetsMinimumOrderValue(c, order)) return false;
-      return campaignMatchesOrder(c, order);
-    });
-
-    if (!eligibleInventory.length) {
-      const fallbackActive = inventory.filter((card) => isMarketingCardAttachable(card, now));
-      if (!fallbackActive.length) {
-        const error = new Error("No received marketing cards from an active, unexpired campaign are available at this hub.");
-        error.code = "MARKETING_CARD_NOT_ELIGIBLE";
-        throw error;
-      }
-      eligibleInventory = fallbackActive;
-    }
-
-    const candidateTiers = {
-      CAT_DISTRICT:   { tier: "CAT_DISTRICT",   weight: 10, cards: [] },
-      CAT_PROVINCE:   { tier: "CAT_PROVINCE",   weight: 8,  cards: [] },
-      CAT_NATIONWIDE: { tier: "CAT_NATIONWIDE", weight: 6,  cards: [] },
-      GEN_DISTRICT:   { tier: "GEN_DISTRICT",   weight: 5,  cards: [] },
-      GEN_PROVINCE:   { tier: "GEN_PROVINCE",   weight: 3,  cards: [] },
-      GEN_NATIONWIDE: { tier: "GEN_NATIONWIDE", weight: 2,  cards: [] },
-    };
-
-    for (const card of eligibleInventory) {
-      const c = card.campaign;
-      const catCheck = campaignMatchesCategory(c, orderCategories);
-      const isCatMatch = catCheck.isTargeted && catCheck.matches;
-      const scope = c.targetScopeType || "NATIONWIDE";
-
-      if (isCatMatch) {
-        if (scope === "DISTRICT") candidateTiers.CAT_DISTRICT.cards.push(card);
-        else if (scope === "PROVINCE") candidateTiers.CAT_PROVINCE.cards.push(card);
-        else candidateTiers.CAT_NATIONWIDE.cards.push(card);
-      } else if (!catCheck.isTargeted) {
-        if (scope === "DISTRICT") candidateTiers.GEN_DISTRICT.cards.push(card);
-        else if (scope === "PROVINCE") candidateTiers.GEN_PROVINCE.cards.push(card);
-        else candidateTiers.GEN_NATIONWIDE.cards.push(card);
-      } else {
-        candidateTiers.GEN_NATIONWIDE.cards.push(card);
-      }
-    }
-
-    const activeTiers = Object.values(candidateTiers).filter((t) => t.cards.length > 0);
-    const totalWeight = activeTiers.reduce((sum, item) => sum + item.weight, 0);
-    let randomWeight = Math.random() * totalWeight;
-    let chosenTierCards = activeTiers[0].cards;
-
-    for (const item of activeTiers) {
-      if (randomWeight < item.weight) {
-        chosenTierCards = item.cards;
-        break;
-      }
-      randomWeight -= item.weight;
-    }
-
-    const selected = chosenTierCards[crypto.randomInt(chosenTierCards.length)];
-    const claimed = await tx.marketingCard.updateMany({
-      where: {
-        id: selected.id,
-        ...(manufacturerId ? { assignedManufacturerId: manufacturerId } : { assignedDistributorId: distributorId }),
-        physicalStatus: "AVAILABLE",
-      },
-      data: { physicalStatus: "ATTACHED", reservedAt: new Date(), attachedAt: new Date() },
-    });
-    if (claimed.count !== 1) throw new Error("Card inventory changed during attachment. Please retry.");
-    const link = await tx.marketingCardOrder.create({
-      data: { cardId: selected.id, orderId, manufacturerId: manufacturerId || null, distributorId: distributorId || null },
-    });
+    if (released.count !== 1) throw new Error("The currently attached card changed during replacement. Please retry.");
+    await tx.marketingCardOrder.delete({ where: { id: currentLink.id } });
     await addEvent(tx, {
-      cardId: selected.id,
-      eventType: "CARD_ATTACHED_TO_ORDER",
+      cardId: currentLink.cardId,
+      eventType: releaseToAvailable ? "CARD_RELEASED_FOR_ORDER_REFRESH" : "CARD_RELEASED_AFTER_CAMPAIGN_INVALIDATION",
       actorId: manufacturerId || distributorId,
       actorRole: manufacturerId ? "MANUFACTURER" : "DISTRIBUTOR",
-      fromStatus: "AVAILABLE",
-      toStatus: "ATTACHED",
+      fromStatus: "ATTACHED",
+      toStatus: releaseToAvailable ? "AVAILABLE" : "CANCELLED",
       referenceId: orderId,
+      metadata: releaseToAvailable ? { reason: "DISTRIBUTOR_REFRESH" } : { reason: invalidationReason },
     });
-    return tx.marketingCardOrder.findUnique({ where: { id: link.id }, include: { card: true } });
-  }, { isolationLevel: "Serializable" });
-};
+  }
+
+  const link = await tx.marketingCardOrder.create({
+    data: { cardId: selected.id, orderId, manufacturerId: manufacturerId || null, distributorId: distributorId || null },
+  });
+  await addEvent(tx, {
+    cardId: selected.id,
+    eventType: "CARD_ATTACHED_TO_ORDER",
+    actorId: manufacturerId || distributorId,
+    actorRole: manufacturerId ? "MANUFACTURER" : "DISTRIBUTOR",
+    fromStatus: "AVAILABLE",
+    toStatus: "ATTACHED",
+    referenceId: orderId,
+  });
+  return tx.marketingCardOrder.findUnique({
+    where: { id: link.id },
+    include: { card: { include: { campaign: true } } },
+  });
+}, { isolationLevel: "Serializable" });
 
 export const ensureOrderCardAttached = async ({ tx = prisma, orderId, manufacturerId, distributorId }) => {
   const order = await tx.order.findUnique({

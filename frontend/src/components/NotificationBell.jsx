@@ -28,11 +28,13 @@ const NotificationBell = () => {
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [listError, setListError] = useState(false);
+  const [markingAllRead, setMarkingAllRead] = useState(false);
   const rootRef = useRef(null);
   const requestId = useRef(0);
   const countRequestId = useRef(0);
   const lastCountRefreshAt = useRef(0);
   const loadingRef = useRef(false);
+  const markingAllReadRef = useRef(false);
 
   const refreshUnreadCount = useCallback(async ({ force = false } = {}) => {
     if (!token) return;
@@ -55,7 +57,7 @@ const NotificationBell = () => {
   }, [backendUrl, token]);
 
   const loadPage = useCallback(async (pageCursor = null, replace = false) => {
-    if (!token || (loadingRef.current && !replace)) return;
+    if (!token || markingAllReadRef.current || (loadingRef.current && !replace)) return;
     const currentRequestId = ++requestId.current;
     if (replace) {
       loadingRef.current = false;
@@ -147,6 +149,31 @@ const NotificationBell = () => {
     void refreshUnreadCount({ force: true });
   };
 
+  const markAllAsRead = async () => {
+    if (!unreadCount || markingAllReadRef.current) return;
+    markingAllReadRef.current = true;
+    setMarkingAllRead(true);
+    requestId.current += 1;
+    loadingRef.current = false;
+    setLoading(false);
+    try {
+      const response = await axios.patch(
+        `${backendUrl}/api/portal-notifications/read-all`,
+        {},
+        { headers: { token } },
+      );
+      const changedCount = Number(response.data.changedCount) || 0;
+      setNotifications((current) => current.map((item) => item.isRead ? item : { ...item, isRead: true }));
+      setUnreadCount((current) => Math.max(0, current - changedCount));
+      void refreshUnreadCount({ force: true });
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Notifications could not be marked as read.");
+    } finally {
+      markingAllReadRef.current = false;
+      setMarkingAllRead(false);
+    }
+  };
+
   const openNotification = async (notification) => {
     try {
       if (!notification.isRead) {
@@ -194,9 +221,16 @@ const NotificationBell = () => {
           aria-label="Notifications"
           className="fixed right-3 top-16 z-[70] w-[min(23rem,calc(100vw-1.5rem))] overflow-hidden rounded-xl border border-[var(--line)] bg-[var(--white)] shadow-xl"
         >
-          <header className="flex items-center justify-between border-b border-[var(--line)] px-4 py-3">
+          <header className="flex items-center justify-between gap-2 border-b border-[var(--line)] px-4 py-3">
             <h2 className="text-sm font-bold text-[var(--ink)]">Notifications</h2>
-            {unreadCount > 0 && <span className="text-xs font-medium text-[var(--muted)]">{unreadCount} unread</span>}
+            {unreadCount > 0 && (
+              <div className="flex items-center gap-3">
+                <span className="text-xs font-medium text-[var(--muted)]">{unreadCount} unread</span>
+                <button type="button" onClick={() => void markAllAsRead()} disabled={markingAllRead} className="whitespace-nowrap text-[11px] font-semibold text-[var(--accent)] hover:underline disabled:opacity-50">
+                  {markingAllRead ? "Marking..." : "Mark all as read"}
+                </button>
+              </div>
+            )}
           </header>
           <div
             className="max-h-[min(70vh,28rem)] overflow-y-auto"

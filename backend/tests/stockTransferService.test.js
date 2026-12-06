@@ -21,6 +21,7 @@ import {
   isStockTransferEditable,
   isSameProfileOwner,
   isPositiveLocalFreightCharge,
+  normalizeLocalFreightContactPhone,
   planCostLayerAllocations,
   planReceivedCostLayerAllocations,
   remainingApprovedQuantity,
@@ -88,6 +89,15 @@ test("manufacturer preparation checklist requires explicit pass/fail values befo
   assert.equal(isTransferPreparationComplete(checklist), true);
   assert.throws(() => normalizeTransferPreparationChecklist({ availabilityPassed: true }), /must be true or false/);
   assert.equal(isTransferPreparationComplete({ ...checklist, packagingPassed: false }), false);
+});
+
+test("local freight dispatch requires a valid contact phone number", () => {
+  assert.equal(normalizeLocalFreightContactPhone(" +977 980-123-4567 "), "+977 980-123-4567");
+  assert.throws(() => normalizeLocalFreightContactPhone(""), (error) =>
+    error.code === "LOCAL_FREIGHT_CONTACT_REQUIRED");
+  assert.throws(() => normalizeLocalFreightContactPhone("call the carrier"), /valid local freight contact number/);
+  assert.throws(() => normalizeLocalFreightContactPhone("123456"), /valid local freight contact number/);
+  assert.throws(() => normalizeLocalFreightContactPhone("1234567890123456"), /valid local freight contact number/);
 });
 
 test("stock transfer edits lock after all preparation checks pass or shipment activity begins", () => {

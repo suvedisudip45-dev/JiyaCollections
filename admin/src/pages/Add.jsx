@@ -73,6 +73,8 @@ const Add = ({ token }) => {
   const [categoriesList, setCategoriesList] = useState([]);
   const [subCategoriesList, setSubCategoriesList] = useState([]);
   const [colorsList, setColorsList] = useState([]);
+  const [storefrontCollections, setStorefrontCollections] = useState([]);
+  const [selectedCollectionIds, setSelectedCollectionIds] = useState([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const isSubmittingRef = useRef(false);
 
@@ -104,6 +106,21 @@ const Add = ({ token }) => {
   useEffect(() => {
     fetchOptions();
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    axios.get(backendUrl + "/api/storefront-collections/admin", { headers: { token } })
+      .then((response) => {
+        if (!response.data.success) throw new Error(response.data.message || "Unable to load storefront collections.");
+        if (active) setStorefrontCollections(response.data.collections || []);
+      })
+      .catch((error) => {
+        if (active) toast.error(error.response?.data?.message || "Unable to load storefront collections.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [token]);
 
   const toggleCategorySelection = (catName) => {
     setSelectedCategories((prev) => {
@@ -323,6 +340,7 @@ const Add = ({ token }) => {
       formData.append("newInStore", newInStore);
       formData.append("showInNavigation", showInNavigation);
       formData.append("isUnisex", isUnisex);
+      formData.append("collectionIds", JSON.stringify(selectedCollectionIds));
 
       const computedStockQuantity = variants.reduce((sum, v) => sum + (Number(v.quantity) || 0), 0);
       formData.append("stockQuantity", computedStockQuantity);
@@ -390,6 +408,7 @@ const Add = ({ token }) => {
         setNewInStore(false);
         setShowInNavigation(false);
         setIsUnisex(false);
+        setSelectedCollectionIds([]);
         setVariants([]);
         setColorImageFiles({});
         setVariantSize("");
@@ -743,6 +762,41 @@ const Add = ({ token }) => {
             />
             <span className="text-xs font-bold text-slate-800">🧭 Highlight in Nav</span>
           </label>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+          <div className="mb-3">
+            <h4 className="text-xs font-bold text-slate-900">Storefront Collections</h4>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Assign this product to collaboration, handmade, or curated collections without changing its category or stock.
+            </p>
+          </div>
+          {storefrontCollections.length ? (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {storefrontCollections.map((collection) => (
+                <label key={collection.id} className="flex cursor-pointer items-start gap-2 rounded-xl border border-slate-200 bg-white p-3">
+                  <input
+                    type="checkbox"
+                    checked={selectedCollectionIds.includes(collection.id)}
+                    onChange={(event) => setSelectedCollectionIds((current) => (
+                      event.target.checked
+                        ? [...current, collection.id]
+                        : current.filter((id) => id !== collection.id)
+                    ))}
+                    className="mt-0.5 h-4 w-4 accent-indigo-600"
+                  />
+                  <span>
+                    <span className="block text-xs font-semibold text-slate-800">{collection.name}</span>
+                    <span className="mt-0.5 block text-[10px] uppercase tracking-wide text-slate-500">
+                      {collection.type} · {collection.isPublished ? "Published" : "Draft"}
+                    </span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-slate-500">No collections yet. Create one in Catalog &amp; Merchandising.</p>
+          )}
         </div>
       </div>
 

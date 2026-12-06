@@ -29,7 +29,7 @@ const permissionDefinitions = [
   ["access:roles_read", "List and view Admin portal roles."], ["access:roles_create", "Create Admin portal roles."], ["access:roles_update", "Update Admin portal roles."], ["access:roles_deactivate", "Activate or deactivate Admin portal roles."], ["access:roles_assign_permissions", "Assign permissions to Admin portal roles."], ["access:permissions_read", "View the system permission catalog."],
   ["admin:change_password", "Change an administrator password."],
   ["portal_notifications:read", "Read the authenticated account's notifications in its active workspace."],
-  ["portal_notifications:mark_read", "Mark the authenticated account's own notification as read."],
+  ["portal_notifications:mark_read", "Mark the authenticated account's own notifications as read."],
   ["product:create", "Create products."], ["product:update", "Update products."], ["product:delete", "Delete products."], ["product:list_admin", "Read unpublished products in the administrative catalog."], ["product:sales_analytics_read", "Read administrative product sales, revenue, returns, and geographic analytics."],
   ["stock:adjust", "Adjust product stock."], ["stock:logs_read", "Read stock logs."],
   ["order:list_all", "Read all orders."], ["order:list_admin", "Read administrative order views."], ["order:control", "Perform audited order allocation and fulfillment controls."], ["order:customer_lookup", "Look up order customers."],

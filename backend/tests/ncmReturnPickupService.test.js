@@ -4,7 +4,9 @@ import {
   buildNcmDistributorPickupRedirectPayload,
   ensureNcmExchangeReplacementCod,
   ensureNcmExchangeReplacementHasZeroCod,
+  ensureNcmOrderCodAmount,
   redirectNcmReturnPickup,
+  verifyNcmCodReceiptWindow,
 } from "../services/ncmReturnPickupService.js";
 
 const distributor = {
@@ -197,6 +199,58 @@ test("exchange replacement COD already at the approved amount is not redirected 
 
   assert.equal(result.skipped, true);
   assert.equal(redirects, 0);
+});
+
+test("customer NCM waybill COD update preserves recipient and verifies the new amount", async () => {
+  let label = {
+    orderid: 9012,
+    cod_charge: 100,
+    receiver: { name: "Customer", phone: "9800000000", address: "Customer address" },
+    description: { vendor_orderid: "JIYA-ORDER-9012" },
+  };
+  let payload;
+  const result = await ensureNcmOrderCodAmount({
+    ncmOrderId: 9012,
+    expectedCod: 0,
+    fetchLabel: async () => ({ data: label }),
+    redirect: async (request) => {
+      payload = request;
+      label = { ...label, cod_charge: request.cod_charge };
+      return { httpStatus: 200, data: { message: "Updated" } };
+    },
+  });
+
+  assert.deepEqual(payload, {
+    pk: 9012,
+    name: "Customer",
+    phone: "9800000000",
+    address: "Customer address",
+    vendorOrderid: "JIYA-ORDER-9012",
+    cod_charge: 0,
+  });
+  assert.equal(result.verifiedLabel.cod_charge, 0);
+  assert.equal(result.skipped, false);
+});
+
+test("NCM COD receipt window allows arrival but blocks out-for-delivery status", async () => {
+  const allowed = await verifyNcmCodReceiptWindow({
+    ncmOrderId: 9012,
+    fetchStatus: async () => ({
+      data: [
+        { status: "Pickup Order Created", added_time: "2026-12-01T10:00:00Z" },
+        { status: "Arrived", added_time: "2026-12-01T12:00:00Z" },
+      ],
+    }),
+  });
+  assert.equal(allowed.dispatched, false);
+  assert.equal(allowed.status, "arrived");
+
+  await assert.rejects(verifyNcmCodReceiptWindow({
+    ncmOrderId: 9012,
+    fetchStatus: async () => ({
+      data: [{ status: "Sent for Delivery", added_time: "2026-12-01T13:00:00Z" }],
+    }),
+  }), { code: "NCM_COD_RECEIPT_LOCKED", statusCode: 409 });
 });
 
 test("exchange replacement label must match the original customer before COD normalization", async () => {

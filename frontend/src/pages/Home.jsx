@@ -114,6 +114,7 @@ const CategoryImageCarousel = ({ images }) => {
 const Home = () => {
   const { products, backendUrl } = useContext(ShopContext);
   const [subcategories, setSubcategories] = useState([]);
+  const [featuredCollections, setFeaturedCollections] = useState([]);
   const featuredProduct =
     products.find((product) => product.newInStore) || products[0] || null;
   const featuredImage = Array.isArray(featuredProduct?.image)
@@ -154,6 +155,25 @@ const Home = () => {
         }
       })
       .catch(() => {});
+  }, [backendUrl]);
+
+  useEffect(() => {
+    let active = true;
+    axios.get(`${backendUrl}/api/storefront-collections`)
+      .then((response) => {
+        if (!response.data?.success) throw new Error(response.data?.message || "Unable to load collections.");
+        if (active) {
+          setFeaturedCollections((response.data.collections || [])
+            .filter((collection) => collection.isFeatured)
+            .slice(0, 3));
+        }
+      })
+      .catch((error) => {
+        console.error("Unable to load featured storefront collections:", error);
+      });
+    return () => {
+      active = false;
+    };
   }, [backendUrl]);
 
   const arrivals = [...products]
@@ -252,6 +272,48 @@ const Home = () => {
           ))}
         </div>
       </section>
+
+      {featuredCollections.length > 0 && (
+        <section className="storefront-section py-8 sm:py-12">
+          <div className="mb-5 flex items-end justify-between gap-4">
+            <div>
+              <p className="eyebrow mb-2">Limited edits</p>
+              <h2 className="text-2xl font-bold tracking-tight text-[var(--ink)] sm:text-3xl">Featured collections</h2>
+            </div>
+            <Link to="/collections" className="text-xs font-bold uppercase tracking-[0.12em] text-[var(--ink)] hover:text-[var(--accent)]">
+              View all
+            </Link>
+          </div>
+          <div className="grid gap-4 md:grid-cols-3">
+            {featuredCollections.map((collection) => (
+              <Link
+                key={collection.id}
+                to={`/collections/${collection.slug}`}
+                className="group relative flex min-h-64 overflow-hidden rounded-2xl bg-stone-300"
+              >
+                {(collection.cardImage || collection.bannerImage) && (
+                  <img
+                    src={collection.cardImage || collection.bannerImage}
+                    alt=""
+                    loading="lazy"
+                    className="absolute inset-0 h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                  />
+                )}
+                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/10 to-transparent" />
+                <div className="relative z-10 mt-auto p-5 text-white">
+                  <p className="text-[9px] font-bold uppercase tracking-[0.16em] text-white/75">
+                    {collection.type === "COLLABORATION" ? "Collaboration" : collection.type === "HANDMADE" ? "Handmade" : "Curated edit"}
+                  </p>
+                  <h3 className="mt-1 text-xl font-bold">{collection.name}</h3>
+                  <span className="mt-2 inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-[0.12em]">
+                    Explore <span aria-hidden="true">→</span>
+                  </span>
+                </div>
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
 
       <ProductRail
         eyebrow="Just landed"

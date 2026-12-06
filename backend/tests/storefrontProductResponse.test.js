@@ -55,6 +55,7 @@ test("storefront product response contains only customer-facing fields", () => {
     date: 1700000000000,
     rating: 4.5,
     reviewCount: 2,
+    collections: [],
   });
   assert.equal("id" in product, false);
   assert.equal("categories" in product, false);
@@ -111,5 +112,40 @@ test("storefront product cards omit detail and internal product fields", () => {
     newInStore: false,
     discount: 10,
     stockQuantity: 3,
+    collections: [],
   });
+});
+
+test("storefront product responses expose collection labels without internal licensing data", () => {
+  const product = toStorefrontProduct({
+    id: "product-1",
+    name: "Handmade jacket",
+    price: 2500,
+    image: ["jacket.jpg"],
+    category: "Men",
+    collectionMemberships: [{
+      collection: {
+        id: "collection-1",
+        name: "Studio Collaboration",
+        slug: "studio-collaboration",
+        type: "COLLABORATION",
+        description: "Limited collaboration",
+        cardImage: "collection.jpg",
+        bannerImage: "banner.jpg",
+        rightsHolderName: "Internal rights holder",
+        rightsReference: "LICENSE-123",
+      },
+    }],
+  });
+
+  assert.deepEqual(product.collections, [{
+    id: "collection-1",
+    name: "Studio Collaboration",
+    slug: "studio-collaboration",
+    type: "COLLABORATION",
+    description: "Limited collaboration",
+    cardImage: "collection.jpg",
+    bannerImage: "banner.jpg",
+  }]);
+  assert.equal(JSON.stringify(product).includes("LICENSE-123"), false);
 });

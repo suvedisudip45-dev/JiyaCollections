@@ -182,11 +182,12 @@ const Sidebar = ({ isOpen = false, onClose }) => {
         <SectionGroup
           label="Catalog & Merchandising"
           icon={Icon.catalog}
-          routes={["/list", "/add", "/categories", "/combo-bundles", "/special-offers", "/product-analytics", "/discount-analytics"]}
+          routes={["/list", "/add", "/categories", "/collections", "/combo-bundles", "/special-offers", "/product-analytics", "/discount-analytics"]}
         >
           <NavItem to="/list" icon={Icon.products} label="Product Catalog" />
           <NavItem to="/add" icon={Icon.add} label="Add Product" />
           <NavItem to="/categories" icon={Icon.categories} label="Categories & Types" />
+          <NavItem to="/collections" icon={Icon.categories} label="Storefront Collections" />
           <NavItem to="/combo-bundles" icon={Icon.categories} label="Combo Bundles" />
           <NavItem to="/special-offers" icon={Icon.offers} label="Special Offers" />
           <NavItem to="/product-analytics" icon={Icon.products} label="Product Performance" />
