@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 
 const ENVELOPE_VERSION = 1;
 const AES_KEY_BYTES = 32;
@@ -22,7 +23,21 @@ export const PASSWORD_ENVELOPE_PURPOSES = new Set([
 const createError = (message, code, statusCode) => Object.assign(new Error(message), { code, statusCode });
 
 const readKeyPair = (env) => {
-  const rawPrivateKey = String(env.PASSWORD_ENCRYPTION_PRIVATE_KEY || "").replace(/\\n/g, "\n");
+  const privateKeyFile = String(env.PASSWORD_ENCRYPTION_PRIVATE_KEY_FILE || "").trim();
+  let rawPrivateKey;
+  try {
+    rawPrivateKey = privateKeyFile
+      ? fs.readFileSync(privateKeyFile, "utf8")
+      : String(env.PASSWORD_ENCRYPTION_PRIVATE_KEY || "");
+  } catch {
+    throw createError(
+      "Password encryption key file is unavailable.",
+      "PASSWORD_ENCRYPTION_KEY_FILE_UNAVAILABLE",
+      503,
+    );
+  }
+  rawPrivateKey = rawPrivateKey.replace(/\\n/g, "\n");
+
   if (!rawPrivateKey) {
     throw createError(
       "Password encryption is not configured.",
