@@ -45,7 +45,11 @@ export const resolvePassword = (
     try {
       return decryptPasswordEnvelope(body.passwordEnvelope, { expectedPurpose });
     } catch (error) {
-      if (error?.code === "PASSWORD_ENCRYPTION_NOT_CONFIGURED") throw error;
+      if (
+        error?.code === "PASSWORD_ENCRYPTION_NOT_CONFIGURED" ||
+        error?.code === "PASSWORD_ENCRYPTION_KEY_MISSING" ||
+        error?.code === "PASSWORD_ENCRYPTION_KEY_INVALID"
+      ) throw error;
       throw new Error("Invalid encrypted credentials.");
     }
   }
