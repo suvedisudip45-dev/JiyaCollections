@@ -479,6 +479,104 @@ test("Admin reconciliation queues a delivered status when local fulfillment proc
   }
 });
 
+test("Admin reconciliation applies a failed delivered webhook when NCM status lookup is unavailable", async () => {
+  const delivery = {
+    id: "delivery-ncm-stored-webhook",
+    orderId: "order-ncm-stored-webhook",
+    state: "OUT_FOR_DELIVERY",
+    ncmOrderId: 12354,
+    ncmStatus: "Sent for Delivery",
+    ncmReconciliationRequired: true,
+    codAmount: 0,
+    customerDeliveryCharge: 0,
+    ncmDeliveryCharge: 0,
+    order: { id: "order-ncm-stored-webhook", items: [], paymentMethod: "COD", payment: false },
+    events: [],
+  };
+  const order = {
+    id: delivery.orderId,
+    amount: 0,
+    deliveryFee: 0,
+    items: [],
+    paymentMethod: "COD",
+    orderType: "ONLINE_STORE",
+    userId: "customer-1",
+  };
+  const failedWebhook = {
+    payloadJson: {
+      order_id: delivery.ncmOrderId,
+      status: "Delivered",
+      event: "delivery_completed",
+      timestamp: "2026-12-06T03:00:00.000Z",
+    },
+    receivedAt: new Date("2026-12-06T03:01:00.000Z"),
+  };
+  const originalFetch = global.fetch;
+  const originalToken = process.env.NCM_API_TOKEN;
+  const originalBaseUrl = process.env.NCM_API_BASE_URL;
+  const originalAttempts = process.env.NCM_HTTP_MAX_ATTEMPTS;
+  process.env.NCM_API_TOKEN = "test-ncm-token";
+  process.env.NCM_API_BASE_URL = "https://ncm.test";
+  process.env.NCM_HTTP_MAX_ATTEMPTS = "1";
+  global.fetch = async () => new Response("NCM unavailable", { status: 502 });
+
+  let persistedDelivery = { ...delivery };
+  let appliedEventPayload = null;
+  const tx = {
+    deliveryEvent: {
+      create: async ({ data }) => {
+        appliedEventPayload = data.payloadJson;
+        return { id: "delivery-event-stored-webhook" };
+      },
+    },
+    deliveryOrder: {
+      update: async ({ data }) => {
+        persistedDelivery = { ...persistedDelivery, ...data };
+        return persistedDelivery;
+      },
+    },
+    order: {
+      findUnique: async () => order,
+      update: async () => order,
+    },
+    orderAssignment: {
+      findUnique: async () => null,
+      updateMany: async () => ({ count: 1 }),
+    },
+    collaborationSale: { updateMany: async () => ({ count: 0 }) },
+    manufacturerInventoryCostAllocation: { findMany: async () => [] },
+    accountingEvent: {
+      upsert: async ({ create }) => ({ id: "accounting-event-stored-webhook", ...create }),
+    },
+  };
+  const restore = replaceMethods([
+    [prisma.stockTransferShipment, "findMany", async () => []],
+    [prisma.deliveryOrder, "findUnique", async () => persistedDelivery],
+    [prisma.deliveryOrder, "findMany", async () => [delivery]],
+    [prisma.customerReturn, "findFirst", async () => null],
+    [prisma.ncmWebhookEvent, "findMany", async () => [failedWebhook]],
+    [prisma, "$transaction", async (callback) => callback(tx)],
+  ]);
+
+  try {
+    const result = await reconcileDelivery(delivery.id, { actorId: "admin-1" });
+
+    assert.equal(result.state, "DELIVERED");
+    assert.equal(result.ncmStatus, "Delivered");
+    assert.equal(result.ncmReconciliationRequired, false);
+    assert.equal(appliedEventPayload._reconciliationFallback, "FAILED_NCM_WEBHOOK_EVENT");
+  } finally {
+    restore();
+    global.fetch = originalFetch;
+    if (originalToken === undefined) delete process.env.NCM_API_TOKEN;
+    else process.env.NCM_API_TOKEN = originalToken;
+    if (originalBaseUrl === undefined) delete process.env.NCM_API_BASE_URL;
+    else process.env.NCM_API_BASE_URL = originalBaseUrl;
+    if (originalAttempts === undefined) delete process.env.NCM_HTTP_MAX_ATTEMPTS;
+    else process.env.NCM_HTTP_MAX_ATTEMPTS = originalAttempts;
+  }
+});
+
 test("failed delivered NCM webhooks are queued while remaining retryable by NCM", async () => {
   const delivery = {
     id: "delivery-ncm-webhook-apply-failure",

@@ -392,7 +392,7 @@ continues to reconcile already-recorded collaboration sales.
 - `GET /api/returns/customer/manufacturer` for the manufacturer's inbound return queue
 - `POST /api/returns/exchange/admin` for an admin-created exchange case
 - `GET /api/delivery/admin`
-- `POST /api/delivery/admin/:id/reconcile` polls NCM and applies the returned status. NCM lookup failures return 502; if the provider status is retrieved but its local inventory/accounting transition fails, the transaction is rolled back, the delivery is queued for Admin reconciliation, and the API returns 500.
+- `POST /api/delivery/admin/:id/reconcile` polls NCM and applies the returned status. If the live lookup fails or has no processable status, it can replay the latest recognized failed webhook payload for the same NCM order through the normal delivery transaction. Without a usable stored event, lookup failures return 502; local inventory/accounting transition failures are rolled back, queued for Admin review, and return 500.
 - `POST /api/delivery/webhook/ncm/order-status` stores and applies NCM status callbacks. A failed `Delivered` transition is queued for Admin review while the webhook still returns 500 so NCM can retry.
 - `POST /api/delivery/admin/reconcile-active` reads and applies current NCM status for up to 25 active customer deliveries per request; supports keyset continuation via `afterId`.
 - Optional `npm run delivery:ncm-reconcile` is an externally scheduled, disabled-by-default one-shot poll for stale active NCM deliveries. It skips records flagged for Admin review and uses `SCHEDULED_RECONCILIATION` audit events.
