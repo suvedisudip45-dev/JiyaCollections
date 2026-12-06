@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import {
   decryptPasswordEnvelope,
@@ -54,6 +57,25 @@ test("password encryption configuration errors distinguish missing and invalid k
   assert.throws(
     () => getPasswordEncryptionKey({ env: { PASSWORD_ENCRYPTION_PRIVATE_KEY: "not-a-private-key" } }),
     { code: "PASSWORD_ENCRYPTION_KEY_INVALID", statusCode: 503 },
+  );
+});
+
+test("password encryption can load its private key from a file path", (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "password-encryption-"));
+  const privateKeyPath = path.join(directory, "private-key.pem");
+  fs.writeFileSync(privateKeyPath, keyPair.privateKey);
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+
+  const fileKeyInfo = getPasswordEncryptionKey({
+    env: { PASSWORD_ENCRYPTION_PRIVATE_KEY_FILE: privateKeyPath },
+  });
+  assert.equal(fileKeyInfo.keyId, getPasswordEncryptionKey({ env }).keyId);
+});
+
+test("password encryption reports an unavailable private key file", () => {
+  assert.throws(
+    () => getPasswordEncryptionKey({ env: { PASSWORD_ENCRYPTION_PRIVATE_KEY_FILE: "missing-key.pem" } }),
+    { code: "PASSWORD_ENCRYPTION_KEY_FILE_UNAVAILABLE", statusCode: 503 },
   );
 });
 

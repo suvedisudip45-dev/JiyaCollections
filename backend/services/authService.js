@@ -48,7 +48,8 @@ export const resolvePassword = (
       if (
         error?.code === "PASSWORD_ENCRYPTION_NOT_CONFIGURED" ||
         error?.code === "PASSWORD_ENCRYPTION_KEY_MISSING" ||
-        error?.code === "PASSWORD_ENCRYPTION_KEY_INVALID"
+        error?.code === "PASSWORD_ENCRYPTION_KEY_INVALID" ||
+        error?.code === "PASSWORD_ENCRYPTION_KEY_FILE_UNAVAILABLE"
       ) throw error;
       throw new Error("Invalid encrypted credentials.");
     }
