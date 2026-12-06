@@ -41,6 +41,14 @@ const getAdEndDate = (startDate, totalDays) => {
   return endDate.toISOString().slice(0, 10);
 };
 
+const getFiscalYearStartBsYear = (bsDate) => {
+  const match = /^(\d{4})-(\d{2})-\d{2}$/.exec(bsDate || "");
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  return month >= 4 ? year : year - 1;
+};
+
 const getGregorianMonthLabel = (startDate, daysInMonth) => {
   const start = new Date(`${startDate}T00:00:00.000Z`);
   const end = new Date(start);
@@ -85,10 +93,12 @@ const NepaliCalendar = ({ token }) => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [viewingYear, setViewingYear] = useState(null);
+  const [editingYear, setEditingYear] = useState(null);
   const [year, setYear] = useState("");
   const [adStartDate, setAdStartDate] = useState("");
   const [monthDays, setMonthDays] = useState(EMPTY_MONTH_DAYS);
 
+  const editableFromBsYear = getFiscalYearStartBsYear(currentBsDate);
   const totalDays = useMemo(
     () => monthDays.reduce((total, days) => total + (Number(days) || 0), 0),
     [monthDays],
@@ -117,12 +127,30 @@ const NepaliCalendar = ({ token }) => {
     loadCalendar();
   }, [loadCalendar]);
 
+  const beginEditing = (calendarYear) => {
+    setEditingYear(calendarYear.year);
+    setYear(String(calendarYear.year));
+    setAdStartDate(calendarYear.adStartDate);
+    setMonthDays(calendarYear.monthDays.map(String));
+  };
+
+  const cancelEditing = () => {
+    setEditingYear(null);
+    setYear("");
+    setAdStartDate("");
+    setMonthDays([...EMPTY_MONTH_DAYS]);
+  };
+
   const handleSave = async (event) => {
     event.preventDefault();
     const numericYear = Number(year);
     const numericMonthDays = monthDays.map(Number);
     if (!Number.isInteger(numericYear) || numericYear < 1 || numericYear > 9998) {
       toast.error("Enter a valid BS year.");
+      return;
+    }
+    if (editableFromBsYear !== null && numericYear < editableFromBsYear) {
+      toast.error("Past fiscal-year calendar mappings cannot be added or changed.");
       return;
     }
     if (numericMonthDays.some((days) => !Number.isInteger(days) || days < 29 || days > 32)) {
@@ -145,12 +173,14 @@ const NepaliCalendar = ({ token }) => {
         adStartDate,
         monthDays: numericMonthDays,
       };
-      const response = await axios.post(`${backendUrl}/api/finance/nepali-calendar/years`, payload, {
-        headers: { token },
-      });
+      const endpoint = `${backendUrl}/api/finance/nepali-calendar/years`;
+      const response = editingYear === null
+        ? await axios.post(endpoint, payload, { headers: { token } })
+        : await axios.put(`${endpoint}/${editingYear}`, payload, { headers: { token } });
       if (!response.data?.success) throw new Error(response.data?.message || "Could not save calendar year.");
-      toast.success(`BS ${numericYear} calendar saved.`);
+      toast.success(`BS ${numericYear} calendar ${editingYear === null ? "saved" : "updated"}.`);
       await loadCalendar();
+      setEditingYear(null);
       setYear(String(numericYear + 1));
       setAdStartDate("");
       setMonthDays([...EMPTY_MONTH_DAYS]);
@@ -176,9 +206,11 @@ const NepaliCalendar = ({ token }) => {
       <form onSubmit={handleSave} className="space-y-5 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="text-base font-bold text-slate-900">Add a BS year</h2>
+            <h2 className="text-base font-bold text-slate-900">
+              {editingYear === null ? "Add a BS year" : `Edit BS ${editingYear}`}
+            </h2>
             <p className="mt-1 text-xs text-slate-500">
-              The AD weekday is calculated from the date. Saved mappings are immutable, so verify all entries before saving.
+              Current-fiscal-year and future mappings are editable. Past fiscal years are locked; edits must preserve adjacent-year continuity.
             </p>
           </div>
         </div>
@@ -188,13 +220,14 @@ const NepaliCalendar = ({ token }) => {
             Bikram Sambat year
             <input
               type="number"
-              min="1"
+              min={editingYear === null ? editableFromBsYear || 1 : 1}
               max="9998"
               required
+              readOnly={editingYear !== null}
               value={year}
               onChange={(event) => setYear(event.target.value)}
               placeholder="2083"
-              className="rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900"
+              className="rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 read-only:bg-slate-100"
             />
           </label>
           <label className="flex flex-col gap-1 text-xs font-semibold text-slate-600">
@@ -241,13 +274,25 @@ const NepaliCalendar = ({ token }) => {
           <p className={`text-xs font-semibold ${[365, 366].includes(totalDays) ? "text-emerald-700" : "text-amber-700"}`}>
             Year length: {totalDays} days (must be 365 or 366)
           </p>
-          <button
-            type="submit"
-            disabled={saving}
-            className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:cursor-wait disabled:opacity-60"
-          >
-            {saving ? "Saving..." : "Save calendar year"}
-          </button>
+          <div className="flex items-center gap-2">
+            {editingYear !== null && (
+              <button
+                type="button"
+                onClick={cancelEditing}
+                disabled={saving}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              >
+                Cancel
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:cursor-wait disabled:opacity-60"
+            >
+              {saving ? "Saving..." : editingYear === null ? "Save calendar year" : "Update calendar year"}
+            </button>
+          </div>
         </div>
       </form>
 
@@ -278,6 +323,17 @@ const NepaliCalendar = ({ token }) => {
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
+                  {editableFromBsYear !== null && calendarYear.year >= editableFromBsYear ? (
+                    <button
+                      type="button"
+                      onClick={() => beginEditing(calendarYear)}
+                      className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      Edit
+                    </button>
+                  ) : (
+                    <span className="text-xs font-medium text-slate-400">Past fiscal year locked</span>
+                  )}
                   <button
                     type="button"
                     onClick={() => setViewingYear((yearInView) => (

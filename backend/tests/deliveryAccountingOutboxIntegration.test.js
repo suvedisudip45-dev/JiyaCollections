@@ -206,7 +206,7 @@ test("NCM delivery commits delivered state and accounting outbox event in one tr
     codAmount: 0,
     customerDeliveryCharge: 0,
     ncmDeliveryCharge: 0,
-    order: { paymentMethod: "COD", payment: false },
+    order: { paymentMethod: "COD", payment: false, address: { country: "Nepal" } },
   };
   const order = {
     id: "order-ncm-1",
@@ -214,6 +214,8 @@ test("NCM delivery commits delivered state and accounting outbox event in one tr
     deliveryFee: 22.6,
     items: [{ productId: "product-1", quantity: 1 }],
     paymentMethod: "COD",
+    payment: false,
+    address: { country: "Nepal" },
     orderType: "ONLINE_STORE",
     userId: "customer-1",
   };
@@ -234,9 +236,13 @@ test("NCM delivery commits delivered state and accounting outbox event in one tr
       findUnique: async () => order,
       update: async ({ data }) => {
         orderUpdateData = data;
+        Object.assign(order, data);
         return { ...order, ...data };
       },
     },
+    customerReturn: { findFirst: async () => null },
+    deliveryReturn: { findFirst: async () => null },
+    orderExchangeRequest: { findFirst: async () => null },
     orderAssignment: {
       findUnique: async () => null,
       updateMany: async () => ({ count: 1 }),
@@ -284,9 +290,73 @@ test("NCM delivery commits delivered state and accounting outbox event in one tr
     assert.equal(committedAccountingEvent.idempotencyKey, "DELIVERY_SALE:order-ncm-1");
     assert.equal(committedAccountingEvent.payload.order.deliveryCharge, "22.6");
     assert.equal(orderUpdateData.status, "Delivered");
-    assert.equal(Object.hasOwn(orderUpdateData, "payment"), false);
+    assert.equal(orderUpdateData.payment, true);
+    assert.equal(committedAccountingEvent.payload.order.payment, true);
   } finally {
     restore();
+  }
+});
+
+test("NCM auto-payment is Nepal COD only and requires no return or exchange request", async () => {
+  const cases = [
+    { country: "Nepal", paymentMethod: "COD", requestType: "customer-return" },
+    { country: "Nepal", paymentMethod: "COD", requestType: "delivery-return" },
+    { country: "Nepal", paymentMethod: "COD", requestType: "exchange" },
+    { country: "India", paymentMethod: "COD", requestType: null },
+    { country: "Nepal", paymentMethod: "BANK_TRANSFER", requestType: null },
+  ];
+  for (const { country, paymentMethod, requestType } of cases) {
+    const delivery = {
+      id: `delivery-nepal-${requestType}`,
+      orderId: `order-nepal-${requestType}`,
+      state: "DELIVERED",
+      deliveredAt: new Date("2026-10-16T10:00:00.000Z"),
+      ncmOrderId: requestType === "return" ? 12360 : 12361,
+      codAmount: 0,
+      order: {
+        paymentMethod,
+        payment: false,
+        address: { country },
+      },
+    };
+    let orderUpdateData = null;
+    const tx = {
+      deliveryEvent: { create: async () => ({ id: `event-${requestType}` }) },
+      deliveryOrder: { update: async ({ data }) => ({ ...delivery, ...data }) },
+      order: {
+        update: async ({ data }) => {
+          orderUpdateData = data;
+          return data;
+        },
+      },
+      orderAssignment: { updateMany: async () => ({ count: 1 }) },
+      customerReturn: {
+        findFirst: async () => requestType === "customer-return" ? { id: "return-1" } : null,
+      },
+      deliveryReturn: {
+        findFirst: async () => requestType === "delivery-return" ? { id: "delivery-return-1" } : null,
+      },
+      orderExchangeRequest: {
+        findFirst: async () => requestType === "exchange" ? { id: "exchange-1" } : null,
+      },
+    };
+    const restore = statusLookupMocks(delivery, tx);
+
+    try {
+      await applyNcmStatus({
+        payload: {
+          order_id: String(delivery.ncmOrderId),
+          status: "Delivered",
+          event: "delivery_completed",
+          timestamp: "2026-10-16T10:00:00.000Z",
+        },
+      });
+
+      assert.equal(orderUpdateData.status, "Delivered");
+      assert.equal(Object.hasOwn(orderUpdateData, "payment"), false);
+    } finally {
+      restore();
+    }
   }
 });
 

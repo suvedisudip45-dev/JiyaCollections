@@ -18,6 +18,7 @@ let redirecting = false;
 let loginPath = "/";
 
 const MAX_TIMEOUT = 2147483647;
+const REFRESH_BEFORE_ACCESS_EXPIRY_MS = 30000;
 
 const redirectToLogin = () => {
   if (redirecting) return;
@@ -65,13 +66,14 @@ const refreshAccessToken = (staleAccessToken = getAccessToken()) => {
   return refreshPromise;
 };
 
-const getTokenJwtExpiry = (token) => {
+const getAccessTokenExpiresAt = (token) => {
   try {
     const parts = String(token || "").split(".");
     if (parts.length !== 3) return 0;
-    const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
-    const exp = Number(payload?.exp);
-    return exp > 0 ? exp * 1000 : 0;
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const payload = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "=")));
+    const expiresAt = Number(payload?.exp) * 1000;
+    return expiresAt > 0 ? expiresAt : 0;
   } catch {
     return 0;
   }
@@ -82,16 +84,29 @@ const scheduleSessionExpiry = () => {
   const accessToken = getAccessToken();
   if (!accessToken) return;
 
-  const expiresAt = getRefreshTokenExpiresAt() || getTokenJwtExpiry(accessToken);
-  if (!expiresAt) return;
-
-  const remaining = expiresAt - Date.now();
-  if (remaining <= 0) {
-    refreshAccessToken().catch(redirectToLogin);
+  const now = Date.now();
+  const refreshExpiresAt = getRefreshTokenExpiresAt();
+  if (refreshExpiresAt > 0 && refreshExpiresAt <= now) {
+    redirectToLogin();
     return;
   }
 
-  expiryTimer = window.setTimeout(scheduleSessionExpiry, Math.min(remaining, MAX_TIMEOUT));
+  const accessExpiresAt = getAccessTokenExpiresAt(accessToken);
+  if (!accessExpiresAt) {
+    refreshAccessToken(accessToken).catch(redirectToLogin);
+    return;
+  }
+
+  const remaining = accessExpiresAt - now - REFRESH_BEFORE_ACCESS_EXPIRY_MS;
+  if (remaining <= 0) {
+    refreshAccessToken(accessToken).catch(redirectToLogin);
+    return;
+  }
+
+  expiryTimer = window.setTimeout(
+    () => refreshAccessToken(accessToken).catch(redirectToLogin),
+    Math.min(remaining, MAX_TIMEOUT)
+  );
 };
 
 export const installAuthInterceptor = (redirectPath = "/") => {

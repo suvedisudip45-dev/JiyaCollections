@@ -329,7 +329,7 @@ test("custom calendar definitions validate month counts, year length, and adjace
   );
 });
 
-test("saved custom calendar years are immutable but identical retries are idempotent", async () => {
+test("saved current-fiscal-year mappings can be updated and identical retries are idempotent", async () => {
   const years = new Map();
   const auditEvents = [];
   const tx = {
@@ -339,6 +339,11 @@ test("saved custom calendar years are immutable but identical retries are idempo
         if (years.has(data.year)) throw Object.assign(new Error("Unique constraint failed"), { code: "P2002" });
         const saved = { ...data, id: `calendar-${data.year}` };
         years.set(data.year, saved);
+        return saved;
+      },
+      update: async ({ where, data }) => {
+        const saved = { ...years.get(where.year), ...data };
+        years.set(where.year, saved);
         return saved;
       },
     },
@@ -354,15 +359,137 @@ test("saved custom calendar years are immutable but identical retries are idempo
     adStartDate: "2023-04-15",
     monthDays: [31, 30, 31, 30, 31, 30, 31, 30, 31, 30, 30, 30],
   };
+  const now = new Date("2023-08-01T12:00:00.000Z");
+  const onSave = async (year, _tx, metadata) => auditEvents.push({ year, metadata });
 
-  const saved = await saveNepaliCalendarYear(input, client, async (year) => auditEvents.push(year));
-  const retried = await saveNepaliCalendarYear(input, client, async (year) => auditEvents.push(year));
+  const saved = await saveNepaliCalendarYear(input, client, onSave, now);
+  const retried = await saveNepaliCalendarYear(input, client, onSave, now);
   assert.equal(saved.adStartDate, input.adStartDate);
   assert.deepEqual(retried, saved);
   assert.equal(auditEvents.length, 1);
-  await assert.rejects(
-    saveNepaliCalendarYear({ ...input, adStartDate: "2023-04-16" }, client),
-    { code: "NEPALI_CALENDAR_YEAR_IMMUTABLE", statusCode: 409 },
+  const updated = await saveNepaliCalendarYear(
+    { ...input, adStartDate: "2023-04-16" },
+    client,
+    onSave,
+    now,
   );
-  assert.equal(years.get(2080).adStartDate.toISOString().slice(0, 10), input.adStartDate);
+  assert.equal(updated.adStartDate, "2023-04-16");
+  assert.equal(auditEvents.length, 2);
+  assert.equal(auditEvents[1].metadata.updated, true);
+  assert.equal(auditEvents[1].metadata.beforeState.adStartDate, input.adStartDate);
+});
+
+test("past fiscal-year calendar mappings cannot be changed", async () => {
+  const existing = {
+    year: 2079,
+    adStartDate: new Date("2022-04-15T00:00:00.000Z"),
+    monthDays: [31, 30, 31, 30, 31, 30, 31, 30, 31, 30, 30, 30],
+  };
+  const tx = {
+    nepaliCalendarYear: {
+      findMany: async () => [existing],
+      update: async () => {
+        throw new Error("Past year must not be updated.");
+      },
+    },
+  };
+  const client = {
+    $transaction: async (callback) => callback(tx),
+  };
+
+  await assert.rejects(
+    saveNepaliCalendarYear({
+      ...existing,
+      adStartDate: "2022-04-16",
+    }, client, null, new Date("2023-08-01T12:00:00.000Z")),
+    { code: "NEPALI_CALENDAR_PAST_FISCAL_YEAR_LOCKED", statusCode: 409 },
+  );
+  assert.equal(existing.adStartDate.toISOString().slice(0, 10), "2022-04-15");
+});
+
+test("past fiscal-year mappings cannot be added", async () => {
+  const followingYear = {
+    year: 2079,
+    adStartDate: new Date("2022-04-15T00:00:00.000Z"),
+    monthDays: [31, 30, 31, 30, 31, 30, 31, 30, 31, 30, 30, 30],
+  };
+  const tx = {
+    nepaliCalendarYear: {
+      findMany: async () => [followingYear],
+      create: async () => {
+        throw new Error("Past year must not be created.");
+      },
+    },
+  };
+  const client = {
+    $transaction: async (callback) => callback(tx),
+  };
+
+  await assert.rejects(
+    saveNepaliCalendarYear({
+      year: 2078,
+      adStartDate: "2021-04-15",
+      monthDays: followingYear.monthDays,
+    }, client, null, new Date("2023-08-01T12:00:00.000Z")),
+    { code: "NEPALI_CALENDAR_PAST_FISCAL_YEAR_LOCKED", statusCode: 409 },
+  );
+});
+
+test("a BS year overlapping the current fiscal year remains editable before Shrawan", async () => {
+  const existing = {
+    year: 2079,
+    adStartDate: new Date("2022-04-15T00:00:00.000Z"),
+    monthDays: [31, 30, 31, 30, 31, 30, 31, 30, 31, 30, 30, 30],
+  };
+  let updatedRow = null;
+  const tx = {
+    nepaliCalendarYear: {
+      findMany: async () => [existing],
+      update: async ({ data }) => {
+        updatedRow = { ...existing, ...data };
+        return updatedRow;
+      },
+    },
+  };
+  const client = {
+    $transaction: async (callback) => callback(tx),
+  };
+
+  const updated = await saveNepaliCalendarYear(
+    {
+      ...existing,
+      adStartDate: "2022-04-15",
+      monthDays: [30, 31, 31, 30, 31, 30, 31, 30, 31, 30, 30, 30],
+    },
+    client,
+    null,
+    new Date("2023-04-25T12:00:00.000Z"),
+  );
+  assert.equal(updated.year, 2079);
+  assert.ok(updatedRow);
+});
+
+test("future fiscal-year calendar mappings can be updated", async () => {
+  const existing = {
+    year: 2081,
+    adStartDate: new Date("2024-04-14T00:00:00.000Z"),
+    monthDays: [31, 30, 31, 30, 31, 30, 31, 30, 31, 30, 30, 30],
+  };
+  const tx = {
+    nepaliCalendarYear: {
+      findMany: async () => [existing],
+      update: async ({ data }) => ({ ...existing, ...data }),
+    },
+  };
+  const client = {
+    $transaction: async (callback) => callback(tx),
+  };
+
+  const updated = await saveNepaliCalendarYear(
+    { ...existing, adStartDate: "2024-04-15" },
+    client,
+    null,
+    new Date("2023-08-01T12:00:00.000Z"),
+  );
+  assert.equal(updated.adStartDate, "2024-04-15");
 });

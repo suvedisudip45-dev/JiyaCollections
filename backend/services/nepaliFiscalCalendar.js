@@ -261,7 +261,7 @@ export const getNepaliCalendarYears = async (client = prisma) => {
   return calendars.map(toCalendarConfig);
 };
 
-export const saveNepaliCalendarYear = async (input, client = prisma, afterCreate = null) =>
+export const saveNepaliCalendarYear = async (input, client = prisma, afterSave = null, now = new Date()) =>
   client.$transaction(async (tx) => {
     const existingYears = await tx.nepaliCalendarYear.findMany({
       select: { year: true, adStartDate: true, monthDays: true },
@@ -278,21 +278,49 @@ export const saveNepaliCalendarYear = async (input, client = prisma, afterCreate
         Array.isArray(existing.monthDays) &&
         existing.monthDays.map(Number).every((days, index) => days === data.monthDays[index]) &&
         existing.monthDays.length === data.monthDays.length;
-      if (!unchanged) {
-        const error = new Error(
-          `BS ${normalized.year} is already saved and cannot be changed. Saved calendar mappings are immutable.`,
-        );
-        error.statusCode = 409;
-        error.code = "NEPALI_CALENDAR_YEAR_IMMUTABLE";
-        throw error;
+      if (unchanged) return toCalendarConfig(existing);
+    }
+
+    const currentBsDate = await getNepaliCalendarDateFromAD(
+      now,
+      existingYears.map(toCalendarConfig),
+    );
+    const match = /^(\d{4})-(\d{2})-\d{2}$/.exec(currentBsDate);
+    if (!match) {
+      const error = new Error("Unable to resolve the current Nepali fiscal year.");
+      error.code = "NEPALI_CURRENT_DATE_UNRESOLVED";
+      throw error;
+    }
+    const currentBsYear = Number(match[1]);
+    const currentBsMonth = Number(match[2]);
+    const currentFiscalYearStartBsYear = currentBsMonth >= 4 ? currentBsYear : currentBsYear - 1;
+    if (normalized.year < currentFiscalYearStartBsYear) {
+      const error = new Error(
+        `BS ${normalized.year} is in a past fiscal year and cannot be changed.`,
+      );
+      error.statusCode = 409;
+      error.code = "NEPALI_CALENDAR_PAST_FISCAL_YEAR_LOCKED";
+      throw error;
+    }
+
+    if (existing) {
+      const saved = await tx.nepaliCalendarYear.update({
+        where: { year: normalized.year },
+        data,
+      });
+      if (afterSave) {
+        await afterSave(saved, tx, {
+          updated: true,
+          beforeState: toCalendarConfig(existing),
+        });
       }
-      return toCalendarConfig(existing);
+      return toCalendarConfig(saved);
     }
 
     const saved = await tx.nepaliCalendarYear.create({
       data: { year: normalized.year, ...data },
     });
-    if (afterCreate) await afterCreate(saved, tx);
+    if (afterSave) await afterSave(saved, tx, { updated: false, beforeState: null });
     return toCalendarConfig(saved);
   }, { isolationLevel: "Serializable" });
 

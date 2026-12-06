@@ -10,13 +10,14 @@ import {
   storeAuthTokens,
 } from "../auth/tokenStorage";
 
-const backendUrl = import.meta.env.VITE_BACKEND_URL || "http://localhost:4000";
+const backendUrl = String(import.meta.env.VITE_BACKEND_URL || "http://localhost:4000").replace(/\/+$/, "");
 let installed = false;
 let refreshPromise = null;
 let expiryTimer = null;
 let redirecting = false;
 
 const MAX_TIMEOUT = 2147483647;
+const REFRESH_BEFORE_ACCESS_EXPIRY_MS = 30000;
 
 const redirectToHome = () => {
   if (redirecting) return;
@@ -32,6 +33,19 @@ const getRequestAccessToken = (headers) => {
   const tokenHeader = readHeader(headers, "token");
   const authorization = readHeader(headers, "Authorization");
   return tokenHeader || authorization.replace(/^Bearer\s+/i, "") || getAccessToken();
+};
+
+const getAccessTokenExpiresAt = (token) => {
+  try {
+    const encodedPayload = String(token || "").split(".")[1];
+    if (!encodedPayload) return 0;
+    const base64 = encodedPayload.replace(/-/g, "+").replace(/_/g, "/");
+    const payload = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "=")));
+    const expiresAt = Number(payload?.exp) * 1000;
+    return expiresAt > 0 ? expiresAt : 0;
+  } catch {
+    return 0;
+  }
 };
 
 const refreshAccessToken = (staleAccessToken = getAccessToken()) => {
@@ -66,21 +80,32 @@ const refreshAccessToken = (staleAccessToken = getAccessToken()) => {
 
 const scheduleSessionExpiry = () => {
   window.clearTimeout(expiryTimer);
-  if (!getAccessToken()) return;
+  const accessToken = getAccessToken();
+  if (!accessToken) return;
 
-  const expiresAt = getRefreshTokenExpiresAt();
-  if (!expiresAt) {
-    refreshAccessToken().catch(redirectToHome);
-    return;
-  }
-
-  const remaining = expiresAt - Date.now();
-  if (remaining <= 0) {
+  const now = Date.now();
+  const refreshExpiresAt = getRefreshTokenExpiresAt();
+  if (refreshExpiresAt > 0 && refreshExpiresAt <= now) {
     redirectToHome();
     return;
   }
 
-  expiryTimer = window.setTimeout(scheduleSessionExpiry, Math.min(remaining, MAX_TIMEOUT));
+  const accessExpiresAt = getAccessTokenExpiresAt(accessToken);
+  if (!accessExpiresAt) {
+    refreshAccessToken(accessToken).catch(redirectToHome);
+    return;
+  }
+
+  const remaining = accessExpiresAt - now - REFRESH_BEFORE_ACCESS_EXPIRY_MS;
+  if (remaining <= 0) {
+    refreshAccessToken(accessToken).catch(redirectToHome);
+    return;
+  }
+
+  expiryTimer = window.setTimeout(
+    () => refreshAccessToken(accessToken).catch(redirectToHome),
+    Math.min(remaining, MAX_TIMEOUT)
+  );
 };
 
 export const installAuthInterceptor = () => {

@@ -8,6 +8,8 @@ The request-signing value is configured through `.env.example` values such as `V
 
 Portal auth interceptors do not treat backend `HMAC_*` errors as expired-token responses, so a signature failure is surfaced directly rather than causing refresh-and-retry loops.
 
+Portals proactively rotate the HttpOnly refresh cookie shortly before the access JWT expires, then retry a failed authenticated request once with the new access token. Configure `VITE_BACKEND_URL` as the backend origin and include each deployed portal origin in the backend's `CORS_ALLOWED_ORIGINS`; cross-origin refresh requests send credentials.
+
 Admins can create multiple festival/special-offer campaigns; every campaign whose schedule is active appears as its own storefront banner with only its selected, published products. Each campaign uses two admin-selected six-digit hex colors with a fade between them and contrasting text for readability. Campaign banners remain visible even if no selected products are currently published. The storefront refreshes active campaigns every 60 seconds and when it regains focus, so campaign edits appear without requiring a full page reload.
 
 ## 1. UI Architecture
@@ -303,7 +305,7 @@ The application exposes modules such as:
 - **Storefront Collections** lets Admins manage curated, collaboration, and handmade storefront groupings. Card and banner images are selected from the device, validated as JPG, PNG, or WebP up to 10 MB, uploaded to Cloudinary, and previewed before saving the collection.
 - Finance dashboard and financial statements accept inclusive Bikram Sambat date ranges (`YYYY-MM-DD`); the backend converts them to Asia/Kathmandu day boundaries before filtering reports. Fiscal periods, journal-entry filters/manual journal dates, general ledger, and trial balance use the same configured BS calendar.
 - Fiscal-year creation uses the shared BS year/month/day selectors for its start and end dates; selectable day values follow the configured month lengths.
-- `/nepali-calendar` lets finance-configure admins add a BS year, Gregorian Baisakh 1 date, and all 12 BS month lengths; saved years are immutable to protect historical date labels, and date ranges validate against saved mappings while weekdays derive from Gregorian dates.
+- `/nepali-calendar` lets finance-configure admins add or edit BS-year mappings for any BS year overlapping the current fiscal year or later. Past-only fiscal years are locked, and edits must preserve continuity with configured neighboring years. Date ranges validate against saved mappings while weekdays derive from Gregorian dates.
 - Tax Compliance uses configured BS selectors for filing periods, paper-bill reporting/issue dates, registration and VAT-rate effective dates, VAT payments/amendments, and corporate-tax policies. It sends date-only BS values with `calendar: "BS"`; the backend performs the authoritative conversion to Kathmandu-day boundaries.
 - Operating expense, payable due-date, and direct-income dates and filters use the configured BS calendar; API requests pass date-only BS values with `calendar: "BS"` and transaction dates are stored at Kathmandu boundaries.
 - Admin expense and payable amount inputs preserve decimal strings rather than converting monetary values to JavaScript Number. The expense workflow records the total together with the upfront-paid and payable remainder; backend reports and some legacy settlement-history displays still require Decimal/serialization completion.

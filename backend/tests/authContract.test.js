@@ -258,6 +258,28 @@ test("refresh cookies are isolated by portal", () => {
   assert.equal(issuedCookies.get("refresh_token_customer"), "customer-refresh");
 });
 
+test("refresh cookies are available to credentialed HTTPS requests behind a proxy", () => {
+  let issuedCookie;
+  const response = {
+    req: { headers: { "x-forwarded-proto": "https" } },
+    cookie: (name, value, options) => {
+      issuedCookie = { name, value, options };
+    },
+    clearCookie: () => {},
+  };
+  const expiresAt = Date.now() + 60_000;
+
+  setRefreshCookie(response, "ADMIN", "admin-refresh", expiresAt);
+
+  assert.equal(issuedCookie.name, "refresh_token_admin");
+  assert.equal(issuedCookie.value, "admin-refresh");
+  assert.equal(issuedCookie.options.httpOnly, true);
+  assert.equal(issuedCookie.options.secure, true);
+  assert.equal(issuedCookie.options.sameSite, "none");
+  assert.equal(issuedCookie.options.path, "/api/auth");
+  assert.ok(issuedCookie.options.maxAge > 0 && issuedCookie.options.maxAge <= 60_000);
+});
+
 test("legacy unscoped refresh cookies remain usable until migrated to a portal cookie", () => {
   const request = {
     headers: {
