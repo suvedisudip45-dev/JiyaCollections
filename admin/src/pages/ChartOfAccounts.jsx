@@ -155,17 +155,33 @@ const ChartOfAccounts = ({ token }) => {
     return matchCat && matchSearch;
   });
 
+  const signedBalance = (account) => {
+    const balance = Number(account.currentBalance || 0);
+    return account.normalBalance === "DEBIT" ? balance : -balance;
+  };
   const totalAssets = accounts
-    .filter((a) => a.accountType === "ASSET")
-    .reduce((sum, a) => sum + Number(a.currentBalance || 0), 0);
+    .filter((account) => account.accountType === "ASSET")
+    .reduce((sum, account) => sum + signedBalance(account), 0);
 
   const totalLiabilities = accounts
-    .filter((a) => a.accountType === "LIABILITY")
-    .reduce((sum, a) => sum + Number(a.currentBalance || 0), 0);
+    .filter((account) => account.accountType === "LIABILITY")
+    .reduce((sum, account) => sum + signedBalance(account), 0);
 
-  const totalEquity = accounts
-    .filter((a) => a.accountType === "EQUITY")
-    .reduce((sum, a) => sum + Number(a.currentBalance || 0), 0);
+  const postedEquity = accounts
+    .filter((account) => account.accountType === "EQUITY")
+    .reduce((sum, account) => sum + signedBalance(account), 0);
+  const unclosedProfitLoss = accounts.reduce((sum, account) => {
+    if (account.accountType === "REVENUE") {
+      const balance = Number(account.currentBalance || 0);
+      return sum + (account.normalBalance === "CREDIT" ? balance : -balance);
+    }
+    if (account.accountType === "EXPENSE") {
+      const balance = Number(account.currentBalance || 0);
+      return sum + (account.normalBalance === "DEBIT" ? -balance : balance);
+    }
+    return sum;
+  }, 0);
+  const totalEquity = postedEquity + unclosedProfitLoss;
 
   return (
     <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-6">
@@ -224,9 +240,9 @@ const ChartOfAccounts = ({ token }) => {
           <div className="text-[11px] text-slate-400 mt-1">Accounts Payable, Loans & Tax Payable</div>
         </div>
         <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
-          <div className="text-xs font-semibold text-purple-600 uppercase tracking-wider">Total Equity (3000s)</div>
+          <div className="text-xs font-semibold text-purple-600 uppercase tracking-wider">Total Equity (incl. unclosed P&amp;L)</div>
           <div className="text-2xl font-bold text-purple-700 mt-1">Rs {totalEquity.toLocaleString()}</div>
-          <div className="text-[11px] text-slate-400 mt-1">Capital & Retained Earnings</div>
+          <div className="text-[11px] text-slate-400 mt-1">Posted equity plus unclosed income and expenses</div>
         </div>
       </div>
 

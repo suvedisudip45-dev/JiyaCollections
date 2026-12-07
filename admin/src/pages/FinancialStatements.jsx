@@ -227,6 +227,7 @@ const FinancialStatements = ({ token }) => {
     netFixedAssets: 0,
   };
 
+  const bsOtherAssets = rtBs.assets?.otherAssets ?? "0";
   const bsTotalAssets = rtBs.assets?.totalAssets ?? "0";
 
   const bsCurrentLiab = rtBs.liabilities?.currentLiabilities || {
@@ -240,6 +241,7 @@ const FinancialStatements = ({ token }) => {
     customerRefundsPayable: 0,
     dividendsPayable: 0,
     ncmVarianceSuspense: 0,
+    ncmExchangeCodClearing: 0,
     totalCurrentLiabilities: 0,
   };
 
@@ -249,12 +251,17 @@ const FinancialStatements = ({ token }) => {
   };
 
   const bsTotalLiab = rtBs.liabilities?.totalLiabilities ?? "0";
+  const bsOtherLiabilities = rtBs.liabilities?.otherLiabilities ?? "0";
 
   const bsEquity = rtBs.equity || {
     shareCapital: 0,
     sharePremium: 0,
     retainedEarnings: 0,
     currentFiscalYearNetProfit: 0,
+    unclosedPriorPeriodProfitLoss: 0,
+    currentYearProfitLossAccount: 0,
+    partnerDrawings: 0,
+    otherEquity: 0,
     totalEquity: 0,
   };
 
@@ -641,6 +648,13 @@ const FinancialStatements = ({ token }) => {
                 </div>
               </div>
 
+              {compareAmountToZero(bsOtherAssets) !== 0 && (
+                <div className="flex justify-between py-1 border-b border-slate-50 text-slate-700">
+                  <span>Other / Unmapped Assets</span>
+                  <span className="font-mono">Rs {displayAmount(bsOtherAssets)}</span>
+                </div>
+              )}
+
               <div className="pt-4 border-t-2 border-slate-900 flex justify-between items-center font-black text-slate-900 text-sm">
                 <span>TOTAL ASSETS</span>
                 <span className="font-mono text-emerald-700 text-base">Rs {displayAmount(bsTotalAssets)}</span>
@@ -699,6 +713,12 @@ const FinancialStatements = ({ token }) => {
                     <span>NCM Remittance Variance Suspense (Account 2185)</span>
                     <span className="font-mono">Rs {displayAmount(bsCurrentLiab.ncmVarianceSuspense)}</span>
                   </div>
+                  {compareAmountToZero(bsCurrentLiab.ncmExchangeCodClearing) !== 0 && (
+                    <div className="flex justify-between py-1 border-b border-slate-50">
+                      <span>NCM Exchange COD Clearing (Account 2186)</span>
+                      <span className="font-mono">Rs {displayAmount(bsCurrentLiab.ncmExchangeCodClearing)}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between py-1.5 font-bold text-slate-900 pt-1 border-t border-slate-200">
                     <span>Total Current Liabilities</span>
                     <span className="font-mono">Rs {displayAmount(bsCurrentLiab.totalCurrentLiabilities)}</span>
@@ -718,12 +738,23 @@ const FinancialStatements = ({ token }) => {
                 </div>
               )}
 
+              {compareAmountToZero(bsOtherLiabilities) !== 0 && (
+                <div className="flex justify-between py-1 border-b border-slate-50 text-slate-700">
+                  <span>Other / Unmapped Liabilities</span>
+                  <span className="font-mono">Rs {displayAmount(bsOtherLiabilities)}</span>
+                </div>
+              )}
+
               <div>
                 <p className="font-bold text-slate-800 uppercase text-[11px] mb-2">Owner &amp; Partner Equity</p>
                 <div className="space-y-1.5 pl-3 text-slate-700">
                   <div className="flex justify-between py-1 border-b border-slate-50">
                     <span>Share Capital (Account 3100)</span>
                     <span className="font-mono">Rs {displayAmount(bsEquity.shareCapital)}</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-slate-50">
+                    <span>Share Premium (Account 3200)</span>
+                    <span className="font-mono">Rs {displayAmount(bsEquity.sharePremium)}</span>
                   </div>
                   <div className="flex justify-between py-1 border-b border-slate-50">
                     <span>Retained Earnings (Account 3300)</span>
@@ -735,6 +766,32 @@ const FinancialStatements = ({ token }) => {
                       Rs {displayAmount(bsEquity.currentFiscalYearNetProfit)}
                     </span>
                   </div>
+                  {compareAmountToZero(bsEquity.unclosedPriorPeriodProfitLoss) !== 0 && (
+                    <div className="flex justify-between py-1 border-b border-slate-50">
+                      <span>Unclosed Profit / (Loss) from Earlier Periods</span>
+                      <span className={`font-mono ${compareAmountToZero(bsEquity.unclosedPriorPeriodProfitLoss) >= 0 ? "text-emerald-700" : "text-rose-600"}`}>
+                        Rs {displayAmount(bsEquity.unclosedPriorPeriodProfitLoss)}
+                      </span>
+                    </div>
+                  )}
+                  {compareAmountToZero(bsEquity.currentYearProfitLossAccount) !== 0 && (
+                    <div className="flex justify-between py-1 border-b border-slate-50">
+                      <span>Current Year Profit / Loss Account (3400)</span>
+                      <span className="font-mono">Rs {displayAmount(bsEquity.currentYearProfitLossAccount)}</span>
+                    </div>
+                  )}
+                  {compareAmountToZero(bsEquity.partnerDrawings) !== 0 && (
+                    <div className="flex justify-between py-1 border-b border-slate-50 text-rose-600">
+                      <span>Less: Partner Drawings (Account 3500)</span>
+                      <span className="font-mono">Rs {displayAmount(bsEquity.partnerDrawings)}</span>
+                    </div>
+                  )}
+                  {compareAmountToZero(bsEquity.otherEquity) !== 0 && (
+                    <div className="flex justify-between py-1 border-b border-slate-50">
+                      <span>Other / Unmapped Equity Accounts</span>
+                      <span className="font-mono">Rs {displayAmount(bsEquity.otherEquity)}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between py-1.5 font-bold text-slate-900 pt-1 border-t border-slate-200">
                     <span>Total Equity Base</span>
                     <span className="font-mono">Rs {displayAmount(bsEquity.totalEquity)}</span>

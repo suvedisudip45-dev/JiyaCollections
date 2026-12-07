@@ -11,8 +11,8 @@ const replaceMethod = (t, target, key, implementation) => {
   });
 };
 
-const runReport = async (t, query, lines = []) => {
-  const accounts = [
+const runReport = async (t, query, lines = [], reportAccounts = null) => {
+  const accounts = reportAccounts || [
     { id: "cash", accountCode: "1110", accountType: "ASSET", normalBalance: "DEBIT" },
     { id: "sales", accountCode: "4100", accountType: "REVENUE", normalBalance: "CREDIT" },
   ];
@@ -172,6 +172,102 @@ test("realtime balance sheet includes NCM remittance variance suspense", async (
 
   assert.equal(response.balanceSheet.assets.totalAssets, "39");
   assert.equal(response.balanceSheet.liabilities.currentLiabilities.ncmVarianceSuspense, "39");
+  assert.equal(response.balanceSheet.isBalanceSheetBalanced, true);
+});
+
+test("balance sheet includes unclosed prior-period profit in equity", async (t) => {
+  const accounts = [
+    { id: "cash", accountCode: "1110", accountType: "ASSET", normalBalance: "DEBIT" },
+    { id: "manufacturer-payable", accountCode: "2160", accountType: "LIABILITY", normalBalance: "CREDIT" },
+    { id: "distributor-payable", accountCode: "2190", accountType: "LIABILITY", normalBalance: "CREDIT" },
+    { id: "sales", accountCode: "4100", accountType: "REVENUE", normalBalance: "CREDIT" },
+    { id: "shipping", accountCode: "4200", accountType: "REVENUE", normalBalance: "CREDIT" },
+    { id: "cogs", accountCode: "5100", accountType: "EXPENSE", normalBalance: "DEBIT" },
+    { id: "delivery-expense", accountCode: "6430", accountType: "EXPENSE", normalBalance: "DEBIT" },
+    { id: "ncm-expense", accountCode: "6440", accountType: "EXPENSE", normalBalance: "DEBIT" },
+  ];
+  const transactionDate = new Date("2026-05-01T12:00:00.000Z");
+  const entries = [
+    { accountCode: "1110", debit: "343803.42", credit: "0" },
+    { accountCode: "2160", debit: "0", credit: "341500" },
+    { accountCode: "2190", debit: "0", credit: "300" },
+    { accountCode: "4100", debit: "0", credit: "7600" },
+    { accountCode: "4200", debit: "0", credit: "530" },
+    { accountCode: "5100", debit: "3630.58", credit: "0" },
+    { accountCode: "6430", debit: "2246", credit: "0" },
+    { accountCode: "6440", debit: "250", credit: "0" },
+  ];
+  const lines = entries.map((entry) => {
+    const account = accounts.find((item) => item.accountCode === entry.accountCode);
+    return {
+      accountId: account.id,
+      account,
+      debit: entry.debit,
+      credit: entry.credit,
+      journalEntry: { transactionDate, sourceType: "TEST_UNCLOSED_PERIOD" },
+    };
+  });
+  const { response } = await runReport(
+    t,
+    { startDate: "2026-04-14", endDate: "2027-04-13", calendar: "AD" },
+    lines,
+    accounts,
+  );
+
+  assert.equal(response.success, true);
+  assert.equal(response.incomeStatement.netProfitBeforeTax, "2003.42");
+  assert.equal(response.balanceSheet.equity.currentFiscalYearNetProfit, "0");
+  assert.equal(response.balanceSheet.equity.unclosedPriorPeriodProfitLoss, "2003.42");
+  assert.equal(response.balanceSheet.equity.unclosedProfitLoss, "2003.42");
+  assert.equal(response.balanceSheet.assets.totalAssets, "343803.42");
+  assert.equal(response.balanceSheet.liabilities.totalLiabilities, "341800");
+  assert.equal(response.balanceSheet.totalLiabilitiesAndEquity, "343803.42");
+  assert.equal(response.balanceSheet.isBalanceSheetBalanced, true);
+});
+
+test("balance sheet includes exchange clearing, unclassified balances, and partner drawings", async (t) => {
+  const accounts = [
+    { id: "cash", accountCode: "1110", accountType: "ASSET", normalBalance: "DEBIT" },
+    { id: "other-asset", accountCode: "1299", accountType: "ASSET", normalBalance: "DEBIT" },
+    { id: "exchange-clearing", accountCode: "2186", accountType: "LIABILITY", normalBalance: "CREDIT" },
+    { id: "other-liability", accountCode: "2299", accountType: "LIABILITY", normalBalance: "CREDIT" },
+    { id: "capital", accountCode: "3100", accountType: "EQUITY", normalBalance: "CREDIT" },
+    { id: "drawings", accountCode: "3500", accountType: "EQUITY", normalBalance: "DEBIT" },
+  ];
+  const transactionDate = new Date("2026-10-30T12:00:00.000Z");
+  const entries = [
+    { accountCode: "1110", debit: "1030", credit: "0" },
+    { accountCode: "1299", debit: "20", credit: "0" },
+    { accountCode: "2186", debit: "0", credit: "100" },
+    { accountCode: "2299", debit: "0", credit: "200" },
+    { accountCode: "3100", debit: "0", credit: "800" },
+    { accountCode: "3500", debit: "50", credit: "0" },
+  ];
+  const lines = entries.map((entry) => {
+    const account = accounts.find((item) => item.accountCode === entry.accountCode);
+    return {
+      accountId: account.id,
+      account,
+      debit: entry.debit,
+      credit: entry.credit,
+      journalEntry: { transactionDate, sourceType: "TEST_BALANCE_SHEET_COVERAGE" },
+    };
+  });
+  const { response } = await runReport(
+    t,
+    { startDate: "2026-10-30", endDate: "2026-10-30", calendar: "AD" },
+    lines,
+    accounts,
+  );
+
+  assert.equal(response.balanceSheet.assets.otherAssets, "20");
+  assert.equal(response.balanceSheet.assets.totalAssets, "1050");
+  assert.equal(response.balanceSheet.liabilities.currentLiabilities.ncmExchangeCodClearing, "100");
+  assert.equal(response.balanceSheet.liabilities.otherLiabilities, "200");
+  assert.equal(response.balanceSheet.liabilities.totalLiabilities, "300");
+  assert.equal(response.balanceSheet.equity.partnerDrawings, "-50");
+  assert.equal(response.balanceSheet.equity.totalEquity, "750");
+  assert.equal(response.balanceSheet.totalLiabilitiesAndEquity, "1050");
   assert.equal(response.balanceSheet.isBalanceSheetBalanced, true);
 });
 
