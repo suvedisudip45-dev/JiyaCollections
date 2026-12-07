@@ -2,6 +2,7 @@
 import React, { useContext, useEffect, useState, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { ShopContext } from "../context/ShopContext";
+import { getStorefrontName } from "../constants/storefrontContent";
 import { clearAuthTokens } from "../auth/tokenStorage";
 import Title from "../components/Title";
 import axios from "axios";
@@ -197,7 +198,8 @@ const isDeliveredOrder = (order) => String(order.status || "").toLowerCase() ===
   String((order.deliveryOrder || order.delivery)?.state || "").toUpperCase() === "DELIVERED";
 
 const Orders = () => {
-  const { backendUrl, token, setToken, currency, navigate } = useContext(ShopContext);
+  const { backendUrl, token, setToken, currency, navigate, storefrontContent } = useContext(ShopContext);
+  const storeName = getStorefrontName(storefrontContent);
   const [orders, setOrders] = useState([]);
   const [page, setPage] = useState(1);
   const [pagination, setPagination] = useState(null);
@@ -1629,7 +1631,7 @@ const Orders = () => {
               {/* Brand & Invoice Details */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-200">
                 <div>
-                  <h2 className="text-2xl font-black tracking-tight text-slate-900">Aashrit Corner</h2>
+                  <h2 className="text-2xl font-black tracking-tight text-slate-900">{storeName}</h2>
                   <p className="text-xs text-slate-500">Premium Apparel & Sustainable Nepalese Fashion</p>
                   <p className="text-[11px] text-slate-400 mt-1">Kathmandu, Nepal | support@aamaclothings.com</p>
                 </div>
@@ -1736,7 +1738,7 @@ const Orders = () => {
               {/* Financial Calculation */}
               <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                 <div className="text-[11px] text-slate-500 max-w-xs">
-                  <p>Thank you for choosing Aashrit Corner.</p>
+                  <p>Thank you for choosing {storeName}.</p>
                   <p>All items covered under our 7-day hassle-free return and exchange policy.</p>
                 </div>
 

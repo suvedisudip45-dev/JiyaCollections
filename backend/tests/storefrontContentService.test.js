@@ -64,6 +64,7 @@ test("storefront content update saves announcements and benefit cards", async ()
   let saved;
   const client = {
     storefrontContentConfig: {
+      findUnique: async () => ({ storeName: DEFAULT_STOREFRONT_CONTENT.storeName }),
       upsert: async (input) => {
         saved = input;
         return input.create;
@@ -87,9 +88,57 @@ test("storefront content update saves announcements and benefit cards", async ()
   assert.deepEqual(saved.update.heroCarousel, content.heroCarousel);
 });
 
+test("storefront name changes are saved and reflected in existing Terms & Conditions branding", async () => {
+  const legacyTerms = {
+    ...DEFAULT_STOREFRONT_CONTENT.termsAndConditions,
+    subtitle: "Aashrit Corner — Customer Agreement & Policies",
+    notice: "By shopping at Aashrit Corner, you agree to these policies.",
+  };
+  let saved;
+  const client = {
+    storefrontContentConfig: {
+      findUnique: async () => ({ storeName: "Aashrit Corner" }),
+      upsert: async ({ update }) => {
+        saved = update;
+        return update;
+      },
+    },
+  };
+
+  const result = await updateStorefrontContent({
+    ...DEFAULT_STOREFRONT_CONTENT,
+    storeName: "Jiya Collections",
+    termsAndConditions: legacyTerms,
+  }, client);
+
+  assert.equal(result.storeName, "Jiya Collections");
+  assert.equal(saved.storeName, "Jiya Collections");
+  assert.equal(result.termsAndConditions.subtitle, "Jiya Collections — Customer Agreement & Policies");
+  assert.equal(result.termsAndConditions.notice, "By shopping at Jiya Collections, you agree to these policies.");
+});
+
+test("storefront content requires a nonblank store name within the configured limit", async () => {
+  const client = {
+    storefrontContentConfig: {
+      findUnique: async () => null,
+      upsert: async ({ create }) => create,
+    },
+  };
+
+  await assert.rejects(
+    updateStorefrontContent({ ...DEFAULT_STOREFRONT_CONTENT, storeName: "   " }, client),
+    { code: "INVALID_STOREFRONT_CONTENT", status: 400 },
+  );
+  await assert.rejects(
+    updateStorefrontContent({ ...DEFAULT_STOREFRONT_CONTENT, storeName: "x".repeat(121) }, client),
+    { code: "INVALID_STOREFRONT_CONTENT", status: 400 },
+  );
+});
+
 test("storefront content accepts blank optional promotional and About copy", async () => {
   const client = {
     storefrontContentConfig: {
+      findUnique: async () => null,
       upsert: async ({ create }) => create,
     },
   };
@@ -108,6 +157,7 @@ test("storefront content accepts blank optional promotional and About copy", asy
 test("storefront logo must be an HTTPS URL or blank to use the bundled default", async () => {
   const client = {
     storefrontContentConfig: {
+      findUnique: async () => null,
       upsert: async ({ create }) => create,
     },
   };
@@ -124,6 +174,7 @@ test("storefront logo must be an HTTPS URL or blank to use the bundled default",
 test("storefront terms allow an empty list but reject more than 50 conditions", async () => {
   const client = {
     storefrontContentConfig: {
+      findUnique: async () => null,
       upsert: async (input) => input.create,
     },
   };
@@ -176,6 +227,39 @@ test("terms acceptance stores the authoritative snapshot, version, timestamp con
   assert.equal(created.source, "SELF_SERVICE");
 });
 
+test("terms acceptance version and saved snapshot use the configured storefront name", async () => {
+  const config = {
+    storeName: "Jiya Collections",
+    termsAndConditions: {
+      ...DEFAULT_STOREFRONT_CONTENT.termsAndConditions,
+      subtitle: "Aashrit Corner — Customer Agreement & Policies",
+      notice: "By shopping at Aashrit Corner, you agree to these policies.",
+    },
+  };
+  let created;
+  const client = {
+    storefrontContentConfig: { findUnique: async () => config },
+    customerTermsAcceptance: {
+      create: async ({ data }) => {
+        created = data;
+        return data;
+      },
+    },
+  };
+  const storefrontContent = await getStorefrontContent(client);
+  const acceptance = await recordCustomerTermsAcceptance({
+    client,
+    customerId: "customer-id",
+    accepted: true,
+    termsVersion: storefrontContent.termsVersion,
+    source: "SELF_SERVICE",
+  });
+
+  assert.equal(acceptance.termsVersion, storefrontContent.termsVersion);
+  assert.equal(created.termsSnapshot.subtitle, "Jiya Collections — Customer Agreement & Policies");
+  assert.equal(created.termsSnapshot.notice, "By shopping at Jiya Collections, you agree to these policies.");
+});
+
 test("terms acceptance rejects unchecked and stale terms", async () => {
   const client = {
     storefrontContentConfig: { findUnique: async () => null },
@@ -198,8 +282,11 @@ test("terms acceptance rejects unchecked and stale terms", async () => {
 });
 
 test("storefront content requires exactly three benefits and secure image URLs", async () => {
+  const client = {
+    storefrontContentConfig: { findUnique: async () => null },
+  };
   await assert.rejects(
-    updateStorefrontContent({ ...DEFAULT_STOREFRONT_CONTENT, benefits: [] }, { storefrontContentConfig: {} }),
+    updateStorefrontContent({ ...DEFAULT_STOREFRONT_CONTENT, benefits: [] }, client),
     { code: "INVALID_STOREFRONT_CONTENT", status: 400 }
   );
   await assert.rejects(
@@ -208,7 +295,7 @@ test("storefront content requires exactly three benefits and secure image URLs",
       benefits: DEFAULT_STOREFRONT_CONTENT.benefits.map((benefit, index) => (
         index === 0 ? { ...benefit, image: "http://example.com/image.png" } : benefit
       )),
-    }, { storefrontContentConfig: {} }),
+    }, client),
     { code: "INVALID_STOREFRONT_CONTENT", status: 400 }
   );
 });
@@ -216,6 +303,7 @@ test("storefront content requires exactly three benefits and secure image URLs",
 test("homepage carousel keeps four fixed portals and saves only explicitly added Explore Shop slides", async () => {
   const client = {
     storefrontContentConfig: {
+      findUnique: async () => null,
       upsert: async ({ create }) => create,
     },
   };

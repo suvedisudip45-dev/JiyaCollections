@@ -1,6 +1,8 @@
 /* eslint-disable react/prop-types */
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { AlertCircle, ArrowRight, Clock3, ExternalLink, Play, Sparkles } from "lucide-react";
+import { ShopContext } from "../context/ShopContext";
+import { getStorefrontName } from "../constants/storefrontContent";
 
 const MINIMUM_VIEW_SECONDS = 5;
 
@@ -11,6 +13,8 @@ export const SponsorAdModal = ({
   partner = {},
   proceedLabel = "Continue to scan",
 }) => {
+  const storefrontContent = useContext(ShopContext)?.storefrontContent;
+  const storeName = getStorefrontName(storefrontContent);
   const dialogRef = useRef(null);
   const videoRef = useRef(null);
   const elapsedRef = useRef(0);
@@ -219,7 +223,7 @@ export const SponsorAdModal = ({
               Sponsored
             </p>
             <p className="truncate text-sm font-bold sm:text-base">
-              {partner.name || "Brand Partner"} <span className="text-white/60">×</span> Aashrit Corner
+              {partner.name || "Brand Partner"} <span className="text-white/60">×</span> {storeName}
             </p>
           </div>
         </div>

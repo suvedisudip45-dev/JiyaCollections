@@ -1,4 +1,13 @@
+export const DEFAULT_STORE_NAME = "Aashrit Corner";
+
+export const getStorefrontName = (content) => (
+  typeof content?.storeName === "string" && content.storeName.trim()
+    ? content.storeName.trim()
+    : DEFAULT_STORE_NAME
+);
+
 export const DEFAULT_STOREFRONT_CONTENT = {
+  storeName: DEFAULT_STORE_NAME,
   announcementPrimary: "Free shipping on orders over Rs 3,000",
   announcementSecondary: "Made for everyday movement",
   logoImage: "",
@@ -35,8 +44,8 @@ export const DEFAULT_STOREFRONT_CONTENT = {
   },
   termsAndConditions: {
     title: "Terms & Conditions",
-    subtitle: "Aashrit Corner — Customer Agreement & Policies",
-    notice: "By creating an account, browsing our store, or placing an order on Aashrit Corner, you agree to be bound by the terms, conditions, and policies set forth below.",
+    subtitle: "Customer Agreement & Policies",
+    notice: "By creating an account, browsing our store, or placing an order, you agree to be bound by the terms, conditions, and policies set forth below.",
     conditions: [
       {
         title: "Account Registration & User Security",

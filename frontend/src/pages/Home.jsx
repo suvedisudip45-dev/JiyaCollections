@@ -8,6 +8,7 @@ import OurPolicy from "../components/OurPolicy";
 import ProductRail from "../components/ProductRail";
 import { Link } from "react-router-dom";
 import { ShopContext } from "../context/ShopContext";
+import { getStorefrontName } from "../constants/storefrontContent";
 import { assets } from "../assets/assets";
 import axios from "axios";
 import SeoHead from "../components/SeoHead";
@@ -112,7 +113,8 @@ const CategoryImageCarousel = ({ images }) => {
 };
 
 const Home = () => {
-  const { products, backendUrl } = useContext(ShopContext);
+  const { products, backendUrl, storefrontContent } = useContext(ShopContext);
+  const storeName = getStorefrontName(storefrontContent);
   const [subcategories, setSubcategories] = useState([]);
   const [featuredCollections, setFeaturedCollections] = useState([]);
   const featuredProduct =
@@ -121,16 +123,16 @@ const Home = () => {
     ? featuredProduct.image[0] || ""
     : featuredProduct?.image || "";
   const homeDescription =
-    "Discover contemporary men's and women's clothing in Nepal. Shop everyday essentials and streetwear-inspired styles at Aashrit Corner.";
+    `Discover contemporary men's and women's clothing in Nepal. Shop everyday essentials and streetwear-inspired styles at ${storeName}.`;
   const siteUrl = getAbsoluteSiteUrl("/");
   const homeStructuredData = [
     {
       "@context": "https://schema.org",
       "@type": "OnlineStore",
       "@id": `${siteUrl}#store`,
-      name: "Aashrit Corner",
+      name: storeName,
       url: siteUrl,
-      logo: getAbsoluteSiteUrl(assets.logo),
+      ...(storefrontContent?.logoImage ? { logo: getAbsoluteSiteUrl(storefrontContent.logoImage) } : {}),
       description: homeDescription,
       areaServed: { "@type": "Country", name: "Nepal" },
       currenciesAccepted: "NPR",
@@ -139,7 +141,7 @@ const Home = () => {
       "@context": "https://schema.org",
       "@type": "WebSite",
       "@id": `${siteUrl}#website`,
-      name: "Aashrit Corner",
+      name: storeName,
       url: siteUrl,
       inLanguage: "en-NP",
       publisher: { "@id": `${siteUrl}#store` },
@@ -223,7 +225,7 @@ const Home = () => {
   return (
     <div className="overflow-hidden">
       <SeoHead
-        title="Aashrit Corner | Contemporary Clothing in Nepal"
+        title={`${storeName} | Contemporary Clothing in Nepal`}
         description={homeDescription}
         path="/"
         image={featuredImage}
@@ -236,7 +238,7 @@ const Home = () => {
           Contemporary clothing for Nepal
         </h1>
         <p className="mx-auto mt-3 max-w-2xl text-sm leading-relaxed text-[var(--muted)]">
-          Explore thoughtfully selected everyday essentials and streetwear-inspired styles for men and women at Aashrit Corner.
+          Explore thoughtfully selected everyday essentials and streetwear-inspired styles for men and women at {storeName}.
         </p>
       </section>
 

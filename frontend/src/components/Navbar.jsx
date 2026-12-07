@@ -1,7 +1,7 @@
 import { useContext, useEffect, useState } from "react";
-import { assets } from "../assets/assets";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { ShopContext } from "../context/ShopContext";
+import { getStorefrontName } from "../constants/storefrontContent";
 import { Heart, Menu, Search, ShoppingBag, UserRound, X } from "lucide-react";
 import axios from "axios";
 import { revokeAuthSession } from "../auth/tokenStorage";
@@ -53,6 +53,7 @@ const Navbar = () => {
 
   const activeMobileGroup = categoryLinks.find((group) => group.name === activeMobileCategory) || categoryLinks[0];
   const announcement = storefrontContent || {};
+  const storeName = getStorefrontName(storefrontContent);
 
   const handleSearchClick = () => {
     setShowSearch(true);
@@ -87,8 +88,10 @@ const Navbar = () => {
       )}
       <nav className="relative z-40 border-b border-[var(--line)] bg-[var(--paper)] font-medium">
         <div className="mx-auto flex max-w-[1440px] items-center justify-between px-2 py-4 sm:px-8 lg:px-12">
-      <Link to={"/"} className="z-10 flex min-w-0 items-center gap-2 sm:gap-3" aria-label="Aashrit Corner home">
-        <img src={announcement.logoImage || assets.logo} className="w-20 min-[320px]:w-28 sm:w-36" alt="Aashrit Corner" />
+      <Link to={"/"} className="z-10 flex min-w-0 items-center gap-2 sm:gap-3" aria-label={`${storeName} home`}>
+        {announcement.logoImage
+          ? <img src={announcement.logoImage} className="w-20 min-[320px]:w-28 sm:w-36" alt={storeName} />
+          : <span className="max-w-[38vw] truncate font-display text-base font-bold tracking-tight text-[var(--ink)] sm:max-w-none sm:text-xl">{storeName}</span>}
         <span className="hidden border-l border-[#c9c6bc] pl-3 text-[10px] font-semibold uppercase tracking-[0.18em] text-[#77776e] sm:block">
           Kathmandu / Nepal
         </span>
