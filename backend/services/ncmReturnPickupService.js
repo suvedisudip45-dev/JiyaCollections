@@ -93,7 +93,7 @@ const redirectAndVerify = async ({
   if (!allowRedirect) {
     throw Object.assign(
       fail(
-        `NCM waybill ${ncmOrderId} still needs normalization, but a prior redirect may already have been applied. Verify it in NCM before retrying.`,
+        `NCM waybill ${ncmOrderId} does not match the required recipient or COD, and automatic redirection is disabled. Verify or correct it in NCM before retrying.`,
         failureCode,
         502,
       ),
@@ -200,15 +200,15 @@ export const getDistributorNcmPickupRecipient = (distributor) => {
   const phone = String(distributor?.pickupContactPhone || distributor?.phone || "").trim();
   const addressParts = [];
   const seenAddressParts = new Set();
-  for (const value of [
-    distributor?.pickupAddress,
-    distributor?.street,
-    distributor?.landmark,
-    distributor?.address,
+  const addressValues = [
+    ...(String(distributor?.address || "").trim()
+      ? [distributor.address, distributor?.street, distributor?.landmark]
+      : [distributor?.pickupAddress, distributor?.street, distributor?.landmark]),
     distributor?.city,
     distributor?.district,
     distributor?.province,
-  ]) {
+  ];
+  for (const value of addressValues) {
     for (const part of String(value || "").split(",")) {
       const normalizedPart = part.trim().replace(/\s+/g, " ");
       const key = normalizedText(normalizedPart);

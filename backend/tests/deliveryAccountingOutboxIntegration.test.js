@@ -1318,7 +1318,7 @@ test("NCM return delivery confirms distributor receipt without completing return
   }
 });
 
-test("Admin NCM return reconciliation replays timestamped statuses oldest-first", async () => {
+test("Admin NCM return reconciliation replays reverse-waybill statuses even if logged before registration", async () => {
   const attemptedAt = new Date("2026-10-16T08:00:00.000Z");
   const initialReturn = {
     id: "customer-return-ncm-poll",
@@ -1407,8 +1407,9 @@ test("Admin NCM return reconciliation replays timestamped statuses oldest-first"
     assert.equal(result.processedStatusCount, 104);
     assert.equal(result.skippedStatusCount, 1);
     assert.equal(result.partial, true);
-    assert.equal(returnEvents.length, 103);
-    assert.equal(returnEvents[0].metadata.status, "Pickup Complete");
+    assert.equal(returnEvents.length, 104);
+    assert.equal(returnEvents[0].metadata.status, "Delivered");
+    assert.equal(returnEvents[1].metadata.status, "Pickup Complete");
     assert.equal(returnEvents.at(-1).metadata.status, "Sent to Vendor");
     assert.ok(returnEvents.every(({ metadata }) => metadata.source === "NCM_POLL"));
     assert.ok(returnEvents.every(({ actorId, actorRole }) => actorId === "admin-return-reconciler" && actorRole === "ADMIN"));

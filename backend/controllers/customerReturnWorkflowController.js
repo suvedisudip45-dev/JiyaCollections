@@ -126,6 +126,7 @@ export const adminRegisterReturnNcmWaybill = async (req, res) => {
       returnId: req.params.id,
       adminId: req.adminId,
       ncmReturnOrderId: req.body.ncmReturnOrderId,
+      pickupMode: req.body.pickupMode,
       reason: req.body.reason,
     });
     return res.json({ success: true, returnRecord });
@@ -240,6 +241,7 @@ export const adminResolveUnknownReturn = async (req, res) => {
       outcome: req.body.outcome,
       reason: req.body.reason,
       ncmReturnOrderId: req.body.ncmReturnOrderId,
+      pickupMode: req.body.pickupMode,
     });
     return res.json({ success: true, returnRecord });
   } catch (error) {

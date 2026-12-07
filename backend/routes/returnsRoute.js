@@ -36,6 +36,7 @@ import {
   adminListExchangeRequests,
   adminRecordExchangeInspection,
   adminResolveUnknownExchange,
+  adminRegisterExchangeNcmWaybills,
   adminReconcileExchange,
   adminRetryExchangeSubmission,
   customerCreateExchangeRequest,
@@ -71,6 +72,7 @@ returnsRouter.post("/exchange/admin/:id/retry-ncm", authenticate, authorize("exc
 returnsRouter.post("/exchange/admin/:id/reconcile", authenticate, authorize("exchange:admin_reconcile"), adminReconcileExchange);
 returnsRouter.post("/exchange/admin/:id/inspection", authenticate, authorize("exchange:admin_review"), adminRecordExchangeInspection);
 returnsRouter.post("/exchange/admin/:id/resolve-ncm", authenticate, authorize("exchange:admin_review"), adminResolveUnknownExchange);
+returnsRouter.post("/exchange/admin/:id/ncm-waybills", authenticate, authorize("exchange:admin_review"), adminRegisterExchangeNcmWaybills);
 returnsRouter.post("/exchange/admin/:id/payment-review", authenticate, authorize("exchange:admin_review"), adminReviewExchangePaymentEvidence);
 
 // Customer Returns (RMA)

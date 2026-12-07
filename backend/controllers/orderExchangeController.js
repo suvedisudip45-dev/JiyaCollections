@@ -7,6 +7,7 @@ import {
   listDistributorExchangeRequests,
   listCustomerExchangeRequests,
   recordExchangeInspection,
+  registerNcmExchangeWaybills,
   reconcileCustomerExchange,
   resolveUnknownExchangeSubmission,
   submitApprovedExchange,
@@ -191,6 +192,23 @@ export const adminResolveUnknownExchange = async (req, res) => {
       outcome: req.body.outcome,
       ncmReturnOrderId: req.body.ncmReturnOrderId,
       ncmReplacementOrderId: req.body.ncmReplacementOrderId,
+      returnPickupMode: req.body.returnPickupMode,
+      reason: req.body.reason,
+    });
+    return res.json({ success: true, request });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+export const adminRegisterExchangeNcmWaybills = async (req, res) => {
+  try {
+    const request = await registerNcmExchangeWaybills({
+      requestId: req.params.id,
+      adminId: req.adminId,
+      ncmReturnOrderId: req.body.ncmReturnOrderId,
+      ncmReplacementOrderId: req.body.ncmReplacementOrderId,
+      returnPickupMode: req.body.returnPickupMode,
       reason: req.body.reason,
     });
     return res.json({ success: true, request });

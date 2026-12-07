@@ -4,8 +4,8 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { isBeforeNcmHandoff } from "../services/orderCancellationService.js";
 import { calculateCustomerReturnRefundPolicy, decideCustomerReturnRequest, nextCustomerReturnNcmState, resolveCustomerReturnNcmState, returnItemsFromOrder, validateNcmReturnResponse } from "../services/customerReturnWorkflowService.js";
-import { applyExchangeNcmStatus, buildExchangeNcmReturnComment, decideCustomerExchangeRequest, isExchangeReturnReceiptConfirmed, listAdminExchangeRequests, mapExchangeNcmStatus, normalizeNcmExchangeCodAmount, reconcileCustomerExchange, requestHashFor, snapshotReplacementItems, toAdminExchangeRequestDto } from "../services/orderExchangeService.js";
-import { resolveReturnExchangeRoute } from "../services/returnExchangeRouting.js";
+import { applyExchangeNcmStatus, buildExchangeNcmReturnComment, decideCustomerExchangeRequest, isExchangeReturnReceiptConfirmed, listAdminExchangeRequests, mapExchangeNcmStatus, normalizeNcmExchangeCodAmount, reconcileCustomerExchange, requestHashFor, snapshotReplacementItems, submitApprovedExchange, toAdminExchangeRequestDto } from "../services/orderExchangeService.js";
+import { getOriginalDeliveryDistributorId, resolveReturnExchangeRoute } from "../services/returnExchangeRouting.js";
 import {
   createReturnExchangeSettlementPayable,
   resolveReturnExchangeSettlementRate,
@@ -34,6 +34,21 @@ test("return and exchange routing follows the completed delivery channel", () =>
     assignment: { distributorId: null, deliveryType: "SELF_DELIVERY" },
     deliveryOrder: null,
   }), null);
+});
+
+test("return and exchange use the distributor recorded on the original delivery", () => {
+  assert.equal(getOriginalDeliveryDistributorId({
+    deliveryOrder: { distributorId: "original-distributor" },
+    storedDistributorId: "stored-distributor",
+    assignment: { distributorId: "current-distributor" },
+  }), "original-distributor");
+  assert.equal(getOriginalDeliveryDistributorId({
+    storedDistributorId: "stored-distributor",
+    assignment: { distributorId: "current-distributor" },
+  }), "stored-distributor");
+  assert.equal(getOriginalDeliveryDistributorId({
+    assignment: { distributorId: "current-distributor" },
+  }), "current-distributor");
 });
 
 test("NCM return confirmation must mark the original waybill for vendor return", () => {
@@ -709,10 +724,11 @@ test("NCM exchange downgrade approval defers carrier submission until the distri
     cardId: null,
     order: {
       status: "Delivered",
-      deliveryOrder: { ncmOrderId: 1234, vendorReference: "JIYA-ORDER-1" },
+      deliveryOrder: { ncmOrderId: 1234, vendorReference: "JIYA-ORDER-1", distributorId: "original-distributor" },
     },
   };
   let updateData;
+  let distributorLookupId;
   let findRequestCount = 0;
   stubMethod(t, prisma, "$transaction", (callback) => callback({
     orderExchangeRequest: {
@@ -730,7 +746,9 @@ test("NCM exchange downgrade approval defers carrier submission until the distri
       findUnique: async () => ({ distributorId: "dist-1", deliveryType: "NCM" }),
     },
     distributor: {
-      findUnique: async () => ({
+      findUnique: async ({ where }) => {
+        distributorLookupId = where.id;
+        return {
         name: "Distributor",
         phone: "9800000000",
         address: "Office",
@@ -740,7 +758,8 @@ test("NCM exchange downgrade approval defers carrier submission until the distri
         city: "Lalitpur",
         district: "Lalitpur",
         province: "Bagmati Province",
-      }),
+        };
+      },
     },
     shippingConfig: { findFirst: async () => ({ ncmExchangeSettlementRate: 45 }) },
     orderExchangeEvent: { create: async () => ({ id: "event-1" }) },
@@ -756,7 +775,45 @@ test("NCM exchange downgrade approval defers carrier submission until the distri
   assert.equal(result.request.status, "APPROVED");
   assert.equal(result.ncmSubmission, "AWAITING_DISTRIBUTOR_SETTLEMENT");
   assert.equal(updateData.ncmChargePayer, "MERCHANT");
-  assert.equal(updateData.settlementDistributorId, "dist-1");
+  assert.equal(distributorLookupId, "original-distributor");
+  assert.equal(updateData.distributorId, "original-distributor");
+  assert.equal(updateData.settlementDistributorId, "original-distributor");
+});
+
+test("NCM exchange submission records the replacement COD before calling NCM", async (t) => {
+  const expectedError = new Error("Stop before external NCM submission");
+  const request = {
+    id: "exchange-ncm-submit",
+    orderId: "order-1",
+    status: "APPROVED",
+    deliveryRoute: "NCM",
+    priceDifference: new Prisma.Decimal("0"),
+    priceDifferenceCodAmount: new Prisma.Decimal("0"),
+    order: { deliveryOrder: { ncmOrderId: 123, vendorReference: "vendor-order-1" } },
+  };
+  const tx = {
+    orderExchangeRequest: {
+      findUnique: async () => request,
+      updateMany: async () => ({ count: 1 }),
+    },
+    orderAssignment: { findUnique: async () => ({ distributorId: "dist-1" }) },
+    distributorCashEvent: { findFirst: async () => null },
+    distributor: {
+      findUnique: async () => ({
+        name: "Distributor",
+        phone: "9800000000",
+        address: "Main Road",
+      }),
+    },
+    returnExchangeNcmAttempt: {
+      count: async () => 0,
+      create: async () => { throw expectedError; },
+    },
+    orderExchangeEvent: { create: async ({ data }) => data },
+  };
+  stubMethod(t, prisma, "$transaction", (callback) => callback(tx));
+
+  await assert.rejects(submitApprovedExchange(request.id), (error) => error === expectedError);
 });
 
 test("return requests cannot exceed purchased and previously returned quantities", () => {
@@ -784,6 +841,14 @@ test("return webhooks ignore original delivery completion until the return leg s
     returnPickupStatus: "PICKUP_COMPLETE",
   });
   assert.deepEqual(nextCustomerReturnNcmState({ currentStatus: "NCM_RETURN_INITIATED", status: "Delivered" }), {
+    lifecycleStatus: "NCM_RETURN_INITIATED",
+    returnPickupStatus: undefined,
+  });
+  assert.deepEqual(nextCustomerReturnNcmState({
+    currentStatus: "RETURN_IN_TRANSIT",
+    currentPickupStatus: "PICKUP_COMPLETE",
+    status: "Delivered",
+  }), {
     lifecycleStatus: "RECEIVED_AT_WAREHOUSE",
     returnPickupStatus: "DELIVERED_TO_DISTRIBUTOR",
   });
