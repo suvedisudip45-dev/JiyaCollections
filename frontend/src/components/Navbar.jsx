@@ -1,4 +1,5 @@
 import { useContext, useEffect, useState } from "react";
+import { assets } from "../assets/assets";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { ShopContext } from "../context/ShopContext";
 import { getStorefrontName } from "../constants/storefrontContent";
