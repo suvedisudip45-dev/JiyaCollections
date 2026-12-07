@@ -86,6 +86,10 @@ const AccountingHealth = ({ token }) => {
   const [applyingCredit, setApplyingCredit] = useState(false);
   const [loading, setLoading] = useState(true);
   const creditApplicationRequest = useRef(null);
+  const deliveryBackfillRequest = useRef(null);
+  const [selectedBackfillOrderIds, setSelectedBackfillOrderIds] = useState([]);
+  const [backfillReason, setBackfillReason] = useState("");
+  const [submittingBackfill, setSubmittingBackfill] = useState(false);
   const { can } = usePermissions();
 
   const fetchHealthData = useCallback(async () => {
@@ -192,6 +196,57 @@ const AccountingHealth = ({ token }) => {
     }
   };
 
+  const submitDeliveryAccountingBackfill = async (event) => {
+    event.preventDefault();
+    if (selectedBackfillOrderIds.length === 0 || !backfillReason.trim()) {
+      toast.error("Select at least one delivery and provide a recovery reason.");
+      return;
+    }
+
+    setSubmittingBackfill(true);
+    try {
+      const requestFingerprint = JSON.stringify({
+        orderIds: selectedBackfillOrderIds,
+        reason: backfillReason.trim(),
+      });
+      if (deliveryBackfillRequest.current?.fingerprint !== requestFingerprint) {
+        deliveryBackfillRequest.current = {
+          fingerprint: requestFingerprint,
+          idempotencyKey: `ncm-delivery-backfill:${globalThis.crypto.randomUUID()}`,
+        };
+      }
+      const response = await axios.post(
+        `${backendUrl}/api/accounting/delivery-accounting/backfill-approval`,
+        {
+          orderIds: selectedBackfillOrderIds,
+          reason: backfillReason.trim(),
+        },
+        {
+          headers: {
+            token,
+            "Idempotency-Key": deliveryBackfillRequest.current.idempotencyKey,
+          },
+        }
+      );
+      deliveryBackfillRequest.current = null;
+      toast.info(response.data.message || "Recovery submitted for independent Admin approval.");
+      setSelectedBackfillOrderIds([]);
+      setBackfillReason("");
+      await fetchHealthData();
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Could not submit the delivery accounting recovery request.");
+    } finally {
+      setSubmittingBackfill(false);
+    }
+  };
+
+  const toggleBackfillOrder = (orderId) => {
+    setSelectedBackfillOrderIds((current) =>
+      current.includes(orderId)
+        ? current.filter((id) => id !== orderId)
+        : [...current, orderId]);
+  };
+
   const ar = reconciliation?.accountsReceivable || {};
   const ap = reconciliation?.accountsPayable || {};
   const accountingDocumentIntegrity = reconciliation?.accountingDocumentIntegrityReconciliation || {};
@@ -219,7 +274,13 @@ const AccountingHealth = ({ token }) => {
   const isTbBalanced = Boolean(trialBalanceData?.isBalanced);
   const isBsBalanced = Boolean(financialStatements?.isBalanceSheetBalanced);
   const hasCompleteCoverage = reconciliation?.coverageStatus === "COMPLETE";
-  const hasUnpostedDeliveryAccounting = Number(reconciliation?.accountingPostingStatus?.unpostedCount || 0) > 0;
+  const accountingPostingStatus = financialStatements?.accountingPostingStatus || reconciliation?.accountingPostingStatus;
+  const hasUnpostedDeliveryAccounting =
+    Number(accountingPostingStatus?.unpostedCount || 0) > 0 ||
+    Number(accountingPostingStatus?.untrackedCount || 0) > 0 ||
+    Number(accountingPostingStatus?.reviewRequiredCount || 0) > 0 ||
+    Boolean(accountingPostingStatus?.scanTruncated);
+  const untrackedDeliverySales = financialStatements?.accountingPostingStatus?.untrackedDeliverySales || [];
 
   const allReconciled =
     hasCompleteCoverage &&
@@ -305,7 +366,105 @@ const AccountingHealth = ({ token }) => {
         </div>
       </div>
 
-      <AccountingPostingStatusBanner status={reconciliation?.accountingPostingStatus} />
+      <AccountingPostingStatusBanner status={accountingPostingStatus} />
+
+      {untrackedDeliverySales.length > 0 && (
+        <section className="rounded-2xl border border-amber-200 bg-white p-5 shadow-xs">
+          <div className="mb-4">
+            <h2 className="text-sm font-bold text-slate-900">Historical NCM deliveries missing sale accounting</h2>
+            <p className="mt-1 text-xs leading-5 text-slate-600">
+              These orders are confirmed delivered but have no delivery accounting event, sale journal, or COD accounting document.
+              Review source evidence and the delivery date before requesting recovery. Approval queues the normal idempotent sale posting;
+              it does not record another cash receipt.
+            </p>
+            {financialStatements?.accountingPostingStatus?.scanTruncated && (
+              <p className="mt-1 text-xs font-semibold text-amber-800">The candidate scan reached its limit; additional historical orders may exist.</p>
+            )}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="min-w-full text-left text-xs">
+              <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
+                <tr>
+                  {can("accounting:journal_create") && <th className="px-3 py-2">Select</th>}
+                  <th className="px-3 py-2">Order</th>
+                  <th className="px-3 py-2">NCM ID</th>
+                  <th className="px-3 py-2">Delivered</th>
+                  <th className="px-3 py-2 text-right">Order amount</th>
+                  <th className="px-3 py-2 text-right">COD expected</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {untrackedDeliverySales.map((sale) => (
+                  <tr key={sale.orderId} className="text-slate-700">
+                    {can("accounting:journal_create") && (
+                      <td className="px-3 py-2">
+                        <input
+                          type="checkbox"
+                          checked={selectedBackfillOrderIds.includes(sale.orderId)}
+                          onChange={() => toggleBackfillOrder(sale.orderId)}
+                          aria-label={`Select order ${sale.orderReference} for accounting recovery`}
+                        />
+                      </td>
+                    )}
+                    <td className="px-3 py-2">
+                      <span className="font-semibold">{sale.orderReference}</span>
+                      <span className="block font-mono text-[10px] text-slate-500">{sale.orderId}</span>
+                    </td>
+                    <td className="px-3 py-2 font-mono">{sale.ncmOrderId}</td>
+                    <td className="px-3 py-2">{new Date(sale.deliveredAt).toLocaleString("en-NP", { timeZone: "Asia/Kathmandu" })}</td>
+                    <td className="px-3 py-2 text-right font-mono">Rs {formatNprAmount(String(sale.orderAmount ?? "0"))}</td>
+                    <td className="px-3 py-2 text-right font-mono">Rs {formatNprAmount(String(sale.codAmount ?? "0"))}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {can("accounting:journal_create") && (
+            <form onSubmit={submitDeliveryAccountingBackfill} className="mt-4 grid gap-3 md:grid-cols-[1fr_auto]">
+              <label className="text-xs font-semibold text-slate-700">
+                Recovery reason
+                <textarea
+                  required
+                  minLength={3}
+                  maxLength={2000}
+                  value={backfillReason}
+                  onChange={(event) => setBackfillReason(event.target.value)}
+                  rows={2}
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal"
+                  placeholder="Explain the source reconciliation supporting these historical delivery postings."
+                />
+              </label>
+              <button
+                type="submit"
+                disabled={submittingBackfill || selectedBackfillOrderIds.length === 0 || selectedBackfillOrderIds.length > 25}
+                className="self-end rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {submittingBackfill ? "Submitting…" : `Request recovery approval (${selectedBackfillOrderIds.length})`}
+              </button>
+            </form>
+          )}
+          {financialStatements?.accountingPostingStatus?.untrackedCount > untrackedDeliverySales.length && (
+            <p className="mt-3 text-[10px] text-slate-500">
+              Showing {untrackedDeliverySales.length} of at least {financialStatements.accountingPostingStatus.untrackedCount} untracked deliveries.
+            </p>
+          )}
+        </section>
+      )}
+
+      {Number(financialStatements?.accountingPostingStatus?.reviewRequiredCount || 0) > 0 && (
+        <section className="rounded-2xl border border-rose-200 bg-rose-50 p-5">
+          <h2 className="text-sm font-bold text-rose-950">NCM sale documents needing manual reconciliation</h2>
+          <p className="mt-1 text-xs leading-5 text-rose-900">
+            These delivered orders have a COD document but no matching sale event or journal. Do not request automatic recovery:
+            first reconcile each document and any settlement allocation against the General Ledger.
+          </p>
+          <ul className="mt-3 space-y-1 text-xs font-mono text-rose-900">
+            {financialStatements.accountingPostingStatus.reviewRequiredDeliverySales.map((sale) => (
+              <li key={sale.orderId}>{sale.orderReference} · NCM {sale.ncmOrderId} · {sale.orderId}</li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {reconciliation?.coverageGaps?.length > 0 && (
         <div className="border border-amber-200 bg-amber-50 p-4 rounded-lg">

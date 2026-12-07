@@ -33,6 +33,9 @@ const runReport = async (t, query, lines = []) => {
   replaceMethod(t, prisma.nepaliCalendarYear, "findMany", async () => []);
   replaceMethod(t, prisma.accountingEvent, "groupBy", async () => []);
   replaceMethod(t, prisma.accountingEvent, "findMany", async () => []);
+  replaceMethod(t, prisma.deliveryOrder, "findMany", async () => []);
+  replaceMethod(t, prisma.journalEntry, "findMany", async () => []);
+  replaceMethod(t, prisma.accountingDocument, "findMany", async () => []);
 
   await getRealtimeFinancialStatements(
     { query },
@@ -103,6 +106,9 @@ test("realtime balance sheet includes distributor COD receivables and distributo
   replaceMethod(t, prisma.nepaliCalendarYear, "findMany", async () => []);
   replaceMethod(t, prisma.accountingEvent, "groupBy", async () => []);
   replaceMethod(t, prisma.accountingEvent, "findMany", async () => []);
+  replaceMethod(t, prisma.deliveryOrder, "findMany", async () => []);
+  replaceMethod(t, prisma.journalEntry, "findMany", async () => []);
+  replaceMethod(t, prisma.accountingDocument, "findMany", async () => []);
 
   let response;
   await getRealtimeFinancialStatements(
@@ -112,6 +118,7 @@ test("realtime balance sheet includes distributor COD receivables and distributo
 
   assert.equal(response.success, true);
   assert.equal(response.reportBasis.classification, "POSTED_JOURNAL_LEDGER");
+  assert.equal(response.accountingPostingStatus.legacyReconciliationScanned, true);
   assert.deepEqual(response.reportBasis.includedJournalStatuses, ["POSTED", "REVERSED"]);
   assert.equal(response.reportBasis.sourceCompleteness, "NOT_ESTABLISHED");
   assert.equal(response.balanceSheet.assets.currentAssets.distributorCodReceivable, "1500");
@@ -153,6 +160,9 @@ test("realtime balance sheet includes NCM remittance variance suspense", async (
   replaceMethod(t, prisma.nepaliCalendarYear, "findMany", async () => []);
   replaceMethod(t, prisma.accountingEvent, "groupBy", async () => []);
   replaceMethod(t, prisma.accountingEvent, "findMany", async () => []);
+  replaceMethod(t, prisma.deliveryOrder, "findMany", async () => []);
+  replaceMethod(t, prisma.journalEntry, "findMany", async () => []);
+  replaceMethod(t, prisma.accountingDocument, "findMany", async () => []);
 
   let response;
   await getRealtimeFinancialStatements(
@@ -195,6 +205,9 @@ test("realtime P&L includes collaboration revenue and both omitted expense accou
   replaceMethod(t, prisma.nepaliCalendarYear, "findMany", async () => []);
   replaceMethod(t, prisma.accountingEvent, "groupBy", async () => []);
   replaceMethod(t, prisma.accountingEvent, "findMany", async () => []);
+  replaceMethod(t, prisma.deliveryOrder, "findMany", async () => []);
+  replaceMethod(t, prisma.journalEntry, "findMany", async () => []);
+  replaceMethod(t, prisma.accountingDocument, "findMany", async () => []);
 
   let response;
   await getRealtimeFinancialStatements(

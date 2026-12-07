@@ -20,6 +20,19 @@ const absoluteAmount = (value) => {
 const cashFlowAmount = displayAmount;
 const isCashFlowNonNegative = (value) => compareDecimalStrings(value ?? "0", "0") >= 0;
 const isCashFlowPositive = (value) => compareDecimalStrings(value ?? "0", "0") > 0;
+const formatAdDate = (value) => {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kathmandu",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const part = (type) => parts.find((entry) => entry.type === type)?.value;
+  return `${part("year")}-${part("month")}-${part("day")}`;
+};
 
 const FinancialStatements = ({ token }) => {
   const [activeTab, setActiveTab] = useState("PL"); // PL, BS, CF
@@ -120,6 +133,8 @@ const FinancialStatements = ({ token }) => {
   const rtPl = realtimeData?.incomeStatement || {};
   const rtBs = realtimeData?.balanceSheet || {};
   const displayedStartDate = startDate;
+  const ledgerAdStartDate = formatAdDate(realtimeData?.period?.start);
+  const ledgerAdEndDate = formatAdDate(realtimeData?.period?.end);
 
   const moCf = realtimeData?.cashFlowStatement || {};
 
@@ -334,6 +349,11 @@ const FinancialStatements = ({ token }) => {
             <p className="text-xs text-slate-500 font-medium mt-1">
               For Period: BS {displayedStartDate} to {endDate}
             </p>
+            {ledgerAdStartDate && ledgerAdEndDate && (
+              <p className="text-[10px] text-slate-400 mt-0.5">
+                Ledger date range: AD {ledgerAdStartDate} to {ledgerAdEndDate}
+              </p>
+            )}
           </div>
 
           <div className="space-y-4 text-xs">

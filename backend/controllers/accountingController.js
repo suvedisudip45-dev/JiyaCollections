@@ -11,7 +11,10 @@ import {
   getNepaliCalendarYears,
   resolveCalendarDateFilterInput,
 } from "../services/nepaliFiscalCalendar.js";
-import { getDeliveryAccountingOutboxStatus } from "../services/accountingOutboxService.js";
+import {
+  getDeliveryAccountingOutboxStatus,
+  validateNcmDeliveryAccountingBackfill,
+} from "../services/accountingOutboxService.js";
 import { buildPartySubledgerReconciliation } from "../services/partySubledgerReconciliationService.js";
 import { isLegacyPerOrderDeliveryExpenseEntry } from "../services/accountingRecognitionPolicy.js";
 import { buildDirectCashFlowStatement } from "../services/accountingCashFlowService.js";
@@ -297,6 +300,37 @@ export const getAccountingActionApprovals = async (req, res) => {
   } catch (error) {
     console.error("Get Accounting Action Approvals Error:", error);
     return res.status(error.statusCode || 500).json({ success: false, code: error.code, message: error.message });
+  }
+};
+
+export const requestNcmDeliveryAccountingBackfill = async (req, res) => {
+  try {
+    const orderIds = req.body?.orderIds;
+    await validateNcmDeliveryAccountingBackfill(orderIds);
+    const result = await requestAccountingActionApproval({
+      actionType: "NCM_DELIVERY_SALE_BACKFILL",
+      requestKey: getAccountingRequestKey(req),
+      payload: {
+        orderIds,
+        reason: req.body?.reason,
+      },
+      actor: getAccountingAdminActor(req),
+      auditContext: getAccountingAuditContext(req),
+    });
+    return res.status(result.isReplay ? 200 : 202).json({
+      success: true,
+      message: result.isReplay
+        ? "This NCM delivery accounting recovery request already exists."
+        : "NCM delivery accounting recovery submitted for independent Admin approval; no journal has been posted.",
+      approvalRequest: result.approvalRequest,
+    });
+  } catch (error) {
+    console.error("Request NCM Delivery Accounting Backfill Error:", error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      code: error.code,
+      message: error.message,
+    });
   }
 };
 
@@ -1101,7 +1135,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
         isBalanceSheetBalanced,
       }),
       cashFlowStatement,
-      accountingPostingStatus: await getDeliveryAccountingOutboxStatus(),
+      accountingPostingStatus: await getDeliveryAccountingOutboxStatus(prisma, { includeLegacyReconciliation: true }),
     });
   } catch (error) {
     console.error("Get Realtime Financial Statements Error:", error);

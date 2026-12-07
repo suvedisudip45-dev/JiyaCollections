@@ -34,6 +34,7 @@ import {
   correctNcmSettlementBatch,
   resolveNcmSettlementVariance,
 } from "./ncmSettlementService.js";
+import { queueNcmDeliveryAccountingBackfill } from "./accountingOutboxService.js";
 
 const ACTION_TYPES = new Set([
   "MANUAL_JOURNAL",
@@ -61,6 +62,7 @@ const ACTION_TYPES = new Set([
   "SUPPLIER_RETURN_CREATE",
   "PAID_OPERATING_EXPENSE",
   "DIRECT_INCOME_RECEIPT",
+  "NCM_DELIVERY_SALE_BACKFILL",
 ]);
 const ACCOUNT_TYPES = new Set(["ASSET", "LIABILITY", "EQUITY", "REVENUE", "COGS", "EXPENSE"]);
 const NORMAL_BALANCES = new Set(["DEBIT", "CREDIT"]);
@@ -540,6 +542,21 @@ const normalizePayload = (actionType, input) => {
     };
   }
 
+  if (actionType === "NCM_DELIVERY_SALE_BACKFILL") {
+    if (!Array.isArray(input.orderIds) || input.orderIds.length < 1 || input.orderIds.length > 25) {
+      throw fail("Select between 1 and 25 NCM deliveries.");
+    }
+    const orderIds = input.orderIds.map((orderId) =>
+      text(orderId, "NCM delivery order ID", 191, { required: true }));
+    if (new Set(orderIds).size !== orderIds.length) {
+      throw fail("NCM delivery order IDs must be unique.");
+    }
+    return {
+      orderIds,
+      reason: text(input.reason, "NCM delivery accounting recovery reason", 2000, { required: true, minLength: 3 }),
+    };
+  }
+
   throw fail("Unsupported accounting action type.");
 };
 
@@ -564,6 +581,16 @@ const writeEvent = async (tx, { approvalId, sequence, eventType, actor, reason, 
 
 const executeApprovedAction = async (tx, approval, reviewer, auditContext) => {
   const payload = approval.payload;
+  if (approval.actionType === "NCM_DELIVERY_SALE_BACKFILL") {
+    const events = await queueNcmDeliveryAccountingBackfill(payload.orderIds, tx);
+    return {
+      entityType: "AccountingEvent",
+      queuedCount: events.length,
+      eventIds: events.map(({ id }) => id),
+      orderIds: payload.orderIds,
+      status: "PENDING",
+    };
+  }
   if (approval.actionType === "DIRECT_INCOME_RECEIPT") {
     return recordApprovedDirectIncome({ approval, reviewer, auditContext, client: tx });
   }

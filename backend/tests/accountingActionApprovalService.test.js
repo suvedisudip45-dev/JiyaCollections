@@ -10,6 +10,8 @@ const createApprovalClient = () => {
     approval: null,
     events: [],
     accountCalls: [],
+    backfillDelivery: null,
+    deliveryAccountingEvent: null,
     financialAccount: {
       id: "treasury-1",
       accountType: "BANK",
@@ -77,6 +79,24 @@ const createApprovalClient = () => {
         state.financialAccount = { id: "treasury-created", ...data };
         return state.financialAccount;
       },
+    },
+    deliveryOrder: {
+      findUnique: async () => state.backfillDelivery,
+    },
+    accountingEvent: {
+      findUnique: async () => state.deliveryAccountingEvent,
+      findFirst: async () => null,
+      upsert: async ({ create }) => {
+        state.deliveryAccountingEvent = { id: "delivery-event-1", ...create };
+        return state.deliveryAccountingEvent;
+      },
+    },
+    journalEntry: {
+      findUnique: async () => null,
+      findFirst: async () => null,
+    },
+    accountingDocument: {
+      findFirst: async () => null,
     },
   };
   return {
@@ -201,6 +221,7 @@ test("settlement correction approval enforces maker-checker and exact request re
     actor: { accountId: "correction-maker", role: "ADMIN" },
     client,
   });
+
   const replay = await requestAccountingActionApproval({
     actionType: "SETTLEMENT_CORRECTION",
     requestKey: "payable-correction-request",
@@ -231,6 +252,55 @@ test("settlement correction approval enforces maker-checker and exact request re
     }),
     (error) => error.code === "MAKER_CANNOT_REVIEW",
   );
+});
+
+test("historical NCM sale recovery queues only after an independent approval", async () => {
+  const { client, state } = createApprovalClient();
+  state.backfillDelivery = {
+    id: "delivery-1",
+    orderId: "order-legacy",
+    ncmOrderId: 401,
+    state: "DELIVERED",
+    deliveredAt: new Date("2026-10-16T10:00:00.000Z"),
+    ncmReconciliationRequired: false,
+    customerDeliveryCharge: 22.6,
+    order: {
+      id: "order-legacy",
+      orderReference: "ORD-LEGACY",
+      amount: 226,
+      deliveryFee: 22.6,
+      items: [{ productId: "product-1", quantity: 1, unitPrice: 203.4, unitCost: 100 }],
+      payment: false,
+      paymentMethod: "COD",
+      status: "Delivered",
+      fulfillmentStatus: "delivered",
+      cancelledAt: null,
+    },
+  };
+  const submitted = await requestAccountingActionApproval({
+    actionType: "NCM_DELIVERY_SALE_BACKFILL",
+    requestKey: "ncm-delivery-recovery",
+    payload: {
+      orderIds: ["order-legacy"],
+      reason: "Delivery confirmation and NCM COD settlement were reconciled to source evidence.",
+    },
+    actor: { accountId: "recovery-maker", role: "ADMIN" },
+    client,
+  });
+
+  assert.equal(state.deliveryAccountingEvent, null);
+  const result = await reviewAccountingActionApproval({
+    approvalId: submitted.approvalRequest.id,
+    decision: "APPROVE",
+    reason: "Verified delivery and settlement evidence.",
+    actor: { accountId: "recovery-reviewer", role: "ADMIN" },
+    client,
+  });
+
+  assert.equal(result.approvalRequest.status, "APPROVED");
+  assert.equal(result.approvalRequest.resultSnapshot.queuedCount, 1);
+  assert.equal(state.deliveryAccountingEvent.idempotencyKey, "DELIVERY_SALE:order-legacy");
+  assert.equal(state.deliveryAccountingEvent.status, "PENDING");
 });
 
 test("Treasury GL mapping is unchanged until an independent Admin approves it", async () => {
