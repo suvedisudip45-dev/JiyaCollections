@@ -233,20 +233,6 @@ export const getDistributorNcmPickupRecipient = (distributor, { useBusinessConta
   return { name, phone, address };
 };
 
-export const verifyNcmCustomerReturnLabel = ({ label, expectedOrderId, expectedRecipient }) => {
-  const actualOrderId = Number(label?.orderid ?? label?.order_id ?? label?.id);
-  if (!Number.isSafeInteger(actualOrderId) || actualOrderId !== Number(expectedOrderId)) {
-    throw fail("NCM returned an invalid label for the newly created return shipment.", "NCM_RETURN_LABEL_INVALID", 502);
-  }
-  if (!recipientMatches(label, expectedRecipient)) {
-    throw fail("NCM return shipment label does not match the distributor's full address and contact.", "NCM_RETURN_RECIPIENT_MISMATCH", 502);
-  }
-  if (codAmount(label) !== 0) {
-    throw fail("NCM return shipment label does not confirm COD 0.", "NCM_RETURN_COD_NOT_ZERO", 502);
-  }
-  return label;
-};
-
 export const buildNcmDistributorPickupRedirectPayload = ({
   ncmOrderId,
   vendorReference,
