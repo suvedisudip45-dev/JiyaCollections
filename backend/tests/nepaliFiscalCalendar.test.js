@@ -15,6 +15,7 @@ import {
   resolveCalendarDateInput,
   resolveCalendarDateFilterInput,
   resolveCalendarDateRangeInput,
+  deleteNepaliCalendarYear,
   saveNepaliCalendarYear,
   validateNepaliCalendarYear,
 } from "../services/nepaliFiscalCalendar.js";
@@ -492,4 +493,108 @@ test("future fiscal-year calendar mappings can be updated", async () => {
     new Date("2023-08-01T12:00:00.000Z"),
   );
   assert.equal(updated.adStartDate, "2024-04-15");
+});
+
+test("deleting a conflicting future calendar permits correcting and recreating an adjacent year", async () => {
+  const days366 = [31, 30, 31, 30, 31, 30, 31, 30, 31, 30, 30, 31];
+  const days365 = [31, 30, 31, 30, 31, 30, 31, 30, 31, 30, 30, 30];
+  const years = new Map([
+    [2083, { year: 2083, adStartDate: new Date("2026-11-14T00:00:00.000Z"), monthDays: days366 }],
+    [2084, { year: 2084, adStartDate: new Date("2027-04-14T00:00:00.000Z"), monthDays: days365 }],
+  ]);
+  const auditEvents = [];
+  const tx = {
+    nepaliCalendarYear: {
+      findMany: async () => [...years.values()],
+      update: async ({ where, data }) => {
+        const saved = { ...years.get(where.year), ...data };
+        years.set(where.year, saved);
+        return saved;
+      },
+      create: async ({ data }) => {
+        const saved = { ...data, id: `calendar-${data.year}` };
+        years.set(data.year, saved);
+        return saved;
+      },
+      delete: async ({ where }) => {
+        const deleted = years.get(where.year);
+        years.delete(where.year);
+        return deleted;
+      },
+    },
+  };
+  const client = {
+    $transaction: async (callback, options) => {
+      assert.equal(options.isolationLevel, "Serializable");
+      return callback(tx);
+    },
+  };
+  const now = new Date("2026-12-07T12:00:00.000Z");
+  const correctedYear = { year: 2083, adStartDate: "2026-04-14", monthDays: days366 };
+
+  await assert.rejects(
+    saveNepaliCalendarYear(correctedYear, client, null, now),
+    { code: "NEPALI_CALENDAR_OVERLAP", statusCode: 409 },
+  );
+
+  const deleted = await deleteNepaliCalendarYear(
+    2084,
+    client,
+    async (calendar, _tx) => auditEvents.push({ action: "DELETED", calendar }),
+    now,
+  );
+  assert.equal(deleted.year, 2084);
+  assert.equal(auditEvents[0].action, "DELETED");
+  assert.equal(years.has(2084), false);
+
+  const corrected = await saveNepaliCalendarYear(correctedYear, client, null, now);
+  assert.equal(corrected.adStartDate, "2026-04-14");
+  const recreated = await saveNepaliCalendarYear(
+    { year: 2084, adStartDate: "2027-04-15", monthDays: days365 },
+    client,
+    null,
+    now,
+  );
+  assert.equal(recreated.adStartDate, "2027-04-15");
+});
+
+test("past fiscal-year calendar mappings cannot be deleted", async () => {
+  const days365 = [31, 30, 31, 30, 31, 30, 31, 30, 31, 30, 30, 30];
+  const years = new Map([
+    [2082, { year: 2082, adStartDate: new Date("2025-04-14T00:00:00.000Z"), monthDays: days365 }],
+    [2083, { year: 2083, adStartDate: new Date("2026-04-14T00:00:00.000Z"), monthDays: days365 }],
+  ]);
+  const tx = {
+    nepaliCalendarYear: {
+      findMany: async () => [...years.values()],
+      delete: async ({ where }) => {
+        years.delete(where.year);
+        return { year: where.year };
+      },
+    },
+  };
+  const client = { $transaction: async (callback) => callback(tx) };
+
+  await assert.rejects(
+    deleteNepaliCalendarYear(2082, client, null, new Date("2026-12-07T12:00:00.000Z")),
+    { code: "NEPALI_CALENDAR_PAST_FISCAL_YEAR_LOCKED", statusCode: 409 },
+  );
+  assert.equal(years.has(2082), true);
+});
+
+test("deleting a missing calendar mapping returns a not-found error", async () => {
+  const tx = {
+    nepaliCalendarYear: {
+      findMany: async () => [],
+      delete: async () => {
+        throw new Error("Missing calendar must not be deleted.");
+      },
+    },
+  };
+  const client = { $transaction: async (callback) => callback(tx) };
+
+  await assert.rejects(
+    deleteNepaliCalendarYear(2084, client, null, new Date("2026-12-07T12:00:00.000Z")),
+    { code: "NEPALI_CALENDAR_YEAR_NOT_FOUND", statusCode: 404 },
+  );
 });

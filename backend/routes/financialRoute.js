@@ -81,6 +81,7 @@ import {
   returnPaperBillRangeAdmin,
 } from "../controllers/paperBillController.js";
 import {
+  deleteNepaliCalendarYearAdmin,
   listNepaliCalendarYears,
   saveNepaliCalendarYearAdmin,
 } from "../controllers/nepaliCalendarController.js";
@@ -123,6 +124,7 @@ financialRouter.get(
 );
 financialRouter.post("/nepali-calendar/years", authenticate, authorize("finance:tax_configure"), saveNepaliCalendarYearAdmin);
 financialRouter.put("/nepali-calendar/years/:year", authenticate, authorize("finance:tax_configure"), saveNepaliCalendarYearAdmin);
+financialRouter.delete("/nepali-calendar/years/:year", authenticate, authorize("finance:tax_configure"), deleteNepaliCalendarYearAdmin);
 financialRouter.get("/manufacturer-summary", authenticate, authorize("finance:manufacturer_summary"), setFinancialManufacturerContext, getManufacturerFinancialSummary);
 
 // Treasury & Liquid Cash & Expenses

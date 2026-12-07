@@ -92,6 +92,7 @@ const NepaliCalendar = ({ token }) => {
   const [currentBsDate, setCurrentBsDate] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [deletingYear, setDeletingYear] = useState(null);
   const [viewingYear, setViewingYear] = useState(null);
   const [editingYear, setEditingYear] = useState(null);
   const [year, setYear] = useState("");
@@ -139,6 +140,32 @@ const NepaliCalendar = ({ token }) => {
     setYear("");
     setAdStartDate("");
     setMonthDays([...EMPTY_MONTH_DAYS]);
+  };
+
+  const handleDelete = async (calendarYear) => {
+    if (!window.confirm(
+      `Delete the BS ${calendarYear.year} calendar mapping?\n\nDates in this range will use the built-in calendar until a custom mapping is added again. Past fiscal-year mappings are protected.`,
+    )) return;
+
+    try {
+      setDeletingYear(calendarYear.year);
+      const response = await axios.delete(
+        `${backendUrl}/api/finance/nepali-calendar/years/${calendarYear.year}`,
+        { headers: { token } },
+      );
+      if (!response.data?.success) {
+        throw new Error(response.data?.message || "Could not delete calendar year.");
+      }
+      if (editingYear === calendarYear.year) cancelEditing();
+      if (viewingYear === calendarYear.year) setViewingYear(null);
+      toast.success(`BS ${calendarYear.year} calendar deleted.`);
+      await loadCalendar();
+    } catch (error) {
+      console.error("Delete Nepali calendar year error:", error);
+      toast.error(error.response?.data?.message || error.message || "Could not delete calendar year.");
+    } finally {
+      setDeletingYear(null);
+    }
   };
 
   const handleSave = async (event) => {
@@ -287,7 +314,7 @@ const NepaliCalendar = ({ token }) => {
             )}
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || deletingYear !== null}
               className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:cursor-wait disabled:opacity-60"
             >
               {saving ? "Saving..." : editingYear === null ? "Save calendar year" : "Update calendar year"}
@@ -324,13 +351,24 @@ const NepaliCalendar = ({ token }) => {
                 </div>
                 <div className="flex items-center gap-2">
                   {editableFromBsYear !== null && calendarYear.year >= editableFromBsYear ? (
-                    <button
-                      type="button"
-                      onClick={() => beginEditing(calendarYear)}
-                      className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                    >
-                      Edit
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => beginEditing(calendarYear)}
+                        disabled={deletingYear !== null}
+                        className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(calendarYear)}
+                        disabled={saving || deletingYear !== null}
+                        className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60"
+                      >
+                        {deletingYear === calendarYear.year ? "Deleting..." : "Delete"}
+                      </button>
+                    </>
                   ) : (
                     <span className="text-xs font-medium text-slate-400">Past fiscal year locked</span>
                   )}
