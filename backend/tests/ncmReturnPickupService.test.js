@@ -40,6 +40,31 @@ test("NCM return redirect uses the original distributor's registered address", (
   assert.doesNotMatch(payload.address, /Warehouse Road/);
 });
 
+test("exchange RTV redirect uses the distributor business name and phone", () => {
+  const payload = buildNcmDistributorPickupRedirectPayload({
+    ncmOrderId: 1234,
+    vendorReference: "JIYA-ORDER-1234",
+    distributor,
+    useBusinessContact: true,
+  });
+
+  assert.equal(payload.name, "Distributor Business");
+  assert.equal(payload.phone, "9800000000");
+  assert.equal(payload.address, "Business office address, Lalitpur, Bagmati Province");
+});
+
+test("exchange RTV recipient requires the distributor's registered phone", () => {
+  assert.throws(
+    () => buildNcmDistributorPickupRedirectPayload({
+      ncmOrderId: 1234,
+      vendorReference: "JIYA-ORDER-1234",
+      distributor: { ...distributor, phone: "" },
+      useBusinessContact: true,
+    }),
+    { code: "NCM_DISTRIBUTOR_PICKUP_PROFILE_INCOMPLETE" },
+  );
+});
+
 test("NCM return redirect rejects an incomplete distributor pickup profile", () => {
   assert.throws(
     () => buildNcmDistributorPickupRedirectPayload({
@@ -163,6 +188,36 @@ test("exchange return pickup redirect normalizes COD while keeping the distribut
   assert.equal(payload.name, "Warehouse Contact");
   assert.equal(result.verifiedLabel.cod_charge, 0);
   assert.equal(result.skipped, false);
+});
+
+test("exchange return pickup redirect verifies the distributor business recipient", async () => {
+  let label = {
+    orderid: 1234,
+    cod_charge: 100,
+    receiver: { name: "Customer", phone: "9800000000", address: "Customer address" },
+  };
+  let payload;
+  const result = await redirectNcmReturnPickup({
+    ncmOrderId: 1234,
+    vendorReference: "JIYA-ORDER-1234",
+    distributor,
+    codCharge: 0,
+    useBusinessContact: true,
+    fetchLabel: async () => ({ data: label }),
+    redirect: async (request) => {
+      payload = request;
+      label = {
+        orderid: 1234,
+        cod_charge: 0,
+        receiver: { name: request.name, phone: request.phone, address: request.address },
+      };
+      return { httpStatus: 200, data: { message: "Redirected" } };
+    },
+  });
+
+  assert.equal(payload.name, "Distributor Business");
+  assert.equal(payload.phone, "9800000000");
+  assert.equal(result.verifiedLabel.receiver.name, "Distributor Business");
 });
 
 test("exchange waybill retry does not repeat an unresolved carrier redirect", async () => {
