@@ -1639,7 +1639,7 @@ export const submitApprovedExchange = async (requestId) => {
       }, { isolationLevel: "Serializable" });
       throw Object.assign(new Error(errorMessage), {
         code: normalizationErrorCode,
-        statusCode: 502,
+        statusCode: error.statusCode || 502,
         request: updated,
       });
     }

@@ -103,10 +103,36 @@ test("NCM return redirect reports provider rejection instead of treating it as s
         };
       },
     }),
-    { code: "NCM_RETURN_PICKUP_ADDRESS_UPDATE_FAILED", statusCode: 502 },
+    { code: "NCM_RETURN_PICKUP_ADDRESS_UPDATE_FAILED", statusCode: 422 },
   );
   assert.equal(calls.length, 1);
   assert.equal(calls[0].address, "Business office address, Lalitpur, Bagmati Province");
+});
+
+test("NCM redirect HTTP 4xx is reported as a rejected request, not a bad gateway", async () => {
+  await assert.rejects(
+    redirectNcmReturnPickup({
+      ncmOrderId: 1234,
+      vendorReference: "JIYA-ORDER-1234",
+      distributor,
+      codCharge: 0,
+      fetchLabel: async () => ({
+        data: {
+          orderid: 1234,
+          cod_charge: 100,
+          receiver: { name: "Customer", phone: "9800000000", address: "Customer address" },
+        },
+      }),
+      redirect: async () => {
+        throw Object.assign(new Error("NCM request failed with HTTP 400"), { httpStatus: 400 });
+      },
+    }),
+    {
+      code: "NCM_EXCHANGE_WAYBILL_NORMALIZATION_FAILED",
+      statusCode: 422,
+      redirectOutcome: "REJECTED",
+    },
+  );
 });
 
 test("exchange return pickup redirect normalizes COD while keeping the distributor pickup recipient", async () => {

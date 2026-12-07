@@ -105,11 +105,13 @@ const redirectAndVerify = async ({
   try {
     response = await redirect(payload);
   } catch (error) {
+    const ncmStatus = Number(error.httpStatus);
+    const statusCode = ncmStatus >= 400 && ncmStatus < 500 ? 422 : 502;
     throw Object.assign(
       new Error(`Could not update NCM waybill ${ncmOrderId}: ${getNcmErrorMessage(error)}`),
       {
         code: failureCode,
-        statusCode: 502,
+        statusCode,
         httpStatus: error.httpStatus || null,
         response: error.response || null,
         attemptHistory: error.attemptHistory || [],
@@ -127,7 +129,7 @@ const redirectAndVerify = async ({
       new Error(`Could not update NCM waybill ${ncmOrderId}: ${rejection || "NCM returned no result."}`),
       {
         code: failureCode,
-        statusCode: 502,
+        statusCode: rejection ? 422 : 502,
         httpStatus: response?.httpStatus || null,
         response: data || null,
         attemptHistory: response?.attemptHistory || [],
