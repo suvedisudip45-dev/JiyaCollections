@@ -51,7 +51,7 @@ test("manual exchange waybills are label-verified before registration", async ()
     orderid: 1001,
     cod_charge: "0",
     receiver: {
-      name: "Warehouse Contact",
+      name: "Original Distributor",
       phone: "9811111111",
       address: "Distributor Road, Ward 4, Lalitpur, Bagmati Province",
     },

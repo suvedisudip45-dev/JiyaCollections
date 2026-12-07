@@ -197,9 +197,9 @@ const redirectAndVerify = async ({
   };
 };
 
-export const getDistributorNcmPickupRecipient = (distributor) => {
-  const name = String(distributor?.pickupContactName || distributor?.name || "").trim();
-  const phone = String(distributor?.pickupContactPhone || distributor?.phone || "").trim();
+export const getDistributorNcmPickupRecipient = (distributor, { useBusinessContact = false } = {}) => {
+  const name = String(useBusinessContact ? distributor?.name : distributor?.pickupContactName || distributor?.name || "").trim();
+  const phone = String(useBusinessContact ? distributor?.phone : distributor?.pickupContactPhone || distributor?.phone || "").trim();
   const addressParts = [];
   const seenAddressParts = new Set();
   const addressValues = [
@@ -223,7 +223,9 @@ export const getDistributorNcmPickupRecipient = (distributor) => {
   const address = addressParts.join(", ");
   if (!name || !phone || !address) {
     throw fail(
-      "Configure the assigned distributor's full address, pickup contact, and phone before submitting this NCM return.",
+      useBusinessContact
+        ? "Configure the assigned distributor's name, registered phone, and full address before submitting this NCM exchange."
+        : "Configure the assigned distributor's full address, pickup contact, and phone before submitting this NCM return.",
       "NCM_DISTRIBUTOR_PICKUP_PROFILE_INCOMPLETE",
     );
   }
@@ -250,6 +252,7 @@ export const buildNcmDistributorPickupRedirectPayload = ({
   vendorReference,
   distributor,
   codCharge,
+  useBusinessContact = false,
 } = {}) => {
   const pk = Number(ncmOrderId);
   const normalizedVendorReference = String(vendorReference || "").trim();
@@ -262,7 +265,7 @@ export const buildNcmDistributorPickupRedirectPayload = ({
 
   return {
     pk,
-    ...getDistributorNcmPickupRecipient(distributor),
+    ...getDistributorNcmPickupRecipient(distributor, { useBusinessContact }),
     vendorOrderid: normalizedVendorReference,
     ...(codCharge === undefined ? {} : { cod_charge: codCharge }),
   };
@@ -273,16 +276,18 @@ export const redirectNcmReturnPickup = async ({
   vendorReference,
   distributor,
   codCharge,
+  useBusinessContact = false,
   redirect = redirectOrder,
   fetchLabel = getOrderLabel,
   allowRedirect = true,
 } = {}) => {
-  const recipient = getDistributorNcmPickupRecipient(distributor);
+  const recipient = getDistributorNcmPickupRecipient(distributor, { useBusinessContact });
   const payload = buildNcmDistributorPickupRedirectPayload({
     ncmOrderId,
     vendorReference,
     distributor,
     codCharge,
+    useBusinessContact,
   });
   return redirectAndVerify({
     ncmOrderId,

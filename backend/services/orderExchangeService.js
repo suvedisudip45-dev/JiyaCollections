@@ -104,6 +104,7 @@ const normalizeNcmExchangeWaybills = async ({
     vendorReference,
     distributor,
     codCharge: 0,
+    useBusinessContact: true,
     allowRedirect: allowReturnRedirect,
     ...(redirect ? { redirect } : {}),
     ...(fetchLabel ? { fetchLabel } : {}),
@@ -1280,6 +1281,7 @@ export const submitApprovedExchange = async (requestId) => {
       vendorReference: request.order.deliveryOrder?.vendorReference,
       distributor,
       codCharge: 0,
+      useBusinessContact: true,
     });
     const replacementCodAmount = await resolveNcmExchangeReplacementCodAmount(tx, request);
     const previousStatus = request.status;
@@ -1852,6 +1854,7 @@ export const registerNcmExchangeWaybills = async ({
       vendorReference: registration.request.order.deliveryOrder?.vendorReference,
       distributor,
       codCharge: 0,
+      useBusinessContact: true,
       allowRedirect: false,
     });
     const replacementCodAmount = await resolveNcmExchangeReplacementCodAmount(prisma, registration.request);
