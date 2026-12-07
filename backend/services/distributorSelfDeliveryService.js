@@ -7,6 +7,7 @@ import { consumeDistributorOrderInventory } from "./distributorOrderInventorySer
 import { isDistributorLocalDeliveryEligible } from "./deliveryLocationService.js";
 import { resolveActiveRateCard } from "./distributorRateCardService.js";
 import { cancelUnfulfilledMarketingCardGiftForReturn } from "./giftService.js";
+import { postAdminCustomerRefundAccounting } from "./customerRefundAccountingService.js";
 import {
   accrueDistributorDeliveryEarning,
   accrueDistributorStockTransferEarning,
@@ -882,6 +883,7 @@ export const processSelfDeliveryReturn = async ({
   client = prisma,
   accrueServiceCharge = accrueDistributorServiceCharge,
   postReturnInventoryAccounting = postDistributorReturnInventoryAccounting,
+  postAdminCustomerRefund = postAdminCustomerRefundAccounting,
   createLogisticsPayable = createReturnExchangeSettlementPayable,
   postLogisticsAccounting = postReturnExchangeSettlementAccounting,
 } = {}) => {
@@ -1176,7 +1178,7 @@ export const processSelfDeliveryReturn = async ({
         items: processedItems,
         totalRefundAmount,
         vatRefunded: Number(approvedReturn.vatRefunded || 0),
-        refundMethod: "CASH",
+        refundMethod: "PAYABLE",
         refundStatus: "PENDING",
         inventoryAction: hasDamagedItems ? "DAMAGED_WRITE_OFF" : "RESTOCKED",
         inspectionEvidenceUrl,
@@ -1198,6 +1200,21 @@ export const processSelfDeliveryReturn = async ({
       customerReturn = await tx.customerReturn.update({
         where: { id: customerReturn.id },
         data: { inventoryAccountingJournalEntryId: inventoryAccountingJournalEntry.id },
+      });
+    }
+    const refundAccounting = await postAdminCustomerRefund({
+      client: tx,
+      returnRecord: customerReturn,
+    });
+    if (refundAccounting.journalEntry) {
+      customerReturn = await tx.customerReturn.update({
+        where: { id: customerReturn.id },
+        data: {
+          accountingJournalEntryId: refundAccounting.journalEntry.id,
+          ...(Number(approvedReturn.approvedRefundAmount ?? approvedReturn.totalRefundAmount ?? 0) > 0
+            ? { taxCreditNoteNumber: `CN-${refundAccounting.journalEntry.journalNumber}` }
+            : {}),
+        },
       });
     }
     const distributorProfile = await tx.distributor.findUnique({

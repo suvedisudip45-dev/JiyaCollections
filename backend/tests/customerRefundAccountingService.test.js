@@ -1,0 +1,81 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { postAdminCustomerRefundAccounting } from "../services/customerRefundAccountingService.js";
+
+test("Admin customer refund creates a customer payable and posts matching accounting", async () => {
+  const calls = [];
+  const client = {
+    accountPayable: {
+      findFirst: async ({ where }) => {
+        assert.deepEqual(where, { referenceType: "CUSTOMER_REFUND", referenceId: "return-123" });
+        return null;
+      },
+      create: async ({ data }) => {
+        calls.push({ type: "payable", data });
+        return { id: "payable-123", ...data };
+      },
+    },
+  };
+  const journalEntry = { id: "journal-123" };
+  const result = await postAdminCustomerRefundAccounting({
+    client,
+    returnRecord: {
+      id: "return-123",
+      customerName: "Customer One",
+      approvedRefundAmount: "125.50",
+      totalRefundAmount: "150.00",
+    },
+    postAccounting: async (returnRecord, options) => {
+      calls.push({ type: "journal", returnRecord, options });
+      return journalEntry;
+    },
+  });
+
+  assert.equal(result.payable.id, "payable-123");
+  assert.equal(result.journalEntry, journalEntry);
+  assert.equal(calls[0].data.totalAmount.toString(), "125.5");
+  assert.equal(calls[0].data.remainingBalance.toString(), "125.5");
+  assert.equal(calls[0].data.payeeName, "Customer One");
+  assert.equal(calls[1].returnRecord.totalRefundAmount.toString(), "125.5");
+  assert.equal(calls[1].options.recordAsPayable, true);
+  assert.equal(calls[1].options.client, client);
+});
+
+test("Admin customer refund refuses a payable that differs from the approved amount", async () => {
+  const client = {
+    accountPayable: {
+      findFirst: async () => ({ totalAmount: "120.00" }),
+      create: async () => assert.fail("A mismatched payable must not be duplicated."),
+    },
+  };
+
+  await assert.rejects(
+    postAdminCustomerRefundAccounting({
+      client,
+      returnRecord: { id: "return-123", approvedRefundAmount: "125.50" },
+      postAccounting: async () => assert.fail("Accounting must not post against a mismatched payable."),
+    }),
+    { code: "RETURN_REFUND_PAYABLE_MISMATCH" },
+  );
+});
+
+test("zero-value return does not create a customer refund payable", async () => {
+  let payableLookupCount = 0;
+  const result = await postAdminCustomerRefundAccounting({
+    client: {
+      accountPayable: {
+        findFirst: async () => {
+          payableLookupCount += 1;
+          return null;
+        },
+        create: async () => assert.fail("A zero refund must not create a payable."),
+      },
+    },
+    returnRecord: { id: "return-zero", approvedRefundAmount: 0 },
+    postAccounting: async () => null,
+  });
+
+  assert.equal(payableLookupCount, 0);
+  assert.equal(result.payable, null);
+  assert.equal(result.journalEntry, null);
+});

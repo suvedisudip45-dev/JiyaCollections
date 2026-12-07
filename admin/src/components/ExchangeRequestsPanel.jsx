@@ -181,6 +181,14 @@ const ExchangeRequestsPanel = ({ token }) => {
           request.status === "APPROVED" &&
           Number(request.priceDifference || 0) < 0 &&
           !request.distributorCashEvents?.some((event) => event.status === "VERIFIED");
+        const hasNcmCreateAttempt = request.ncmAttempts?.some((attempt) => attempt.operation === "CREATE_EXCHANGE");
+        const canSubmitApprovedNcm = isNcmRoute &&
+          request.status === "APPROVED" &&
+          !awaitingDistributorSettlement &&
+          !request.ncmReturnOrderId &&
+          !request.ncmReplacementOrderId &&
+          !request.ncmSubmissionAttemptedAt &&
+          !hasNcmCreateAttempt;
         const statusClass = STATUS_STYLES[request.status] || "bg-slate-50 text-slate-700 border-slate-200";
         const canInspect = isNcmRoute && request.manufacturerReceivedAt && !request.inspectedAt;
         const canRetryReturnPickupAddress = isNcmRoute &&
@@ -430,6 +438,21 @@ const ExchangeRequestsPanel = ({ token }) => {
                 <button disabled={busyId === request.id || decisionReason.trim().length < 3} onClick={() => postAction(request.id, "decision", { decision: "APPROVE", reason: decisionReason, ...(isNcmRoute && Number(request.priceDifference || 0) > 0 ? { replacementCodAmount: Number(replacementCodAmount) } : {}) }, isDistributorRoute ? "Exchange approved and assigned to distributor" : "Exchange approved and submitted to NCM")} className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-bold disabled:opacity-50">Approve</button>
                 <button disabled={busyId === request.id || decisionReason.trim().length < 3} onClick={() => postAction(request.id, "decision", { decision: "REJECT", reason: decisionReason }, "Exchange request rejected")} className="px-3 py-2 rounded-md bg-rose-700 text-white text-xs font-bold disabled:opacity-50">Reject</button>
                 </div>
+              </div>
+            )}
+
+            {canSubmitApprovedNcm && (
+              <div className="flex flex-col gap-2 rounded-md border border-blue-200 bg-blue-50 p-3 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-xs text-blue-950">
+                  Approval is saved, but no NCM submission or waybill is recorded. If NCM confirms no exchange exists, retry this same approved request.
+                </p>
+                <button
+                  disabled={busyId === request.id}
+                  onClick={() => postAction(request.id, "retry-ncm", {}, "Exchange submitted to NCM")}
+                  className="shrink-0 rounded-md bg-blue-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+                >
+                  Retry NCM submission
+                </button>
               </div>
             )}
 

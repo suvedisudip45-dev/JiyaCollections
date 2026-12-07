@@ -860,8 +860,13 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
   const assignmentUpdates = [];
   const orderUpdates = [];
   let inventoryAccountingRecord;
+  let refundAccountingRecord;
   let logisticsSettlementRequest;
-  const updatedCustomerReturn = { id: "return-1" };
+  const updatedCustomerReturn = {
+    id: "return-1",
+    approvedRefundAmount: "3400.00",
+    customerName: "Ram Sharma",
+  };
 
   stubMethod(t, prisma.orderAssignment, "findFirst", async () => mockAssignment);
   stubMethod(t, prisma.customerReturn, "findFirst", async () => ({
@@ -952,6 +957,10 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
     inventoryAccountingRecord = returnRecord;
     return { id: "return-inventory-journal-1" };
     },
+    postAdminCustomerRefund: async ({ returnRecord }) => {
+      refundAccountingRecord = returnRecord;
+      return { payable: { id: "refund-payable-1" }, journalEntry: { id: "refund-journal-1", journalNumber: "JE-123" } };
+    },
     createLogisticsPayable: async (_tx, request, operation) => {
     logisticsSettlementRequest = { request, operation };
     return null;
@@ -967,9 +976,12 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
   assert.equal(logisticsSettlementRequest.request.distributorId, "dist-1");
   assert.equal(res.customerReturn.lifecycleStatus, "REFUND_PENDING");
   assert.equal(res.customerReturn.refundStatus, "PENDING");
-  assert.equal(res.customerReturn.refundMethod, "CASH");
+  assert.equal(res.customerReturn.refundMethod, "PAYABLE");
   assert.equal(res.customerReturn.inspectionEvidenceUrl, "https://res.cloudinary.com/demo/return-photo.png");
   assert.equal(res.customerReturn.inventoryAccountingJournalEntryId, "return-inventory-journal-1");
+  assert.equal(res.customerReturn.accountingJournalEntryId, "refund-journal-1");
+  assert.equal(res.customerReturn.taxCreditNoteNumber, "CN-JE-123");
+  assert.equal(refundAccountingRecord.approvedRefundAmount, "3400.00");
   assert.equal(inventoryAccountingRecord.items.length, 2);
   assert.deepEqual(inventoryAccountingRecord.items.map(({ unitCostPrice }) => unitCostPrice), [50, 90]);
   assert.equal(movements.length, 2);

@@ -1108,6 +1108,24 @@ export const submitApprovedExchange = async (requestId) => {
       include: { order: { include: { deliveryOrder: true } } },
     });
     if (!request) throw fail("Exchange request not found.", "EXCHANGE_NOT_FOUND", 404);
+    if (request.status === "APPROVED") {
+      const priorAttempt = await tx.returnExchangeNcmAttempt.findFirst({
+        where: { exchangeRequestId: request.id, operation: "CREATE_EXCHANGE" },
+        select: { id: true },
+      });
+      if (
+        request.ncmReturnOrderId ||
+        request.ncmReplacementOrderId ||
+        request.ncmSubmissionAttemptedAt ||
+        priorAttempt
+      ) {
+        throw fail(
+          "This approved exchange has prior NCM submission history. Reconcile its outcome before retrying.",
+          "EXCHANGE_NCM_OUTCOME_REQUIRES_RECONCILIATION",
+          409,
+        );
+      }
+    }
     const priceDifference = new Prisma.Decimal(String(request.priceDifference || 0)).toDecimalPlaces(2);
     if (request.deliveryRoute === "NCM" && priceDifference.isNegative()) {
       if (!request.settlementDistributorId) {

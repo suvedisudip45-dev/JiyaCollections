@@ -28,7 +28,6 @@ import {
   customerCreateReturnRequest,
   customerListReturnRequests,
   manufacturerListReturnRequests,
-  distributorSubmitCustomerRefund,
 } from "../controllers/customerReturnWorkflowController.js";
 import {
   adminDecideExchangeRequest,
@@ -79,14 +78,6 @@ returnsRouter.post("/exchange/admin/:id/payment-review", authenticate, authorize
 returnsRouter.post("/customer/request", authenticate, authorize("returns:customer_create"), customerCreateReturnRequest);
 returnsRouter.get("/customer/requests", authenticate, authorize("returns:customer_read"), customerListReturnRequests);
 returnsRouter.get("/customer/manufacturer", authenticate, authorizeAny("distributor:delivery_return", "manufacturer:delivery_return", "returns:customer_read", "returns:admin_read"), setFulfillmentContext, manufacturerListReturnRequests);
-returnsRouter.post(
-  "/customer/distributor/:id/refund-payment",
-  authenticate,
-  authorize("distributor:delivery_return"),
-  setFulfillmentContext,
-  ...secureEvidenceUpload("evidence"),
-  distributorSubmitCustomerRefund,
-);
 returnsRouter.get("/customer/list", authenticate, authorize("returns:admin_read"), getCustomerReturns);
 returnsRouter.post("/customer/create", authenticate, authorize("returns:admin_create"), adminCreateReturnRequest);
 returnsRouter.get("/customer/admin/requests", authenticate, authorize("returns:admin_read"), adminListReturnRequests);

@@ -796,6 +796,9 @@ test("NCM exchange submission records the replacement COD before calling NCM", a
       findUnique: async () => request,
       updateMany: async () => ({ count: 1 }),
     },
+    returnExchangeNcmAttempt: {
+      findFirst: async () => null,
+    },
     orderAssignment: { findUnique: async () => ({ distributorId: "dist-1" }) },
     distributorCashEvent: { findFirst: async () => null },
     distributor: {
@@ -806,6 +809,7 @@ test("NCM exchange submission records the replacement COD before calling NCM", a
       }),
     },
     returnExchangeNcmAttempt: {
+      findFirst: async () => null,
       count: async () => 0,
       create: async () => { throw expectedError; },
     },
@@ -814,6 +818,41 @@ test("NCM exchange submission records the replacement COD before calling NCM", a
   stubMethod(t, prisma, "$transaction", (callback) => callback(tx));
 
   await assert.rejects(submitApprovedExchange(request.id), (error) => error === expectedError);
+});
+
+test("approved NCM exchange with a prior create attempt requires reconciliation before retry", async (t) => {
+  const request = {
+    id: "exchange-ncm-prior-attempt",
+    status: "APPROVED",
+    deliveryRoute: "NCM",
+    ncmReturnOrderId: null,
+    ncmReplacementOrderId: null,
+    ncmSubmissionAttemptedAt: null,
+    order: { deliveryOrder: { ncmOrderId: 123 } },
+  };
+  let updateAttempted = false;
+  const tx = {
+    orderExchangeRequest: {
+      findUnique: async () => request,
+      updateMany: async () => {
+        updateAttempted = true;
+        return { count: 1 };
+      },
+    },
+    returnExchangeNcmAttempt: {
+      findFirst: async ({ where }) => {
+        assert.deepEqual(where, { exchangeRequestId: request.id, operation: "CREATE_EXCHANGE" });
+        return { id: "attempt-existing" };
+      },
+    },
+  };
+  stubMethod(t, prisma, "$transaction", (callback) => callback(tx));
+
+  await assert.rejects(
+    submitApprovedExchange(request.id),
+    { code: "EXCHANGE_NCM_OUTCOME_REQUIRES_RECONCILIATION" },
+  );
+  assert.equal(updateAttempted, false);
 });
 
 test("return requests cannot exceed purchased and previously returned quantities", () => {

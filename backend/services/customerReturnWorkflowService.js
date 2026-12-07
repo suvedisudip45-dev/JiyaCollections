@@ -7,7 +7,7 @@ import {
   getOrderStatus,
 } from "./ncmClient.js";
 import { syncProductStock } from "./stockSyncService.js";
-import { postCustomerReturnAccounting } from "./accountingPostingEngine.js";
+import { postAdminCustomerRefundAccounting } from "./customerRefundAccountingService.js";
 import { applyCollaborationReturnAdjustments } from "./collaborationSalesService.js";
 import { recordSystemAudit } from "./auditService.js";
 import { getOriginalDeliveryDistributorId, resolveReturnExchangeRoute } from "./returnExchangeRouting.js";
@@ -1260,6 +1260,7 @@ export const inspectCustomerReturn = async ({ returnId, adminId, actorContext, r
       data: {
         lifecycleStatus: nextStatus,
         refundStatus: returnAccepted ? "PENDING" : "REJECTED",
+        ...(returnAccepted ? { refundMethod: "PAYABLE" } : {}),
         inventoryAction: inspection === "RESTOCKABLE" ? "RESTOCKED" : "WRITTEN_OFF_DAMAGED",
         inspectionResult: inspection,
         notes: inspectionNotes ? `${current.notes || ""}\nInspection: ${inspectionNotes}`.trim() : current.notes,
@@ -1275,39 +1276,25 @@ export const inspectCustomerReturn = async ({ returnId, adminId, actorContext, r
         client: tx,
       });
     }
-    const approvedRefundAmount = Number(current.approvedRefundAmount ?? current.totalRefundAmount ?? 0);
-    if (returnAccepted && approvedRefundAmount > 0 && current.deliveryRoute !== "DISTRIBUTOR") {
-      await tx.accountPayable.create({
-        data: {
-          title: `Customer Refund: RMA #${current.id.slice(0, 8)} (${current.customerName})`,
-          payeeName: current.customerName,
-          category: "OPERATING_EXPENSE",
-          referenceType: "CUSTOMER_REFUND",
-          referenceId: current.id,
-          totalAmount: current.approvedRefundAmount ?? current.totalRefundAmount,
-          paidAmount: 0,
-          remainingBalance: current.approvedRefundAmount ?? current.totalRefundAmount,
-          status: "UNPAID",
-          priority: "HIGH",
-          notes: `Approved customer return refund. NCM charge: ${current.ncmDeliveryCharge ?? "not supplied"}; payer: ${current.ncmChargePayer}.`,
-        },
-      });
-    }
     if (returnAccepted) await applyCollaborationReturnAdjustments({ orderId: current.orderId, items, returnedAt: now, client: tx });
     let accountingJournalEntry = null;
-    if (returnAccepted && current.deliveryRoute !== "DISTRIBUTOR") {
-      accountingJournalEntry = await postCustomerReturnAccounting({
-        ...updated,
-        totalRefundAmount: updated.approvedRefundAmount ?? updated.totalRefundAmount,
+    const approvedRefundAmount = Number(updated.approvedRefundAmount ?? updated.totalRefundAmount ?? 0);
+    if (returnAccepted) {
+      const refundAccounting = await postAdminCustomerRefundAccounting({
+        client: tx,
+        returnRecord: updated,
         restockedInventoryCost: inspection === "RESTOCKABLE" ? restockedInventoryCost : 0,
         damagedInventoryCost: inspection === "DAMAGED" ? damagedInventoryCost : 0,
-      }, { recordAsPayable: true, client: tx });
+      });
+      accountingJournalEntry = refundAccounting.journalEntry;
       if (accountingJournalEntry) {
         await tx.customerReturn.update({
           where: { id: current.id },
           data: {
             accountingJournalEntryId: accountingJournalEntry.id,
-            ...(approvedRefundAmount > 0 ? { taxCreditNoteNumber: `CN-${accountingJournalEntry.journalNumber}` } : {}),
+            ...(Number(updated.approvedRefundAmount ?? updated.totalRefundAmount ?? 0) > 0
+              ? { taxCreditNoteNumber: `CN-${accountingJournalEntry.journalNumber}` }
+              : {}),
           },
         });
       }
@@ -1598,14 +1585,14 @@ export const markCustomerReturnRefunded = async ({ returnId, adminId, actorConte
   const updated = await prisma.$transaction(async (tx) => {
     const current = await tx.customerReturn.findUnique({ where: { id: returnId } });
     if (!current || current.lifecycleStatus !== "REFUND_PENDING") throw fail("Only an inspected return awaiting refund can be marked refunded.", "RETURN_REFUND_NOT_READY", 409);
-    if (current.deliveryRoute === "DISTRIBUTOR") {
-      throw fail("Distributor-paid refunds must be submitted with payment evidence and verified by Admin.", "RETURN_REFUND_REVIEW_REQUIRED", 409);
+    const refundAmount = new Prisma.Decimal(String(current.approvedRefundAmount ?? current.totalRefundAmount ?? 0));
+    if (refundAmount.greaterThan(0)) {
+      const payable = await tx.accountPayable.findFirst({
+        where: { referenceType: "CUSTOMER_REFUND", referenceId: returnId },
+        orderBy: { createdAt: "desc" },
+      });
+      if (!payable || payable.status !== "SETTLED") throw fail("Settle the customer refund payable before completing the return.", "RETURN_REFUND_UNSETTLED", 409);
     }
-    const payable = await tx.accountPayable.findFirst({
-      where: { referenceType: "CUSTOMER_REFUND", referenceId: returnId },
-      orderBy: { createdAt: "desc" },
-    });
-    if (!payable || payable.status !== "SETTLED") throw fail("Settle the customer refund payable before completing the return.", "RETURN_REFUND_UNSETTLED", 409);
     const result = await tx.customerReturn.updateMany({
       where: { id: returnId, lifecycleStatus: "REFUND_PENDING", refundStatus: "PENDING" },
       data: { lifecycleStatus: "REFUNDED", refundStatus: "COMPLETED", completedAt: new Date() },

@@ -170,6 +170,15 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                 <p><span className="text-slate-400">Route / logistics</span><br /><span className="font-semibold text-slate-800">{isNcmRoute ? "NCM Courier" : isDistributorRoute ? "Distributor Self-Delivery" : "Unconfirmed"} · {money(record.ncmDeliveryCharge ?? record.logisticsSettlementAmount)}</span><br /><span className="text-slate-500">Carrier charge: merchant payable</span></p>
                 <p><span className="text-slate-400">Refund status</span><br /><span className="font-semibold text-slate-800">{readable(record.refundStatus)}</span></p>
               </div>
+              {Number(record.approvedRefundAmount ?? record.totalRefundAmount ?? 0) > 0
+                && ["REFUND_PENDING", "REFUNDED"].includes(record.lifecycleStatus) && (
+                  <Link
+                    to={`/payables?search=${encodeURIComponent(`RMA #${record.id.slice(0, 8)}`)}`}
+                    className="mt-2 inline-flex text-xs font-bold text-blue-700 underline"
+                  >
+                    Open customer refund payable
+                  </Link>
+                )}
               {record.journalEntry ? (
                 <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-200 pt-2 text-xs">
                   <Link to={`/journal-entries?search=${encodeURIComponent(record.journalEntry.journalNumber)}`} className="font-bold text-blue-700 underline">
@@ -252,7 +261,9 @@ const CustomerReturnRequestsPanel = ({ token }) => {
               </div>
             )}
             {record.lifecycleStatus === "REFUND_PENDING" && (
-              <button disabled={busyId === record.id} onClick={() => postAction(record.id, "refunded", {}, "Refund marked complete")} className="px-3 py-2 rounded-md border border-emerald-300 text-emerald-800 text-xs font-bold disabled:opacity-50">Confirm payable settled</button>
+              <button disabled={busyId === record.id} onClick={() => postAction(record.id, "refunded", {}, "Return refund completed")} className="px-3 py-2 rounded-md border border-emerald-300 text-emerald-800 text-xs font-bold disabled:opacity-50">
+                {Number(record.approvedRefundAmount ?? record.totalRefundAmount ?? 0) > 0 ? "Confirm payable settled" : "Complete return (no refund due)"}
+              </button>
             )}
           </article>
         );

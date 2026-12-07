@@ -207,3 +207,62 @@ test("markCustomerReturnRefunded updates the linked Order status to 'Returned'",
 
   assert.equal(orderStatusUpdated, true, "Order status must be updated to 'Returned'");
 });
+
+test("markCustomerReturnRefunded requires a settled Admin refund payable", async (t) => {
+  stubMethod(t, prisma, "$transaction", async (callback) => callback({
+    customerReturn: {
+      findUnique: async () => ({
+        id: "return-unpaid",
+        lifecycleStatus: "REFUND_PENDING",
+        refundStatus: "PENDING",
+        approvedRefundAmount: 500,
+      }),
+    },
+    accountPayable: {
+      findFirst: async () => ({ id: "pay-unpaid", status: "UNPAID" }),
+    },
+  }));
+
+  await assert.rejects(
+    markCustomerReturnRefunded({
+      returnId: "return-unpaid",
+      adminId: "admin-1",
+      actorContext: { actorId: "admin-1", actorRole: "ADMIN" },
+    }),
+    { code: "RETURN_REFUND_UNSETTLED" },
+  );
+});
+
+test("markCustomerReturnRefunded completes a zero-value return without a payable", async (t) => {
+  let completed = false;
+  stubMethod(t, prisma, "$transaction", async (callback) => callback({
+    customerReturn: {
+      findUnique: async () => ({
+        id: "return-zero",
+        lifecycleStatus: "REFUND_PENDING",
+        refundStatus: "PENDING",
+        approvedRefundAmount: 0,
+        totalRefundAmount: 0,
+        userId: null,
+        orderId: null,
+      }),
+      updateMany: async ({ data }) => {
+        completed = data.lifecycleStatus === "REFUNDED" && data.refundStatus === "COMPLETED";
+        return { count: 1 };
+      },
+    },
+    accountPayable: {
+      findFirst: async () => assert.fail("A zero-value return must not require a payable."),
+    },
+    customerReturnEvent: { create: async () => ({ id: "event-zero" }) },
+    systemAuditOutbox: { create: async () => ({ id: "audit-zero" }) },
+  }));
+
+  await markCustomerReturnRefunded({
+    returnId: "return-zero",
+    adminId: "admin-1",
+    actorContext: { actorId: "admin-1", actorRole: "ADMIN" },
+  });
+
+  assert.equal(completed, true);
+});
