@@ -126,6 +126,93 @@ test("realtime balance sheet includes distributor COD receivables and distributo
   assert.equal(response.cashFlowStatement.netCashFlow, "0.00");
 });
 
+test("realtime balance sheet includes NCM remittance variance suspense", async (t) => {
+  const accounts = [
+    { id: "cash", accountCode: "1110", accountType: "ASSET", normalBalance: "DEBIT" },
+    { id: "ncm-suspense", accountCode: "2185", accountType: "LIABILITY", normalBalance: "CREDIT" },
+  ];
+  const transactionDate = new Date("2026-10-30T12:00:00.000Z");
+  const lines = [
+    {
+      accountId: "cash",
+      account: accounts[0],
+      debit: "39.00",
+      credit: "0",
+      journalEntry: { transactionDate, sourceType: "NCM_REMITTANCE" },
+    },
+    {
+      accountId: "ncm-suspense",
+      account: accounts[1],
+      debit: "0",
+      credit: "39.00",
+      journalEntry: { transactionDate, sourceType: "NCM_REMITTANCE" },
+    },
+  ];
+  replaceMethod(t, prisma.account, "findMany", async () => accounts);
+  replaceMethod(t, prisma.journalLine, "findMany", async () => lines);
+  replaceMethod(t, prisma.nepaliCalendarYear, "findMany", async () => []);
+  replaceMethod(t, prisma.accountingEvent, "groupBy", async () => []);
+  replaceMethod(t, prisma.accountingEvent, "findMany", async () => []);
+
+  let response;
+  await getRealtimeFinancialStatements(
+    { query: { startDate: "2026-10-30", endDate: "2026-10-30" } },
+    { json: (payload) => { response = payload; } },
+  );
+
+  assert.equal(response.balanceSheet.assets.totalAssets, "39");
+  assert.equal(response.balanceSheet.liabilities.currentLiabilities.ncmVarianceSuspense, "39");
+  assert.equal(response.balanceSheet.isBalanceSheetBalanced, true);
+});
+
+test("realtime P&L includes collaboration revenue and both omitted expense accounts", async (t) => {
+  const accounts = [
+    { id: "collaboration-revenue", accountCode: "4300", accountType: "REVENUE", normalBalance: "CREDIT" },
+    { id: "counter-sale-expense", accountCode: "6450", accountType: "EXPENSE", normalBalance: "DEBIT" },
+    { id: "depreciation-expense", accountCode: "6600", accountType: "EXPENSE", normalBalance: "DEBIT" },
+    { id: "asset-disposal-loss", accountCode: "6800", accountType: "EXPENSE", normalBalance: "DEBIT" },
+  ];
+  const transactionDate = new Date("2026-10-30T12:00:00.000Z");
+  const entries = [
+    { accountCode: "4300", debit: "0", credit: "100.00" },
+    { accountCode: "6450", debit: "25.00", credit: "0" },
+    { accountCode: "6600", debit: "5.00", credit: "0" },
+    { accountCode: "6800", debit: "15.00", credit: "0" },
+  ];
+  const lines = entries.map((entry) => {
+    const account = accounts.find((item) => item.accountCode === entry.accountCode);
+    return {
+      accountId: account.id,
+      account,
+      debit: entry.debit,
+      credit: entry.credit,
+      journalEntry: { transactionDate, sourceType: "TEST_P_AND_L" },
+    };
+  });
+
+  replaceMethod(t, prisma.account, "findMany", async () => accounts);
+  replaceMethod(t, prisma.journalLine, "findMany", async () => lines);
+  replaceMethod(t, prisma.nepaliCalendarYear, "findMany", async () => []);
+  replaceMethod(t, prisma.accountingEvent, "groupBy", async () => []);
+  replaceMethod(t, prisma.accountingEvent, "findMany", async () => []);
+
+  let response;
+  await getRealtimeFinancialStatements(
+    { query: { startDate: "2026-10-30", endDate: "2026-10-30", calendar: "AD" } },
+    { json: (payload) => { response = payload; } },
+  );
+
+  assert.equal(response.success, true);
+  assert.equal(response.incomeStatement.revenue.collaborationFeeRevenue, "100");
+  assert.equal(response.incomeStatement.revenue.netRevenue, "100");
+  assert.equal(response.incomeStatement.operatingExpenses.distributorCounterSaleExpense, "25");
+  assert.equal(response.incomeStatement.operatingExpenses.totalOperatingExpenses, "25");
+  assert.equal(response.incomeStatement.nonOperating.depreciationExpense, "5");
+  assert.equal(response.incomeStatement.nonOperating.fixedAssetDisposalLoss, "15");
+  assert.equal(response.incomeStatement.netProfitBeforeTax, "55");
+  assert.equal(response.balanceSheet.equity.currentFiscalYearNetProfit, "55");
+});
+
 test("date-only report bounds use Kathmandu local days and exclude next-day midnight", async (t) => {
   const lines = [
     ...cashReceipt("before", new Date("2026-04-14T18:14:59.999Z"), "10"),

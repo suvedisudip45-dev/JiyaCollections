@@ -717,6 +717,34 @@ test("NCM shortfall collection posts cash and allocates only against its open CO
   assert.equal(harness.state.transactionOptions.isolationLevel, "Serializable");
 });
 
+test("NCM shortfall write-off clears COD receivable to operating expense without cash movement", async () => {
+  const harness = makeVarianceHarness({ varianceAmount: "-39.00", receivableRemaining: "39.00" });
+  const result = await resolveNcmSettlementVariance({
+    batchId: "batch-variance",
+    action: "WRITE_OFF_SHORTFALL",
+    amount: "39.00",
+    reference: "NCM-PENALTY-39",
+    notes: "Documented NCM penalty confirmed against the carrier statement.",
+    idempotencyKey: "ncm-shortfall-writeoff-001",
+    client: harness.client,
+    documentAllocator: harness.documentAllocator,
+    journalPoster: async (journal) => {
+      harness.state.journals.push(journal);
+      return { id: "journal-writeoff" };
+    },
+  });
+
+  assert.equal(result.remainingVarianceAmount, "0.00");
+  assert.equal(harness.state.batch.status, "VARIANCE_RESOLVED");
+  assert.equal(harness.state.cashTransactions.length, 0);
+  assert.deepEqual(harness.state.journals[0].lines.map((line) => [line.accountCode, Number(line.debit), Number(line.credit)]), [
+    ["6700", 39, 0],
+    ["1170", 0, 39],
+  ]);
+  assert.equal(harness.state.allocations[0].side, "RECEIVABLE");
+  assert.equal(harness.state.allocations[0].allocationType, "OFFSET");
+});
+
 test("NCM variance resolution supports the approval service transaction client", async () => {
   const harness = makeVarianceHarness({ varianceAmount: "-100.00", receivableRemaining: "100.00" });
   const result = await resolveNcmSettlementVariance({

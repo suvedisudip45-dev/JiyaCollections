@@ -464,7 +464,7 @@ export const resolveNcmSettlementVariance = async ({
   now = new Date(),
 } = {}) => {
   const normalizedAction = String(action || "").trim().toUpperCase();
-  if (!["COLLECT_SHORTFALL", "REFUND_OVERPAYMENT", "APPLY_OVERPAYMENT"].includes(normalizedAction)) {
+  if (!["COLLECT_SHORTFALL", "WRITE_OFF_SHORTFALL", "REFUND_OVERPAYMENT", "APPLY_OVERPAYMENT"].includes(normalizedAction)) {
     throw fail("Choose a supported NCM variance resolution action.", 400, "INVALID_VARIANCE_ACTION");
   }
   if (typeof batchId !== "string" || !batchId.trim()) {
@@ -484,7 +484,7 @@ export const resolveNcmSettlementVariance = async ({
   const normalizedReference = optionalText(reference, "Resolution reference", 191);
   const resolutionNotes = optionalText(notes, "Resolution notes", 2000);
   if (!normalizedReference || !resolutionNotes) {
-    throw fail("A bank/payment reference and resolution explanation are required.", 400, "RESOLUTION_EVIDENCE_REQUIRED");
+    throw fail("A supporting reference and resolution explanation are required.", 400, "RESOLUTION_EVIDENCE_REQUIRED");
   }
   if (["COLLECT_SHORTFALL", "REFUND_OVERPAYMENT"].includes(normalizedAction) &&
       (typeof financialAccountId !== "string" || !financialAccountId.trim())) {
@@ -517,7 +517,7 @@ export const resolveNcmSettlementVariance = async ({
       const variance = new Prisma.Decimal(String(batch.varianceAmount));
       const isShortfall = variance.isNegative();
       const actionMatchesVariance = isShortfall
-        ? normalizedAction === "COLLECT_SHORTFALL"
+        ? ["COLLECT_SHORTFALL", "WRITE_OFF_SHORTFALL"].includes(normalizedAction)
         : ["REFUND_OVERPAYMENT", "APPLY_OVERPAYMENT"].includes(normalizedAction);
       if (!actionMatchesVariance) {
         throw fail("The selected action does not match the direction of this NCM variance.", 409, "VARIANCE_ACTION_MISMATCH");
@@ -547,7 +547,7 @@ export const resolveNcmSettlementVariance = async ({
           new Prisma.Decimal(0),
         );
         if (resolutionAmount.greaterThan(openBalance)) {
-          throw fail(`Collection exceeds the remaining NCM COD receivable of NPR ${openBalance.toFixed(2)}.`, 409, "COLLECTION_EXCEEDS_RECEIVABLE");
+          throw fail(`Resolution exceeds the remaining NCM COD receivable of NPR ${openBalance.toFixed(2)}.`, 409, "COLLECTION_EXCEEDS_RECEIVABLE");
         }
       } else {
         const batchHash = batch.idempotencyKey.replace(/^NCM_COD_BATCH:/, "");
@@ -561,7 +561,8 @@ export const resolveNcmSettlementVariance = async ({
         }
       }
 
-      const needsCashAccount = normalizedAction !== "APPLY_OVERPAYMENT";
+      const isWriteOff = normalizedAction === "WRITE_OFF_SHORTFALL";
+      const needsCashAccount = !["APPLY_OVERPAYMENT", "WRITE_OFF_SHORTFALL"].includes(normalizedAction);
       const account = needsCashAccount
         ? await tx.financialAccount.findUnique({
           where: { id: financialAccountId },
@@ -600,6 +601,11 @@ export const resolveNcmSettlementVariance = async ({
             { accountCode: "2185", debit: resolutionAmount, credit: 0, accountingPartyId: ncmParty.id },
             { accountCode: account.accountingAccount.accountCode, debit: 0, credit: resolutionAmount },
           ]
+          : isWriteOff
+            ? [
+              { accountCode: "6700", debit: resolutionAmount, credit: 0 },
+              { accountCode: "1170", debit: 0, credit: resolutionAmount, accountingPartyId: ncmParty.id },
+            ]
           : [
             { accountCode: "2185", debit: resolutionAmount, credit: 0, accountingPartyId: ncmParty.id },
             { accountCode: "1170", debit: 0, credit: resolutionAmount, accountingPartyId: ncmParty.id },
@@ -623,14 +629,15 @@ export const resolveNcmSettlementVariance = async ({
           partyId: ncmParty.id,
           side: "RECEIVABLE",
           amount: resolutionAmount,
+          allocationType: isWriteOff ? "OFFSET" : null,
           journalEntryId: journal.id,
           targetDocumentIds: receivables.map(({ id }) => id),
           sourceTypes: ["NCM_COD_SALE"],
           idempotencyKey: `${idempotencyKey}:COLLECT`,
-          notes: `Collect NCM shortfall for batch ${batch.id}. ${resolutionNotes}`,
+          notes: `${isWriteOff ? "Write off" : "Collect"} NCM shortfall for batch ${batch.id}. ${resolutionNotes}`,
         }, { client: tx });
         if (!new Prisma.Decimal(String(allocation.unallocatedAmount)).isZero()) {
-          throw fail("NCM shortfall collection could not be fully allocated to its COD receivables.", 409, "COLLECTION_ALLOCATION_INCOMPLETE");
+          throw fail("NCM shortfall could not be fully allocated to its COD receivables.", 409, "COLLECTION_ALLOCATION_INCOMPLETE");
         }
       } else {
         const suspenseAllocation = await documentAllocator({

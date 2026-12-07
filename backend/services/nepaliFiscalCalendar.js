@@ -324,6 +324,59 @@ export const saveNepaliCalendarYear = async (input, client = prisma, afterSave =
     return toCalendarConfig(saved);
   }, { isolationLevel: "Serializable" });
 
+export const deleteNepaliCalendarYear = async (yearInput, client = prisma, afterDelete = null, now = new Date()) =>
+  client.$transaction(async (tx) => {
+    const year = Number(yearInput);
+    if (!Number.isInteger(year) || year < 1 || year > 9998) {
+      const error = new Error("BS year must be a whole number between 1 and 9998.");
+      error.statusCode = 400;
+      error.code = "INVALID_BS_YEAR";
+      throw error;
+    }
+
+    const existingYears = await tx.nepaliCalendarYear.findMany({
+      select: { year: true, adStartDate: true, monthDays: true },
+    });
+    const existing = existingYears.find((calendar) => Number(calendar.year) === year);
+    if (!existing) {
+      const error = new Error(`BS ${year} calendar mapping was not found.`);
+      error.statusCode = 404;
+      error.code = "NEPALI_CALENDAR_YEAR_NOT_FOUND";
+      throw error;
+    }
+
+    const currentBsDate = await getNepaliCalendarDateFromAD(
+      now,
+      existingYears.map(toCalendarConfig),
+    );
+    const match = /^(\d{4})-(\d{2})-\d{2}$/.exec(currentBsDate);
+    if (!match) {
+      const error = new Error("Unable to resolve the current Nepali fiscal year.");
+      error.code = "NEPALI_CURRENT_DATE_UNRESOLVED";
+      throw error;
+    }
+    const currentBsYear = Number(match[1]);
+    const currentBsMonth = Number(match[2]);
+    const currentFiscalYearStartBsYear = currentBsMonth >= 4 ? currentBsYear : currentBsYear - 1;
+    if (year < currentFiscalYearStartBsYear) {
+      const error = new Error(`BS ${year} is in a past fiscal year and cannot be deleted.`);
+      error.statusCode = 409;
+      error.code = "NEPALI_CALENDAR_PAST_FISCAL_YEAR_LOCKED";
+      throw error;
+    }
+    if (year === currentFiscalYearStartBsYear) {
+      const error = new Error(`BS ${year} is the current fiscal year and cannot be deleted.`);
+      error.statusCode = 409;
+      error.code = "NEPALI_CALENDAR_CURRENT_FISCAL_YEAR_DELETE_FORBIDDEN";
+      throw error;
+    }
+
+    await tx.nepaliCalendarYear.delete({ where: { year } });
+    const deleted = toCalendarConfig(existing);
+    if (afterDelete) await afterDelete(deleted, tx);
+    return deleted;
+  }, { isolationLevel: "Serializable" });
+
 const getCustomNepaliDateParts = (value, calendars) => {
   const date = getCalendarDateInKathmandu(value);
   const adDate = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));

@@ -349,6 +349,26 @@ test("NCM variance resolution requires a reason before it can enter the approval
   assert.equal(state.approval, null);
 });
 
+test("NCM penalty write-off enters the independent approval queue", async () => {
+  const { client } = createApprovalClient();
+  const submitted = await requestAccountingActionApproval({
+    actionType: "NCM_VARIANCE_RESOLUTION",
+    requestKey: "ncm-penalty-writeoff",
+    payload: {
+      batchId: "batch-penalty",
+      action: "WRITE_OFF_SHORTFALL",
+      amount: "39.00",
+      reference: "NCM-PENALTY-39",
+      notes: "Documented penalty confirmed against the carrier statement.",
+    },
+    actor: { accountId: "ncm-maker-3", role: "ADMIN" },
+    client,
+  });
+
+  assert.equal(submitted.approvalRequest.actionType, "NCM_VARIANCE_RESOLUTION");
+  assert.equal(submitted.approvalRequest.status, "PENDING");
+});
+
 test("supplier-credit, loan-repayment, and share-buyback actions enter the approval queue", async () => {
   const requests = [
     {
@@ -440,4 +460,47 @@ test("supplier returns require a reason and enter the approval queue", async () 
   assert.equal(submitted.approvalRequest.actionType, "SUPPLIER_RETURN_CREATE");
   assert.equal(submitted.approvalRequest.status, "PENDING");
   assert.equal(state.events[0].eventType, "SUBMITTED");
+});
+
+test("paid expenses and Other Income enter the independent approval queue with normalized amounts", async () => {
+  const directIncomeClient = createApprovalClient();
+  const income = await requestAccountingActionApproval({
+    actionType: "DIRECT_INCOME_RECEIPT",
+    requestKey: "other-income-approval-1",
+    payload: {
+      title: "Other receipt",
+      amount: "12.34",
+      toAccountId: "treasury-1",
+      payerName: "Verified source",
+      date: "2026-01-02T03:04:05.000Z",
+    },
+    actor: { accountId: "income-maker", role: "ADMIN" },
+    client: directIncomeClient.client,
+  });
+  assert.equal(income.approvalRequest.status, "PENDING");
+  assert.equal(income.approvalRequest.payload.amount, "12.34");
+  assert.equal(income.approvalRequest.payloadHash.length, 64);
+
+  const expenseClient = createApprovalClient();
+  const expense = await requestAccountingActionApproval({
+    actionType: "PAID_OPERATING_EXPENSE",
+    requestKey: "paid-expense-approval-1",
+    payload: {
+      title: "Office supplies",
+      category: "MISCELLANEOUS",
+      amount: "45.75",
+      isVatBill: false,
+      vatAmount: "0.00",
+      date: "2026-01-02T03:04:05.000Z",
+      paymentAccountId: "treasury-1",
+      paymentMethod: "BANK_TRANSFER",
+      vendorName: "Office supplier",
+      requestPayloadHash: "a".repeat(64),
+    },
+    actor: { accountId: "expense-maker", role: "ADMIN" },
+    client: expenseClient.client,
+  });
+  assert.equal(expense.approvalRequest.status, "PENDING");
+  assert.equal(expense.approvalRequest.payload.amount, "45.75");
+  assert.equal(expense.approvalRequest.payload.requestPayloadHash, "a".repeat(64));
 });

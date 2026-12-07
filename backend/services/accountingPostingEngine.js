@@ -3515,8 +3515,8 @@ export const postDirectIncomeAccounting = async ({
   if (!incomeId) throw new Error("Direct income posting requires a saved income record.");
   if (!depositAccountCode) throw new Error("Direct income posting requires the mapped Treasury GL account.");
 
-  const amt = Number(amount);
-  if (!Number.isFinite(amt) || amt <= 0) {
+  const amt = new Prisma.Decimal(String(amount));
+  if (!amt.isFinite() || !amt.isPositive()) {
     throw new Error("Direct income amount must be positive.");
   }
 

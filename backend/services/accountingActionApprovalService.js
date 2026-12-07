@@ -24,6 +24,10 @@ import { recordLoanRepayment } from "./loanAccountingService.js";
 import { recordShareBuyback } from "./shareBuybackService.js";
 import { createSupplierReturn } from "./supplierReturnService.js";
 import { applySupplierReturnCreditToBill } from "./supplierReturnCreditApplicationService.js";
+import {
+  recordApprovedDirectIncome,
+  recordApprovedPaidOperatingExpense,
+} from "./approvedFinanceEntryService.js";
 import { parseNprAmountString } from "./accountingDecimal.js";
 import {
   confirmNcmSettlementBatch,
@@ -55,6 +59,8 @@ const ACTION_TYPES = new Set([
   "LOAN_REPAYMENT",
   "SHARE_BUYBACK",
   "SUPPLIER_RETURN_CREATE",
+  "PAID_OPERATING_EXPENSE",
+  "DIRECT_INCOME_RECEIPT",
 ]);
 const ACCOUNT_TYPES = new Set(["ASSET", "LIABILITY", "EQUITY", "REVENUE", "COGS", "EXPENSE"]);
 const NORMAL_BALANCES = new Set(["DEBIT", "CREDIT"]);
@@ -95,6 +101,70 @@ const hashPayload = (actionType, payload) => {
 const normalizePayload = (actionType, input) => {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw fail("An accounting action payload is required.");
+  }
+
+  if (actionType === "DIRECT_INCOME_RECEIPT") {
+    const amount = parseNprAmountString(String(input.amount ?? ""), "Other income amount", { allowZero: false });
+    const transactionDate = input.date ? new Date(input.date) : null;
+    if (transactionDate && Number.isNaN(transactionDate.getTime())) throw fail("A valid Other Income receipt date is required.");
+    return {
+      title: text(input.title, "Income title", 191, { required: true }),
+      amount: amount.toFixed(2),
+      toAccountId: text(input.toAccountId, "Deposit Treasury account ID", 191, { required: true }),
+      payerName: text(input.payerName, "Payer name", 191, { required: true }),
+      invoiceNumber: text(input.invoiceNumber, "Invoice number", 191),
+      date: transactionDate?.toISOString() || null,
+      notes: text(input.notes, "Income notes", 2000),
+    };
+  }
+
+  if (actionType === "PAID_OPERATING_EXPENSE") {
+    const amount = parseNprAmountString(String(input.amount ?? ""), "Expense amount", { allowZero: false });
+    const transactionDate = input.date ? new Date(input.date) : null;
+    if (transactionDate && Number.isNaN(transactionDate.getTime())) throw fail("A valid expense date is required.");
+    if (typeof input.isVatBill !== "boolean") throw fail("Supplier VAT bill status must be explicitly selected.");
+    const vatAmount = parseNprAmountString(String(input.vatAmount ?? "0"), "VAT amount", { allowZero: true });
+    let purchaseVatRate = null;
+    if (input.isVatBill) {
+      purchaseVatRate = parseNprAmountString(String(input.purchaseVatRate ?? ""), "Supplier invoice VAT rate", { allowZero: false });
+      if (purchaseVatRate.greaterThan(100)) throw fail("Enter the VAT rate printed on the supplier invoice.");
+    }
+    const supplierVatNumber = text(input.supplierVatNumber, "Supplier VAT number", 9);
+    if (supplierVatNumber && !/^\d{9}$/.test(supplierVatNumber)) {
+      throw fail("Supplier VAT number must contain exactly 9 digits.");
+    }
+    const invoiceEvidenceUrl = text(input.invoiceEvidenceUrl, "Supplier invoice evidence URL", 5000);
+    if (invoiceEvidenceUrl) {
+      let evidenceUrl;
+      try {
+        evidenceUrl = new URL(invoiceEvidenceUrl);
+      } catch {
+        throw fail("Supplier invoice evidence must be a valid HTTP or HTTPS URL.");
+      }
+      if (!["http:", "https:"].includes(evidenceUrl.protocol)) {
+        throw fail("Supplier invoice evidence must be a valid HTTP or HTTPS URL.");
+      }
+    }
+    const requestPayloadHash = text(input.requestPayloadHash, "Expense request hash", 64, { required: true });
+    if (!/^[a-f0-9]{64}$/i.test(requestPayloadHash)) throw fail("Expense request hash is invalid.");
+    return {
+      title: text(input.title, "Expense title", 191, { required: true }),
+      category: text(input.category, "Expense category", 64, { required: true }).toUpperCase(),
+      amount: amount.toFixed(2),
+      isVatBill: input.isVatBill,
+      vatAmount: vatAmount.toFixed(2),
+      purchaseVatRate: purchaseVatRate?.toFixed(2) || null,
+      supplierVatNumber,
+      invoiceEvidenceUrl,
+      accountingPartyId: text(input.accountingPartyId, "Supplier party ID", 191) || null,
+      date: transactionDate?.toISOString() || null,
+      paymentAccountId: text(input.paymentAccountId, "Payment Treasury account ID", 191, { required: true }),
+      paymentMethod: text(input.paymentMethod, "Payment method", 32, { required: true }).toUpperCase(),
+      vendorName: text(input.vendorName, "Supplier name", 191, { required: true }),
+      invoiceNumber: text(input.invoiceNumber, "Invoice number", 191),
+      notes: text(input.notes, "Expense notes", 2000),
+      requestPayloadHash,
+    };
   }
 
   if (actionType === "MANUAL_JOURNAL" || actionType === "OPENING_BALANCE") {
@@ -349,7 +419,7 @@ const normalizePayload = (actionType, input) => {
 
   if (actionType === "NCM_VARIANCE_RESOLUTION") {
     const action = text(input.action, "NCM variance action", 40, { required: true });
-    if (!["COLLECT_SHORTFALL", "REFUND_OVERPAYMENT", "APPLY_OVERPAYMENT"].includes(action)) {
+    if (!["COLLECT_SHORTFALL", "WRITE_OFF_SHORTFALL", "REFUND_OVERPAYMENT", "APPLY_OVERPAYMENT"].includes(action)) {
       throw fail("Choose a supported NCM variance action.", 400, "INVALID_RESOLUTION_ACTION");
     }
     return {
@@ -494,6 +564,12 @@ const writeEvent = async (tx, { approvalId, sequence, eventType, actor, reason, 
 
 const executeApprovedAction = async (tx, approval, reviewer, auditContext) => {
   const payload = approval.payload;
+  if (approval.actionType === "DIRECT_INCOME_RECEIPT") {
+    return recordApprovedDirectIncome({ approval, reviewer, auditContext, client: tx });
+  }
+  if (approval.actionType === "PAID_OPERATING_EXPENSE") {
+    return recordApprovedPaidOperatingExpense({ approval, reviewer, auditContext, client: tx });
+  }
   if (approval.actionType === "MANUAL_JOURNAL" || approval.actionType === "OPENING_BALANCE") {
     const journalEntry = await postJournalEntry({
       transactionDate: new Date(payload.transactionDate),

@@ -1,6 +1,7 @@
 import { prisma } from "../config/db.js";
 import { recordSystemAudit } from "../services/auditService.js";
 import {
+  deleteNepaliCalendarYear,
   getNepaliCalendarDateFromAD,
   getNepaliCalendarYears,
   saveNepaliCalendarYear,
@@ -14,6 +15,35 @@ export const listNepaliCalendarYears = async (req, res) => {
   } catch (error) {
     console.error("List Nepali Calendar Years Error:", error);
     return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const deleteNepaliCalendarYearAdmin = async (req, res) => {
+  try {
+    const actorId = req.auth?.accountId || req.auth?.userId || null;
+    const deletedYear = await deleteNepaliCalendarYear(
+      req.params.year,
+      prisma,
+      (deleted, tx) => recordSystemAudit(
+        { actorId, actorRole: "ADMIN", portalSource: "ADMIN" },
+        {
+          action: "NEPALI_CALENDAR_YEAR_DELETED",
+          entityType: "NepaliCalendarYear",
+          entityId: String(deleted.year),
+          beforeState: deleted,
+          afterState: { deleted: true },
+        },
+        { client: tx },
+      ),
+    );
+    return res.json({ success: true, year: deletedYear });
+  } catch (error) {
+    console.error("Delete Nepali Calendar Year Error:", error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message,
+      code: error.code,
+    });
   }
 };
 
