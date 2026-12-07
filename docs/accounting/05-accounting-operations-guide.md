@@ -243,6 +243,8 @@ P&L values are not used as a fallback for missing GL data.
 
 If a GL value is empty or missing, the report shows that gap, rather than replacing it with operational estimates. That is critical to prevent false financial reporting.
 
+The posted P&L rollups include collaboration fee revenue (4300), distributor counter-sale operating expense (6450), and fixed-asset disposal loss (6800). Disposal losses are shown below EBITDA alongside depreciation and reduce net income before tax. The live statement and posted dashboard summary must include these accounts consistently.
+
 ### 6.3 Example interpretation
 
 - revenue from online store sales

@@ -77,14 +77,20 @@ export const buildPostedFinanceSnapshot = ({ lines = [], startDate, endDate }) =
   const period = serialize(periodTotals);
   const closing = serialize(closingTotals);
   const balance = (code, source = period) => source[code]?.balance || 0;
-  const netRevenue = balance("4100") + balance("4200") - balance("4500") - balance("4600");
+  const collaborationFeeRevenue = balance("4300");
+  const netRevenue = balance("4100") + balance("4200") + collaborationFeeRevenue -
+    balance("4500") - balance("4600");
   const totalCogs = balance("5100") + balance("5200") + balance("5300") + balance("5500") - balance("5400");
-  const totalOperatingExpenses = ["6100", "6200", "6300", "6400", "6410", "6420", "6430", "6440", "6500", "6600", "6700"]
+  const distributorCounterSaleExpense = balance("6450");
+  const totalOperatingExpenses = ["6100", "6200", "6300", "6400", "6410", "6420", "6430", "6440", "6450", "6500", "6700"]
     .reduce((total, code) => total + balance(code), 0);
+  const depreciationExpense = balance("6600");
+  const fixedAssetDisposalLoss = balance("6800");
   const otherIncome = balance("8100");
   const loanInterestExpense = balance("7100");
   const bankCharges = balance("7200");
-  const nonOperatingNet = otherIncome - loanInterestExpense - bankCharges;
+  const nonOperatingNet = otherIncome - depreciationExpense - fixedAssetDisposalLoss -
+    loanInterestExpense - bankCharges;
   const grossProfit = netRevenue - totalCogs;
   const netProfitBeforeTax = grossProfit - totalOperatingExpenses + nonOperatingNet;
   const outputVat = toAmount(vatPeriodCents.outputVat);
@@ -110,10 +116,14 @@ export const buildPostedFinanceSnapshot = ({ lines = [], startDate, endDate }) =
       end: endDate ? new Date(endDate).toISOString() : null,
     },
     incomeStatement: {
+      collaborationFeeRevenue: toAmount(toCents(collaborationFeeRevenue)),
       netRevenue: toAmount(toCents(netRevenue)),
       totalCogs: toAmount(toCents(totalCogs)),
       grossProfit: toAmount(toCents(grossProfit)),
       totalOperatingExpenses: toAmount(toCents(totalOperatingExpenses)),
+      distributorCounterSaleExpense: toAmount(toCents(distributorCounterSaleExpense)),
+      depreciationExpense: toAmount(toCents(depreciationExpense)),
+      fixedAssetDisposalLoss: toAmount(toCents(fixedAssetDisposalLoss)),
       otherOperatingExpenses: toAmount(toCents(balance("6700"))),
       otherIncome: toAmount(toCents(otherIncome)),
       loanInterestExpense: toAmount(toCents(loanInterestExpense)),

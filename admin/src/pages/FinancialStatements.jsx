@@ -144,6 +144,7 @@ const FinancialStatements = ({ token }) => {
   const plRevenue = {
     grossSales: rtRevenue.grossSales ?? "0",
     shippingRevenue: rtRevenue.shippingRevenue ?? "0",
+    collaborationFeeRevenue: rtRevenue.collaborationFeeRevenue ?? "0",
     salesReturns: rtRevenue.salesReturns ?? "0",
     salesDiscounts: rtRevenue.salesDiscounts ?? "0",
     netRevenue: rtRevenue.netRevenue ?? "0",
@@ -171,6 +172,7 @@ const FinancialStatements = ({ token }) => {
     marketingPartnerCpa: rtOpex.marketingPartnerCpa ?? "0",
     deliveryExpense: rtOpex.deliveryExpense ?? "0",
     ncmTransferExpense: rtOpex.ncmTransferExpense ?? "0",
+    distributorCounterSaleExpense: rtOpex.distributorCounterSaleExpense ?? "0",
     softwareTools: rtOpex.softwareTools ?? "0",
     miscExpenses: rtOpex.miscExpenses ?? "0",
     totalOperatingExpenses: rtOpex.totalOperatingExpenses ?? "0",
@@ -180,6 +182,7 @@ const FinancialStatements = ({ token }) => {
   const rtNonOp = rtPl.nonOperating || {};
   const plNonOp = {
     depreciationExpense: rtNonOp.depreciationExpense ?? "0",
+    fixedAssetDisposalLoss: rtNonOp.fixedAssetDisposalLoss ?? "0",
     loanInterest: rtNonOp.loanInterest ?? "0",
     bankCharges: rtNonOp.bankCharges ?? "0",
     otherIncome: rtNonOp.otherIncome ?? "0",
@@ -342,6 +345,12 @@ const FinancialStatements = ({ token }) => {
                   <span>Gross Product Sales (Account 4100)</span>
                   <span className="font-mono font-semibold">Rs {displayAmount(plRevenue.grossSales)}</span>
                 </div>
+                {compareAmountToZero(plRevenue.collaborationFeeRevenue) !== 0 && (
+                  <div className="flex justify-between py-1 border-b border-slate-50">
+                    <span>Collaboration Fee Revenue (Account 4300)</span>
+                    <span className="font-mono">Rs {displayAmount(plRevenue.collaborationFeeRevenue)}</span>
+                  </div>
+                )}
                 {compareAmountToZero(plRevenue.shippingRevenue) > 0 && (
                   <div className="flex justify-between py-1 border-b border-slate-50">
                     <span>Shipping &amp; Delivery Revenue (Account 4200)</span>
@@ -444,6 +453,12 @@ const FinancialStatements = ({ token }) => {
                     <span className="font-mono">Rs {displayAmount(plOpex.ncmTransferExpense)}</span>
                   </div>
                 )}
+                {compareAmountToZero(plOpex.distributorCounterSaleExpense) > 0 && (
+                  <div className="flex justify-between py-1 border-b border-slate-50">
+                    <span>Distributor Hub Counter Sale Expense (Account 6450)</span>
+                    <span className="font-mono">Rs {displayAmount(plOpex.distributorCounterSaleExpense)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between py-1 border-b border-slate-50">
                   <span>Software &amp; Digital Tools (Account 6500)</span>
                   <span className="font-mono">Rs {displayAmount(plOpex.softwareTools)}</span>
@@ -473,6 +488,12 @@ const FinancialStatements = ({ token }) => {
                   <div className="flex justify-between py-1 border-b border-slate-50 text-amber-700">
                     <span>Asset Depreciation (Account 6600)</span>
                     <span className="font-mono">(Rs {displayAmount(plNonOp.depreciationExpense)})</span>
+                  </div>
+                )}
+                {compareAmountToZero(plNonOp.fixedAssetDisposalLoss) > 0 && (
+                  <div className="flex justify-between py-1 border-b border-slate-50 text-rose-600">
+                    <span>Fixed Asset Disposal Loss (Account 6800)</span>
+                    <span className="font-mono">(Rs {displayAmount(plNonOp.fixedAssetDisposalLoss)})</span>
                   </div>
                 )}
                 {compareAmountToZero(plNonOp.loanInterest) > 0 && (

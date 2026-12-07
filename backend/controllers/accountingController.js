@@ -706,6 +706,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
     // 1. PROFIT & LOSS BREAKDOWN
     let grossSales = zero();
     let shippingRevenue = zero();
+    let collaborationFeeRevenue = zero();
     let salesReturns = zero();
     let salesDiscounts = zero();
     let directCOGS = zero();
@@ -722,8 +723,10 @@ export const getRealtimeFinancialStatements = async (req, res) => {
     let marketingPartnerCpa = zero();
     let deliveryExpense = zero();
     let ncmTransferExpense = zero();
+    let distributorCounterSaleExpense = zero();
     let softwareTools = zero();
     let depreciationExpense = zero();
+    let fixedAssetDisposalLoss = zero();
     let miscExpenses = zero();
     let loanInterest = zero();
     let bankCharges = zero();
@@ -735,6 +738,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
 
       if (code === "4100") grossSales = addDecimals(grossSales, periodBal);
       else if (code === "4200") shippingRevenue = addDecimals(shippingRevenue, periodBal);
+      else if (code === "4300") collaborationFeeRevenue = addDecimals(collaborationFeeRevenue, periodBal);
       else if (code === "4500") salesReturns = addDecimals(salesReturns, periodBal);
       else if (code === "4600") salesDiscounts = addDecimals(salesDiscounts, periodBal);
       else if (code === "5100") directCOGS = addDecimals(directCOGS, periodBal);
@@ -750,16 +754,18 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       else if (code === "6420") marketingPartnerCpa = addDecimals(marketingPartnerCpa, periodBal);
       else if (code === "6430") deliveryExpense = addDecimals(deliveryExpense, periodBal);
       else if (code === "6440") ncmTransferExpense = addDecimals(ncmTransferExpense, periodBal);
+      else if (code === "6450") distributorCounterSaleExpense = addDecimals(distributorCounterSaleExpense, periodBal);
       else if (code === "6500") softwareTools = addDecimals(softwareTools, periodBal);
       else if (code === "6600") depreciationExpense = addDecimals(depreciationExpense, periodBal);
       else if (code === "6700") miscExpenses = addDecimals(miscExpenses, periodBal);
+      else if (code === "6800") fixedAssetDisposalLoss = addDecimals(fixedAssetDisposalLoss, periodBal);
       else if (code === "7100") loanInterest = addDecimals(loanInterest, periodBal);
       else if (code === "7200") bankCharges = addDecimals(bankCharges, periodBal);
       else if (code === "8100") otherIncome = addDecimals(otherIncome, periodBal);
     });
 
     const netRevenue = subtractDecimals(
-      addDecimals(grossSales, shippingRevenue),
+      addDecimals(grossSales, shippingRevenue, collaborationFeeRevenue),
       addDecimals(salesReturns, salesDiscounts),
     );
     const totalCOGS = subtractDecimals(
@@ -776,17 +782,28 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       marketingPartnerCpa,
       deliveryExpense,
       ncmTransferExpense,
+      distributorCounterSaleExpense,
       softwareTools,
       miscExpenses,
     );
     const ebitda = subtractDecimals(grossProfit, totalOperatingExpenses);
     const netProfitBeforeTax = addDecimals(
-      subtractDecimals(subtractDecimals(subtractDecimals(ebitda, depreciationExpense), loanInterest), bankCharges),
+      subtractDecimals(
+        subtractDecimals(
+          subtractDecimals(
+            subtractDecimals(ebitda, depreciationExpense),
+            fixedAssetDisposalLoss,
+          ),
+          loanInterest,
+        ),
+        bankCharges,
+      ),
       otherIncome,
     );
 
     let fiscalYearGrossSales = zero();
     let fiscalYearShippingRevenue = zero();
+    let fiscalYearCollaborationFeeRevenue = zero();
     let fiscalYearSalesReturns = zero();
     let fiscalYearSalesDiscounts = zero();
     let fiscalYearDirectCOGS = zero();
@@ -802,9 +819,11 @@ export const getRealtimeFinancialStatements = async (req, res) => {
     let fiscalYearMarketingPartnerCpa = zero();
     let fiscalYearDeliveryExpense = zero();
     let fiscalYearNcmTransferExpense = zero();
+    let fiscalYearDistributorCounterSaleExpense = zero();
     let fiscalYearSoftwareTools = zero();
     let fiscalYearMiscExpenses = zero();
     let fiscalYearDepreciationExpense = zero();
+    let fiscalYearFixedAssetDisposalLoss = zero();
     let fiscalYearLoanInterest = zero();
     let fiscalYearBankCharges = zero();
     let fiscalYearOtherIncome = zero();
@@ -814,6 +833,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       switch (account.accountCode) {
         case "4100": fiscalYearGrossSales = addDecimals(fiscalYearGrossSales, balance); break;
         case "4200": fiscalYearShippingRevenue = addDecimals(fiscalYearShippingRevenue, balance); break;
+        case "4300": fiscalYearCollaborationFeeRevenue = addDecimals(fiscalYearCollaborationFeeRevenue, balance); break;
         case "4500": fiscalYearSalesReturns = addDecimals(fiscalYearSalesReturns, balance); break;
         case "4600": fiscalYearSalesDiscounts = addDecimals(fiscalYearSalesDiscounts, balance); break;
         case "5100": fiscalYearDirectCOGS = addDecimals(fiscalYearDirectCOGS, balance); break;
@@ -829,9 +849,11 @@ export const getRealtimeFinancialStatements = async (req, res) => {
         case "6420": fiscalYearMarketingPartnerCpa = addDecimals(fiscalYearMarketingPartnerCpa, balance); break;
         case "6430": fiscalYearDeliveryExpense = addDecimals(fiscalYearDeliveryExpense, balance); break;
         case "6440": fiscalYearNcmTransferExpense = addDecimals(fiscalYearNcmTransferExpense, balance); break;
+        case "6450": fiscalYearDistributorCounterSaleExpense = addDecimals(fiscalYearDistributorCounterSaleExpense, balance); break;
         case "6500": fiscalYearSoftwareTools = addDecimals(fiscalYearSoftwareTools, balance); break;
         case "6600": fiscalYearDepreciationExpense = addDecimals(fiscalYearDepreciationExpense, balance); break;
         case "6700": fiscalYearMiscExpenses = addDecimals(fiscalYearMiscExpenses, balance); break;
+        case "6800": fiscalYearFixedAssetDisposalLoss = addDecimals(fiscalYearFixedAssetDisposalLoss, balance); break;
         case "7100": fiscalYearLoanInterest = addDecimals(fiscalYearLoanInterest, balance); break;
         case "7200": fiscalYearBankCharges = addDecimals(fiscalYearBankCharges, balance); break;
         case "8100": fiscalYearOtherIncome = addDecimals(fiscalYearOtherIncome, balance); break;
@@ -840,7 +862,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
     });
 
     const fiscalYearNetRevenue = subtractDecimals(
-      addDecimals(fiscalYearGrossSales, fiscalYearShippingRevenue),
+      addDecimals(fiscalYearGrossSales, fiscalYearShippingRevenue, fiscalYearCollaborationFeeRevenue),
       addDecimals(fiscalYearSalesReturns, fiscalYearSalesDiscounts),
     );
     const fiscalYearTotalCogs = subtractDecimals(
@@ -861,21 +883,20 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       fiscalYearMarketingPartnerCpa,
       fiscalYearDeliveryExpense,
       fiscalYearNcmTransferExpense,
+      fiscalYearDistributorCounterSaleExpense,
       fiscalYearSoftwareTools,
       fiscalYearMiscExpenses,
     );
-    const currentFiscalYearNetProfit = addDecimals(
-      subtractDecimals(
-        subtractDecimals(
-          subtractDecimals(
-            subtractDecimals(fiscalYearNetRevenue, fiscalYearTotalCogs),
-            fiscalYearTotalOpex,
-          ),
-          fiscalYearDepreciationExpense,
-        ),
+    const currentFiscalYearNetProfit = subtractDecimals(
+      addDecimals(fiscalYearNetRevenue, fiscalYearOtherIncome),
+      addDecimals(
+        fiscalYearTotalCogs,
+        fiscalYearTotalOpex,
+        fiscalYearDepreciationExpense,
+        fiscalYearFixedAssetDisposalLoss,
         fiscalYearLoanInterest,
+        fiscalYearBankCharges,
       ),
-      subtractDecimals(fiscalYearOtherIncome, fiscalYearBankCharges),
     );
 
     // 2. BALANCE SHEET BREAKDOWN (Cumulative as of endDate)
@@ -989,6 +1010,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
         revenue: {
           grossSales,
           shippingRevenue,
+          collaborationFeeRevenue,
           salesReturns,
           salesDiscounts,
           netRevenue,
@@ -1011,6 +1033,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
           marketingPartnerCpa,
           deliveryExpense,
           ncmTransferExpense,
+          distributorCounterSaleExpense,
           softwareTools,
           miscExpenses,
           totalOperatingExpenses,
@@ -1018,6 +1041,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
         ebitda,
         nonOperating: {
           depreciationExpense,
+          fixedAssetDisposalLoss,
           loanInterest,
           bankCharges,
           otherIncome,

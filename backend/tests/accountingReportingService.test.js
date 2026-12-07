@@ -101,6 +101,27 @@ test("posted statement includes Other Income and Other Expenses in net profit", 
   assert.equal(snapshot.incomeStatement.netProfitBeforeTax, 150.5);
 });
 
+test("posted statement includes collaboration revenue, counter-sale expense, and asset-disposal loss", () => {
+  const snapshot = buildPostedFinanceSnapshot({
+    startDate: "2026-10-01T00:00:00.000Z",
+    endDate: "2026-10-31T23:59:59.999Z",
+    lines: [
+      line("4300", "CREDIT", 0, "100.00", "2026-10-05T10:00:00.000Z", "COLLABORATION_FEE_INVOICE"),
+      line("6450", "DEBIT", "25.00", 0, "2026-10-06T10:00:00.000Z", "DISTRIBUTOR_COUNTER_SALE"),
+      line("6600", "DEBIT", "5.00", 0, "2026-10-07T10:00:00.000Z", "ASSET_DEPRECIATION"),
+      line("6800", "DEBIT", "15.00", 0, "2026-10-08T10:00:00.000Z", "ASSET_DISPOSAL"),
+    ],
+  });
+
+  assert.equal(snapshot.incomeStatement.collaborationFeeRevenue, 100);
+  assert.equal(snapshot.incomeStatement.netRevenue, 100);
+  assert.equal(snapshot.incomeStatement.totalOperatingExpenses, 25);
+  assert.equal(snapshot.incomeStatement.distributorCounterSaleExpense, 25);
+  assert.equal(snapshot.incomeStatement.depreciationExpense, 5);
+  assert.equal(snapshot.incomeStatement.fixedAssetDisposalLoss, 15);
+  assert.equal(snapshot.incomeStatement.netProfitBeforeTax, 55);
+});
+
 test("posted finance snapshot includes NCM suspense and all statutory current-liability accounts", () => {
   const snapshot = buildPostedFinanceSnapshot({
     startDate: "2026-10-01T00:00:00.000Z",
