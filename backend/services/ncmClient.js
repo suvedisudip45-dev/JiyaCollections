@@ -177,7 +177,11 @@ export const getNcmResponseRejection = (payload) => {
 const requestNcmOnce = async (path, { method = "GET", query, body } = {}) => {
   const { baseUrl, token } = getConfig();
   const timeoutMs = Number(process.env.NCM_API_TIMEOUT_MS || DEFAULT_REQUEST_TIMEOUT_MS);
-  if (!token) throw new Error("NCM_API_TOKEN is not configured");
+  if (!token) {
+    throw Object.assign(new Error("NCM_API_TOKEN is not configured"), {
+      code: "NCM_API_TOKEN_MISSING",
+    });
+  }
 
   const url = new URL(`${baseUrl}${path}`);
   Object.entries(query || {}).forEach(([key, value]) => {

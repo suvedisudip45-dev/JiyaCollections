@@ -6,7 +6,6 @@ import {
   ensureNcmExchangeReplacementHasZeroCod,
   ensureNcmOrderCodAmount,
   redirectNcmReturnPickup,
-  verifyNcmCustomerReturnLabel,
   verifyNcmCodReceiptWindow,
 } from "../services/ncmReturnPickupService.js";
 
@@ -22,7 +21,7 @@ const distributor = {
   province: "Bagmati Province",
 };
 
-test("NCM return redirect uses the original distributor's registered address", () => {
+test("NCM exchange return-leg redirect uses the original distributor's registered address", () => {
   const payload = buildNcmDistributorPickupRedirectPayload({
     ncmOrderId: 1234,
     vendorReference: "JIYA-ORDER-1234",
@@ -65,7 +64,7 @@ test("exchange RTV recipient requires the distributor's registered phone", () =>
   );
 });
 
-test("NCM return redirect rejects an incomplete distributor pickup profile", () => {
+test("NCM exchange return-leg redirect rejects an incomplete distributor pickup profile", () => {
   assert.throws(
     () => buildNcmDistributorPickupRedirectPayload({
       ncmOrderId: 1234,
@@ -76,36 +75,7 @@ test("NCM return redirect rejects an incomplete distributor pickup profile", () 
   );
 });
 
-test("registered NCM return waybill must match the distributor address and zero COD", () => {
-  const expectedRecipient = {
-    name: "Warehouse Contact",
-    phone: "9811111111",
-    address: "Warehouse Road, Ward 4, Lalitpur, Bagmati Province",
-  };
-  const label = {
-    orderid: 4567,
-    cod_charge: "0.00",
-    receiver: expectedRecipient,
-  };
-
-  assert.equal(verifyNcmCustomerReturnLabel({
-    label,
-    expectedOrderId: 4567,
-    expectedRecipient,
-  }), label);
-  assert.throws(() => verifyNcmCustomerReturnLabel({
-    label: { ...label, cod_charge: "10.00" },
-    expectedOrderId: 4567,
-    expectedRecipient,
-  }), { code: "NCM_RETURN_COD_NOT_ZERO" });
-  assert.throws(() => verifyNcmCustomerReturnLabel({
-    label: { ...label, receiver: { ...expectedRecipient, address: "Incomplete address" } },
-    expectedOrderId: 4567,
-    expectedRecipient,
-  }), { code: "NCM_RETURN_RECIPIENT_MISMATCH" });
-});
-
-test("NCM return redirect reports provider rejection instead of treating it as success", async () => {
+test("NCM exchange return-leg redirect reports provider rejection instead of treating it as success", async () => {
   const calls = [];
 
   await assert.rejects(

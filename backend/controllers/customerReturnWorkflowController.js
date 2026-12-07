@@ -8,7 +8,7 @@ import {
   listManufacturerCustomerReturns,
   markCustomerReturnRefunded,
   reconcileCustomerReturnNcmStatus,
-  registerNcmCustomerReturnWaybill,
+  retryNcmCustomerReturn,
   resolveUnknownCustomerReturn,
 } from "../services/customerReturnWorkflowService.js";
 import {
@@ -118,13 +118,11 @@ export const adminDecideReturnRequest = async (req, res) => {
   }
 };
 
-export const adminRegisterReturnNcmWaybill = async (req, res) => {
+export const adminRetryCustomerReturnNcm = async (req, res) => {
   try {
-    const returnRecord = await registerNcmCustomerReturnWaybill({
+    const returnRecord = await retryNcmCustomerReturn({
       returnId: req.params.id,
       adminId: req.adminId,
-      ncmReturnOrderId: req.body.ncmReturnOrderId,
-      pickupMode: req.body.pickupMode,
       reason: req.body.reason,
     });
     return res.json({ success: true, returnRecord });
@@ -212,8 +210,6 @@ export const adminResolveUnknownReturn = async (req, res) => {
       adminId: req.adminId,
       outcome: req.body.outcome,
       reason: req.body.reason,
-      ncmReturnOrderId: req.body.ncmReturnOrderId,
-      pickupMode: req.body.pickupMode,
     });
     return res.json({ success: true, returnRecord });
   } catch (error) {

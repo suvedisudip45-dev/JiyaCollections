@@ -43,14 +43,16 @@ const eventKey = (returnId, eventType, timestamp) => createHash("sha256")
 
 export const createCustomerReturnStockTransfer = async (
   tx,
-  { returnRecord, ncmOrderId, ncmPayload, adminId },
+  { returnRecord, ncmOrderId, returnComment, adminId },
 ) => {
   const existing = await tx.stockTransfer.findUnique({
     where: { customerReturnId: returnRecord.id },
     include: { lines: true, shipments: { include: { lines: true } } },
   });
   if (existing) {
-    const existingShipment = existing.shipments.find((shipment) => shipment.ncmOrderId === String(ncmOrderId));
+    const existingShipment = existing.shipments.find(
+      (shipment) => shipment.externalReference === String(ncmOrderId),
+    );
     if (!existingShipment) {
       throw fail("This customer return is already linked to a different stock transfer shipment.", "CUSTOMER_RETURN_TRANSFER_CONFLICT");
     }
@@ -79,7 +81,7 @@ export const createCustomerReturnStockTransfer = async (
     approvedQuantity: line.quantity,
   }));
   const bookingRequestHash = createHash("sha256")
-    .update(JSON.stringify({ returnId: returnRecord.id, ncmOrderId, ncmPayload }))
+    .update(JSON.stringify({ returnId: returnRecord.id, ncmOrderId, returnComment }))
     .digest("hex");
 
   const transfer = await tx.stockTransfer.create({
@@ -94,7 +96,7 @@ export const createCustomerReturnStockTransfer = async (
       requestedByAccountId: adminId || null,
       reviewedByAccountId: adminId || null,
       reviewedAt: now,
-      adminNote: `NCM customer-return shipment ${ncmOrderId}; return stock will enter inventory only through receipt inspection.`,
+      adminNote: `NCM vendor return for order ${ncmOrderId}; return stock enters inventory only through receipt inspection.`,
       availabilityPassed: true,
       qualityPassed: true,
       colorPassed: true,
@@ -110,19 +112,17 @@ export const createCustomerReturnStockTransfer = async (
       stockTransferId: transfer.id,
       status: "BOOKED",
       bookingMode: "NCM",
-      bookingIdempotencyKey: `customer-return:${returnRecord.id}:ncm-waybill`,
+      bookingIdempotencyKey: `customer-return:${returnRecord.id}:ncm-vendor-return`,
       bookingRequestHash,
       deliveryPartner: "NCM",
       trackingNumber: String(ncmOrderId),
       externalReference: String(ncmOrderId),
-      ncmOrderId: String(ncmOrderId),
-      ncmStatus: "Created",
-      ncmStatusHistory: [{ status: "Created", timestamp: now.toISOString() }],
-      packageWeight: Number(ncmPayload.weight),
-      packageType: ncmPayload.package_type,
+      ncmOrderId: null,
+      ncmStatus: "Vendor Return Requested",
+      ncmStatusHistory: [{ status: "Vendor Return Requested", timestamp: now.toISOString() }],
       productType: "Customer Return",
-      productDescription: ncmPayload.package,
-      deliveryInstruction: ncmPayload.instruction,
+      productDescription: `Customer return RMA ${returnRecord.id.slice(0, 8)}`,
+      deliveryInstruction: String(returnComment || "").slice(0, 500) || null,
       bookedAt: now,
       lines: {
         create: transfer.lines.map((line) => ({
@@ -139,9 +139,9 @@ export const createCustomerReturnStockTransfer = async (
       shipmentId: shipment.id,
       eventKey: `customer-return:${returnRecord.id}:ncm-booked`,
       source: "NCM_API",
-      eventType: "RETURN_SHIPMENT_BOOKED",
+      eventType: "VENDOR_RETURN_REQUESTED",
       status: "BOOKED",
-      payload: { ncmOrderId: Number(ncmOrderId), codCharge: "0" },
+      payload: { ncmOrderId: Number(ncmOrderId), vendorReturn: true },
       occurredAt: now,
     },
   });
@@ -158,9 +158,9 @@ export const markCustomerReturnStockTransferDispatched = async (
   });
   if (!transfer) return null;
   const shipment = transfer.shipments.find(
-    (candidate) => candidate.ncmOrderId === String(returnRecord.ncmReturnOrderId),
+    (candidate) => candidate.externalReference === String(returnRecord.ncmReturnOrderId),
   );
-  if (!shipment) throw fail("NCM return waybill has no linked stock-transfer shipment.", "CUSTOMER_RETURN_SHIPMENT_MISSING");
+  if (!shipment) throw fail("NCM vendor return has no linked stock-transfer shipment.", "CUSTOMER_RETURN_SHIPMENT_MISSING");
   if (["DELIVERED", "DISCREPANCY", "LOST", "CANCELLED"].includes(shipment.status)) return shipment;
 
   const transitLocation = await tx.inventoryLocation.findUnique({
@@ -182,7 +182,7 @@ export const markCustomerReturnStockTransferDispatched = async (
       idempotencyKey: `customer-return:${returnRecord.id}:transit:${transferLine.inventorySkuId}`,
       actorId: "NCM_WEBHOOK",
       actorRole: "SYSTEM",
-      reason: `Customer return ${returnRecord.id} was picked up by NCM.`,
+      reason: `Customer return ${returnRecord.id} entered NCM return transit.`,
     });
     await tx.stockTransferLine.update({
       where: { id: transferLine.id },
@@ -239,10 +239,10 @@ export const recordCustomerReturnStockTransferReceipt = async (
     },
   });
   const shipment = transfer?.shipments.find(
-    (candidate) => candidate.ncmOrderId === String(returnRecord.ncmReturnOrderId),
+    (candidate) => candidate.externalReference === String(returnRecord.ncmReturnOrderId),
   );
   if (!transfer || !shipment || shipment.status !== "DISPATCHED") {
-    throw fail("The NCM return shipment must be dispatched and physically received before distributor inspection.", "CUSTOMER_RETURN_SHIPMENT_NOT_RECEIVABLE");
+    throw fail("The NCM customer return must be in transit and physically received before distributor inspection.", "CUSTOMER_RETURN_SHIPMENT_NOT_RECEIVABLE");
   }
   const receiptLines = shipment.lines.map((line) => ({
     shipmentLineId: line.id,
