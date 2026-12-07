@@ -897,6 +897,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
     let distributorPayable = zero();
     let marketingPartnerPayable = zero();
     let carrierPayable = zero();
+    let ncmVarianceSuspense = zero();
     let outputVat = zero();
     let taxPayable = zero();
     let customerRefundsPayable = zero();
@@ -928,6 +929,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       else if (code === "2190") distributorPayable = addDecimals(distributorPayable, cumBal);
       else if (code === "2170") marketingPartnerPayable = addDecimals(marketingPartnerPayable, cumBal);
       else if (code === "2180") carrierPayable = addDecimals(carrierPayable, cumBal);
+      else if (code === "2185") ncmVarianceSuspense = addDecimals(ncmVarianceSuspense, cumBal);
       else if (code === "2120") outputVat = addDecimals(outputVat, cumBal);
       else if (code === "2130") taxPayable = addDecimals(taxPayable, cumBal);
       else if (code === "2140") customerRefundsPayable = addDecimals(customerRefundsPayable, cumBal);
@@ -959,6 +961,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       distributorPayable,
       marketingPartnerPayable,
       carrierPayable,
+      ncmVarianceSuspense,
       outputVat,
       taxPayable,
       customerRefundsPayable,
@@ -1050,6 +1053,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
             distributorPayable,
             marketingPartnerPayable,
             carrierPayable,
+            ncmVarianceSuspense,
             outputVat,
             taxPayable,
             customerRefundsPayable,

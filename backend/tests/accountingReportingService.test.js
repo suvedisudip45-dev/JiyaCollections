@@ -100,3 +100,21 @@ test("posted statement includes Other Income and Other Expenses in net profit", 
   assert.equal(snapshot.incomeStatement.totalOperatingExpenses, 75.25);
   assert.equal(snapshot.incomeStatement.netProfitBeforeTax, 150.5);
 });
+
+test("posted finance snapshot includes NCM suspense and all statutory current-liability accounts", () => {
+  const snapshot = buildPostedFinanceSnapshot({
+    startDate: "2026-10-01T00:00:00.000Z",
+    endDate: "2026-10-31T23:59:59.999Z",
+    lines: [
+      line("1110", "DEBIT", "105.00", 0, "2026-10-05T10:00:00.000Z"),
+      line("2130", "CREDIT", 0, "11.00", "2026-10-05T10:00:00.000Z"),
+      line("2140", "CREDIT", 0, "22.00", "2026-10-05T10:00:00.000Z"),
+      line("2150", "CREDIT", 0, "33.00", "2026-10-05T10:00:00.000Z"),
+      line("2185", "CREDIT", 0, "39.00", "2026-10-05T10:00:00.000Z"),
+    ],
+  });
+
+  assert.equal(snapshot.balanceSheet.totalAssets, 105);
+  assert.equal(snapshot.balanceSheet.totalLiabilities, 105);
+  assert.equal(snapshot.balanceSheet.ncmVarianceSuspense, 39);
+});

@@ -8,8 +8,8 @@ import {
 } from "./accountingDecimal.js";
 
 const CASH_EQUIVALENT_ACCOUNT_CODES = new Set(["1110", "1120", "1180"]);
-const CUSTOMER_RECEIPT_CODES = new Set(["1130", "4100", "4200"]);
-const SUPPLIER_PAYABLE_CODES = new Set(["2110", "2160"]);
+const CUSTOMER_RECEIPT_CODES = new Set(["1130", "1170", "1190", "4100", "4200"]);
+const SUPPLIER_PAYABLE_CODES = new Set(["2110", "2160", "2190"]);
 
 const getCashFlowCategory = (account) => {
   const code = String(account?.accountCode || "");

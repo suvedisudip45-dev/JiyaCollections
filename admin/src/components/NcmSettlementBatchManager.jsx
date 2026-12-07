@@ -228,7 +228,9 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
 
   const openResolution = (batch) => {
     const remaining = String(batch.remainingVarianceAmount ?? absoluteAmount(batch.varianceAmount));
-    const action = compareDecimalStrings(batch.varianceAmount, "0") < 0 ? "COLLECT_SHORTFALL" : "APPLY_OVERPAYMENT";
+    const action = compareDecimalStrings(batch.varianceAmount, "0") < 0
+      ? batch.varianceType === "PENALTY_OR_FINE" ? "WRITE_OFF_SHORTFALL" : "COLLECT_SHORTFALL"
+      : "APPLY_OVERPAYMENT";
     setResolutionBatchId(batch.id);
     setResolutionDraft({
       action,
@@ -245,9 +247,9 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
       return toast.error("Enter a positive resolution amount with up to two decimal places.");
     }
     if (!resolutionDraft.reference.trim() || !resolutionDraft.notes.trim()) {
-      return toast.error("Add the bank/payment reference and explain the resolution.");
+      return toast.error("Add a supporting reference and explain the resolution.");
     }
-    if (resolutionDraft.action !== "APPLY_OVERPAYMENT" && !financialAccountId) {
+    if (["COLLECT_SHORTFALL", "REFUND_OVERPAYMENT"].includes(resolutionDraft.action) && !financialAccountId) {
       return toast.error("Select the treasury account used for the NCM payment.");
     }
     setSubmitting(true);
@@ -256,7 +258,9 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
         `${backendUrl}/api/delivery/admin/settlements/batches/${batch.id}/resolve`,
         {
           ...resolutionDraft,
-          financialAccountId: resolutionDraft.action === "APPLY_OVERPAYMENT" ? null : financialAccountId,
+          financialAccountId: ["COLLECT_SHORTFALL", "REFUND_OVERPAYMENT"].includes(resolutionDraft.action)
+            ? financialAccountId
+            : null,
         },
         { headers: { token } },
       );
@@ -502,7 +506,11 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
                               <td className="py-2 pl-4" colSpan={2}>{resolution.action.replace(/_/g, " ")} · {formatDeliveredAt(resolution.createdAt)}{resolution.reversedAt ? ` · Reversed ${formatDeliveredAt(resolution.reversedAt)}` : ""}</td>
                               <td className="text-right">NPR {money(resolution.amount)}</td>
                               <td colSpan={2}>{resolution.reference || "No reference"} · Journal {resolution.journalEntryId}</td>
-                              <td>{resolution.cashTransactionId ? `Cash ${resolution.cashTransactionId}` : "Applied to open COD"}</td>
+                              <td>{resolution.cashTransactionId
+                                ? `Cash ${resolution.cashTransactionId}`
+                                : resolution.action === "WRITE_OFF_SHORTFALL"
+                                  ? "Written off to expense"
+                                  : "Applied to open COD"}</td>
                             </tr>
                           ))}
                           {batch.varianceResolutions?.map((resolution) => (
@@ -516,17 +524,24 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
                                 {resolutionBatchId === batch.id && resolutionDraft ? (
                                   <div className="grid gap-2 rounded-md bg-amber-50 p-3 sm:grid-cols-2 lg:grid-cols-6">
                                     <label className="text-xs font-semibold text-slate-600">Action
-                                      {compareDecimalStrings(batch.varianceAmount, "0") > 0 ? (
-                                        <select value={resolutionDraft.action} onChange={(event) => setResolutionDraft((current) => ({ ...current, action: event.target.value, idempotencyKey: globalThis.crypto?.randomUUID?.() || `ncm-${Date.now()}-${Math.random().toString(16).slice(2)}` }))} className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-2">
-                                          <option value="APPLY_OVERPAYMENT">Apply to open NCM COD</option>
-                                          <option value="REFUND_OVERPAYMENT">Refund NCM</option>
-                                        </select>
-                                      ) : <span className="mt-1 block rounded-md border border-slate-200 bg-white px-2 py-2">Collect shortfall</span>}
+                                      <select value={resolutionDraft.action} onChange={(event) => setResolutionDraft((current) => ({ ...current, action: event.target.value, idempotencyKey: globalThis.crypto?.randomUUID?.() || `ncm-${Date.now()}-${Math.random().toString(16).slice(2)}` }))} className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-2">
+                                        {compareDecimalStrings(batch.varianceAmount, "0") > 0 ? (
+                                          <>
+                                            <option value="APPLY_OVERPAYMENT">Apply to open NCM COD</option>
+                                            <option value="REFUND_OVERPAYMENT">Refund NCM</option>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <option value="COLLECT_SHORTFALL">Collect shortfall</option>
+                                            <option value="WRITE_OFF_SHORTFALL">Write off as penalty / fine</option>
+                                          </>
+                                        )}
+                                      </select>
                                     </label>
                                     <label className="text-xs font-semibold text-slate-600">Amount (NPR)
                                       <input value={resolutionDraft.amount} onChange={(event) => setResolutionDraft((current) => ({ ...current, amount: event.target.value }))} inputMode="decimal" className="mt-1 w-full rounded-md border border-slate-300 px-2 py-2" />
                                     </label>
-                                    {resolutionDraft.action !== "APPLY_OVERPAYMENT" && (
+                                    {["COLLECT_SHORTFALL", "REFUND_OVERPAYMENT"].includes(resolutionDraft.action) && (
                                       <label className="text-xs font-semibold text-slate-600">Treasury account
                                         <select value={financialAccountId} onChange={(event) => setFinancialAccountId(event.target.value)} className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-2">
                                           <option value="">Select account</option>
@@ -534,7 +549,8 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
                                         </select>
                                       </label>
                                     )}
-                                    <label className="text-xs font-semibold text-slate-600">Payment reference
+                                    <label className="text-xs font-semibold text-slate-600">
+                                      {resolutionDraft.action === "WRITE_OFF_SHORTFALL" ? "Penalty evidence reference" : "Payment reference"}
                                       <input value={resolutionDraft.reference} onChange={(event) => setResolutionDraft((current) => ({ ...current, reference: event.target.value }))} maxLength={191} className="mt-1 w-full rounded-md border border-slate-300 px-2 py-2" />
                                     </label>
                                     <label className="text-xs font-semibold text-slate-600 lg:col-span-2">Reason / evidence note

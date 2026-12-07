@@ -4705,7 +4705,7 @@ model NcmSettlementBatchItem {
 model NcmSettlementVarianceResolution {
   id                        String              @id @default(uuid())
   batchId                   String
-  action                    String              @db.VarChar(32) // COLLECT_SHORTFALL | REFUND_OVERPAYMENT | APPLY_OVERPAYMENT
+  action                    String              @db.VarChar(32) // COLLECT_SHORTFALL | WRITE_OFF_SHORTFALL | REFUND_OVERPAYMENT | APPLY_OVERPAYMENT
   amount                    Decimal             @db.Decimal(20, 2)
   sourceDocumentId          String?
   targetDocumentId          String?
@@ -4810,18 +4810,20 @@ model OperatingExpense {
 
 // Direct & Miscellaneous Incomes Model
 model DirectIncome {
-  id            String   @id @default(uuid())
-  title         String
-  category      String // DIRECT_SALES | SCRAP_SALES | CUSTOM_WORK | PRINTING_SERVICE | COMMISSION | OTHER
-  amount        Float
-  date          DateTime @default(now())
-  toAccountId   String
-  payerName     String?
-  invoiceNumber String?
-  notes         String?  @db.Text
-  createdBy     String   @default("ADMIN")
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  id                 String   @id @default(uuid())
+  idempotencyKey     String?  @unique @db.VarChar(191)
+  requestPayloadHash String?  @db.Char(64)
+  title              String
+  category           String // DIRECT_SALES | SCRAP_SALES | CUSTOM_WORK | PRINTING_SERVICE | COMMISSION | OTHER
+  amount             Decimal  @db.Decimal(20, 2)
+  date               DateTime @default(now())
+  toAccountId        String
+  payerName          String?
+  invoiceNumber      String?
+  notes              String?  @db.Text
+  createdBy          String   @default("ADMIN")
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 
   @@index([category])
   @@index([date])

@@ -105,6 +105,53 @@ test("wallet payouts and gateway settlements reconcile across account 1180", () 
   assert.deepEqual(statement.cashEquivalentAccountCodes, ["1110", "1120", "1180"]);
 });
 
+test("distributor COD collections and payable payouts use customer and supplier cash-flow details", () => {
+  const journalLines = [
+    ...journal("distributor-cod-collection", "2026-01-10T00:00:00.000Z", [
+      { code: "1120", debit: "100.00" },
+      { code: "1190", type: "ASSET", credit: "100.00" },
+    ]),
+    ...journal("distributor-payable-payout", "2026-01-11T00:00:00.000Z", [
+      { code: "2190", type: "LIABILITY", debit: "40.00" },
+      { code: "1120", credit: "40.00" },
+    ]),
+  ];
+
+  const statement = buildDirectCashFlowStatement({
+    journalLines,
+    startDate: "2026-01-01T00:00:00.000Z",
+    endDate: "2026-01-31T23:59:59.999Z",
+  });
+
+  assert.equal(statement.details.cashReceivedFromCustomers, "100.00");
+  assert.equal(statement.details.supplierPayments, "40.00");
+  assert.equal(statement.details.otherOperatingInflows, "0.00");
+  assert.equal(statement.details.otherOperatingOutflows, "0.00");
+  assert.equal(statement.operatingActivities, "60.00");
+  assert.equal(statement.netCashFlow, "60.00");
+  assert.equal(statement.endingCash, "60.00");
+  assert.equal(statement.reconciliationDifference, "0.00");
+  assert.equal(statement.isReconciled, true);
+});
+
+test("NCM COD remittances are reported as customer collections", () => {
+  const statement = buildDirectCashFlowStatement({
+    journalLines: journal("ncm-remittance", "2026-01-10T00:00:00.000Z", [
+      { code: "1120", debit: "6140.00" },
+      { code: "1170", debit: "39.00" },
+      { code: "1170", credit: "6179.00" },
+    ]),
+    startDate: "2026-01-01T00:00:00.000Z",
+    endDate: "2026-01-31T23:59:59.999Z",
+  });
+
+  assert.equal(statement.details.cashReceivedFromCustomers, "6140.00");
+  assert.equal(statement.details.otherOperatingInflows, "0.00");
+  assert.equal(statement.operatingActivities, "6140.00");
+  assert.equal(statement.endingCash, "6140.00");
+  assert.equal(statement.reconciliationDifference, "0.00");
+});
+
 test("cash-flow Decimal allocation preserves a paisa residual at a HALF_EVEN boundary", () => {
   const statement = buildDirectCashFlowStatement({
     journalLines: journal("residual-cash-inflow", "2026-01-10T00:00:00.000Z", [

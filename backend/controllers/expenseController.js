@@ -6,10 +6,13 @@ import {
   hashOperatingExpenseRequest,
   normalizeOperatingExpenseIdempotencyKey,
 } from "../services/operatingExpenseIdempotencyService.js";
+import {
+  findDirectIncomeReplay,
+  normalizeDirectIncomeIdempotencyKey,
+} from "../services/directIncomeIdempotencyService.js";
 import { prisma } from "../config/db.js";
 import { getPagination, paginatedResponse } from "../utils/pagination.js";
 import {
-  postDirectIncomeAccounting,
   postExpenseAccounting,
 } from "../services/accountingPostingEngine.js";
 import {
@@ -18,6 +21,7 @@ import {
 } from "../services/accountingSubledgerService.js";
 import { reviewOperatingExpenseInputVat } from "../services/purchaseVatService.js";
 import { recordSystemAudit } from "../services/auditService.js";
+import { requestAccountingActionApproval } from "../services/accountingActionApprovalService.js";
 import { validateTreasuryPayoutAccount } from "../services/treasuryAccountingService.js";
 import {
   resolveCalendarDateFilterInput,
@@ -41,6 +45,12 @@ const serializeExpense = (expense, hasPostedJournal = true) => {
   return serializeAccountingValue({ ...safeExpense, hasPostedJournal });
 };
 
+const serializeDirectIncome = (income) => {
+  if (!income) return income;
+  const { idempotencyKey, requestPayloadHash, ...safeIncome } = income;
+  return serializeAccountingValue(safeIncome);
+};
+
 const normalizeLegacyIncomeAmount = (value, fieldName) => {
   let amountValue;
   try {
@@ -51,7 +61,11 @@ const normalizeLegacyIncomeAmount = (value, fieldName) => {
   if (!amountValue.isFinite() || amountValue.isNegative()) {
     throw Object.assign(new Error(`${fieldName} must be a non-negative finite amount.`), { statusCode: 400 });
   }
-  return Number(amountValue.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toFixed(2));
+  const normalized = amountValue.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  if (normalized.greaterThan("999999999999999999.99")) {
+    throw Object.assign(new Error(`${fieldName} exceeds the supported amount range.`), { statusCode: 400, code: "INCOME_AMOUNT_OUT_OF_RANGE" });
+  }
+  return normalized;
 };
 
 const isHttpUrl = (value) => {
@@ -461,6 +475,94 @@ export const createExpense = async (req, res) => {
       priority: isPaid ? null : normalizedPriority,
       notes: notes ? notes.trim() : null,
     });
+
+    if (isPaid) {
+      const replay = await findOperatingExpenseReplay({ client: prisma, idempotencyKey, payloadHash });
+      if (replay) {
+        const [cashTransaction, journalEntry] = await Promise.all([
+          prisma.cashTransaction.findFirst({
+            where: { referenceId: replay.expense.id, type: "OUTFLOW", category: "EXPENSE" },
+            select: { id: true },
+          }),
+          prisma.journalEntry.findFirst({
+            where: { sourceType: "EXPENSE_PAYMENT", sourceId: replay.expense.id },
+            select: { id: true, status: true },
+          }),
+        ]);
+        if (!cashTransaction || !journalEntry || journalEntry.status !== "POSTED") {
+          return res.status(409).json({
+            success: false,
+            code: "EXPENSE_REPLAY_INCOMPLETE",
+            message: "The prior expense request is incomplete in the accounting records and requires reconciliation.",
+          });
+        }
+        return res.json({
+          success: true,
+          message: "This paid expense was already recorded; no additional financial entries were created.",
+          expense: serializeExpense(replay.expense),
+          account: replay.account,
+        });
+      }
+
+      const approval = await requestAccountingActionApproval({
+        actionType: "PAID_OPERATING_EXPENSE",
+        requestKey: idempotencyKey,
+        payload: {
+          title: title.trim(),
+          category: category.toUpperCase(),
+          amount: expenseAmount.toFixed(2),
+          isVatBill: vatBill,
+          vatAmount: computedVat.toFixed(2),
+          purchaseVatRate: vatBill ? vatRate.toFixed(2) : null,
+          supplierVatNumber: supplierVatId || null,
+          invoiceEvidenceUrl: evidence || null,
+          accountingPartyId: vendorParty?.id || null,
+          date: date ? expenseDate.toISOString() : null,
+          paymentAccountId,
+          paymentMethod: normalizedPaymentMethod,
+          vendorName: finalVendorName,
+          invoiceNumber: invoiceNumber ? invoiceNumber.trim() : null,
+          notes: notes ? notes.trim() : null,
+          requestPayloadHash: payloadHash,
+        },
+        actor: { accountId: actorId, role: req.auth?.role },
+        auditContext: {
+          ipAddress: req.ip || null,
+          userAgent: req.get?.("user-agent") || null,
+          correlationId: req.id || null,
+        },
+      });
+      if (approval.approvalRequest.status === "REJECTED") {
+        return res.status(409).json({
+          success: false,
+          code: "EXPENSE_APPROVAL_REJECTED",
+          message: "This paid-expense request was rejected. Submit a new request with a new idempotency key.",
+          approvalRequest: approval.approvalRequest,
+        });
+      }
+      if (approval.approvalRequest.status === "APPROVED") {
+        const approvedReplay = await findOperatingExpenseReplay({ client: prisma, idempotencyKey, payloadHash });
+        if (!approvedReplay) {
+          throw Object.assign(new Error("The approved paid-expense request has no completed expense record."), {
+            statusCode: 409,
+            code: "EXPENSE_REPLAY_INCOMPLETE",
+          });
+        }
+        return res.json({
+          success: true,
+          message: "This paid expense was already approved and recorded.",
+          expense: serializeExpense(approvedReplay.expense),
+          account: approvedReplay.account,
+        });
+      }
+      return res.status(approval.isReplay ? 200 : 202).json({
+        success: true,
+        message: approval.isReplay
+          ? "This paid-expense approval request is already awaiting review."
+          : "Paid-expense request submitted for independent Admin approval. Treasury and GL will update only after approval.",
+        approvalRequest: serializeAccountingValue(approval.approvalRequest),
+      });
+    }
 
     const result = await prisma.$transaction(async (tx) => {
       const replay = await findOperatingExpenseReplay({ client: tx, idempotencyKey, payloadHash });
@@ -1078,8 +1180,8 @@ export const createDirectIncome = async (req, res) => {
       return res.status(400).json({ success: false, message: "Title, Amount, and Deposit Account are required." });
     }
 
-    const numAmount = normalizeLegacyIncomeAmount(amount, "Income amount");
-    if (numAmount <= 0) {
+    const incomeAmount = normalizeLegacyIncomeAmount(amount, "Income amount");
+    if (!incomeAmount.isPositive()) {
       return res.status(400).json({ success: false, message: "Income amount must be a positive number." });
     }
     if (incomeCategory !== "OTHER") {
@@ -1089,6 +1191,9 @@ export const createDirectIncome = async (req, res) => {
         message: "This form is only for Other Income confirmed by finance as not requiring output VAT. Record sales, scrap disposals, and VAT-bearing services through their tax-aware accounting workflows.",
       });
     }
+    const idempotencyKey = normalizeDirectIncomeIdempotencyKey(
+      req.get?.("Idempotency-Key") || req.body?.idempotencyKey,
+    );
 
     const resolvedDate = date ? await resolveCalendarDateInput(date, calendar) : new Date();
     const incomeDate = new Date(resolvedDate);
@@ -1100,59 +1205,62 @@ export const createDirectIncome = async (req, res) => {
       : "Other income source";
     const finalInvoiceNumber = typeof invoiceNumber === "string" ? invoiceNumber.trim() : "";
     const finalNotes = typeof notes === "string" ? notes.trim() : "";
-
-    const result = await prisma.$transaction(async (tx) => {
-      const treasuryAccount = await tx.financialAccount.findUnique({ where: { id: toAccountId } });
-      const depositAccount = await validateTreasuryPayoutAccount(treasuryAccount, tx);
-      const updatedAccount = await tx.financialAccount.update({
-        where: { id: toAccountId },
-        data: { currentBalance: { increment: numAmount } },
-      });
-      const income = await tx.directIncome.create({
-        data: {
-          title: incomeTitle,
-          category: incomeCategory,
-          amount: numAmount,
-          toAccountId,
-          payerName: finalPayerName,
-          invoiceNumber: finalInvoiceNumber || null,
-          date: incomeDate,
-          notes: finalNotes || null,
-          createdBy: "ADMIN",
-        },
-      });
-      await tx.cashTransaction.create({
-        data: {
-          amount: numAmount,
-          date: incomeDate,
-          type: "INFLOW",
-          toAccountId,
-          category: "MISC_INFLOW",
-          partyName: finalPayerName,
-          invoiceNumber: finalInvoiceNumber,
-          referenceId: income.id,
-          description: `Other Income: ${incomeTitle} from ${finalPayerName}`,
-        },
-      });
-      await postDirectIncomeAccounting({
-        incomeId: income.id,
-        category: income.category,
-        title: income.title,
-        amount: income.amount,
-        depositAccountCode: depositAccount.accountCode,
+    const actorId = req.auth?.accountId || req.auth?.userId || req.auth?.id;
+    if (!actorId) {
+      return res.status(401).json({ success: false, code: "AUTHENTICATED_ACTOR_REQUIRED", message: "An authenticated finance account is required." });
+    }
+    const approval = await requestAccountingActionApproval({
+      actionType: "DIRECT_INCOME_RECEIPT",
+      requestKey: idempotencyKey,
+      payload: {
+        title: incomeTitle,
+        amount: incomeAmount.toFixed(2),
+        toAccountId,
         payerName: finalPayerName,
-        invoiceNumber: finalInvoiceNumber,
-        transactionDate: incomeDate,
-        client: tx,
-      });
-      return { income, account: updatedAccount };
+        invoiceNumber: finalInvoiceNumber || null,
+        date: date ? incomeDate.toISOString() : null,
+        notes: finalNotes || null,
+      },
+      actor: { accountId: actorId, role: req.auth?.role },
+      auditContext: {
+        ipAddress: req.ip || null,
+        userAgent: req.get?.("user-agent") || null,
+        correlationId: req.id || null,
+      },
     });
-
-    return res.json({
+    if (approval.approvalRequest.status === "APPROVED") {
+      const replay = await findDirectIncomeReplay({
+        client: prisma,
+        idempotencyKey,
+        payloadHash: approval.approvalRequest.payloadHash,
+      });
+      if (!replay) {
+        throw Object.assign(new Error("The approved Other Income request has no completed accounting records."), {
+          statusCode: 409,
+          code: "INCOME_REPLAY_INCOMPLETE",
+        });
+      }
+      return res.json({
+        success: true,
+        message: "This Other Income receipt was already approved and recorded.",
+        income: serializeDirectIncome(replay.income),
+        account: replay.account,
+      });
+    }
+    if (approval.approvalRequest.status === "REJECTED") {
+      return res.status(409).json({
+        success: false,
+        code: "INCOME_APPROVAL_REJECTED",
+        message: "This Other Income request was rejected. Submit a new request with a new idempotency key.",
+        approvalRequest: approval.approvalRequest,
+      });
+    }
+    return res.status(approval.isReplay ? 200 : 202).json({
       success: true,
-      message: `Other income of Rs ${numAmount.toLocaleString()} deposited into ${result.account.accountName} successfully!`,
-      income: result.income,
-      account: result.account,
+      message: approval.isReplay
+        ? "This Other Income approval request is already awaiting review."
+        : "Other Income request submitted for independent Admin approval. Treasury and GL will update only after approval.",
+      approvalRequest: serializeAccountingValue(approval.approvalRequest),
     });
   } catch (error) {
     console.error("createDirectIncome error:", error);
@@ -1207,7 +1315,7 @@ export const getDirectIncomes = async (req, res) => {
 
     res.json({
       success: true,
-      ...paginatedResponse("incomes", incomes, pagination, total),
+      ...paginatedResponse("incomes", incomes.map(serializeDirectIncome), pagination, total),
       metrics: { totalAmount },
     });
   } catch (error) {

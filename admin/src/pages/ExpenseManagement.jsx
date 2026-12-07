@@ -1,5 +1,5 @@
 /* eslint-disable react/prop-types */
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import axios from "axios";
 import { toast } from "react-toastify";
 import {
@@ -116,6 +116,7 @@ const ExpenseManagement = ({ token }) => {
   const [incomeInvoiceNumber, setIncomeInvoiceNumber] = useState("");
   const [incomeDate, setIncomeDate] = useState(initialBsDate);
   const [incomeNotes, setIncomeNotes] = useState("");
+  const incomeRequestRef = useRef(null);
 
   // Category Modal State
   const [catModalOpen, setCatModalOpen] = useState(false);
@@ -442,6 +443,10 @@ const ExpenseManagement = ({ token }) => {
         toast.error(res.data.message || "Failed to save expense.");
       }
     } catch (err) {
+      if (err.response?.data?.code === "EXPENSE_APPROVAL_REJECTED") {
+        sessionStorage.removeItem("operating-expense-idempotency-key");
+        setExpenseIdempotencyKey(window.crypto.randomUUID());
+      }
       toast.error(err.response?.data?.message || "Error saving expense.");
     } finally {
       setSubmitting(false);
@@ -489,25 +494,46 @@ const ExpenseManagement = ({ token }) => {
 
     setSubmitting(true);
     try {
+      const incomePayload = {
+        title: incomeTitle.trim(),
+        category: incomeCategory,
+        amount: parsedAmount,
+        toAccountId: incomeToAccountId,
+        payerName: incomePayerName.trim() || undefined,
+        invoiceNumber: incomeInvoiceNumber.trim() || undefined,
+        date: incomeDate,
+        notes: incomeNotes.trim() || undefined,
+        calendar: "BS",
+      };
+      const signature = JSON.stringify(incomePayload);
+      let existingRequest = incomeRequestRef.current;
+      if (!existingRequest) {
+        const storedRequest = sessionStorage.getItem("other-income-idempotency-request");
+        if (storedRequest) {
+          try {
+            existingRequest = JSON.parse(storedRequest);
+          } catch {
+            sessionStorage.removeItem("other-income-idempotency-request");
+          }
+        }
+      }
+      if (existingRequest?.signature !== signature) {
+        incomeRequestRef.current = { signature, key: window.crypto.randomUUID() };
+      } else {
+        incomeRequestRef.current = existingRequest;
+      }
+      sessionStorage.setItem("other-income-idempotency-request", JSON.stringify(incomeRequestRef.current));
       const res = await axios.post(
         `${backendUrl}/api/expense/income/add`,
-        {
-          title: incomeTitle.trim(),
-          category: incomeCategory,
-          amount: parsedAmount,
-          toAccountId: incomeToAccountId,
-          payerName: incomePayerName.trim() || undefined,
-          invoiceNumber: incomeInvoiceNumber.trim() || undefined,
-          date: incomeDate,
-          notes: incomeNotes.trim() || undefined,
-          calendar: "BS",
-        },
-        { headers: { token } }
+        incomePayload,
+        { headers: { token, "Idempotency-Key": incomeRequestRef.current.key } }
       );
 
       if (res.data.success) {
         toast.success(res.data.message || "Income recorded successfully!");
         setIncomeModalOpen(false);
+        incomeRequestRef.current = null;
+        sessionStorage.removeItem("other-income-idempotency-request");
         setIncomeTitle("");
         setIncomeAmount("");
         fetchIncomes();
@@ -516,6 +542,10 @@ const ExpenseManagement = ({ token }) => {
         toast.error(res.data.message || "Failed to save income.");
       }
     } catch (err) {
+      if (err.response?.data?.code === "INCOME_APPROVAL_REJECTED") {
+        incomeRequestRef.current = null;
+        sessionStorage.removeItem("other-income-idempotency-request");
+      }
       toast.error(err.response?.data?.message || "Error saving income.");
     } finally {
       setSubmitting(false);

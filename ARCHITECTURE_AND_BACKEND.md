@@ -280,9 +280,13 @@ executes. The queue currently covers journals/opening balances/reversals, COA
 and Treasury setup, VAT actions, fixed-asset write-offs, distributor refund
 payouts/netting, settlement corrections, NCM remittance/variance actions,
 supplier-return postings, manufacturer and collaboration credit applications,
-loan repayments, and share buybacks. These entry points use the queue rather
-than executing directly. Deployment remains gated on applying the maker-checker
-migration in an isolated database and completing UAT.
+loan repayments, share buybacks, paid operating expenses, and manual Other
+Income receipts. Paid expenses and Other Income have no Treasury/GL effect
+until an independent Admin approves; the source entry, cash movement, journal,
+and audit records then commit together. Rejected requests do not create
+financial records. These entry points use the queue rather than executing
+directly. Deployment remains gated on applying required migrations in an
+isolated database and completing UAT.
 
 Invoice-backed customer-receipt corrections identify the receipt `CashTransaction`
 ID in this same approval workflow. The reviewer must be independent of the

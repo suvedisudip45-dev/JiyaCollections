@@ -221,6 +221,7 @@ const FinancialStatements = ({ token }) => {
     taxPayable: 0,
     customerRefundsPayable: 0,
     dividendsPayable: 0,
+    ncmVarianceSuspense: 0,
     totalCurrentLiabilities: 0,
   };
 
@@ -649,6 +650,14 @@ const FinancialStatements = ({ token }) => {
                       <span className="font-mono">Rs {displayAmount(bsCurrentLiab.customerRefundsPayable)}</span>
                     </div>
                   )}
+                  <div className="flex justify-between py-1 border-b border-slate-50">
+                    <span>Partner Dividends Payable (Account 2150)</span>
+                    <span className="font-mono">Rs {displayAmount(bsCurrentLiab.dividendsPayable)}</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-slate-50">
+                    <span>NCM Remittance Variance Suspense (Account 2185)</span>
+                    <span className="font-mono">Rs {displayAmount(bsCurrentLiab.ncmVarianceSuspense)}</span>
+                  </div>
                   <div className="flex justify-between py-1.5 font-bold text-slate-900 pt-1 border-t border-slate-200">
                     <span>Total Current Liabilities</span>
                     <span className="font-mono">Rs {displayAmount(bsCurrentLiab.totalCurrentLiabilities)}</span>

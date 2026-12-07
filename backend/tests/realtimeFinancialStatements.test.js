@@ -126,6 +126,45 @@ test("realtime balance sheet includes distributor COD receivables and distributo
   assert.equal(response.cashFlowStatement.netCashFlow, "0.00");
 });
 
+test("realtime balance sheet includes NCM remittance variance suspense", async (t) => {
+  const accounts = [
+    { id: "cash", accountCode: "1110", accountType: "ASSET", normalBalance: "DEBIT" },
+    { id: "ncm-suspense", accountCode: "2185", accountType: "LIABILITY", normalBalance: "CREDIT" },
+  ];
+  const transactionDate = new Date("2026-10-30T12:00:00.000Z");
+  const lines = [
+    {
+      accountId: "cash",
+      account: accounts[0],
+      debit: "39.00",
+      credit: "0",
+      journalEntry: { transactionDate, sourceType: "NCM_REMITTANCE" },
+    },
+    {
+      accountId: "ncm-suspense",
+      account: accounts[1],
+      debit: "0",
+      credit: "39.00",
+      journalEntry: { transactionDate, sourceType: "NCM_REMITTANCE" },
+    },
+  ];
+  replaceMethod(t, prisma.account, "findMany", async () => accounts);
+  replaceMethod(t, prisma.journalLine, "findMany", async () => lines);
+  replaceMethod(t, prisma.nepaliCalendarYear, "findMany", async () => []);
+  replaceMethod(t, prisma.accountingEvent, "groupBy", async () => []);
+  replaceMethod(t, prisma.accountingEvent, "findMany", async () => []);
+
+  let response;
+  await getRealtimeFinancialStatements(
+    { query: { startDate: "2026-10-30", endDate: "2026-10-30" } },
+    { json: (payload) => { response = payload; } },
+  );
+
+  assert.equal(response.balanceSheet.assets.totalAssets, "39");
+  assert.equal(response.balanceSheet.liabilities.currentLiabilities.ncmVarianceSuspense, "39");
+  assert.equal(response.balanceSheet.isBalanceSheetBalanced, true);
+});
+
 test("date-only report bounds use Kathmandu local days and exclude next-day midnight", async (t) => {
   const lines = [
     ...cashReceipt("before", new Date("2026-04-14T18:14:59.999Z"), "10"),
