@@ -13,6 +13,8 @@ const SUPPORTED_SNAPSHOT_VERSIONS = new Set([1, SNAPSHOT_VERSION]);
 const BATCH_SIZE = 25;
 const CLAIM_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_RETRY_DELAY_MS = 60 * 60 * 1000;
+const MAX_NCM_BACKFILL_ORDER_IDS = 25;
+const NCM_BACKFILL_SCAN_LIMIT = 1000;
 const NON_RETRYABLE_POSTING_CODES = new Set([
   "ACCOUNTING_POSTING_EMPTY",
   "DECIMAL_OUT_OF_RANGE",
@@ -250,13 +252,208 @@ export const processDeliveryAccountingOutbox = async ({
   return counts;
 };
 
-export const getDeliveryAccountingOutboxStatus = async (client = prisma) => {
+const isEligibleNcmDelivery = (delivery) =>
+  delivery?.state === "DELIVERED" &&
+  Number.isSafeInteger(delivery?.ncmOrderId) &&
+  delivery.ncmOrderId > 0 &&
+  delivery?.deliveredAt &&
+  !delivery?.ncmReconciliationRequired &&
+  delivery?.order?.status === "Delivered" &&
+  String(delivery?.order?.fulfillmentStatus || "").toLowerCase() === "delivered" &&
+  !delivery?.order?.cancelledAt;
+
+const assertNcmDeliveryCanBeBackfilled = async (client, orderId) => {
+  const delivery = await client.deliveryOrder.findUnique({
+    where: { orderId },
+    include: { order: true },
+  });
+  if (!isEligibleNcmDelivery(delivery)) {
+    const error = new Error(`Order ${orderId} is not a confirmed, unreconciled NCM delivery eligible for accounting recovery.`);
+    error.statusCode = 409;
+    error.code = "NCM_DELIVERY_BACKFILL_NOT_ELIGIBLE";
+    throw error;
+  }
+
+  const idempotencyKey = `${DELIVERY_SALE_SOURCE}:${orderId}`;
+  const [event, eventBySource, journalByKey, legacyJournal, document] = await Promise.all([
+    client.accountingEvent.findUnique({ where: { idempotencyKey }, select: { id: true } }),
+    client.accountingEvent.findFirst({
+      where: { sourceType: DELIVERY_SALE_SOURCE, sourceId: orderId },
+      select: { id: true },
+    }),
+    client.journalEntry.findUnique({ where: { idempotencyKey }, select: { id: true } }),
+    client.journalEntry.findFirst({
+      where: { sourceType: DELIVERY_SALE_SOURCE, sourceId: orderId },
+      select: { id: true },
+    }),
+    client.accountingDocument.findFirst({
+      where: {
+        sourceType: { in: ["NCM_COD_SALE", "DISTRIBUTOR_COD_SALE"] },
+        sourceId: orderId,
+      },
+      select: { id: true },
+    }),
+  ]);
+  if (event || eventBySource || journalByKey || legacyJournal || document) {
+    const error = new Error(`Order ${orderId} already has delivery accounting evidence; it must not be backfilled.`);
+    error.statusCode = 409;
+    error.code = "NCM_DELIVERY_BACKFILL_ALREADY_ACCOUNTED";
+    throw error;
+  }
+  return delivery;
+};
+
+export const validateNcmDeliveryAccountingBackfill = async (orderIds, client = prisma) => {
+  if (!Array.isArray(orderIds) || orderIds.length < 1 || orderIds.length > MAX_NCM_BACKFILL_ORDER_IDS) {
+    const error = new Error(`Select between 1 and ${MAX_NCM_BACKFILL_ORDER_IDS} NCM deliveries.`);
+    error.statusCode = 400;
+    error.code = "INVALID_NCM_DELIVERY_BACKFILL_SELECTION";
+    throw error;
+  }
+  const normalizedIds = orderIds.map((value) => typeof value === "string" ? value.trim() : "");
+  if (normalizedIds.some((id) => !id) || new Set(normalizedIds).size !== normalizedIds.length) {
+    const error = new Error("NCM delivery order IDs must be non-empty and unique.");
+    error.statusCode = 400;
+    error.code = "INVALID_NCM_DELIVERY_BACKFILL_SELECTION";
+    throw error;
+  }
+  const deliveries = [];
+  for (const orderId of normalizedIds) {
+    deliveries.push(await assertNcmDeliveryCanBeBackfilled(client, orderId));
+  }
+  return deliveries;
+};
+
+export const queueNcmDeliveryAccountingBackfill = async (orderIds, client = prisma) => {
+  const deliveries = await validateNcmDeliveryAccountingBackfill(orderIds, client);
+  const events = [];
+  for (const delivery of deliveries) {
+    events.push(await enqueueDeliveredSaleAccounting({
+      order: delivery.order,
+      deliveryOrder: delivery,
+    }, { client }));
+  }
+  return events;
+};
+
+const getUntrackedNcmDeliverySales = async (client) => {
+  const deliveries = await client.deliveryOrder.findMany({
+    where: {
+      state: "DELIVERED",
+      ncmOrderId: { not: null },
+      deliveredAt: { not: null },
+      ncmReconciliationRequired: false,
+      order: {
+        status: "Delivered",
+        fulfillmentStatus: "delivered",
+        cancelledAt: null,
+      },
+    },
+    orderBy: [{ deliveredAt: "asc" }, { id: "asc" }],
+    take: NCM_BACKFILL_SCAN_LIMIT,
+    select: {
+      id: true,
+      orderId: true,
+      ncmOrderId: true,
+      deliveredAt: true,
+      codAmount: true,
+      order: {
+        select: {
+          id: true,
+          orderReference: true,
+          amount: true,
+        },
+      },
+    },
+  });
+  if (deliveries.length === 0) {
+    return {
+      untrackedCount: 0,
+      untrackedDeliverySales: [],
+      reviewRequiredCount: 0,
+      reviewRequiredDeliverySales: [],
+      scanTruncated: false,
+    };
+  }
+
+  const orderIds = deliveries.map(({ orderId }) => orderId);
+  const idempotencyKeys = orderIds.map((orderId) => `${DELIVERY_SALE_SOURCE}:${orderId}`);
+  const [events, journals, documents] = await Promise.all([
+    client.accountingEvent.findMany({
+      where: { sourceType: DELIVERY_SALE_SOURCE, sourceId: { in: orderIds } },
+      select: { sourceId: true },
+    }),
+    client.journalEntry.findMany({
+      where: {
+        OR: [
+          { idempotencyKey: { in: idempotencyKeys } },
+          { sourceType: DELIVERY_SALE_SOURCE, sourceId: { in: orderIds } },
+        ],
+      },
+      select: { sourceId: true, idempotencyKey: true },
+    }),
+    client.accountingDocument.findMany({
+      where: {
+        sourceType: { in: ["NCM_COD_SALE", "DISTRIBUTOR_COD_SALE"] },
+        sourceId: { in: orderIds },
+      },
+      select: { sourceId: true },
+    }),
+  ]);
+  const eventOrderIds = new Set(events.map(({ sourceId }) => sourceId));
+  const journalOrderIds = new Set(journals.flatMap(({ sourceId, idempotencyKey }) => [
+    sourceId,
+    String(idempotencyKey || "").startsWith(`${DELIVERY_SALE_SOURCE}:`)
+      ? String(idempotencyKey).slice(`${DELIVERY_SALE_SOURCE}:`.length)
+      : null,
+  ]));
+  const documentOrderIds = new Set(documents.map(({ sourceId }) => sourceId));
+  const hasSaleEntry = (orderId) => eventOrderIds.has(orderId) || journalOrderIds.has(orderId);
+  const untrackedDeliverySales = deliveries
+    .filter(({ orderId }) => !hasSaleEntry(orderId) && !documentOrderIds.has(orderId))
+    .slice(0, 20)
+    .map((delivery) => ({
+      deliveryOrderId: delivery.id,
+      orderId: delivery.orderId,
+      orderReference: delivery.order?.orderReference || delivery.orderId,
+      ncmOrderId: delivery.ncmOrderId,
+      deliveredAt: delivery.deliveredAt,
+      codAmount: delivery.codAmount,
+      orderAmount: delivery.order?.amount ?? null,
+    }));
+  const reviewRequiredDeliverySales = deliveries
+    .filter(({ orderId }) => !hasSaleEntry(orderId) && documentOrderIds.has(orderId))
+    .slice(0, 20)
+    .map((delivery) => ({
+      orderId: delivery.orderId,
+      orderReference: delivery.order?.orderReference || delivery.orderId,
+      ncmOrderId: delivery.ncmOrderId,
+      deliveredAt: delivery.deliveredAt,
+    }));
+  const untrackedCount = deliveries.filter(({ orderId }) =>
+    !hasSaleEntry(orderId) && !documentOrderIds.has(orderId)).length;
+  const reviewRequiredCount = deliveries.filter(({ orderId }) =>
+    !hasSaleEntry(orderId) && documentOrderIds.has(orderId)).length;
+
+  return {
+    untrackedCount,
+    untrackedDeliverySales,
+    reviewRequiredCount,
+    reviewRequiredDeliverySales,
+    scanTruncated: deliveries.length === NCM_BACKFILL_SCAN_LIMIT,
+  };
+};
+
+export const getDeliveryAccountingOutboxStatus = async (
+  client = prisma,
+  { includeLegacyReconciliation = false } = {},
+) => {
   const where = {
     sourceType: DELIVERY_SALE_SOURCE,
     eventType: DELIVERY_SALE_SOURCE,
     status: { in: ["PENDING", "PROCESSING", "FAILED", "BLOCKED"] },
   };
-  const [groupedCounts, events] = await Promise.all([
+  const [groupedCounts, events, untrackedSales] = await Promise.all([
     client.accountingEvent.groupBy({
       by: ["status"],
       where,
@@ -278,6 +475,15 @@ export const getDeliveryAccountingOutboxStatus = async (client = prisma) => {
         payload: true,
       },
     }),
+    includeLegacyReconciliation
+      ? getUntrackedNcmDeliverySales(client)
+      : Promise.resolve({
+          untrackedCount: 0,
+          untrackedDeliverySales: [],
+          reviewRequiredCount: 0,
+          reviewRequiredDeliverySales: [],
+          scanTruncated: false,
+        }),
   ]);
   const counts = Object.fromEntries(groupedCounts.map((row) => [row.status, row._count._all]));
   const listedEvents = events.map((event) => ({
@@ -299,6 +505,8 @@ export const getDeliveryAccountingOutboxStatus = async (client = prisma) => {
     blockedCount: counts.BLOCKED || 0,
     unpostedCount: groupedCounts.reduce((total, row) => total + row._count._all, 0),
     events: listedEvents,
+    legacyReconciliationScanned: includeLegacyReconciliation,
+    ...untrackedSales,
   };
 };
 

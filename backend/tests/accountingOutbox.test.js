@@ -5,6 +5,7 @@ import {
   enqueueDeliveredSaleAccounting,
   getDeliveryAccountingOutboxStatus,
   processDeliveryAccountingOutbox,
+  queueNcmDeliveryAccountingBackfill,
 } from "../services/accountingOutboxService.js";
 import {
   createOrderPricingSnapshotV3,
@@ -319,6 +320,9 @@ test("delivery accounting status reports unresolved states and gross amounts", a
         payload: { order: { amount: "226.00" } },
       }],
     },
+    deliveryOrder: { findMany: async () => [] },
+    journalEntry: { findMany: async () => [] },
+    accountingDocument: { findMany: async () => [] },
   };
 
   const status = await getDeliveryAccountingOutboxStatus(client);
@@ -327,4 +331,121 @@ test("delivery accounting status reports unresolved states and gross amounts", a
   assert.equal(status.pendingCount, 1);
   assert.equal(status.failedCount, 1);
   assert.equal(status.events[0].grossAmount, "226.00");
+  assert.equal(status.untrackedCount, 0);
+});
+
+test("delivery accounting status identifies delivered NCM sales with no ledger evidence", async () => {
+  const missing = {
+    id: "delivery-missing",
+    orderId: "order-missing",
+    ncmOrderId: 401,
+    state: "DELIVERED",
+    deliveredAt: new Date("2026-10-16T10:00:00.000Z"),
+    codAmount: 226,
+    ncmReconciliationRequired: false,
+    order: { id: "order-missing", orderReference: "ORD-MISSING", amount: 226 },
+  };
+  const accounted = {
+    ...missing,
+    id: "delivery-accounted",
+    orderId: "order-accounted",
+    order: { ...missing.order, id: "order-accounted", orderReference: "ORD-ACCOUNTED" },
+  };
+  const documentOnly = {
+    ...missing,
+    id: "delivery-document-only",
+    orderId: "order-document-only",
+    order: { ...missing.order, id: "order-document-only", orderReference: "ORD-DOCUMENT" },
+  };
+  const client = {
+    accountingEvent: {
+      groupBy: async () => [],
+      findMany: async () => [{ sourceId: "order-accounted" }],
+    },
+    deliveryOrder: { findMany: async () => [missing, accounted, documentOnly] },
+    journalEntry: { findMany: async () => [] },
+    accountingDocument: { findMany: async () => [{ sourceId: "order-document-only" }] },
+  };
+
+  const status = await getDeliveryAccountingOutboxStatus(client, { includeLegacyReconciliation: true });
+
+  assert.equal(status.untrackedCount, 1);
+  assert.equal(status.untrackedDeliverySales[0].orderId, "order-missing");
+  assert.equal(status.untrackedDeliverySales[0].ncmOrderId, 401);
+  assert.equal(status.reviewRequiredCount, 1);
+  assert.equal(status.reviewRequiredDeliverySales[0].orderId, "order-document-only");
+});
+
+test("NCM delivery recovery queues a normal sale event only for fully eligible, unaccounted deliveries", async () => {
+  const order = {
+    ...makeOrder(),
+    status: "Delivered",
+    fulfillmentStatus: "delivered",
+    cancelledAt: null,
+  };
+  const delivery = {
+    id: "delivery-1",
+    orderId: order.id,
+    ncmOrderId: 401,
+    state: "DELIVERED",
+    deliveredAt: new Date("2026-10-16T10:00:00.000Z"),
+    ncmReconciliationRequired: false,
+    customerDeliveryCharge: 22.6,
+    order,
+  };
+  let createdEvent;
+  const client = {
+    deliveryOrder: { findUnique: async () => delivery },
+    accountingEvent: {
+      findUnique: async () => null,
+      findFirst: async () => null,
+      upsert: async (args) => {
+        createdEvent = args.create;
+        return { id: "event-backfill", ...args.create };
+      },
+    },
+    journalEntry: {
+      findUnique: async () => null,
+      findFirst: async () => null,
+    },
+    accountingDocument: { findFirst: async () => null },
+  };
+
+  const events = await queueNcmDeliveryAccountingBackfill([order.id], client);
+
+  assert.equal(events.length, 1);
+  assert.equal(events[0].idempotencyKey, `DELIVERY_SALE:${order.id}`);
+  assert.equal(createdEvent.effectiveAt.toISOString(), delivery.deliveredAt.toISOString());
+  assert.equal(createdEvent.payload.order.id, order.id);
+});
+
+test("NCM delivery recovery refuses orders that already have a sale journal", async () => {
+  const order = {
+    ...makeOrder(),
+    status: "Delivered",
+    fulfillmentStatus: "delivered",
+    cancelledAt: null,
+  };
+  const delivery = {
+    orderId: order.id,
+    ncmOrderId: 401,
+    state: "DELIVERED",
+    deliveredAt: new Date("2026-10-16T10:00:00.000Z"),
+    ncmReconciliationRequired: false,
+    order,
+  };
+  const client = {
+    deliveryOrder: { findUnique: async () => delivery },
+    accountingEvent: { findUnique: async () => null, findFirst: async () => null },
+    journalEntry: {
+      findUnique: async () => ({ id: "existing-journal" }),
+      findFirst: async () => null,
+    },
+    accountingDocument: { findFirst: async () => null },
+  };
+
+  await assert.rejects(
+    queueNcmDeliveryAccountingBackfill([order.id], client),
+    (error) => error.code === "NCM_DELIVERY_BACKFILL_ALREADY_ACCOUNTED",
+  );
 });

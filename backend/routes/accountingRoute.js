@@ -26,6 +26,7 @@ import {
   reviewPeriodReopenController,
   getAccountingActionApprovals,
   reviewAccountingActionApprovalController,
+  requestNcmDeliveryAccountingBackfill,
 } from "../controllers/accountingController.js";
 import { authenticate, authorize } from "../middleware/unifiedAuth.js";
 
@@ -43,6 +44,7 @@ accountingRouter.post("/manual-journal", authenticate, authorize("accounting:jou
 accountingRouter.post("/reverse-journal", authenticate, authorize("accounting:journal_reverse"), reverseJournalEntry);
 accountingRouter.get("/approval-requests", authenticate, authorize("accounting:approval_read"), getAccountingActionApprovals);
 accountingRouter.post("/approval-requests/review", authenticate, authorize("accounting:approval_review"), reviewAccountingActionApprovalController);
+accountingRouter.post("/delivery-accounting/backfill-approval", authenticate, authorize("accounting:journal_create"), requestNcmDeliveryAccountingBackfill);
 
 // Reports Derived Directly from General Ledger
 accountingRouter.get("/general-ledger", authenticate, authorize("accounting:ledger_read"), getGeneralLedgerReport);
