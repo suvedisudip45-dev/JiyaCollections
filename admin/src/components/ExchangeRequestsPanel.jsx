@@ -75,8 +75,15 @@ const ExchangeRequestsPanel = ({ token }) => {
       });
       if (response.data.success) {
         const request = response.data.request;
-        if (response.data.partial) toast.warning(response.data.message || "NCM exchange history was only partially reconciled. Review skipped entries.");
-        else if (request?.status === "NCM_REJECTED") toast.error(request.ncmSubmissionError || "NCM rejected the exchange request");
+        const latestStatuses = response.data.latestNcmStatuses;
+        const latestStatusMessage = latestStatuses
+          ? `Latest NCM statuses · Return: ${latestStatuses.return || "none"} · Replacement: ${latestStatuses.replacement || "none"}`
+          : "";
+        if (response.data.partial) {
+          toast.warning(`${response.data.message || "NCM exchange history was only partially reconciled. Review skipped entries."}${path === "reconcile" ? ` ${latestStatusMessage}` : ""}`);
+        } else if (path === "reconcile" && latestStatuses) {
+          toast.success(latestStatusMessage);
+        } else if (request?.status === "NCM_REJECTED") toast.error(request.ncmSubmissionError || "NCM rejected the exchange request");
         else if (request?.status === "NCM_SUBMISSION_UNKNOWN") toast.warning("NCM outcome is unknown. Reconcile with the carrier before retrying.");
         else if (request?.status === "APPROVED_FOR_DISTRIBUTOR") toast.success("Exchange approved and assigned to the distributor for return pickup and replacement delivery.");
         else if (response.data.ncmSubmission === "AWAITING_DISTRIBUTOR_SETTLEMENT") toast.info("Exchange approved. NCM submission will start after the distributor payment or refund is verified.");
@@ -489,8 +496,8 @@ const ExchangeRequestsPanel = ({ token }) => {
                 Retry NCM waybill setup
               </button>
             )}
-            {isNcmRoute && request.ncmReturnOrderId && request.ncmReplacementOrderId && request.status !== "COMPLETED" && (
-              <button disabled={busyId === request.id} onClick={() => postAction(request.id, "reconcile", {}, "NCM exchange statuses refreshed")} className="px-3 py-2 rounded-md border border-slate-300 text-slate-700 text-xs font-bold disabled:opacity-50">Reconcile NCM statuses</button>
+            {isNcmRoute && request.ncmReturnOrderId && request.ncmReplacementOrderId && (
+              <button disabled={busyId === request.id} onClick={() => postAction(request.id, "reconcile", {}, "NCM exchange statuses refreshed")} className="px-3 py-2 rounded-md border border-slate-300 text-slate-700 text-xs font-bold disabled:opacity-50">Reconcile latest NCM statuses</button>
             )}
 
             {canInspect && (

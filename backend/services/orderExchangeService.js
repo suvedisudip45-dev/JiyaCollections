@@ -2363,12 +2363,13 @@ export const reconcileCustomerExchange = async (requestId) => {
   }
 
   const histories = [
-    { ncmOrderId: request.ncmReturnOrderId, entries: returnStatuses.data },
-    { ncmOrderId: request.ncmReplacementOrderId, entries: replacementStatuses.data },
+    { leg: "return", ncmOrderId: request.ncmReturnOrderId, entries: returnStatuses.data },
+    { leg: "replacement", ncmOrderId: request.ncmReplacementOrderId, entries: replacementStatuses.data },
   ];
   let processedStatusCount = 0;
   let skippedStatusCount = 0;
   let totalStatusCount = 0;
+  const latestNcmStatuses = {};
 
   for (const history of histories) {
     const entries = history.entries
@@ -2385,6 +2386,10 @@ export const reconcileCustomerExchange = async (requestId) => {
         return left.time - right.time || left.index - right.index;
       });
     totalStatusCount += entries.length;
+    const latestEntry = [...entries].reverse().find(
+      (item) => (item.status || item.event) && Number.isFinite(item.time),
+    );
+    latestNcmStatuses[history.leg] = latestEntry?.status || latestEntry?.event || null;
 
     for (const item of entries) {
       if (!(item.status || item.event) || !Number.isFinite(item.time)) {
@@ -2413,6 +2418,7 @@ export const reconcileCustomerExchange = async (requestId) => {
       where: { id: requestId },
       include: { events: { orderBy: { occurredAt: "asc" } } },
     }),
+    latestNcmStatuses,
     processedStatusCount,
     skippedStatusCount,
     partial,

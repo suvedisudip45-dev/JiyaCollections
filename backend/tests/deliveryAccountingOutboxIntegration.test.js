@@ -1413,6 +1413,14 @@ test("Admin NCM return reconciliation replays reverse-waybill statuses even if l
     assert.equal(returnEvents.at(-1).metadata.status, "Sent to Vendor");
     assert.ok(returnEvents.every(({ metadata }) => metadata.source === "NCM_POLL"));
     assert.ok(returnEvents.every(({ actorId, actorRole }) => actorId === "admin-return-reconciler" && actorRole === "ADMIN"));
+
+    lifecycleStatus = "REFUNDED";
+    const refreshedTerminalReturn = await reconcileCustomerReturnNcmStatus({
+      returnId: initialReturn.id,
+      adminId: "admin-return-reconciler",
+    });
+    assert.equal(refreshedTerminalReturn.latestNcmStatus, "Sent to Vendor");
+    assert.equal(refreshedTerminalReturn.returnRecord.lifecycleStatus, "REFUNDED");
   } finally {
     restore();
     global.fetch = originalFetch;

@@ -1428,7 +1428,7 @@ export const applyCustomerReturnNcmStatus = async ({
   const returnRecord = await prisma.customerReturn.findFirst({
     where: {
       requestKey: { not: null },
-      lifecycleStatus: { in: ["APPROVED_BY_ADMIN", "SUBMITTING", "NCM_SUBMISSION_UNKNOWN", "NCM_RETURN_INITIATED", "RETURN_IN_TRANSIT"] },
+      deliveryRoute: "NCM",
       ncmReturnOrderId: numericId,
     },
     orderBy: { createdAt: "desc" },
@@ -1509,15 +1509,12 @@ export const applyCustomerReturnNcmStatus = async ({
 export const reconcileCustomerReturnNcmStatus = async ({ returnId, adminId = null }) => {
   const current = await prisma.customerReturn.findUnique({ where: { id: returnId } });
   if (!current) throw fail("Return request not found.", "RETURN_NOT_FOUND", 404);
-  if (
-    current.deliveryRoute !== "NCM" ||
-    !["NCM_RETURN_INITIATED", "RETURN_IN_TRANSIT"].includes(current.lifecycleStatus)
-  ) {
-    throw fail("Only an active NCM return can be reconciled with the carrier.", "RETURN_NCM_RECONCILIATION_NOT_ALLOWED", 409);
+  if (current.deliveryRoute !== "NCM") {
+    throw fail("Only NCM returns can be reconciled with the carrier.", "RETURN_NCM_RECONCILIATION_NOT_ALLOWED", 409);
   }
   const ncmOrderId = current.ncmReturnOrderId;
   if (!Number.isSafeInteger(Number(ncmOrderId)) || Number(ncmOrderId) <= 0) {
-    throw fail("The return has no valid NCM order ID to reconcile.", "RETURN_NCM_IDS_MISSING", 409);
+    throw fail("The return has no registered NCM waybill to reconcile.", "RETURN_NCM_IDS_MISSING", 409);
   }
 
   let response;

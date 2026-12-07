@@ -511,6 +511,10 @@ test("Admin NCM exchange reconciliation replays both complete histories oldest-f
     assert.equal(result.processedStatusCount, 106);
     assert.equal(result.skippedStatusCount, 2);
     assert.equal(result.partial, true);
+    assert.deepEqual(result.latestNcmStatuses, {
+      return: "Sent to Vendor",
+      replacement: "Delivered",
+    });
     assert.equal(exchangeEvents.length, 106);
     assert.equal(exchangeEvents[0].eventType, "NCM_RETURN_DELIVERED");
     assert.equal(updateSnapshots[0].returnPickupStatus, "AWAITING_PICKUP");

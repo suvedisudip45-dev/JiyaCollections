@@ -46,7 +46,12 @@ const CustomerReturnRequestsPanel = ({ token }) => {
       if (!response.data.success) throw new Error(response.data.message || "Return action failed");
       const record = response.data.returnRecord;
       if (response.data.partial) {
-        toast.warning(response.data.message || "NCM history was only partially reconciled. Review skipped entries.");
+        const latestStatus = path === "reconcile-ncm"
+          ? ` Latest NCM status: ${response.data.latestNcmStatus || "No status reported"}.`
+          : "";
+        toast.warning(`${response.data.message || "NCM history was only partially reconciled. Review skipped entries."}${latestStatus}`);
+      } else if (path === "reconcile-ncm") {
+        toast.success(`Latest NCM status: ${response.data.latestNcmStatus || "No status reported"}`);
       } else if (record?.lifecycleStatus === "NCM_REJECTED") {
         toast.error(record.ncmSubmissionError || "NCM rejected the return request");
       } else if (record?.lifecycleStatus === "NCM_SUBMISSION_UNKNOWN") {
@@ -242,13 +247,13 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                 <button disabled={busyId === record.id || resolution.reason.trim().length < 5 || (resolution.outcome === "FOUND" && !String(record.ncmReturnOrderId || resolution.ncmReturnOrderId).trim())} onClick={() => postAction(record.id, "resolve-ncm", resolution, "NCM return outcome recorded")} className="px-3 py-2 rounded-md bg-orange-800 text-white text-xs font-bold disabled:opacity-50">Resolve NCM outcome</button>
               </div>
             )}
-            {isNcmRoute && ["NCM_RETURN_INITIATED", "RETURN_IN_TRANSIT"].includes(record.lifecycleStatus) && (
+            {isNcmRoute && record.ncmReturnOrderId && (
               <button
                 disabled={busyId === record.id}
                 onClick={() => postAction(record.id, "reconcile-ncm", {}, "NCM return status refreshed")}
                 className="px-3 py-2 rounded-md border border-blue-300 text-blue-800 text-xs font-bold disabled:opacity-50"
               >
-                Refresh return status from NCM
+                Reconcile latest NCM status
               </button>
             )}
             {record.lifecycleStatus === "RECEIVED_AT_WAREHOUSE" && (
