@@ -364,6 +364,12 @@ export const deleteNepaliCalendarYear = async (yearInput, client = prisma, after
       error.code = "NEPALI_CALENDAR_PAST_FISCAL_YEAR_LOCKED";
       throw error;
     }
+    if (year === currentFiscalYearStartBsYear) {
+      const error = new Error(`BS ${year} is the current fiscal year and cannot be deleted.`);
+      error.statusCode = 409;
+      error.code = "NEPALI_CALENDAR_CURRENT_FISCAL_YEAR_DELETE_FORBIDDEN";
+      throw error;
+    }
 
     await tx.nepaliCalendarYear.delete({ where: { year } });
     const deleted = toCalendarConfig(existing);

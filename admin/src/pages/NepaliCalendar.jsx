@@ -144,7 +144,7 @@ const NepaliCalendar = ({ token }) => {
 
   const handleDelete = async (calendarYear) => {
     if (!window.confirm(
-      `Delete the BS ${calendarYear.year} calendar mapping?\n\nDates in this range will use the built-in calendar until a custom mapping is added again. Past fiscal-year mappings are protected.`,
+      `Delete the BS ${calendarYear.year} calendar mapping?\n\nOnly future fiscal-year mappings can be deleted. Dates in this range will use the built-in calendar until a custom mapping is added again.`,
     )) return;
 
     try {
@@ -351,15 +351,18 @@ const NepaliCalendar = ({ token }) => {
                 </div>
                 <div className="flex items-center gap-2">
                   {editableFromBsYear !== null && calendarYear.year >= editableFromBsYear ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => beginEditing(calendarYear)}
-                        disabled={deletingYear !== null}
-                        className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-                      >
-                        Edit
-                      </button>
+                    <button
+                      type="button"
+                      onClick={() => beginEditing(calendarYear)}
+                      disabled={deletingYear !== null}
+                      className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                    >
+                      Edit
+                    </button>
+                  ) : (
+                    <span className="text-xs font-medium text-slate-400">Past fiscal year locked</span>
+                  )}
+                  {editableFromBsYear !== null && calendarYear.year > editableFromBsYear && (
                       <button
                         type="button"
                         onClick={() => handleDelete(calendarYear)}
@@ -368,9 +371,6 @@ const NepaliCalendar = ({ token }) => {
                       >
                         {deletingYear === calendarYear.year ? "Deleting..." : "Delete"}
                       </button>
-                    </>
-                  ) : (
-                    <span className="text-xs font-medium text-slate-400">Past fiscal year locked</span>
                   )}
                   <button
                     type="button"

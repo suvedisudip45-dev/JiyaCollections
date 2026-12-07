@@ -582,6 +582,32 @@ test("past fiscal-year calendar mappings cannot be deleted", async () => {
   assert.equal(years.has(2082), true);
 });
 
+test("the current fiscal-year calendar mapping cannot be deleted", async () => {
+  const days365 = [31, 30, 31, 30, 31, 30, 31, 30, 31, 30, 30, 30];
+  const currentYear = {
+    year: 2083,
+    adStartDate: new Date("2026-04-14T00:00:00.000Z"),
+    monthDays: days365,
+  };
+  let deleteCalled = false;
+  const tx = {
+    nepaliCalendarYear: {
+      findMany: async () => [currentYear],
+      delete: async () => {
+        deleteCalled = true;
+        return currentYear;
+      },
+    },
+  };
+  const client = { $transaction: async (callback) => callback(tx) };
+
+  await assert.rejects(
+    deleteNepaliCalendarYear(2083, client, null, new Date("2026-12-07T12:00:00.000Z")),
+    { code: "NEPALI_CALENDAR_CURRENT_FISCAL_YEAR_DELETE_FORBIDDEN", statusCode: 409 },
+  );
+  assert.equal(deleteCalled, false);
+});
+
 test("deleting a missing calendar mapping returns a not-found error", async () => {
   const tx = {
     nepaliCalendarYear: {
