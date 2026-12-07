@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { prisma } from "../config/db.js";
-import { registerNcmCustomerReturnWaybill } from "../services/customerReturnWorkflowService.js";
+import {
+  listAdminCustomerReturns,
+  registerNcmCustomerReturnWaybill,
+} from "../services/customerReturnWorkflowService.js";
 
 const replaceMethods = (replacements) => {
   const originals = replacements.map(([target, key]) => [target, key, target[key]]);
@@ -16,7 +19,7 @@ test("manual return-waybill registration rejects a label with nonzero COD before
     id: "return-123",
     orderId: "order-123",
     deliveryRoute: "NCM",
-    distributorId: "distributor-123",
+    distributorId: "reassigned-distributor",
     originalNcmOrderId: 456,
     ncmReturnOrderId: null,
     lifecycleStatus: "APPROVED_BY_ADMIN",
@@ -47,12 +50,23 @@ test("manual return-waybill registration rejects a label with nonzero COD before
       },
     },
     order: {
-      findUnique: async () => ({ deliveryOrder: { id: "delivery-123", packageWeight: 1 } }),
+      findUnique: async () => ({ deliveryOrder: { id: "delivery-123", packageWeight: 1, distributorId: "original-distributor" } }),
     },
     orderAssignment: {
-      findUnique: async () => ({ distributorId: distributor.id || "distributor-123" }),
+      findUnique: async () => ({ distributorId: "reassigned-distributor" }),
     },
-    distributor: { findUnique: async () => distributor },
+    orderExchangeRequest: {
+      findFirst: async () => null,
+    },
+    deliveryOrder: {
+      findFirst: async () => null,
+    },
+    distributor: {
+      findUnique: async ({ where }) => {
+        assert.equal(where.id, "original-distributor");
+        return distributor;
+      },
+    },
     returnExchangeNcmAttempt: {
       count: async () => 0,
       create: async ({ data }) => ({ id: "attempt-123", ...data }),
@@ -81,7 +95,7 @@ test("manual return-waybill registration rejects a label with nonzero COD before
       receiver: {
         name: "Warehouse Contact",
         phone: "9811111111",
-        address: "Warehouse Road, Ward 4, Lalitpur, Bagmati Province",
+        address: "Lalitpur, Ward 4, Bagmati Province",
       },
     }), { status: 200, headers: { "Content-Type": "application/json" } });
   };
@@ -97,7 +111,6 @@ test("manual return-waybill registration rejects a label with nonzero COD before
         returnId: returnRecord.id,
         adminId: "admin-123",
         ncmReturnOrderId: 789,
-        reason: "NCM reverse pickup created manually",
       }),
       { code: "NCM_RETURN_COD_NOT_ZERO" },
     );
@@ -114,5 +127,58 @@ test("manual return-waybill registration rejects a label with nonzero COD before
     else process.env.NCM_API_TOKEN = originalToken;
     if (originalBaseUrl === undefined) delete process.env.NCM_API_BASE_URL;
     else process.env.NCM_API_BASE_URL = originalBaseUrl;
+  }
+});
+
+test("manual return-waybill registration rejects a non-numeric waybill ID", async () => {
+  await assert.rejects(
+    registerNcmCustomerReturnWaybill({
+      returnId: "return-123",
+      adminId: "admin-123",
+      ncmReturnOrderId: "not-a-waybill",
+    }),
+    { code: "NCM_RETURN_ORDER_ID_REQUIRED" },
+  );
+});
+
+test("Admin return list shows the original delivery distributor as the NCM recipient", async () => {
+  const record = {
+    id: "return-123",
+    orderId: "order-123",
+    distributorId: "reassigned-distributor",
+    events: [],
+    ncmAttempts: [],
+    distributorCashEvents: [],
+  };
+  const restore = replaceMethods([
+    [prisma, "$transaction", async (operations) => Promise.all(operations)],
+    [prisma.customerReturn, "findMany", async () => [record]],
+    [prisma.customerReturn, "count", async () => 1],
+    [prisma.order, "findMany", async () => [{
+      id: record.orderId,
+      amount: 100,
+      date: 1,
+      deliveryOrder: { distributorId: "original-distributor" },
+    }]],
+    [prisma.orderAssignment, "findMany", async () => [{
+      orderId: record.orderId,
+      distributorId: "reassigned-distributor",
+    }]],
+    [prisma.journalEntry, "findMany", async () => []],
+    [prisma.accountingPeriod, "findMany", async () => []],
+    [prisma.fiscalYear, "findMany", async () => []],
+    [prisma.distributor, "findMany", async ({ where }) => {
+      assert.deepEqual(where.id.in, ["original-distributor"]);
+      return [{ id: "original-distributor", name: "Original Distributor", address: "Original Warehouse" }];
+    }],
+  ]);
+
+  try {
+    const result = await listAdminCustomerReturns({});
+    assert.equal(result.returns[0].assignedDistributor.distributorId, "reassigned-distributor");
+    assert.equal(result.returns[0].returnDistributor.id, "original-distributor");
+    assert.equal(result.returns[0].returnDistributor.address, "Original Warehouse");
+  } finally {
+    restore();
   }
 });

@@ -13,10 +13,8 @@ import {
 } from "../services/customerReturnWorkflowService.js";
 import {
   reviewDistributorCustomerRefund,
-  submitDistributorCustomerRefund,
 } from "../services/distributorReturnRefundService.js";
 import { requestAccountingActionApproval } from "../services/accountingActionApprovalService.js";
-import { deleteEvidenceImage, uploadEvidenceImage } from "../utils/evidenceImageUpload.js";
 
 const sendError = (res, error) => res.status(error.statusCode || error.status || 400).json({
   success: false,
@@ -126,6 +124,7 @@ export const adminRegisterReturnNcmWaybill = async (req, res) => {
       returnId: req.params.id,
       adminId: req.adminId,
       ncmReturnOrderId: req.body.ncmReturnOrderId,
+      pickupMode: req.body.pickupMode,
       reason: req.body.reason,
     });
     return res.json({ success: true, returnRecord });
@@ -158,32 +157,6 @@ export const adminCompleteReturnRefund = async (req, res) => {
     });
     return res.json({ success: true, returnRecord });
   } catch (error) {
-    return sendError(res, error);
-  }
-};
-
-export const distributorSubmitCustomerRefund = async (req, res) => {
-  let uploadedEvidence;
-  try {
-    const distributorId = req.distributorId || req.auth?.distributorId;
-    if (!distributorId) {
-      return res.status(403).json({ success: false, code: "DISTRIBUTOR_PROFILE_REQUIRED", message: "An approved distributor profile is required." });
-    }
-    uploadedEvidence = await uploadEvidenceImage(req.file, "aama_financial_evidence/customer_refunds");
-    const result = await submitDistributorCustomerRefund({
-      distributorId,
-      returnId: req.params.id,
-      amount: req.body?.amount,
-      adjustmentReason: req.body?.adjustmentReason,
-      paymentMethod: req.body?.paymentMethod,
-      externalReference: req.body?.externalReference,
-      evidenceUrl: uploadedEvidence.secure_url,
-      idempotencyKey: req.body?.idempotencyKey || req.headers?.["idempotency-key"],
-      recordedByAccountId: req.auth?.accountId || req.auth?.userId || null,
-    });
-    return res.status(result.isReplay ? 200 : 201).json(result);
-  } catch (error) {
-    if (uploadedEvidence?.public_id) await deleteEvidenceImage(uploadedEvidence.public_id);
     return sendError(res, error);
   }
 };
@@ -240,6 +213,7 @@ export const adminResolveUnknownReturn = async (req, res) => {
       outcome: req.body.outcome,
       reason: req.body.reason,
       ncmReturnOrderId: req.body.ncmReturnOrderId,
+      pickupMode: req.body.pickupMode,
     });
     return res.json({ success: true, returnRecord });
   } catch (error) {

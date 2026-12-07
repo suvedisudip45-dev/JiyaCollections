@@ -52,6 +52,7 @@ const LEGACY_DEFAULT_EXPLORE_SLIDES = [
 ];
 
 export const DEFAULT_STOREFRONT_CONTENT = Object.freeze({
+  storeName: "Aashrit Corner",
   announcementPrimary: "Free shipping on orders over Rs 3,000",
   announcementSecondary: "Made for everyday movement",
   logoImage: "",
@@ -83,8 +84,8 @@ export const DEFAULT_STOREFRONT_CONTENT = Object.freeze({
   },
   termsAndConditions: {
     title: "Terms & Conditions",
-    subtitle: "Aashrit Corner — Customer Agreement & Policies",
-    notice: "By creating an account, browsing our store, or placing an order on Aashrit Corner, you agree to be bound by the terms, conditions, and policies set forth below.",
+    subtitle: "Customer Agreement & Policies",
+    notice: "By creating an account, browsing our store, or placing an order, you agree to be bound by the terms, conditions, and policies set forth below.",
     conditions: [
       {
         title: "Account Registration & User Security",
@@ -173,6 +174,7 @@ const normalizeHeroCarousel = (slides) => {
 };
 
 const normalizeContent = (config) => ({
+  storeName: config?.storeName ?? DEFAULT_STOREFRONT_CONTENT.storeName,
   announcementPrimary: config?.announcementPrimary ?? DEFAULT_STOREFRONT_CONTENT.announcementPrimary,
   announcementSecondary: config?.announcementSecondary ?? DEFAULT_STOREFRONT_CONTENT.announcementSecondary,
   logoImage: config?.logoImage ?? DEFAULT_STOREFRONT_CONTENT.logoImage,
@@ -197,6 +199,24 @@ const normalizeContent = (config) => ({
     : DEFAULT_STOREFRONT_CONTENT.benefits,
 });
 
+const replaceTermsStoreName = (terms, oldNames, storeName) => {
+  const names = [...new Set(oldNames.filter((name) => typeof name === "string" && name && name !== storeName))];
+  const replace = (value) => names.reduce(
+    (result, name) => result.split(name).join(storeName),
+    value,
+  );
+  return {
+    ...terms,
+    subtitle: replace(terms.subtitle),
+    notice: replace(terms.notice),
+    conditions: terms.conditions.map((condition) => ({
+      ...condition,
+      title: replace(condition.title),
+      description: replace(condition.description),
+    })),
+  };
+};
+
 const canonicalize = (value) => {
   if (Array.isArray(value)) return value.map(canonicalize);
   if (value && typeof value === "object") {
@@ -215,6 +235,7 @@ export const getStorefrontContent = async (client = prisma) => {
   const config = await client.storefrontContentConfig.findUnique({
     where: { id: "default" },
     select: {
+      storeName: true,
       announcementPrimary: true,
       announcementSecondary: true,
       logoImage: true,
@@ -228,6 +249,11 @@ export const getStorefrontContent = async (client = prisma) => {
     },
   });
   const content = normalizeContent(config);
+  content.termsAndConditions = replaceTermsStoreName(
+    normalizeTermsAndConditions(content.termsAndConditions),
+    [DEFAULT_STOREFRONT_CONTENT.storeName],
+    content.storeName,
+  );
   return {
     ...content,
     termsVersion: getTermsAndConditionsVersion(content.termsAndConditions),
@@ -258,10 +284,15 @@ export const recordCustomerTermsAcceptance = async ({
 
   const config = await client.storefrontContentConfig.findUnique({
     where: { id: "default" },
-    select: { termsAndConditions: true },
+    select: { storeName: true, termsAndConditions: true },
   });
-  const termsSnapshot = normalizeTermsAndConditions(
-    config?.termsAndConditions ?? DEFAULT_STOREFRONT_CONTENT.termsAndConditions
+  const storeName = config?.storeName ?? DEFAULT_STOREFRONT_CONTENT.storeName;
+  const termsSnapshot = replaceTermsStoreName(
+    normalizeTermsAndConditions(
+      config?.termsAndConditions ?? DEFAULT_STOREFRONT_CONTENT.termsAndConditions
+    ),
+    [DEFAULT_STOREFRONT_CONTENT.storeName],
+    storeName,
   );
   const currentVersion = getTermsAndConditionsVersion(termsSnapshot);
   if (termsVersion.toLowerCase() !== currentVersion) {
@@ -311,7 +342,25 @@ export const updateStorefrontContent = async (content, client = prisma) => {
   const heroCarousel = Object.hasOwn(content, "heroCarousel")
     ? normalizeHeroCarouselForSave(content.heroCarousel)
     : undefined;
+  const existing = await client.storefrontContentConfig.findUnique({
+    where: { id: "default" },
+    select: { storeName: true },
+  });
+  const storeName = requireText(
+    content.storeName ?? existing?.storeName ?? DEFAULT_STOREFRONT_CONTENT.storeName,
+    "Store name",
+    120,
+    false,
+  );
+  const previousStoreName = existing?.storeName ?? DEFAULT_STOREFRONT_CONTENT.storeName;
+  const normalizedTerms = normalizeTermsAndConditions(content.termsAndConditions);
+  const termsAndConditions = replaceTermsStoreName(
+    normalizedTerms,
+    [previousStoreName, DEFAULT_STOREFRONT_CONTENT.storeName],
+    storeName,
+  );
   const data = {
+    storeName,
     announcementPrimary: requireText(content.announcementPrimary, "Primary announcement", 180),
     announcementSecondary: requireText(content.announcementSecondary, "Secondary announcement", 180),
     logoImage: requireText(content.logoImage ?? "", "Storefront logo image", 2048),
@@ -319,7 +368,7 @@ export const updateStorefrontContent = async (content, client = prisma) => {
     contactPhone: requireText(content.contactPhone, "Contact phone", 80),
     contactEmail: requireText(content.contactEmail, "Contact email", 254),
     aboutPage: normalizeAboutPage(content.aboutPage),
-    termsAndConditions: normalizeTermsAndConditions(content.termsAndConditions),
+    termsAndConditions: normalizeTermsAndConditions(termsAndConditions),
     benefits: content.benefits.map((benefit, index) => {
       if (!benefit || typeof benefit !== "object") {
         const error = new Error(`Benefit card ${index + 1} is invalid.`);
@@ -359,6 +408,7 @@ export const updateStorefrontContent = async (content, client = prisma) => {
     create: { id: "default", ...data, heroCarousel: heroCarousel ?? DEFAULT_HERO_CAROUSEL },
     update: { ...data, ...(heroCarousel ? { heroCarousel } : {}) },
     select: {
+      storeName: true,
       announcementPrimary: true,
       announcementSecondary: true,
       logoImage: true,

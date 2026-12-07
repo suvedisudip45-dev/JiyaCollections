@@ -15,3 +15,9 @@ export const resolveReturnExchangeRoute = ({ assignment, deliveryOrder } = {}) =
 
   return null;
 };
+
+export const getOriginalDeliveryDistributorId = ({
+  deliveryOrder,
+  storedDistributorId,
+  assignment,
+} = {}) => deliveryOrder?.distributorId || storedDistributorId || assignment?.distributorId || null;

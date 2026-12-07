@@ -70,16 +70,6 @@ const DistributorSelfDelivery = () => {
   const [damageType, setDamageType] = useState("DELIVERY_DAMAGE");
   const [damageNotes, setDamageNotes] = useState("");
   const [submittingReturn, setSubmittingReturn] = useState(false);
-  const [refundToSubmit, setRefundToSubmit] = useState(null);
-  const [refundPaymentForm, setRefundPaymentForm] = useState({
-    amount: "",
-    adjustmentReason: "",
-    paymentMethod: "CASH",
-    externalReference: "",
-    evidenceFile: null,
-    idempotencyKey: "",
-  });
-  const [submittingRefund, setSubmittingRefund] = useState(false);
   const [exchangeToInspect, setExchangeToInspect] = useState(null);
   const [exchangeInspectionItems, setExchangeInspectionItems] = useState([]);
   const [exchangeInspectionNotes, setExchangeInspectionNotes] = useState("");
@@ -341,55 +331,6 @@ const DistributorSelfDelivery = () => {
     }
   };
 
-  const openRefundPaymentModal = (returnRecord) => {
-    setRefundToSubmit(returnRecord);
-    setRefundPaymentForm({
-      amount: Number(returnRecord.approvedRefundAmount || 0).toFixed(2),
-      adjustmentReason: "",
-      paymentMethod: "CASH",
-      externalReference: "",
-      evidenceFile: null,
-      idempotencyKey: window.crypto.randomUUID(),
-    });
-  };
-
-  const handleRefundPaymentSubmit = async (event) => {
-    event.preventDefault();
-    if (!refundToSubmit || submittingRefund) return;
-    const approvedAmount = Number(refundToSubmit.approvedRefundAmount || 0);
-    const submittedAmount = Number(refundPaymentForm.amount);
-    if (submittedAmount !== approvedAmount && !refundPaymentForm.adjustmentReason.trim()) {
-      toast.error("Add a reason when changing the Admin-approved refund amount.");
-      return;
-    }
-    if (!refundPaymentForm.evidenceFile) {
-      toast.error("Upload a JPG or PNG image as refund payment evidence.");
-      return;
-    }
-    setSubmittingRefund(true);
-    try {
-      const formData = new FormData();
-      formData.append("amount", refundPaymentForm.amount);
-      formData.append("adjustmentReason", refundPaymentForm.adjustmentReason);
-      formData.append("paymentMethod", refundPaymentForm.paymentMethod);
-      formData.append("externalReference", refundPaymentForm.externalReference);
-      formData.append("idempotencyKey", refundPaymentForm.idempotencyKey);
-      formData.append("evidence", refundPaymentForm.evidenceFile);
-      const response = await axios.post(
-        `${backendUrl}/api/returns/customer/distributor/${refundToSubmit.id}/refund-payment`,
-        formData,
-        { headers: { token } }
-      );
-      toast.success(response.data.message || "Refund payment evidence submitted for Admin review.");
-      setRefundToSubmit(null);
-      await loadOrders();
-    } catch (error) {
-      toast.error(error.response?.data?.message || "Could not submit customer refund evidence.");
-    } finally {
-      setSubmittingRefund(false);
-    }
-  };
-
   const openExchangeInspection = (request) => {
     setExchangeToInspect(request);
     setExchangeInspectionNotes("");
@@ -578,7 +519,7 @@ const DistributorSelfDelivery = () => {
           <div className="flex items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-bold text-[#171717]">Return & exchange workflow</h2>
-              <p className="mt-1 text-[11px] text-[#575757]">Admin-approved returns and exchanges routed to your hub, including refund verification status.</p>
+              <p className="mt-1 text-[11px] text-[#575757]">Admin-approved returns and exchanges routed to your hub. Admin handles all customer refunds.</p>
             </div>
             <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-bold text-amber-800">
               {customerReturnRequests.length + exchangeRequests.length} request(s)
@@ -603,13 +544,10 @@ const DistributorSelfDelivery = () => {
                   </button>
                 )}
                 {request.lifecycleStatus === "REFUND_PENDING" && (
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="mt-3">
                     <span className="text-[11px] font-semibold text-[#171717]">
-                      Admin-approved refund: {currency}{Number(request.approvedRefundAmount || 0).toFixed(2)}
+                      Admin-approved refund: {currency}{Number(request.approvedRefundAmount || 0).toFixed(2)} · Admin will pay the customer.
                     </span>
-                    <button type="button" onClick={() => openRefundPaymentModal(request)} className="rounded-lg bg-rose-700 px-3 py-2 text-[10px] font-bold text-white hover:bg-rose-800">
-                      Record customer refund
-                    </button>
                   </div>
                 )}
                 {request.lifecycleStatus === "DISTRIBUTOR_REFUND_REVIEW" && (
@@ -1325,90 +1263,6 @@ const DistributorSelfDelivery = () => {
         </div>
       )}
 
-      {refundToSubmit && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4">
-          <form onSubmit={handleRefundPaymentSubmit} className="w-full max-w-lg space-y-4 rounded-2xl border border-[#dedbd3] bg-white p-5 shadow-xl">
-            <div className="flex items-start justify-between gap-3 border-b border-[#dedbd3] pb-3">
-              <div>
-                <h3 className="text-sm font-bold text-[#171717]">Record customer refund</h3>
-                <p className="mt-1 text-[11px] text-[#575757]">
-                  RMA #{String(refundToSubmit.id).slice(0, 8).toUpperCase()} · Admin-approved amount {currency}{Number(refundToSubmit.approvedRefundAmount || 0).toFixed(2)}
-                </p>
-              </div>
-              <button type="button" onClick={() => setRefundToSubmit(null)} className="rounded-lg border border-[#dedbd3] px-2 py-1 text-xs text-[#575757]">Close</button>
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] font-bold text-[#171717]">Refund amount</label>
-              <input
-                type="number"
-                min="0.01"
-                max={Number(refundToSubmit.totalRefundAmount || 0).toFixed(2)}
-                step="0.01"
-                value={refundPaymentForm.amount}
-                onChange={(event) => setRefundPaymentForm((current) => ({ ...current, amount: event.target.value }))}
-                required
-                className="w-full rounded-lg border border-[#dedbd3] bg-white p-2 text-xs font-semibold text-[#171717]"
-              />
-              {Number(refundPaymentForm.amount) !== Number(refundToSubmit.approvedRefundAmount || 0) && (
-                <div className="mt-2">
-                  <label className="mb-1 block text-[11px] font-bold text-[#171717]">Reason for changed refund amount</label>
-                  <textarea
-                    value={refundPaymentForm.adjustmentReason}
-                    onChange={(event) => setRefundPaymentForm((current) => ({ ...current, adjustmentReason: event.target.value }))}
-                    maxLength={2000}
-                    required
-                    rows={3}
-                    className="w-full rounded-lg border border-[#dedbd3] p-2 text-xs"
-                    placeholder="Explain why the refund differs from the Admin-approved amount."
-                  />
-                </div>
-              )}
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] font-bold text-[#171717]">Payment method</label>
-              <select
-                value={refundPaymentForm.paymentMethod}
-                onChange={(event) => setRefundPaymentForm((current) => ({ ...current, paymentMethod: event.target.value }))}
-                className="w-full rounded-lg border border-[#dedbd3] bg-white p-2 text-xs"
-              >
-                <option value="CASH">Cash</option>
-                <option value="BANK_TRANSFER">Bank transfer</option>
-                <option value="MOBILE_WALLET">Mobile wallet</option>
-                <option value="CARD">Card</option>
-              </select>
-            </div>
-            {refundPaymentForm.paymentMethod !== "CASH" && (
-              <div>
-                <label className="mb-1 block text-[11px] font-bold text-[#171717]">Transaction reference</label>
-                <input
-                  value={refundPaymentForm.externalReference}
-                  onChange={(event) => setRefundPaymentForm((current) => ({ ...current, externalReference: event.target.value }))}
-                  maxLength={191}
-                  required
-                  className="w-full rounded-lg border border-[#dedbd3] p-2 text-xs"
-                />
-              </div>
-            )}
-            <div>
-              <label className="mb-1 block text-[11px] font-bold text-[#171717]">Refund payment evidence image (JPG or PNG, max 8 MB)</label>
-              <input
-                type="file"
-                accept=".jpg,.jpeg,.jfif,.png,image/jpeg,image/png"
-                onChange={(event) => setRefundPaymentForm((current) => ({ ...current, evidenceFile: event.target.files?.[0] || null }))}
-                required
-                className="w-full rounded-lg border border-[#dedbd3] p-2 text-xs file:mr-3 file:rounded-md file:border-0 file:bg-[#f1f0ec] file:px-3 file:py-1.5 file:text-[10px] file:font-semibold"
-              />
-              <p className="mt-1 text-[10px] text-[#575757]">Admin must verify this evidence before the refund is completed or reimbursed.</p>
-            </div>
-            <div className="flex justify-end gap-2 border-t border-[#dedbd3] pt-3">
-              <button type="button" onClick={() => setRefundToSubmit(null)} className="rounded-lg border border-[#dedbd3] px-3 py-2 text-xs text-[#575757]">Cancel</button>
-              <button type="submit" disabled={submittingRefund} className="rounded-lg bg-[#171717] px-4 py-2 text-xs font-bold text-white disabled:opacity-50">
-                {submittingRefund ? "Submitting..." : "Submit for Admin review"}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
     </div>
   );
 };

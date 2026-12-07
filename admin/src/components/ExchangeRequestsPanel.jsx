@@ -17,6 +17,7 @@ const STATUS_STYLES = {
   REQUESTED: "bg-amber-50 text-amber-800 border-amber-200",
   APPROVED: "bg-blue-50 text-blue-800 border-blue-200",
   NCM_SUBMISSION_UNKNOWN: "bg-orange-50 text-orange-800 border-orange-200",
+  NCM_WAYBILLS_VERIFYING: "bg-orange-50 text-orange-800 border-orange-200",
   NCM_CREATED: "bg-blue-50 text-blue-800 border-blue-200",
   RETURN_PICKUP_COMPLETE: "bg-cyan-50 text-cyan-800 border-cyan-200",
   RETURN_RECEIVED: "bg-indigo-50 text-indigo-800 border-indigo-200",
@@ -42,6 +43,7 @@ const ExchangeRequestsPanel = ({ token }) => {
   const [replacementCodAmounts, setReplacementCodAmounts] = useState({});
   const [inspectionForms, setInspectionForms] = useState({});
   const [ncmResolutionForms, setNcmResolutionForms] = useState({});
+  const [manualWaybillForms, setManualWaybillForms] = useState({});
   const [createForm, setCreateForm] = useState({ orderId: "", productId: "", size: "", color: "", quantity: 1, reasonCode: "DEFECTIVE", reasonDetails: "" });
   const [showCreateForm, setShowCreateForm] = useState(false);
 
@@ -73,8 +75,15 @@ const ExchangeRequestsPanel = ({ token }) => {
       });
       if (response.data.success) {
         const request = response.data.request;
-        if (response.data.partial) toast.warning(response.data.message || "NCM exchange history was only partially reconciled. Review skipped entries.");
-        else if (request?.status === "NCM_REJECTED") toast.error(request.ncmSubmissionError || "NCM rejected the exchange request");
+        const latestStatuses = response.data.latestNcmStatuses;
+        const latestStatusMessage = latestStatuses
+          ? `Latest NCM statuses · Return: ${latestStatuses.return || "none"} · Replacement: ${latestStatuses.replacement || "none"}`
+          : "";
+        if (response.data.partial) {
+          toast.warning(`${response.data.message || "NCM exchange history was only partially reconciled. Review skipped entries."}${path === "reconcile" ? ` ${latestStatusMessage}` : ""}`);
+        } else if (path === "reconcile" && latestStatuses) {
+          toast.success(latestStatusMessage);
+        } else if (request?.status === "NCM_REJECTED") toast.error(request.ncmSubmissionError || "NCM rejected the exchange request");
         else if (request?.status === "NCM_SUBMISSION_UNKNOWN") toast.warning("NCM outcome is unknown. Reconcile with the carrier before retrying.");
         else if (request?.status === "APPROVED_FOR_DISTRIBUTOR") toast.success("Exchange approved and assigned to the distributor for return pickup and replacement delivery.");
         else if (response.data.ncmSubmission === "AWAITING_DISTRIBUTOR_SETTLEMENT") toast.info("Exchange approved. NCM submission will start after the distributor payment or refund is verified.");
@@ -160,13 +169,33 @@ const ExchangeRequestsPanel = ({ token }) => {
           Number(request.priceDifference || 0) - Number(request.priceDifferenceCodAmount || 0),
         );
         const inspection = inspectionForms[request.id] || { result: "RESTOCKABLE", notes: "" };
-        const ncmResolution = ncmResolutionForms[request.id] || { outcome: "FOUND", ncmReturnOrderId: "", ncmReplacementOrderId: "", reason: "" };
+        const ncmResolution = ncmResolutionForms[request.id] || {
+          outcome: "FOUND",
+          ncmReturnOrderId: "",
+          ncmReplacementOrderId: "",
+          returnPickupMode: "CUSTOMER_DOOR_PICKUP",
+          reason: "",
+        };
+        const manualWaybills = manualWaybillForms[request.id] || {
+          ncmReturnOrderId: "",
+          ncmReplacementOrderId: "",
+          returnPickupMode: "CUSTOMER_DOOR_PICKUP",
+          reason: "",
+        };
         const isNcmRoute = request.deliveryRoute === "NCM";
         const isDistributorRoute = request.deliveryRoute === "DISTRIBUTOR";
         const awaitingDistributorSettlement = isNcmRoute &&
           request.status === "APPROVED" &&
           Number(request.priceDifference || 0) < 0 &&
           !request.distributorCashEvents?.some((event) => event.status === "VERIFIED");
+        const hasNcmCreateAttempt = request.ncmAttempts?.some((attempt) => attempt.operation === "CREATE_EXCHANGE");
+        const canSubmitApprovedNcm = isNcmRoute &&
+          request.status === "APPROVED" &&
+          !awaitingDistributorSettlement &&
+          !request.ncmReturnOrderId &&
+          !request.ncmReplacementOrderId &&
+          !request.ncmSubmissionAttemptedAt &&
+          !hasNcmCreateAttempt;
         const statusClass = STATUS_STYLES[request.status] || "bg-slate-50 text-slate-700 border-slate-200";
         const canInspect = isNcmRoute && request.manufacturerReceivedAt && !request.inspectedAt;
         const canRetryReturnPickupAddress = isNcmRoute &&
@@ -183,6 +212,13 @@ const ExchangeRequestsPanel = ({ token }) => {
         const canResolveNcm = isNcmRoute && (request.status === "NCM_SUBMISSION_UNKNOWN" || (
           request.status === "SUBMITTING" && Date.now() - new Date(request.ncmSubmissionAttemptedAt || 0).getTime() >= 120000
         ));
+        const canRecoverWaybillVerification = isNcmRoute &&
+          request.status === "NCM_WAYBILLS_VERIFYING" &&
+          Date.now() - new Date(request.updatedAt || 0).getTime() >= 120000;
+        const canManuallyRegisterWaybills = isNcmRoute &&
+          (request.status === "NCM_REJECTED" || canRecoverWaybillVerification);
+        const registeredWaybillsEvent = request.events?.filter((event) => event.eventType === "NCM_EXCHANGE_WAYBILLS_REGISTERED").at(-1);
+        const registeredReturnPickupMode = registeredWaybillsEvent?.metadata?.returnPickupMode;
         const requestEvent = request.events?.find((event) => event.eventType === "REQUESTED");
         const marketingCardReward = requestEvent?.metadata?.marketingCardReward;
 
@@ -322,7 +358,7 @@ const ExchangeRequestsPanel = ({ token }) => {
 
             {isNcmRoute && (request.ncmReturnOrderId || request.ncmReplacementOrderId) && (
               <div className="rounded-md bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
-                NCM return #{request.ncmReturnOrderId || "Pending"} · Pickup: {request.returnPickupStatus || "Pending"} · Replacement #{request.ncmReplacementOrderId || "Pending"} · {request.replacementStatus || "Pending"} · Charge payer: {request.ncmChargePayer || "MERCHANT"}
+                NCM return #{request.ncmReturnOrderId || "Pending"} · Pickup: {request.returnPickupStatus || "Pending"} · Replacement #{request.ncmReplacementOrderId || "Pending"} · {request.replacementStatus || "Pending"} · Customer-origin mode: {registeredReturnPickupMode ? readable(registeredReturnPickupMode) : "NCM exchange default"} · Charge payer: {request.ncmChargePayer || "MERCHANT"}
               </div>
             )}
             {request.originalPaperBillRequested && (
@@ -367,6 +403,9 @@ const ExchangeRequestsPanel = ({ token }) => {
             {isNcmRoute && request.status === "SUBMITTING" && !canResolveNcm && (
               <p className="text-xs text-orange-900 bg-orange-50 border border-orange-200 rounded-md p-2">NCM submission is still being confirmed. Manual resolution becomes available after two minutes.</p>
             )}
+            {isNcmRoute && request.status === "NCM_WAYBILLS_VERIFYING" && !canRecoverWaybillVerification && (
+              <p className="text-xs text-orange-900 bg-orange-50 border border-orange-200 rounded-md p-2">NCM waybill labels are being checked. Wait for verification to finish before retrying.</p>
+            )}
             {canResolveNcm && (
               <div className="space-y-2 rounded-md bg-orange-50 border border-orange-200 p-3">
                 <p className="text-xs text-orange-900">NCM may have created this exchange. Check the NCM portal before resolving; do not retry an unknown request.</p>
@@ -376,6 +415,10 @@ const ExchangeRequestsPanel = ({ token }) => {
                     <option value="NOT_CREATED">NCM confirms no exchange was created</option>
                   </select>
                   {ncmResolution.outcome === "FOUND" && <>
+                    <select value={ncmResolution.returnPickupMode} onChange={(event) => setNcmResolutionForms({ ...ncmResolutionForms, [request.id]: { ...ncmResolution, returnPickupMode: event.target.value } })} className="border border-orange-300 rounded-md px-2 py-2 text-xs">
+                      <option value="CUSTOMER_DOOR_PICKUP">Customer door pickup</option>
+                      <option value="CUSTOMER_DROPOFF_AT_BRANCH">Customer drops off at NCM branch</option>
+                    </select>
                     <input type="number" min="1" value={ncmResolution.ncmReturnOrderId} onChange={(event) => setNcmResolutionForms({ ...ncmResolutionForms, [request.id]: { ...ncmResolution, ncmReturnOrderId: event.target.value } })} className="border border-orange-300 rounded-md px-3 py-2 text-xs" placeholder="NCM return order ID" />
                     <input type="number" min="1" value={ncmResolution.ncmReplacementOrderId} onChange={(event) => setNcmResolutionForms({ ...ncmResolutionForms, [request.id]: { ...ncmResolution, ncmReplacementOrderId: event.target.value } })} className="border border-orange-300 rounded-md px-3 py-2 text-xs" placeholder="NCM replacement order ID" />
                   </>}
@@ -405,11 +448,43 @@ const ExchangeRequestsPanel = ({ token }) => {
               </div>
             )}
 
-            {isNcmRoute && request.status === "NCM_REJECTED" && (
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <button disabled={busyId === request.id} onClick={() => postAction(request.id, "retry-ncm", {}, "Exchange resubmission attempted")} className="px-3 py-2 rounded-md bg-slate-900 text-white text-xs font-bold disabled:opacity-50">Retry NCM after verified rejection</button>
-                <button disabled={busyId === request.id || decisionReason.trim().length < 3} onClick={() => postAction(request.id, "decision", { decision: "REJECT", reason: decisionReason }, "Exchange request closed; card unlocked")} className="px-3 py-2 rounded-md border border-rose-300 text-rose-800 text-xs font-bold disabled:opacity-50">Close exchange request</button>
-                <input value={decisionReason} onChange={(event) => setDecisionReasons({ ...decisionReasons, [request.id]: event.target.value })} className="min-w-0 flex-1 border border-slate-300 rounded-md px-3 py-2 text-xs" placeholder="Reason for closing" />
+            {canSubmitApprovedNcm && (
+              <div className="flex flex-col gap-2 rounded-md border border-blue-200 bg-blue-50 p-3 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-xs text-blue-950">
+                  Approval is saved, but no NCM submission or waybill is recorded. If NCM confirms no exchange exists, retry this same approved request.
+                </p>
+                <button
+                  disabled={busyId === request.id}
+                  onClick={() => postAction(request.id, "retry-ncm", {}, "Exchange submitted to NCM")}
+                  className="shrink-0 rounded-md bg-blue-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+                >
+                  Retry NCM submission
+                </button>
+              </div>
+            )}
+
+            {canManuallyRegisterWaybills && (
+              <div className="space-y-2">
+                {request.status === "NCM_REJECTED" && <div className="flex flex-col gap-2 sm:flex-row">
+                  <button disabled={busyId === request.id} onClick={() => postAction(request.id, "retry-ncm", {}, "Exchange resubmission attempted")} className="px-3 py-2 rounded-md bg-slate-900 text-white text-xs font-bold disabled:opacity-50">Retry automatic NCM exchange</button>
+                  <button disabled={busyId === request.id || decisionReason.trim().length < 3} onClick={() => postAction(request.id, "decision", { decision: "REJECT", reason: decisionReason }, "Exchange request closed; card unlocked")} className="px-3 py-2 rounded-md border border-rose-300 text-rose-800 text-xs font-bold disabled:opacity-50">Close exchange request</button>
+                  <input value={decisionReason} onChange={(event) => setDecisionReasons({ ...decisionReasons, [request.id]: event.target.value })} className="min-w-0 flex-1 border border-slate-300 rounded-md px-3 py-2 text-xs" placeholder="Reason for closing" />
+                </div>}
+                <div className="grid gap-2 rounded-md border border-blue-200 bg-blue-50 p-3 sm:grid-cols-2">
+                  <p className="text-[11px] text-blue-950 sm:col-span-2">If NCM confirms automatic creation was rejected, create the exchange in the NCM portal from the original waybill, choose the customer-origin mode, then enter both generated IDs. Include the NCM branch in your note for branch drop-off. The app verifies both labels&apos; recipient/COD; the pickup origin/mode remains Admin-attested because the documented labels do not expose it.</p>
+                  <select value={manualWaybills.returnPickupMode} onChange={(event) => setManualWaybillForms({ ...manualWaybillForms, [request.id]: { ...manualWaybills, returnPickupMode: event.target.value } })} className="border border-blue-300 rounded-md px-2 py-2 text-xs">
+                    <option value="CUSTOMER_DOOR_PICKUP">Customer door pickup</option>
+                    <option value="CUSTOMER_DROPOFF_AT_BRANCH">Customer drops off at NCM branch</option>
+                  </select>
+                  <input type="number" min="1" value={manualWaybills.ncmReturnOrderId} onChange={(event) => setManualWaybillForms({ ...manualWaybillForms, [request.id]: { ...manualWaybills, ncmReturnOrderId: event.target.value } })} className="border border-blue-300 rounded-md px-3 py-2 text-xs" placeholder="NCM return waybill ID" />
+                  <input type="number" min="1" value={manualWaybills.ncmReplacementOrderId} onChange={(event) => setManualWaybillForms({ ...manualWaybillForms, [request.id]: { ...manualWaybills, ncmReplacementOrderId: event.target.value } })} className="border border-blue-300 rounded-md px-3 py-2 text-xs" placeholder="NCM replacement waybill ID" />
+                  <input value={manualWaybills.reason} onChange={(event) => setManualWaybillForms({ ...manualWaybillForms, [request.id]: { ...manualWaybills, reason: event.target.value } })} className="border border-blue-300 rounded-md px-3 py-2 text-xs sm:col-span-2" placeholder="What did you verify in the NCM portal?" />
+                  <button
+                    disabled={busyId === request.id || !manualWaybills.ncmReturnOrderId || !manualWaybills.ncmReplacementOrderId || manualWaybills.reason.trim().length < 5}
+                    onClick={() => postAction(request.id, "ncm-waybills", manualWaybills, "NCM exchange waybills verified and registered")}
+                    className="justify-self-start rounded-md bg-blue-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50 sm:col-span-2"
+                  >Verify &amp; register waybills</button>
+                </div>
               </div>
             )}
             {canRetryReturnPickupAddress && (
@@ -421,8 +496,8 @@ const ExchangeRequestsPanel = ({ token }) => {
                 Retry NCM waybill setup
               </button>
             )}
-            {isNcmRoute && request.ncmReturnOrderId && request.ncmReplacementOrderId && request.status !== "COMPLETED" && (
-              <button disabled={busyId === request.id} onClick={() => postAction(request.id, "reconcile", {}, "NCM exchange statuses refreshed")} className="px-3 py-2 rounded-md border border-slate-300 text-slate-700 text-xs font-bold disabled:opacity-50">Reconcile NCM statuses</button>
+            {isNcmRoute && request.ncmReturnOrderId && request.ncmReplacementOrderId && (
+              <button disabled={busyId === request.id} onClick={() => postAction(request.id, "reconcile", {}, "NCM exchange statuses refreshed")} className="px-3 py-2 rounded-md border border-slate-300 text-slate-700 text-xs font-bold disabled:opacity-50">Reconcile latest NCM statuses</button>
             )}
 
             {canInspect && (

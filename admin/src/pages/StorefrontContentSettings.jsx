@@ -216,19 +216,36 @@ const StorefrontContentSettings = ({ token }) => {
       <header>
         <p className="text-xs font-bold uppercase tracking-[0.16em] text-indigo-600">Platform settings</p>
         <h1 className="mt-1 text-2xl font-black text-slate-950">Storefront content</h1>
-        <p className="mt-2 text-sm text-slate-600">Manage the storefront announcement, footer, About page, policy/benefit cards, and sign-up Terms &amp; Conditions from one place.</p>
+        <p className="mt-2 text-sm text-slate-600">Manage the storefront name, announcement, footer, About page, policy/benefit cards, and sign-up Terms &amp; Conditions from one place.</p>
       </header>
+
+      <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+        <div>
+          <h2 className="text-base font-bold text-slate-900">Storefront name</h2>
+          <p className="mt-1 text-xs text-slate-500">Used across the customer storefront, page titles, sharing metadata, and customer invoices. Admin and other portals keep their own names.</p>
+        </div>
+        <label className="block text-sm font-semibold text-slate-700">
+          Company or store name
+          <input
+            value={content.storeName}
+            onChange={(event) => updateAnnouncement("storeName", event.target.value)}
+            maxLength={120}
+            required
+            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal"
+          />
+        </label>
+      </section>
 
       <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
         <div>
           <h2 className="text-base font-bold text-slate-900">Storefront logo</h2>
-          <p className="mt-1 text-xs text-slate-500">The selected logo is shared by the storefront header and footer.</p>
+          <p className="mt-1 text-xs text-slate-500">The selected logo is shared by the storefront header and footer. Without a custom logo, the storefront name is shown as a text wordmark. Upload a matching logo if its artwork contains an older name.</p>
         </div>
         <div className="flex flex-wrap items-center gap-4">
           <div className="flex h-24 w-48 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-3">
             {content.logoImage
               ? <img src={content.logoImage} alt="Current storefront logo preview" className="max-h-full max-w-full object-contain" />
-              : <span className="text-center text-xs text-slate-500">Bundled storefront logo is currently in use</span>}
+              : <span className="text-center text-xs text-slate-500">Store name wordmark is currently in use</span>}
           </div>
           <div>
             <input

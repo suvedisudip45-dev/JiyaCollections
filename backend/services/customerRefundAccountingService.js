@@ -1,0 +1,60 @@
+import { Prisma } from "@prisma/client";
+import { postCustomerReturnAccounting } from "./accountingPostingEngine.js";
+
+const fail = (message, code) => Object.assign(new Error(message), { code, statusCode: 409 });
+
+export const postAdminCustomerRefundAccounting = async ({
+  client,
+  returnRecord,
+  restockedInventoryCost = 0,
+  damagedInventoryCost = 0,
+  postAccounting = postCustomerReturnAccounting,
+}) => {
+  if (!client || !returnRecord?.id) {
+    throw fail("A transaction and saved customer return are required to post its refund.", "RETURN_REFUND_CONTEXT_REQUIRED");
+  }
+  const refundAmount = new Prisma.Decimal(String(
+    returnRecord.approvedRefundAmount ?? returnRecord.totalRefundAmount ?? 0,
+  )).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  if (!refundAmount.isFinite() || refundAmount.isNegative()) {
+    throw fail("Approved customer refund must be a non-negative amount.", "RETURN_REFUND_AMOUNT_INVALID");
+  }
+
+  let payable = null;
+  const customerName = returnRecord.customerName || "Customer";
+  if (refundAmount.greaterThan(0)) {
+    payable = await client.accountPayable.findFirst({
+      where: { referenceType: "CUSTOMER_REFUND", referenceId: returnRecord.id },
+    });
+    if (payable) {
+      if (!new Prisma.Decimal(String(payable.totalAmount)).equals(refundAmount)) {
+        throw fail("The existing customer refund payable does not match the approved refund amount.", "RETURN_REFUND_PAYABLE_MISMATCH");
+      }
+    } else {
+      payable = await client.accountPayable.create({
+        data: {
+          title: `Customer Refund: RMA #${returnRecord.id.slice(0, 8)} (${customerName})`,
+          payeeName: customerName,
+          category: "OPERATING_EXPENSE",
+          referenceType: "CUSTOMER_REFUND",
+          referenceId: returnRecord.id,
+          totalAmount: refundAmount,
+          paidAmount: 0,
+          remainingBalance: refundAmount,
+          status: "UNPAID",
+          priority: "HIGH",
+          notes: "Admin-approved customer refund. Settle this payable to pay the customer.",
+        },
+      });
+    }
+  }
+
+  const journalEntry = await postAccounting({
+    ...returnRecord,
+    totalRefundAmount: refundAmount,
+    restockedInventoryCost,
+    damagedInventoryCost,
+  }, { recordAsPayable: true, client });
+
+  return { payable, journalEntry };
+};

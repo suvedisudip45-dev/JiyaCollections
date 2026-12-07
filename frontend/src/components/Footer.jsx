@@ -1,16 +1,19 @@
 /* eslint-disable no-unused-vars */
 import React, { useContext } from "react";
 import { Link } from "react-router-dom";
-import { assets } from "../assets/assets";
 import { ShopContext } from "../context/ShopContext";
+import { getStorefrontName } from "../constants/storefrontContent";
 
 const Footer = () => {
   const { storefrontContent } = useContext(ShopContext);
+  const storeName = getStorefrontName(storefrontContent);
   return (
     <footer className="mt-20 border-t border-[#d9d6cc] pt-8 text-sm sm:mt-24 sm:pt-10 lg:mt-28 lg:pt-12">
       <div className="storefront-section storefront-footer-content grid gap-8 pb-8 sm:grid-cols-2 sm:gap-10 sm:pb-10 lg:grid-cols-[2fr_1fr_1fr] lg:gap-12 lg:pb-12">
         <div className="min-w-0">
-          <img className="mb-4 w-32 sm:mb-5" src={storefrontContent?.logoImage || assets.logo} alt="Aashrit Corner" />
+          {storefrontContent?.logoImage
+            ? <img className="mb-4 w-32 sm:mb-5" src={storefrontContent.logoImage} alt={storeName} />
+            : <p className="mb-4 font-display text-lg font-bold tracking-tight text-[var(--ink)] sm:mb-5">{storeName}</p>}
           {storefrontContent?.footerDescription?.trim() && (
             <p className="w-full max-w-md text-xs leading-6 text-[#77776e] sm:text-sm sm:leading-7">
               {storefrontContent.footerDescription}
@@ -22,7 +25,7 @@ const Footer = () => {
           <ul className="flex flex-col gap-3 text-[#77776e]">
             <li><Link to="/" className="transition-colors hover:text-[var(--ink)]">Home</Link></li>
             <li><Link to="/shop" className="transition-colors hover:text-[var(--ink)]">Shop clothing</Link></li>
-            <li><Link to="/about" className="transition-colors hover:text-[var(--ink)]">About Aashrit Corner</Link></li>
+            <li><Link to="/about" className="transition-colors hover:text-[var(--ink)]">About {storeName}</Link></li>
             <li><Link to="/contact" className="transition-colors hover:text-[var(--ink)]">Contact</Link></li>
           </ul>
         </div>
@@ -36,7 +39,7 @@ const Footer = () => {
       </div>
       <div className="border-t border-[#d9d6cc] px-4 sm:px-6">
         <p className="py-5 text-center text-xs text-[#96958c]">
-          Copyright 2026 @ Aasha Technologies - All Rights Reserved.
+          Copyright 2026 @ {storeName} - All Rights Reserved.
         </p>
       </div>
     </footer>

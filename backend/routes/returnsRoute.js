@@ -28,7 +28,6 @@ import {
   customerCreateReturnRequest,
   customerListReturnRequests,
   manufacturerListReturnRequests,
-  distributorSubmitCustomerRefund,
 } from "../controllers/customerReturnWorkflowController.js";
 import {
   adminDecideExchangeRequest,
@@ -36,6 +35,7 @@ import {
   adminListExchangeRequests,
   adminRecordExchangeInspection,
   adminResolveUnknownExchange,
+  adminRegisterExchangeNcmWaybills,
   adminReconcileExchange,
   adminRetryExchangeSubmission,
   customerCreateExchangeRequest,
@@ -71,20 +71,13 @@ returnsRouter.post("/exchange/admin/:id/retry-ncm", authenticate, authorize("exc
 returnsRouter.post("/exchange/admin/:id/reconcile", authenticate, authorize("exchange:admin_reconcile"), adminReconcileExchange);
 returnsRouter.post("/exchange/admin/:id/inspection", authenticate, authorize("exchange:admin_review"), adminRecordExchangeInspection);
 returnsRouter.post("/exchange/admin/:id/resolve-ncm", authenticate, authorize("exchange:admin_review"), adminResolveUnknownExchange);
+returnsRouter.post("/exchange/admin/:id/ncm-waybills", authenticate, authorize("exchange:admin_review"), adminRegisterExchangeNcmWaybills);
 returnsRouter.post("/exchange/admin/:id/payment-review", authenticate, authorize("exchange:admin_review"), adminReviewExchangePaymentEvidence);
 
 // Customer Returns (RMA)
 returnsRouter.post("/customer/request", authenticate, authorize("returns:customer_create"), customerCreateReturnRequest);
 returnsRouter.get("/customer/requests", authenticate, authorize("returns:customer_read"), customerListReturnRequests);
 returnsRouter.get("/customer/manufacturer", authenticate, authorizeAny("distributor:delivery_return", "manufacturer:delivery_return", "returns:customer_read", "returns:admin_read"), setFulfillmentContext, manufacturerListReturnRequests);
-returnsRouter.post(
-  "/customer/distributor/:id/refund-payment",
-  authenticate,
-  authorize("distributor:delivery_return"),
-  setFulfillmentContext,
-  ...secureEvidenceUpload("evidence"),
-  distributorSubmitCustomerRefund,
-);
 returnsRouter.get("/customer/list", authenticate, authorize("returns:admin_read"), getCustomerReturns);
 returnsRouter.post("/customer/create", authenticate, authorize("returns:admin_create"), adminCreateReturnRequest);
 returnsRouter.get("/customer/admin/requests", authenticate, authorize("returns:admin_read"), adminListReturnRequests);

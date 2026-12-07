@@ -22,7 +22,7 @@ const distributor = {
   province: "Bagmati Province",
 };
 
-test("NCM return redirect uses distributor pickup details, not the customer or business address", () => {
+test("NCM return redirect uses the original distributor's registered address", () => {
   const payload = buildNcmDistributorPickupRedirectPayload({
     ncmOrderId: 1234,
     vendorReference: "JIYA-ORDER-1234",
@@ -33,10 +33,11 @@ test("NCM return redirect uses distributor pickup details, not the customer or b
     pk: 1234,
     name: "Warehouse Contact",
     phone: "9811111111",
-    address: "Warehouse Road, Ward 4, Business office address, Lalitpur, Bagmati Province",
+    address: "Business office address, Lalitpur, Bagmati Province",
     vendorOrderid: "JIYA-ORDER-1234",
   });
   assert.doesNotMatch(payload.address, /Customer/);
+  assert.doesNotMatch(payload.address, /Warehouse Road/);
 });
 
 test("NCM return redirect rejects an incomplete distributor pickup profile", () => {
@@ -105,7 +106,7 @@ test("NCM return redirect reports provider rejection instead of treating it as s
     { code: "NCM_RETURN_PICKUP_ADDRESS_UPDATE_FAILED", statusCode: 502 },
   );
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].address, "Warehouse Road, Ward 4, Business office address, Lalitpur, Bagmati Province");
+  assert.equal(calls[0].address, "Business office address, Lalitpur, Bagmati Province");
 });
 
 test("exchange return pickup redirect normalizes COD while keeping the distributor pickup recipient", async () => {

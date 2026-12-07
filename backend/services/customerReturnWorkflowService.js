@@ -7,10 +7,10 @@ import {
   getOrderStatus,
 } from "./ncmClient.js";
 import { syncProductStock } from "./stockSyncService.js";
-import { postCustomerReturnAccounting } from "./accountingPostingEngine.js";
+import { postAdminCustomerRefundAccounting } from "./customerRefundAccountingService.js";
 import { applyCollaborationReturnAdjustments } from "./collaborationSalesService.js";
 import { recordSystemAudit } from "./auditService.js";
-import { resolveReturnExchangeRoute } from "./returnExchangeRouting.js";
+import { getOriginalDeliveryDistributorId, resolveReturnExchangeRoute } from "./returnExchangeRouting.js";
 import {
   restoreMarketingCardRewardAfterReturnRejection,
   suspendMarketingCardRewardForReturn,
@@ -217,7 +217,10 @@ const getOrderForRequest = async ({ orderId, customerId }) => {
   if (delivery.route === "NCM" && (!Number.isInteger(ncmOrderId) || ncmOrderId <= 0)) {
     throw fail("The original delivery has no NCM order ID, so a carrier return cannot be created.", "NCM_ORDER_ID_MISSING", 409);
   }
-  return { ...order, assignment, deliveryRoute: delivery.route, distributorId: delivery.distributorId, ncmOrderId: delivery.route === "NCM" ? ncmOrderId : null };
+  const distributorId = delivery.route === "NCM"
+    ? getOriginalDeliveryDistributorId({ deliveryOrder: order.deliveryOrder, assignment })
+    : delivery.distributorId;
+  return { ...order, assignment, deliveryRoute: delivery.route, distributorId, ncmOrderId: delivery.route === "NCM" ? ncmOrderId : null };
 };
 
 export const createCustomerReturnRequest = async ({ orderId, customerId, adminId, actorRole = "CUSTOMER", requestKey, reason, items }) => {
@@ -403,7 +406,12 @@ export const listAdminCustomerReturns = async ({ skip = 0, take = 30, status }) 
   const [orders, assignments, journals] = await Promise.all([
     orderIds.length ? prisma.order.findMany({
       where: { id: { in: orderIds } },
-      select: { id: true, amount: true, date: true },
+      select: {
+        id: true,
+        amount: true,
+        date: true,
+        deliveryOrder: { select: { distributorId: true } },
+      },
     }) : [],
     orderIds.length ? prisma.orderAssignment.findMany({
       where: { orderId: { in: orderIds } },
@@ -444,6 +452,16 @@ export const listAdminCustomerReturns = async ({ skip = 0, take = 30, status }) 
       orderBy: { transactionDate: "desc" },
     }) : [],
   ]);
+  const originalDistributorIds = [...new Set(returns.map((record) => (
+    orders.find((order) => order.id === record.orderId)?.deliveryOrder?.distributorId || record.distributorId
+  )).filter(Boolean))];
+  const returnDistributors = originalDistributorIds.length
+    ? await prisma.distributor.findMany({
+      where: { id: { in: originalDistributorIds } },
+      select: { id: true, ...NCM_DISTRIBUTOR_PICKUP_SELECT },
+    })
+    : [];
+  const returnDistributorsById = new Map(returnDistributors.map((distributor) => [distributor.id, distributor]));
   const accountingPeriodIds = [...new Set(journals.map((journal) => journal.accountingPeriodId).filter(Boolean))];
   const fiscalYearIds = [...new Set(journals.map((journal) => journal.fiscalYearId).filter(Boolean))];
   const [accountingPeriods, fiscalYears] = await Promise.all([
@@ -482,6 +500,9 @@ export const listAdminCustomerReturns = async ({ skip = 0, take = 30, status }) 
       ...record,
       order: ordersById.get(record.orderId) || null,
       assignedDistributor: assignmentsByOrderId.get(record.orderId) || null,
+      returnDistributor: returnDistributorsById.get(
+        ordersById.get(record.orderId)?.deliveryOrder?.distributorId || record.distributorId,
+      ) || null,
       journalEntry: journalsByReturnId.get(record.id) || null,
     })),
     total,
@@ -520,12 +541,19 @@ export const registerNcmCustomerReturnWaybill = async ({
   returnId,
   adminId,
   ncmReturnOrderId,
+  pickupMode,
   reason = "",
 }) => {
   const parsedNcmOrderId = Number(ncmReturnOrderId);
   if (!Number.isSafeInteger(parsedNcmOrderId) || parsedNcmOrderId <= 0) {
     throw fail("Enter a valid NCM return-waybill ID.", "NCM_RETURN_ORDER_ID_REQUIRED", 400);
   }
+  const suppliedPickupMode = String(pickupMode || "").trim();
+  const normalizedPickupMode = suppliedPickupMode.toUpperCase();
+  if (suppliedPickupMode && !["CUSTOMER_DOOR_PICKUP", "CUSTOMER_DROPOFF_AT_BRANCH"].includes(normalizedPickupMode)) {
+    throw fail("Pickup mode must be customer door pickup or customer drop-off at an NCM branch.", "NCM_RETURN_PICKUP_MODE_INVALID", 400);
+  }
+  const verificationNote = String(reason || "").trim() || "Admin submitted an NCM-created waybill for label verification.";
   const registration = await prisma.$transaction(async (tx) => {
     const current = await tx.customerReturn.findUnique({ where: { id: returnId } });
     if (!current) throw fail("Return request not found.", "RETURN_NOT_FOUND", 404);
@@ -536,7 +564,7 @@ export const registerNcmCustomerReturnWaybill = async ({
     if (!["APPROVED_BY_ADMIN", "NCM_REJECTED", "NCM_SUBMISSION_UNKNOWN", "SUBMITTING"].includes(current.lifecycleStatus)) {
       throw fail("Approve the return before registering its NCM reverse waybill.", "RETURN_NOT_SUBMITTABLE", 409);
     }
-    if (current.deliveryRoute !== "NCM" || !current.distributorId) {
+    if (current.deliveryRoute !== "NCM") {
       throw fail("An assigned distributor is required for this NCM return.", "NCM_RETURN_DISTRIBUTOR_REQUIRED", 409);
     }
     if (current.originalNcmOrderId === parsedNcmOrderId) {
@@ -549,7 +577,7 @@ export const registerNcmCustomerReturnWaybill = async ({
     ) {
       throw fail("The previous NCM operation may still be in progress. Wait two minutes before registering a waybill.", "NCM_SUBMISSION_STILL_ACTIVE", 409);
     }
-    const [order, assignment, distributor, duplicateReturn, duplicateShipment] = await Promise.all([
+    const [order, assignment, duplicateReturn, duplicateExchange, duplicateShipment, duplicateDelivery] = await Promise.all([
       tx.order.findUnique({
         where: { id: current.orderId },
         include: { deliveryOrder: true },
@@ -558,27 +586,45 @@ export const registerNcmCustomerReturnWaybill = async ({
         where: { orderId: current.orderId },
         select: { distributorId: true },
       }),
-      tx.distributor.findUnique({
-        where: { id: current.distributorId },
-        select: NCM_DISTRIBUTOR_PICKUP_SELECT,
-      }),
       tx.customerReturn.findFirst({
         where: { ncmReturnOrderId: parsedNcmOrderId, id: { not: current.id } },
+        select: { id: true },
+      }),
+      tx.orderExchangeRequest.findFirst({
+        where: {
+          OR: [
+            { ncmReturnOrderId: parsedNcmOrderId },
+            { ncmReplacementOrderId: parsedNcmOrderId },
+          ],
+        },
         select: { id: true },
       }),
       tx.stockTransferShipment.findUnique({
         where: { ncmOrderId: String(parsedNcmOrderId) },
         select: { id: true },
       }),
+      tx.deliveryOrder.findFirst({
+        where: { ncmOrderId: parsedNcmOrderId },
+        select: { id: true },
+      }),
     ]);
-    if (!order?.deliveryOrder || assignment?.distributorId !== current.distributorId) {
+    const distributorId = getOriginalDeliveryDistributorId({
+      deliveryOrder: order?.deliveryOrder,
+      storedDistributorId: current.distributorId,
+      assignment,
+    });
+    if (!order?.deliveryOrder || !distributorId) {
       throw fail("The original order must still be assigned to this distributor.", "NCM_RETURN_DISTRIBUTOR_REQUIRED", 409);
     }
+    const distributor = await tx.distributor.findUnique({
+      where: { id: distributorId },
+      select: NCM_DISTRIBUTOR_PICKUP_SELECT,
+    });
     if (!distributor) {
       throw fail("The assigned distributor profile is unavailable.", "NCM_RETURN_DISTRIBUTOR_REQUIRED", 409);
     }
-    if (duplicateReturn || duplicateShipment) {
-      throw fail("This NCM waybill is already linked to another return or stock-transfer shipment.", "NCM_RETURN_ORDER_ID_CONFLICT", 409);
+    if (duplicateReturn || duplicateExchange || duplicateShipment || duplicateDelivery) {
+      throw fail("This NCM waybill is already linked to another delivery, return, exchange, or stock-transfer shipment.", "NCM_RETURN_ORDER_ID_CONFLICT", 409);
     }
     const expectedRecipient = getDistributorNcmPickupRecipient(distributor);
     const submittedAt = new Date();
@@ -591,7 +637,8 @@ export const registerNcmCustomerReturnWaybill = async ({
       ncmReturnOrderId: parsedNcmOrderId,
       expectedRecipient,
       expectedCodCharge: 0,
-      reversePickupMustStartAtCustomerAddress: true,
+      ...(normalizedPickupMode ? { pickupMode: normalizedPickupMode } : {}),
+      adminVerificationNote: verificationNote,
     };
     const claimed = await tx.customerReturn.updateMany({
       where: { id: current.id, lifecycleStatus: previousStatus },
@@ -621,12 +668,13 @@ export const registerNcmCustomerReturnWaybill = async ({
       toStatus: "SUBMITTING",
       actorId: adminId,
       actorRole: "ADMIN",
-      reason,
+      reason: verificationNote,
       metadata: verifiedRequest,
       idempotencyKey: attemptKey,
     });
     return {
       current,
+      distributorId,
       attempt,
       distributor,
       packageWeight: order.deliveryOrder.packageWeight,
@@ -698,7 +746,7 @@ export const registerNcmCustomerReturnWaybill = async ({
       throw fail("The return changed while its NCM waybill was being verified.", "RETURN_SUBMISSION_CONFLICT", 409);
     }
     const { transfer, shipment } = await createCustomerReturnStockTransfer(tx, {
-      returnRecord: registration.current,
+      returnRecord: { ...registration.current, distributorId: registration.distributorId },
       ncmOrderId: parsedNcmOrderId,
       ncmPayload,
       adminId,
@@ -707,6 +755,7 @@ export const registerNcmCustomerReturnWaybill = async ({
       where: { id: returnId },
       data: {
         lifecycleStatus: "NCM_RETURN_INITIATED",
+        distributorId: registration.distributorId,
         ncmReturnOrderId: parsedNcmOrderId,
         returnPickupStatus: "AWAITING_PICKUP",
         ncmDeliveryCharge: null,
@@ -735,14 +784,15 @@ export const registerNcmCustomerReturnWaybill = async ({
       toStatus: "NCM_RETURN_INITIATED",
       actorId: adminId,
       actorRole: "ADMIN",
-      reason,
+      reason: verificationNote,
       metadata: {
         ncmReturnOrderId: parsedNcmOrderId,
+        distributorId: registration.distributorId,
         stockTransferId: transfer.id,
         stockTransferShipmentId: shipment.id,
         destinationAddress: registration.expectedRecipient.address,
         codCharge: 0,
-        pickupAddressVerifiedByAdmin: true,
+        ...(normalizedPickupMode ? { pickupMode: normalizedPickupMode } : {}),
       },
       idempotencyKey: `${registration.attempt.id}:SUCCESS`,
     });
@@ -756,6 +806,7 @@ export const resolveUnknownCustomerReturn = async ({
   outcome,
   reason,
   ncmReturnOrderId,
+  pickupMode,
 }) => {
   const resolution = String(outcome || "").trim().toUpperCase();
   const resolutionReason = String(reason || "").trim();
@@ -767,6 +818,7 @@ export const resolveUnknownCustomerReturn = async ({
       returnId,
       adminId,
       ncmReturnOrderId,
+      pickupMode,
       reason: resolutionReason,
     });
   }
@@ -848,15 +900,22 @@ export const decideCustomerReturnRequest = async ({ returnId, adminId, actorCont
       if (!route || (current.deliveryRoute && current.deliveryRoute !== route.route)) {
         throw fail("The original delivery route has changed or is unavailable. Review the order before approving this return.", "RETURN_ROUTE_CHANGED", 409);
       }
+      const distributorId = route.route === "NCM"
+        ? getOriginalDeliveryDistributorId({
+          deliveryOrder,
+          storedDistributorId: current.distributorId,
+          assignment,
+        })
+        : route.distributorId;
       if (route.route === "DISTRIBUTOR" && current.distributorId !== route.distributorId) {
         throw fail("This return is not assigned to the current distributor. Review the order assignment.", "RETURN_DISTRIBUTOR_MISMATCH", 409);
       }
       if (route.route === "NCM") {
-        if (!assignment?.distributorId) {
+        if (!distributorId) {
           throw fail("An assigned distributor is required for the NCM return.", "NCM_RETURN_DISTRIBUTOR_REQUIRED", 409);
         }
         const distributor = await tx.distributor.findUnique({
-          where: { id: assignment.distributorId },
+          where: { id: distributorId },
           select: NCM_DISTRIBUTOR_PICKUP_SELECT,
         });
         getDistributorNcmPickupRecipient(distributor);
@@ -889,7 +948,7 @@ export const decideCustomerReturnRequest = async ({ returnId, adminId, actorCont
           ...(route.route === "NCM" ? { ncmChargePayer: "MERCHANT" } : {}),
           logisticsSettlementAmount: resolveReturnExchangeSettlementRate(shippingConfig, route.route, "RETURN"),
           deliveryRoute: route.route,
-          distributorId: route.distributorId,
+          distributorId,
         },
       });
       if (updated.count !== 1) throw fail("This return request was reviewed by another admin.", "RETURN_ALREADY_REVIEWED", 409);
@@ -903,7 +962,7 @@ export const decideCustomerReturnRequest = async ({ returnId, adminId, actorCont
         reason: decisionReason,
         metadata: {
           deliveryRoute: route.route,
-          distributorId: route.distributorId,
+          distributorId,
           refundPolicy: refundPolicy.snapshot,
         },
         idempotencyKey: `RETURN:${returnId}:${approvedStatus}`,
@@ -916,7 +975,7 @@ export const decideCustomerReturnRequest = async ({ returnId, adminId, actorCont
         afterState: {
           lifecycleStatus: approvedStatus,
           deliveryRoute: route.route,
-          distributorId: route.distributorId,
+          distributorId,
           approvedRefundAmount: refundPolicy.approvedRefundAmount.toFixed(2),
           ...(route.route === "NCM" ? { chargePayer: "MERCHANT" } : {}),
         },
@@ -1201,6 +1260,7 @@ export const inspectCustomerReturn = async ({ returnId, adminId, actorContext, r
       data: {
         lifecycleStatus: nextStatus,
         refundStatus: returnAccepted ? "PENDING" : "REJECTED",
+        ...(returnAccepted ? { refundMethod: "PAYABLE" } : {}),
         inventoryAction: inspection === "RESTOCKABLE" ? "RESTOCKED" : "WRITTEN_OFF_DAMAGED",
         inspectionResult: inspection,
         notes: inspectionNotes ? `${current.notes || ""}\nInspection: ${inspectionNotes}`.trim() : current.notes,
@@ -1216,39 +1276,25 @@ export const inspectCustomerReturn = async ({ returnId, adminId, actorContext, r
         client: tx,
       });
     }
-    const approvedRefundAmount = Number(current.approvedRefundAmount ?? current.totalRefundAmount ?? 0);
-    if (returnAccepted && approvedRefundAmount > 0 && current.deliveryRoute !== "DISTRIBUTOR") {
-      await tx.accountPayable.create({
-        data: {
-          title: `Customer Refund: RMA #${current.id.slice(0, 8)} (${current.customerName})`,
-          payeeName: current.customerName,
-          category: "OPERATING_EXPENSE",
-          referenceType: "CUSTOMER_REFUND",
-          referenceId: current.id,
-          totalAmount: current.approvedRefundAmount ?? current.totalRefundAmount,
-          paidAmount: 0,
-          remainingBalance: current.approvedRefundAmount ?? current.totalRefundAmount,
-          status: "UNPAID",
-          priority: "HIGH",
-          notes: `Approved customer return refund. NCM charge: ${current.ncmDeliveryCharge ?? "not supplied"}; payer: ${current.ncmChargePayer}.`,
-        },
-      });
-    }
     if (returnAccepted) await applyCollaborationReturnAdjustments({ orderId: current.orderId, items, returnedAt: now, client: tx });
     let accountingJournalEntry = null;
-    if (returnAccepted && current.deliveryRoute !== "DISTRIBUTOR") {
-      accountingJournalEntry = await postCustomerReturnAccounting({
-        ...updated,
-        totalRefundAmount: updated.approvedRefundAmount ?? updated.totalRefundAmount,
+    const approvedRefundAmount = Number(updated.approvedRefundAmount ?? updated.totalRefundAmount ?? 0);
+    if (returnAccepted) {
+      const refundAccounting = await postAdminCustomerRefundAccounting({
+        client: tx,
+        returnRecord: updated,
         restockedInventoryCost: inspection === "RESTOCKABLE" ? restockedInventoryCost : 0,
         damagedInventoryCost: inspection === "DAMAGED" ? damagedInventoryCost : 0,
-      }, { recordAsPayable: true, client: tx });
+      });
+      accountingJournalEntry = refundAccounting.journalEntry;
       if (accountingJournalEntry) {
         await tx.customerReturn.update({
           where: { id: current.id },
           data: {
             accountingJournalEntryId: accountingJournalEntry.id,
-            ...(approvedRefundAmount > 0 ? { taxCreditNoteNumber: `CN-${accountingJournalEntry.journalNumber}` } : {}),
+            ...(Number(updated.approvedRefundAmount ?? updated.totalRefundAmount ?? 0) > 0
+              ? { taxCreditNoteNumber: `CN-${accountingJournalEntry.journalNumber}` }
+              : {}),
           },
         });
       }
@@ -1321,10 +1367,24 @@ export const nextCustomerReturnNcmState = ({ currentStatus, currentPickupStatus,
   } else if (["arrived", "order arrived"].includes(statusText)) {
     returnPickupStatus = "ARRIVED_AT_DESTINATION";
     if (["NCM_RETURN_INITIATED", "RETURN_IN_TRANSIT"].includes(currentStatus)) lifecycleStatus = "RETURN_IN_TRANSIT";
-  } else if (["delivered", "delivery complete", "delivery completed", "returned", "returned to vendor", "sent to vendor"].includes(statusText)) {
+  } else if (["returned", "returned to vendor", "sent to vendor"].includes(statusText)) {
     if (
       currentStatus === "RETURN_IN_TRANSIT" ||
       currentStatus === "NCM_RETURN_INITIATED"
+    ) {
+      returnPickupStatus = "DELIVERED_TO_DISTRIBUTOR";
+      lifecycleStatus = "RECEIVED_AT_WAREHOUSE";
+    }
+  } else if (["delivered", "delivery complete", "delivery completed"].includes(statusText)) {
+    const pickupHasStarted = currentStatus === "RETURN_IN_TRANSIT" || [
+      "PICKUP_COMPLETE",
+      "SENT_FOR_DELIVERY",
+      "DISPATCHED",
+      "ARRIVED_AT_DESTINATION",
+    ].includes(String(currentPickupStatus || "").toUpperCase());
+    if (
+      pickupHasStarted &&
+      (currentStatus === "RETURN_IN_TRANSIT" || currentStatus === "NCM_RETURN_INITIATED")
     ) {
       returnPickupStatus = "DELIVERED_TO_DISTRIBUTOR";
       lifecycleStatus = "RECEIVED_AT_WAREHOUSE";
@@ -1368,7 +1428,7 @@ export const applyCustomerReturnNcmStatus = async ({
   const returnRecord = await prisma.customerReturn.findFirst({
     where: {
       requestKey: { not: null },
-      lifecycleStatus: { in: ["APPROVED_BY_ADMIN", "SUBMITTING", "NCM_SUBMISSION_UNKNOWN", "NCM_RETURN_INITIATED", "RETURN_IN_TRANSIT"] },
+      deliveryRoute: "NCM",
       ncmReturnOrderId: numericId,
     },
     orderBy: { createdAt: "desc" },
@@ -1376,7 +1436,11 @@ export const applyCustomerReturnNcmStatus = async ({
   if (!returnRecord) return false;
 
   const happenedAt = timestamp && !Number.isNaN(new Date(timestamp).getTime()) ? new Date(timestamp) : new Date();
-  if (returnRecord.ncmSubmissionAttemptedAt && happenedAt < returnRecord.ncmSubmissionAttemptedAt) return true;
+  if (
+    Number(returnRecord.ncmReturnOrderId) === Number(returnRecord.originalNcmOrderId) &&
+    returnRecord.ncmSubmissionAttemptedAt &&
+    happenedAt < returnRecord.ncmSubmissionAttemptedAt
+  ) return true;
   const { lifecycleStatus: nextStatus, returnPickupStatus: pickupStatus } = resolveCustomerReturnNcmState({
     currentStatus: returnRecord.lifecycleStatus,
     currentPickupStatus: returnRecord.returnPickupStatus,
@@ -1445,15 +1509,12 @@ export const applyCustomerReturnNcmStatus = async ({
 export const reconcileCustomerReturnNcmStatus = async ({ returnId, adminId = null }) => {
   const current = await prisma.customerReturn.findUnique({ where: { id: returnId } });
   if (!current) throw fail("Return request not found.", "RETURN_NOT_FOUND", 404);
-  if (
-    current.deliveryRoute !== "NCM" ||
-    !["NCM_RETURN_INITIATED", "RETURN_IN_TRANSIT"].includes(current.lifecycleStatus)
-  ) {
-    throw fail("Only an active NCM return can be reconciled with the carrier.", "RETURN_NCM_RECONCILIATION_NOT_ALLOWED", 409);
+  if (current.deliveryRoute !== "NCM") {
+    throw fail("Only NCM returns can be reconciled with the carrier.", "RETURN_NCM_RECONCILIATION_NOT_ALLOWED", 409);
   }
   const ncmOrderId = current.ncmReturnOrderId;
   if (!Number.isSafeInteger(Number(ncmOrderId)) || Number(ncmOrderId) <= 0) {
-    throw fail("The return has no valid NCM order ID to reconcile.", "RETURN_NCM_IDS_MISSING", 409);
+    throw fail("The return has no registered NCM waybill to reconcile.", "RETURN_NCM_IDS_MISSING", 409);
   }
 
   let response;
@@ -1521,14 +1582,14 @@ export const markCustomerReturnRefunded = async ({ returnId, adminId, actorConte
   const updated = await prisma.$transaction(async (tx) => {
     const current = await tx.customerReturn.findUnique({ where: { id: returnId } });
     if (!current || current.lifecycleStatus !== "REFUND_PENDING") throw fail("Only an inspected return awaiting refund can be marked refunded.", "RETURN_REFUND_NOT_READY", 409);
-    if (current.deliveryRoute === "DISTRIBUTOR") {
-      throw fail("Distributor-paid refunds must be submitted with payment evidence and verified by Admin.", "RETURN_REFUND_REVIEW_REQUIRED", 409);
+    const refundAmount = new Prisma.Decimal(String(current.approvedRefundAmount ?? current.totalRefundAmount ?? 0));
+    if (refundAmount.greaterThan(0)) {
+      const payable = await tx.accountPayable.findFirst({
+        where: { referenceType: "CUSTOMER_REFUND", referenceId: returnId },
+        orderBy: { createdAt: "desc" },
+      });
+      if (!payable || payable.status !== "SETTLED") throw fail("Settle the customer refund payable before completing the return.", "RETURN_REFUND_UNSETTLED", 409);
     }
-    const payable = await tx.accountPayable.findFirst({
-      where: { referenceType: "CUSTOMER_REFUND", referenceId: returnId },
-      orderBy: { createdAt: "desc" },
-    });
-    if (!payable || payable.status !== "SETTLED") throw fail("Settle the customer refund payable before completing the return.", "RETURN_REFUND_UNSETTLED", 409);
     const result = await tx.customerReturn.updateMany({
       where: { id: returnId, lifecycleStatus: "REFUND_PENDING", refundStatus: "PENDING" },
       data: { lifecycleStatus: "REFUNDED", refundStatus: "COMPLETED", completedAt: new Date() },
