@@ -11,6 +11,7 @@ import {
   reconcileCustomerExchange,
   resolveUnknownExchangeSubmission,
   submitApprovedExchange,
+  verifyNcmExchangeReplacementItems,
 } from "../services/orderExchangeService.js";
 import { processDistributorExchange } from "../services/distributorExchangeService.js";
 import {
@@ -126,6 +127,7 @@ export const adminListExchangeRequests = async (req, res) => {
       status: req.query.status,
       skip: pagination.skip,
       take: pagination.limit,
+      orderId: req.params.orderId || req.query.orderId,
     });
     return res.json({
       success: true,
@@ -209,9 +211,24 @@ export const adminRegisterExchangeNcmWaybills = async (req, res) => {
       ncmReturnOrderId: req.body.ncmReturnOrderId,
       ncmReplacementOrderId: req.body.ncmReplacementOrderId,
       returnPickupMode: req.body.returnPickupMode,
+      replacementItemsVerified: req.body.replacementItemsVerified,
       reason: req.body.reason,
     });
     return res.json({ success: true, request });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+export const adminVerifyExchangeNcmReplacement = async (req, res) => {
+  try {
+    const result = await verifyNcmExchangeReplacementItems({
+      requestId: req.params.id,
+      adminId: req.adminId,
+      reason: req.body.reason,
+      verifiedInNcmPortal: req.body.verifiedInNcmPortal,
+    });
+    return res.json({ success: true, ...result });
   } catch (error) {
     return sendError(res, error);
   }

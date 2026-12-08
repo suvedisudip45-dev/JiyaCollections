@@ -18,6 +18,7 @@ const STATUS_STYLES = {
   APPROVED: "bg-blue-50 text-blue-800 border-blue-200",
   NCM_SUBMISSION_UNKNOWN: "bg-orange-50 text-orange-800 border-orange-200",
   NCM_WAYBILLS_VERIFYING: "bg-orange-50 text-orange-800 border-orange-200",
+  NCM_MANUAL_REQUIRED: "bg-orange-50 text-orange-800 border-orange-200",
   NCM_CREATED: "bg-blue-50 text-blue-800 border-blue-200",
   RETURN_PICKUP_COMPLETE: "bg-cyan-50 text-cyan-800 border-cyan-200",
   RETURN_RECEIVED: "bg-indigo-50 text-indigo-800 border-indigo-200",
@@ -44,6 +45,7 @@ const ExchangeRequestsPanel = ({ token }) => {
   const [inspectionForms, setInspectionForms] = useState({});
   const [ncmResolutionForms, setNcmResolutionForms] = useState({});
   const [manualWaybillForms, setManualWaybillForms] = useState({});
+  const [replacementVerificationForms, setReplacementVerificationForms] = useState({});
   const [createForm, setCreateForm] = useState({ orderId: "", productId: "", size: "", color: "", quantity: 1, reasonCode: "DEFECTIVE", reasonDetails: "" });
   const [showCreateForm, setShowCreateForm] = useState(false);
 
@@ -85,6 +87,7 @@ const ExchangeRequestsPanel = ({ token }) => {
           toast.success(latestStatusMessage);
         } else if (request?.status === "NCM_REJECTED") toast.error(request.ncmSubmissionError || "NCM rejected the exchange request");
         else if (request?.status === "NCM_SUBMISSION_UNKNOWN") toast.warning("NCM outcome is unknown. Reconcile with the carrier before retrying.");
+        else if (request?.status === "NCM_MANUAL_REQUIRED") toast.warning("NCM requires manual exchange creation because it cannot apply the selected items or variant automatically.");
         else if (request?.status === "APPROVED_FOR_DISTRIBUTOR") toast.success("Exchange approved and assigned to the distributor for return pickup and replacement delivery.");
         else if (response.data.ncmSubmission === "AWAITING_DISTRIBUTOR_SETTLEMENT") toast.info("Exchange approved. NCM submission will start after the distributor payment or refund is verified.");
         else if (response.data.ncmSubmission === "NCM_CREATED") toast.success("Payment evidence verified and the NCM exchange was created.");
@@ -181,13 +184,21 @@ const ExchangeRequestsPanel = ({ token }) => {
           ncmReplacementOrderId: "",
           returnPickupMode: "CUSTOMER_DOOR_PICKUP",
           reason: "",
+          replacementItemsVerified: false,
+        };
+        const replacementVerification = replacementVerificationForms[request.id] || {
+          reason: "",
+          verifiedInNcmPortal: false,
         };
         const isNcmRoute = request.deliveryRoute === "NCM";
         const isDistributorRoute = request.deliveryRoute === "DISTRIBUTOR";
         const awaitingDistributorSettlement = isNcmRoute &&
-          request.status === "APPROVED" &&
           Number(request.priceDifference || 0) < 0 &&
-          !request.distributorCashEvents?.some((event) => event.status === "VERIFIED");
+          !request.distributorCashEvents?.some((event) =>
+            event.eventType === "EXCHANGE_DOWNGRADE_REFUND" &&
+            event.status === "VERIFIED" &&
+            Number(event.amount) === Math.abs(Number(request.priceDifference)),
+          );
         const hasNcmCreateAttempt = request.ncmAttempts?.some((attempt) => attempt.operation === "CREATE_EXCHANGE");
         const canSubmitApprovedNcm = isNcmRoute &&
           request.status === "APPROVED" &&
@@ -216,7 +227,11 @@ const ExchangeRequestsPanel = ({ token }) => {
           request.status === "NCM_WAYBILLS_VERIFYING" &&
           Date.now() - new Date(request.updatedAt || 0).getTime() >= 120000;
         const canManuallyRegisterWaybills = isNcmRoute &&
-          (request.status === "NCM_REJECTED" || canRecoverWaybillVerification);
+          !awaitingDistributorSettlement &&
+          (["NCM_REJECTED", "NCM_MANUAL_REQUIRED"].includes(request.status) || canRecoverWaybillVerification);
+        const canVerifyReplacement = isNcmRoute &&
+          request.ncmReplacementOrderId &&
+          request.ncmReplacementVerificationStatus !== "VERIFIED";
         const registeredWaybillsEvent = request.events?.filter((event) => event.eventType === "NCM_EXCHANGE_WAYBILLS_REGISTERED").at(-1);
         const registeredReturnPickupMode = registeredWaybillsEvent?.metadata?.returnPickupMode;
         const requestEvent = request.events?.find((event) => event.eventType === "REQUESTED");
@@ -233,6 +248,9 @@ const ExchangeRequestsPanel = ({ token }) => {
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 mt-1">Order #{request.order?.orderReference || request.orderId} · Requested {formatDate(request.createdAt)}</p>
+                <p className="mt-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                  Requested by {readable(requestEvent?.actorRole || "UNKNOWN")}
+                </p>
               </div>
               <p className="text-xs font-semibold text-slate-700">Lifetime returned units: {request.lifetimeReturnedUnits}</p>
             </div>
@@ -241,6 +259,11 @@ const ExchangeRequestsPanel = ({ token }) => {
               <p className="font-bold">
                 {isNcmRoute ? "NCM handles this exchange" : isDistributorRoute ? "Assigned distributor handles this exchange" : "Delivery route not recorded"}
               </p>
+              {isNcmRoute && request.ncmReplacementVerificationStatus && (
+                <p className="mt-2 font-semibold">
+                  NCM replacement verification: {readable(request.ncmReplacementVerificationStatus)}
+                </p>
+              )}
               <p className="mt-1">
                 {isNcmRoute
                   ? "NCM creates separate return and replacement waybills. The return leg uses zero COD; any approved upgrade difference is collected by NCM as COD on the replacement leg. NCM carrier fees remain merchant costs."
@@ -272,9 +295,11 @@ const ExchangeRequestsPanel = ({ token }) => {
                 )}
               </div>
             )}
-            {awaitingDistributorSettlement && (
+            {awaitingDistributorSettlement && ["APPROVED", "NCM_MANUAL_REQUIRED", "NCM_REJECTED"].includes(request.status) && (
               <p className="rounded-md border border-amber-200 bg-amber-50 p-2 text-xs font-semibold text-amber-900">
-              Approved; NCM submission is on hold until the distributor&apos;s exact-amount customer refund is verified.
+              {request.status === "APPROVED"
+                ? "NCM submission is on hold until the distributor's exact-amount customer refund is verified."
+                : "NCM waybill registration is on hold until the distributor's exact-amount customer refund is verified."}
               </p>
             )}
 
@@ -403,6 +428,52 @@ const ExchangeRequestsPanel = ({ token }) => {
             {isNcmRoute && request.status === "SUBMITTING" && !canResolveNcm && (
               <p className="text-xs text-orange-900 bg-orange-50 border border-orange-200 rounded-md p-2">NCM submission is still being confirmed. Manual resolution becomes available after two minutes.</p>
             )}
+            {isNcmRoute && request.status === "NCM_MANUAL_REQUIRED" && (
+              <p className="rounded-md border border-orange-300 bg-orange-50 p-3 text-xs text-orange-950">
+                NCM exchange-create accepts only the original waybill and cannot guarantee this selected item/variant. Create the approved exchange in NCM manually, then register both waybills below. Any downgrade refund must be verified first.
+              </p>
+            )}
+            {canVerifyReplacement && (
+              <div className="space-y-2 rounded-md border border-orange-300 bg-orange-50 p-3">
+                <p className="text-xs font-semibold text-orange-950">
+                  {request.ncmReplacementVerificationStatus === "MISMATCH"
+                    ? "The carrier details do not match the approved replacement. Resolve the discrepancy with NCM; Admin attestation cannot override a structured mismatch."
+                    : "Verify the product, variant, and quantity in NCM. If the carrier exposes matching item details, the service can verify them directly."}
+                </p>
+                <p className="text-[11px] text-orange-900">
+                  After confirming, reconcile the latest NCM statuses to apply any delivery update held during verification.
+                </p>
+                <input
+                  value={replacementVerification.reason}
+                  onChange={(event) => setReplacementVerificationForms({
+                    ...replacementVerificationForms,
+                    [request.id]: { ...replacementVerification, reason: event.target.value },
+                  })}
+                  className="w-full rounded-md border border-orange-300 px-3 py-2 text-xs"
+                  placeholder="What did you verify?"
+                />
+                {request.ncmReplacementVerificationStatus !== "MISMATCH" && (
+                  <label className="flex items-start gap-2 text-[11px] text-orange-950">
+                    <input
+                      type="checkbox"
+                      checked={replacementVerification.verifiedInNcmPortal}
+                      onChange={(event) => setReplacementVerificationForms({
+                        ...replacementVerificationForms,
+                        [request.id]: { ...replacementVerification, verifiedInNcmPortal: event.target.checked },
+                      })}
+                    />
+                    I verified the actual replacement product, variant, and quantity in NCM.
+                  </label>
+                )}
+                <button
+                disabled={busyId === request.id || replacementVerification.reason.trim().length < 5}
+                  onClick={() => postAction(request.id, "verify-replacement", replacementVerification, "NCM replacement verified")}
+                  className="rounded-md bg-orange-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+                >
+                  Confirm verified replacement
+                </button>
+              </div>
+            )}
             {isNcmRoute && request.status === "NCM_WAYBILLS_VERIFYING" && !canRecoverWaybillVerification && (
               <p className="text-xs text-orange-900 bg-orange-50 border border-orange-200 rounded-md p-2">NCM waybill labels are being checked. Wait for verification to finish before retrying.</p>
             )}
@@ -471,7 +542,7 @@ const ExchangeRequestsPanel = ({ token }) => {
                   <input value={decisionReason} onChange={(event) => setDecisionReasons({ ...decisionReasons, [request.id]: event.target.value })} className="min-w-0 flex-1 border border-slate-300 rounded-md px-3 py-2 text-xs" placeholder="Reason for closing" />
                 </div>}
                 <div className="grid gap-2 rounded-md border border-blue-200 bg-blue-50 p-3 sm:grid-cols-2">
-                  <p className="text-[11px] text-blue-950 sm:col-span-2">If NCM confirms automatic creation was rejected, create the exchange in the NCM portal from the original waybill, choose the customer-origin mode, then enter both generated IDs. Include the NCM branch in your note for branch drop-off. The app verifies both labels&apos; recipient/COD; the pickup origin/mode remains Admin-attested because the documented labels do not expose it.</p>
+                  <p className="text-[11px] text-blue-950 sm:col-span-2">Create the approved exchange in the NCM portal from the original waybill, choose the customer-origin mode and approved replacement item, then enter both generated IDs. Include the NCM branch in your note for branch drop-off. The app verifies both labels&apos; recipient/COD and replacement items when NCM exposes structured details; otherwise Admin attestation is required.</p>
                   <select value={manualWaybills.returnPickupMode} onChange={(event) => setManualWaybillForms({ ...manualWaybillForms, [request.id]: { ...manualWaybills, returnPickupMode: event.target.value } })} className="border border-blue-300 rounded-md px-2 py-2 text-xs">
                     <option value="CUSTOMER_DOOR_PICKUP">Customer door pickup</option>
                     <option value="CUSTOMER_DROPOFF_AT_BRANCH">Customer drops off at NCM branch</option>
@@ -479,6 +550,10 @@ const ExchangeRequestsPanel = ({ token }) => {
                   <input type="number" min="1" value={manualWaybills.ncmReturnOrderId} onChange={(event) => setManualWaybillForms({ ...manualWaybillForms, [request.id]: { ...manualWaybills, ncmReturnOrderId: event.target.value } })} className="border border-blue-300 rounded-md px-3 py-2 text-xs" placeholder="NCM return waybill ID" />
                   <input type="number" min="1" value={manualWaybills.ncmReplacementOrderId} onChange={(event) => setManualWaybillForms({ ...manualWaybillForms, [request.id]: { ...manualWaybills, ncmReplacementOrderId: event.target.value } })} className="border border-blue-300 rounded-md px-3 py-2 text-xs" placeholder="NCM replacement waybill ID" />
                   <input value={manualWaybills.reason} onChange={(event) => setManualWaybillForms({ ...manualWaybillForms, [request.id]: { ...manualWaybills, reason: event.target.value } })} className="border border-blue-300 rounded-md px-3 py-2 text-xs sm:col-span-2" placeholder="What did you verify in the NCM portal?" />
+                  <label className="flex items-start gap-2 text-[11px] text-blue-950 sm:col-span-2">
+                    <input type="checkbox" checked={manualWaybills.replacementItemsVerified} onChange={(event) => setManualWaybillForms({ ...manualWaybillForms, [request.id]: { ...manualWaybills, replacementItemsVerified: event.target.checked } })} />
+                    If NCM order details do not expose line items, I verified the approved replacement product, variant, and quantity in NCM.
+                  </label>
                   <button
                     disabled={busyId === request.id || !manualWaybills.ncmReturnOrderId || !manualWaybills.ncmReplacementOrderId || manualWaybills.reason.trim().length < 5}
                     onClick={() => postAction(request.id, "ncm-waybills", manualWaybills, "NCM exchange waybills verified and registered")}

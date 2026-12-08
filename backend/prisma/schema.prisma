@@ -1613,6 +1613,7 @@ model OrderExchangeRequest {
   replacementStockConsumedAt       DateTime?
   ncmSubmissionAttemptedAt         DateTime?
   ncmSubmissionError               String?                    @db.Text
+  ncmReplacementVerificationStatus String?                     @db.VarChar(32)
   returnPickupStatus               String?                    @db.VarChar(64)
   returnPickupCompletedAt          DateTime?
   replacementStatus                String?                    @db.VarChar(64)

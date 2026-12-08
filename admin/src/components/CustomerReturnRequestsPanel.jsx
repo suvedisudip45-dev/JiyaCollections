@@ -88,6 +88,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
         ));
         const items = Array.isArray(record.items) ? record.items : [];
         const requestEvent = record.events?.find((event) => ["REQUESTED", "AUTO_APPROVED_BY_POLICY"].includes(event.eventType));
+        const requestedBy = requestEvent?.metadata?.requestedByRole || requestEvent?.actorRole || "UNKNOWN";
         const marketingCardReward = requestEvent?.metadata?.marketingCardReward;
         const returnDistributor = record.returnDistributor;
         return (
@@ -96,6 +97,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
               <div>
                 <h4 className="text-xs font-bold text-slate-900">RMA-{record.id.slice(0, 8).toUpperCase()} · Order #{String(record.orderId || "").slice(0, 8).toUpperCase()}</h4>
                 <p className="text-[11px] text-slate-500">{record.customerName} · {record.customerPhone || "No phone"} · {new Date(record.createdAt).toLocaleString()}</p>
+                <p className="mt-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">Requested by {readable(requestedBy)}</p>
               </div>
               <span className="px-2 py-1 rounded-full border border-slate-200 bg-slate-50 text-[10px] font-bold uppercase text-slate-700">{readable(record.lifecycleStatus)}</span>
             </div>

@@ -36,19 +36,13 @@ import {
   createCustomerOrderNotification,
   createPortalNotificationForProfile,
 } from "./portalNotificationService.js";
+import {
+  ACTIVE_EXCHANGE_CLAIM_STATES,
+  ACTIVE_RETURN_CLAIM_STATES,
+  lockAndGetOrderReturnExchangeClaims,
+} from "./returnExchangeClaims.js";
 
-const ACTIVE_RETURN_STATES = [
-  "PENDING_ADMIN_REVIEW",
-  "APPROVED_BY_ADMIN",
-  "DISTRIBUTOR_RETURN_PENDING",
-  "DISTRIBUTOR_RETURN_PROCESSING",
-  "SUBMITTING",
-  "NCM_SUBMISSION_UNKNOWN",
-  "NCM_RETURN_INITIATED",
-  "RETURN_IN_TRANSIT",
-  "RECEIVED_AT_WAREHOUSE",
-  "REFUND_PENDING",
-];
+const ACTIVE_RETURN_STATES = ACTIVE_RETURN_CLAIM_STATES;
 
 const parseArray = (value) => {
   if (Array.isArray(value)) return value;
@@ -230,23 +224,26 @@ export const getAdminCustomerReturnOrderDetails = async (orderIdentifier) => {
   if (!identifier) throw fail("Enter an order ID or reference.", "INVALID_ORDER_IDENTIFIER");
 
   const order = await getOrderForRequest({ orderId: identifier });
-  const [previousReturns, openReturn] = await Promise.all([
+  const [previousReturns, previousExchanges] = await Promise.all([
     prisma.customerReturn.findMany({
       where: {
         orderId: order.id,
         OR: [
+          { lifecycleStatus: { in: ACTIVE_RETURN_STATES } },
           { lifecycleStatus: "REFUNDED" },
           { requestKey: null, refundStatus: "COMPLETED" },
         ],
       },
       select: { items: true },
     }),
-    prisma.customerReturn.findFirst({
-      where: { orderId: order.id, requestKey: { not: null }, lifecycleStatus: { in: ACTIVE_RETURN_STATES } },
-      select: { id: true },
+    prisma.orderExchangeRequest.findMany({
+      where: {
+        orderId: order.id,
+        status: { in: ACTIVE_EXCHANGE_CLAIM_STATES },
+      },
+      select: { items: true },
     }),
   ]);
-  if (openReturn) throw fail("This order already has an open return request.", "RETURN_ALREADY_OPEN", 409);
 
   const purchased = new Map();
   for (const item of parseArray(order.items)) {
@@ -267,8 +264,8 @@ export const getAdminCustomerReturnOrderDetails = async (orderIdentifier) => {
   }
 
   const returned = new Map();
-  for (const returnRecord of previousReturns) {
-    for (const item of parseArray(returnRecord.items)) {
+  for (const claim of [...previousReturns, ...previousExchanges]) {
+    for (const item of parseArray(claim.items)) {
       const key = itemKey(item);
       returned.set(key, (returned.get(key) || 0) + Number(item.quantity || 0));
     }
@@ -307,22 +304,8 @@ export const createCustomerReturnRequest = async ({ orderId, customerId, adminId
       return { returnRecord: existing, duplicate: true };
     }
 
-    const openReturn = await tx.customerReturn.findFirst({
-      where: { orderId, requestKey: { not: null }, lifecycleStatus: { in: ACTIVE_RETURN_STATES } },
-      select: { id: true },
-    });
-    if (openReturn) throw fail("This order already has an open return request.", "RETURN_ALREADY_OPEN", 409);
-    const previousReturns = await tx.customerReturn.findMany({
-      where: {
-        orderId,
-        OR: [
-          { lifecycleStatus: "REFUNDED" },
-          { requestKey: null, refundStatus: "COMPLETED" },
-        ],
-      },
-      select: { items: true },
-    });
-    const processedItems = returnItemsFromOrder(order.items, items, previousReturns);
+    const previousClaims = await lockAndGetOrderReturnExchangeClaims(tx, orderId);
+    const processedItems = returnItemsFromOrder(order.items, items, previousClaims);
     const totalRefundAmount = processedItems.reduce((sum, item) => sum + item.refundAmount, 0);
     const taxPoint = await resolveOrderTaxPoint(order, { client: tx });
     const vatRate = await resolveOutputVatRatePercent(taxPoint, { client: tx });
@@ -331,14 +314,17 @@ export const createCustomerReturnRequest = async ({ orderId, customerId, adminId
       vatRatePercent: vatRate,
     }).vatRefunded.toNumber();
 
-    const { evaluateCustomerReturnAutoApproval } = await import("./autoApprovalPolicyService.js");
-    const autoApproval = await evaluateCustomerReturnAutoApproval({
-      order,
-      reasonCode: normalizedReason,
-      refundAmount: totalRefundAmount,
-      hasEvidence: items.some((item) => Boolean(item.evidenceUrl || item.evidence)),
-      client: tx,
-    });
+    let autoApproval = { shouldAutoApprove: false, reason: "Admin-created requests require independent Admin review." };
+    if (actorRole === "CUSTOMER") {
+      const { evaluateCustomerReturnAutoApproval } = await import("./autoApprovalPolicyService.js");
+      autoApproval = await evaluateCustomerReturnAutoApproval({
+        order,
+        reasonCode: normalizedReason,
+        refundAmount: totalRefundAmount,
+        hasEvidence: items.some((item) => Boolean(item.evidenceUrl || item.evidence)),
+        client: tx,
+      });
+    }
 
     const initialLifecycleStatus = autoApproval.shouldAutoApprove
       ? (order.deliveryRoute === "DISTRIBUTOR" ? "DISTRIBUTOR_RETURN_PENDING" : "APPROVED_BY_ADMIN")
@@ -383,6 +369,7 @@ export const createCustomerReturnRequest = async ({ orderId, customerId, adminId
         originalNcmOrderId: order.ncmOrderId,
         deliveryRoute: order.deliveryRoute,
         distributorId: order.distributorId,
+        requestedByRole: actorRole,
         autoApproval,
         marketingCardReward,
       },
@@ -446,8 +433,12 @@ export const listCustomerReturnRequests = ({ customerId }) => prisma.customerRet
   orderBy: { createdAt: "desc" },
 });
 
-export const listAdminCustomerReturns = async ({ skip = 0, take = 30, status }) => {
-  const where = { requestKey: { not: null }, ...(status ? { lifecycleStatus: status } : {}) };
+export const listAdminCustomerReturns = async ({ skip = 0, take = 30, status, orderId }) => {
+  const where = {
+    requestKey: { not: null },
+    ...(status ? { lifecycleStatus: status } : {}),
+    ...(orderId ? { orderId } : {}),
+  };
   const [returns, total] = await prisma.$transaction([
     prisma.customerReturn.findMany({
       where,

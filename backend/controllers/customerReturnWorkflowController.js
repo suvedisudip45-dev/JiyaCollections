@@ -101,6 +101,7 @@ export const adminListReturnRequests = async (req, res) => {
       skip: pagination.skip,
       take: pagination.limit,
       status: req.query.status,
+      orderId: req.params.orderId || req.query.orderId,
     });
     return res.json({
       success: true,

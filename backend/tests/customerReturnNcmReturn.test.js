@@ -125,6 +125,9 @@ test("admin return order lookup resolves public references and excludes previous
     [prisma.customerReturn, "findMany", async () => [{
       items: [{ productId: "product-1", size: "M", color: "Black", quantity: 1 }],
     }]],
+    [prisma.orderExchangeRequest, "findMany", async () => [{
+      items: [{ productId: "product-1", size: "M", color: "Black", quantity: 1 }],
+    }]],
     [prisma.customerReturn, "findFirst", async () => null],
   ]);
   t.after(restore);
@@ -136,7 +139,6 @@ test("admin return order lookup resolves public references and excludes previous
   });
   assert.deepEqual(result.order, { id: "order-uuid", orderReference: "22D35F12224B111", status: "Delivered" });
   assert.deepEqual(result.items.map(({ size, availableQuantity }) => ({ size, availableQuantity })), [
-    { size: "M", availableQuantity: 1 },
     { size: "L", availableQuantity: 1 },
   ]);
 });
@@ -328,10 +330,18 @@ test("Admin return list retains the original delivery distributor", async () => 
     ncmAttempts: [],
     distributorCashEvents: [],
   };
+  let returnQueryWhere;
+  let returnCountWhere;
   const restore = replaceMethods([
     [prisma, "$transaction", async (operations) => Promise.all(operations)],
-    [prisma.customerReturn, "findMany", async () => [record]],
-    [prisma.customerReturn, "count", async () => 1],
+    [prisma.customerReturn, "findMany", async ({ where }) => {
+      returnQueryWhere = where;
+      return [record];
+    }],
+    [prisma.customerReturn, "count", async ({ where }) => {
+      returnCountWhere = where;
+      return 1;
+    }],
     [prisma.order, "findMany", async () => [{
       id: record.orderId,
       amount: 100,
@@ -352,7 +362,9 @@ test("Admin return list retains the original delivery distributor", async () => 
   ]);
 
   try {
-    const result = await listAdminCustomerReturns({});
+    const result = await listAdminCustomerReturns({ orderId: record.orderId });
+    assert.equal(returnQueryWhere.orderId, record.orderId);
+    assert.equal(returnCountWhere.orderId, record.orderId);
     assert.equal(result.returns[0].assignedDistributor.distributorId, "reassigned-distributor");
     assert.equal(result.returns[0].returnDistributor.id, "original-distributor");
     assert.equal(result.returns[0].returnDistributor.address, "Original Warehouse");
