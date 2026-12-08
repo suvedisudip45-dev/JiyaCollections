@@ -18,6 +18,7 @@ import {
   adminCompleteReturnRefund,
   adminCreateReturnRequest,
   adminDecideReturnRequest,
+  adminGetCustomerReturnOrderDetails,
   adminInspectReturn,
   adminListReturnRequests,
   adminReconcileCustomerReturnNcmStatus,
@@ -79,6 +80,7 @@ returnsRouter.post("/customer/request", authenticate, authorize("returns:custome
 returnsRouter.get("/customer/requests", authenticate, authorize("returns:customer_read"), customerListReturnRequests);
 returnsRouter.get("/customer/manufacturer", authenticate, authorizeAny("distributor:delivery_return", "manufacturer:delivery_return", "returns:customer_read", "returns:admin_read"), setFulfillmentContext, manufacturerListReturnRequests);
 returnsRouter.get("/customer/list", authenticate, authorize("returns:admin_read"), getCustomerReturns);
+returnsRouter.get("/customer/admin/order/:orderIdentifier", authenticate, authorize("returns:admin_create"), adminGetCustomerReturnOrderDetails);
 returnsRouter.post("/customer/create", authenticate, authorize("returns:admin_create"), adminCreateReturnRequest);
 returnsRouter.get("/customer/admin/requests", authenticate, authorize("returns:admin_read"), adminListReturnRequests);
 returnsRouter.post("/customer/admin/:id/decision", authenticate, authorize("returns:admin_review"), adminDecideReturnRequest);

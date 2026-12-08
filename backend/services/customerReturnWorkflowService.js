@@ -200,14 +200,17 @@ const addReturnEvent = (tx, { returnId, eventType, fromStatus, toStatus, actorId
 
 const getOrderForRequest = async ({ orderId, customerId }) => {
   const order = await prisma.order.findFirst({
-    where: { id: orderId, ...(customerId ? { userId: customerId } : {}) },
+    where: {
+      OR: [{ id: orderId }, { orderReference: orderId }],
+      ...(customerId ? { userId: customerId } : {}),
+    },
     include: { deliveryOrder: true },
   });
   if (!order) throw fail("Delivered order not found.", "ORDER_NOT_FOUND", 404);
   if (normalize(order.status) !== "delivered" && order.deliveryOrder?.state !== "DELIVERED") {
     throw fail("Returns can only be requested for delivered orders.", "ORDER_NOT_DELIVERED", 409);
   }
-  const assignment = await prisma.orderAssignment.findUnique({ where: { orderId } });
+  const assignment = await prisma.orderAssignment.findUnique({ where: { orderId: order.id } });
   const delivery = resolveReturnExchangeRoute({ assignment, deliveryOrder: order.deliveryOrder });
   if (!delivery) {
     throw fail("The delivered order has no supported return route.", "RETURN_ROUTE_UNAVAILABLE", 409);
@@ -222,6 +225,68 @@ const getOrderForRequest = async ({ orderId, customerId }) => {
   return { ...order, assignment, deliveryRoute: delivery.route, distributorId, ncmOrderId: delivery.route === "NCM" ? ncmOrderId : null };
 };
 
+export const getAdminCustomerReturnOrderDetails = async (orderIdentifier) => {
+  const identifier = String(orderIdentifier || "").trim();
+  if (!identifier) throw fail("Enter an order ID or reference.", "INVALID_ORDER_IDENTIFIER");
+
+  const order = await getOrderForRequest({ orderId: identifier });
+  const [previousReturns, openReturn] = await Promise.all([
+    prisma.customerReturn.findMany({
+      where: {
+        orderId: order.id,
+        OR: [
+          { lifecycleStatus: "REFUNDED" },
+          { requestKey: null, refundStatus: "COMPLETED" },
+        ],
+      },
+      select: { items: true },
+    }),
+    prisma.customerReturn.findFirst({
+      where: { orderId: order.id, requestKey: { not: null }, lifecycleStatus: { in: ACTIVE_RETURN_STATES } },
+      select: { id: true },
+    }),
+  ]);
+  if (openReturn) throw fail("This order already has an open return request.", "RETURN_ALREADY_OPEN", 409);
+
+  const purchased = new Map();
+  for (const item of parseArray(order.items)) {
+    const productId = String(item.productId || item._id || item.id || "");
+    if (!productId) continue;
+    const snapshot = {
+      productId,
+      name: String(item.name || "Product"),
+      size: String(item.size || ""),
+      color: String(item.color || ""),
+      unitPrice: Number(item.purchasedUnitPrice ?? item.price ?? 0),
+      quantity: Math.max(0, Number(item.quantity || 0)),
+    };
+    const key = itemKey(snapshot);
+    const existing = purchased.get(key);
+    if (existing) existing.quantity += snapshot.quantity;
+    else purchased.set(key, snapshot);
+  }
+
+  const returned = new Map();
+  for (const returnRecord of previousReturns) {
+    for (const item of parseArray(returnRecord.items)) {
+      const key = itemKey(item);
+      returned.set(key, (returned.get(key) || 0) + Number(item.quantity || 0));
+    }
+  }
+
+  const items = [...purchased.entries()]
+    .map(([key, item]) => ({
+      ...item,
+      availableQuantity: Math.max(0, item.quantity - (returned.get(key) || 0)),
+    }))
+    .filter((item) => item.availableQuantity > 0);
+
+  return {
+    order: { id: order.id, orderReference: order.orderReference, status: order.status },
+    items,
+  };
+};
+
 export const createCustomerReturnRequest = async ({ orderId, customerId, adminId, actorRole = "CUSTOMER", requestKey, reason, items }) => {
   const normalizedReason = String(reason || "").trim();
   const key = String(requestKey || randomUUID()).trim();
@@ -229,7 +294,8 @@ export const createCustomerReturnRequest = async ({ orderId, customerId, adminId
     throw fail("Order, return reason, and valid item selections are required.", "INVALID_RETURN_REQUEST");
   }
 
-  const order = await getOrderForRequest({ orderId, customerId });
+  const order = await getOrderForRequest({ orderId: String(orderId).trim(), customerId });
+  orderId = order.id;
   const user = await prisma.user.findUnique({ where: { id: order.userId }, select: { name: true, phone: true } });
   const result = await prisma.$transaction(async (tx) => {
     const existing = await tx.customerReturn.findUnique({ where: { requestKey: key } });

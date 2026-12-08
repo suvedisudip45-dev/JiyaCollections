@@ -15,6 +15,7 @@ import {
 } from "../utils/decimalDisplay";
 
 const formatNpr = (value) => `${currency}${formatNprAmount(String(value ?? "0"))}`;
+const returnItemKey = (item) => [item.productId, item.size || "", item.color || ""].map((value) => String(value).trim().toLowerCase()).join("|");
 const supplierReturnLineTotal = (item) => {
   try {
     return formatNprAmount(multiplyDecimalStringByInteger(String(item.unitCostPrice), item.quantity));
@@ -44,6 +45,7 @@ const ReturnsManagement = ({ token }) => {
   const canApplySupplierCredit = can("finance:payable_settle");
   const [activeTab, setActiveTab] = useState("CUSTOMER"); // CUSTOMER or SUPPLIER
   const [customerReturns, setCustomerReturns] = useState([]);
+  const [returnOrderLookup, setReturnOrderLookup] = useState({ loading: false, error: "", order: null, items: [] });
   const [supplierReturns, setSupplierReturns] = useState([]);
   const [supplierVendors, setSupplierVendors] = useState([]);
   const [products, setProducts] = useState([]);
@@ -126,24 +128,96 @@ const ReturnsManagement = ({ token }) => {
     if (token) fetchData();
   }, [fetchData, token]);
 
-  // Customer Return Items Handler
-  const handleProductSelectCustomer = (idx, pId) => {
-    const prod = products.find((p) => p.id === pId || p._id === pId);
-    if (!prod) return;
-    const updated = [...customerForm.items];
-    updated[idx] = {
-      ...updated[idx],
-      productId: prod.id || prod._id,
-      name: prod.name,
-      unitPrice: prod.price,
-      refundAmount: prod.price * updated[idx].quantity,
+  useEffect(() => {
+    const orderIdentifier = customerForm.orderId.trim();
+    if (!showCustomerModal || !orderIdentifier) {
+      setReturnOrderLookup({ loading: false, error: "", order: null, items: [] });
+      return undefined;
+    }
+
+    let cancelled = false;
+    const timeout = setTimeout(async () => {
+      setReturnOrderLookup({ loading: true, error: "", order: null, items: [] });
+      try {
+        const response = await axios.get(
+          `${backendUrl}/api/returns/customer/admin/order/${encodeURIComponent(orderIdentifier)}`,
+          { headers: { token } },
+        );
+        if (cancelled) return;
+        const order = response.data.order;
+        const items = response.data.items || [];
+        setReturnOrderLookup({ loading: false, error: "", order, items });
+        setCustomerForm((current) => ({
+          ...current,
+          items: items.length === 1
+            ? [{
+                productId: items[0].productId,
+                name: items[0].name,
+                size: items[0].size,
+                color: items[0].color,
+                quantity: 1,
+                unitPrice: items[0].unitPrice,
+                refundAmount: items[0].unitPrice,
+                condition: "RESTOCKABLE",
+              }]
+            : [{ productId: "", name: "", size: "", color: "", quantity: 1, unitPrice: "", refundAmount: "", condition: "RESTOCKABLE" }],
+        }));
+      } catch (error) {
+        if (cancelled) return;
+        setReturnOrderLookup({
+          loading: false,
+          error: error.response?.data?.message || "Could not load a delivered order with returnable items.",
+          order: null,
+          items: [],
+        });
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timeout);
     };
+  }, [customerForm.orderId, showCustomerModal, token]);
+
+  // Customer Return Items Handler
+  const handleProductSelectCustomer = (idx, itemKey) => {
+    const selected = returnOrderLookup.items.find((item) => returnItemKey(item) === itemKey);
+    const updated = [...customerForm.items];
+    if (!selected) {
+      updated[idx] = { ...updated[idx], productId: "", name: "", size: "", color: "", unitPrice: "", refundAmount: "" };
+    } else {
+      const alreadySelected = updated.reduce((sum, item, itemIndex) => (
+        itemIndex !== idx && returnItemKey(item) === returnItemKey(selected)
+          ? sum + Number(item.quantity || 0)
+          : sum
+      ), 0);
+      const remainingQuantity = selected.availableQuantity - alreadySelected;
+      if (remainingQuantity < 1) return toast.warn("The selected order item is already fully selected.");
+      const quantity = Math.min(updated[idx].quantity || 1, remainingQuantity);
+      updated[idx] = {
+        ...updated[idx],
+        productId: selected.productId,
+        name: selected.name,
+        size: selected.size,
+        color: selected.color,
+        quantity,
+        unitPrice: selected.unitPrice,
+        refundAmount: selected.unitPrice * quantity,
+      };
+    }
     setCustomerForm({ ...customerForm, items: updated });
   };
 
   const handleQtyChangeCustomer = (idx, qty) => {
     const updated = [...customerForm.items];
-    const q = Math.max(1, Number(qty || 1));
+    const selectedLine = returnOrderLookup.items.find((line) => returnItemKey(line) === returnItemKey(updated[idx]));
+    const alreadySelected = updated.reduce((sum, item, itemIndex) => (
+      itemIndex !== idx && selectedLine && returnItemKey(item) === returnItemKey(selectedLine)
+        ? sum + Number(item.quantity || 0)
+        : sum
+    ), 0);
+    const maxQuantity = selectedLine ? Math.max(1, selectedLine.availableQuantity - alreadySelected) : 1;
+    const q = Math.min(maxQuantity, Math.max(1, Number(qty || 1)));
     updated[idx].quantity = q;
     updated[idx].refundAmount = Number(updated[idx].unitPrice || 0) * q;
     setCustomerForm({ ...customerForm, items: updated });
@@ -152,7 +226,7 @@ const ReturnsManagement = ({ token }) => {
   const handleAddCustomerItem = () => {
     setCustomerForm({
       ...customerForm,
-      items: [...customerForm.items, { productId: "", name: "", size: "M", color: "Black", quantity: 1, unitPrice: "", refundAmount: "", condition: "RESTOCKABLE" }],
+      items: [...customerForm.items, { productId: "", name: "", size: "", color: "", quantity: 1, unitPrice: "", refundAmount: "", condition: "RESTOCKABLE" }],
     });
   };
 
@@ -164,7 +238,7 @@ const ReturnsManagement = ({ token }) => {
   const handleSubmitCustomerReturn = async (e) => {
     e.preventDefault();
     if (!customerForm.orderId) return toast.warn("Order ID is required to create a return request");
-    if (!customerForm.items[0].productId) return toast.warn("Please select at least one product");
+    if (!customerForm.items.length || customerForm.items.some((item) => !item.productId)) return toast.warn("Choose an item from the delivered order for every return line");
 
     try {
       const res = await axios.post(`${backendUrl}/api/returns/customer/create`, customerForm, {
@@ -184,6 +258,7 @@ const ReturnsManagement = ({ token }) => {
           notes: "",
           items: [{ productId: "", name: "", size: "M", color: "Black", quantity: 1, unitPrice: "", refundAmount: "", condition: "RESTOCKABLE" }],
         });
+        setReturnOrderLookup({ loading: false, error: "", order: null, items: [] });
         fetchData();
       } else {
         toast.error(res.data.message);
@@ -897,9 +972,31 @@ const ReturnsManagement = ({ token }) => {
             </div>
 
             <form onSubmit={handleSubmitCustomerReturn} className="space-y-4 mt-4 text-xs">
-              <label className="block font-semibold text-slate-700">Delivered order ID *
-                <input type="text" required value={customerForm.orderId} onChange={(event) => setCustomerForm({ ...customerForm, orderId: event.target.value })} className="mt-1 w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-hidden focus:border-slate-900" placeholder="Paste the customer's delivered order ID" />
+              <label className="block font-semibold text-slate-700">Delivered order ID or reference *
+                <input
+                  type="text"
+                  required
+                  value={customerForm.orderId}
+                  onChange={(event) => {
+                    setCustomerForm({
+                      ...customerForm,
+                      orderId: event.target.value,
+                      items: [{ productId: "", name: "", size: "", color: "", quantity: 1, unitPrice: "", refundAmount: "", condition: "RESTOCKABLE" }],
+                    });
+                    setReturnOrderLookup({ loading: false, error: "", order: null, items: [] });
+                  }}
+                  className="mt-1 w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-hidden focus:border-slate-900"
+                  placeholder="Paste the customer's delivered order ID or reference"
+                />
               </label>
+              {returnOrderLookup.loading && <p className="text-[11px] text-slate-500">Loading delivered order items...</p>}
+              {returnOrderLookup.error && <p role="alert" className="text-[11px] text-rose-600">{returnOrderLookup.error}</p>}
+              {returnOrderLookup.order && (
+                <p className="text-[11px] text-emerald-700">Order {returnOrderLookup.order.orderReference || returnOrderLookup.order.id} loaded. Select the item(s) being returned.</p>
+              )}
+              {returnOrderLookup.order && !returnOrderLookup.items.length && (
+                <p className="text-[11px] text-slate-500">This order has no remaining quantities eligible for return.</p>
+              )}
               <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-900">Creating this RMA does not refund the customer or change inventory. Admin approval, NCM return handoff, parcel receipt, and inspection are required first.</p>
 
               {/* Items Section */}
@@ -909,7 +1006,8 @@ const ReturnsManagement = ({ token }) => {
                   <button
                     type="button"
                     onClick={handleAddCustomerItem}
-                    className="text-xs text-rose-600 font-bold hover:underline"
+                    disabled={!returnOrderLookup.items.length}
+                    className="text-xs text-rose-600 font-bold hover:underline disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     + Add Another Product
                   </button>
@@ -921,15 +1019,16 @@ const ReturnsManagement = ({ token }) => {
                       <div className="col-span-5">
                         <label className="text-[10px] text-slate-500 block mb-0.5">Select Product</label>
                         <select
-                          value={item.productId}
+                          value={item.productId ? returnItemKey(item) : ""}
                           onChange={(e) => handleProductSelectCustomer(idx, e.target.value)}
                           className="w-full p-2 bg-white border border-slate-200 rounded-lg outline-hidden text-xs"
                           required
+                          disabled={!returnOrderLookup.items.length}
                         >
                           <option value="">Choose product...</option>
-                          {products.map((p) => (
-                            <option key={p.id || p._id} value={p.id || p._id}>
-                              {p.name} ({currency}{p.price})
+                          {returnOrderLookup.items.map((orderItem) => (
+                            <option key={returnItemKey(orderItem)} value={returnItemKey(orderItem)}>
+                              {orderItem.name}{orderItem.size ? ` / ${orderItem.size}` : ""}{orderItem.color ? ` / ${orderItem.color}` : ""} ({orderItem.availableQuantity} available)
                             </option>
                           ))}
                         </select>
@@ -940,6 +1039,7 @@ const ReturnsManagement = ({ token }) => {
                         <input
                           type="number"
                           min="1"
+                          max={returnOrderLookup.items.find((line) => returnItemKey(line) === returnItemKey(item))?.availableQuantity || 1}
                           value={item.quantity}
                           onChange={(e) => handleQtyChangeCustomer(idx, e.target.value)}
                           className="w-full p-2 bg-white border border-slate-200 rounded-lg outline-hidden text-xs"
@@ -947,18 +1047,12 @@ const ReturnsManagement = ({ token }) => {
                       </div>
 
                       <div className="col-span-3">
-                        <label className="text-[10px] text-slate-500 block mb-0.5">Supplier Invoice Unit Cost (Rs)</label>
+                        <label className="text-[10px] text-slate-500 block mb-0.5">Purchased Unit Price (Rs)</label>
                         <input
                           type="text"
-                          inputMode="decimal"
-                          required
-                          value={item.unitCostPrice}
-                          onChange={(e) => {
-                            const items = [...supplierForm.items];
-                            items[idx] = { ...items[idx], unitCostPrice: e.target.value };
-                            setSupplierForm({ ...supplierForm, items });
-                          }}
-                          className="w-full p-2 bg-white border border-slate-200 rounded-lg outline-hidden text-xs"
+                          value={item.unitPrice}
+                          readOnly
+                          className="w-full p-2 bg-slate-100 border border-slate-200 rounded-lg outline-hidden text-xs"
                         />
                       </div>
 
