@@ -270,10 +270,12 @@ const CATALOG_MUTATION_PREFIXES = [
   "/api/subcategory",
   "/api/color",
   "/api/combo-bundles",
+  "/api/features",
   "/api/admin",
   "/api/review",
   "/api/storefront-content",
   "/api/storefront-collections",
+  "/api/shipping",
   "/api/order",
   "/api/returns",
   "/api/distributor",
@@ -294,6 +296,7 @@ const READ_ONLY_POST_PATHS = new Set([
   "/api/product/single",
   "/api/product/resolve-prices",
   "/api/product/transliterate",
+  "/api/shipping/calculate",
 ]);
 
 export const shouldInvalidateStorefrontCache = (method, path) => {

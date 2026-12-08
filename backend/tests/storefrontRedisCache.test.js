@@ -285,8 +285,12 @@ test("invalidates only catalog-affecting writes", () => {
   assert.equal(shouldInvalidateStorefrontCache("POST", "/api/product/single"), false);
   assert.equal(shouldInvalidateStorefrontCache("POST", "/api/product/resolve-prices"), false);
   assert.equal(shouldInvalidateStorefrontCache("POST", "/api/review/status/p1"), false);
+  assert.equal(shouldInvalidateStorefrontCache("POST", "/api/shipping/calculate"), false);
   assert.equal(shouldInvalidateStorefrontCache("POST", "/api/product/update"), true);
   assert.equal(shouldInvalidateStorefrontCache("POST", "/api/admin/location-discounts"), true);
+  assert.equal(shouldInvalidateStorefrontCache("POST", "/api/manufacturer/admin/branches/sync"), true);
+  assert.equal(shouldInvalidateStorefrontCache("PATCH", "/api/features"), true);
+  assert.equal(shouldInvalidateStorefrontCache("POST", "/api/shipping/update"), true);
   assert.equal(shouldInvalidateStorefrontCache("POST", "/api/stock-transfers/receipt"), true);
   assert.equal(shouldInvalidateStorefrontCache("GET", "/api/product/list"), false);
   assert.equal(shouldInvalidateStorefrontCache("POST", "/api/cart/update"), false);
