@@ -70,7 +70,11 @@ import {
   invalidateAllCustomerCartCaches,
   connectStorefrontRedisCache,
   invalidateStorefrontRedisCache,
+  invalidateCustomerStatusCaches,
+  invalidatePortalNotificationCaches,
   shouldInvalidateStorefrontCache,
+  shouldInvalidateCustomerStatusCache,
+  shouldInvalidatePortalNotificationCache,
 } from "./services/storefrontRedisCache.js";
 import { verifyRequestSignature } from "./middleware/verifyRequestSignature.js";
 import { requestBodyErrorHandler } from "./middleware/requestBodyErrorHandler.js";
@@ -86,6 +90,8 @@ const startServer = async () => {
   await connectCloudinary();
   await connectStorefrontRedisCache();
   await invalidateAllCustomerCartCaches();
+  await invalidateCustomerStatusCaches();
+  await invalidatePortalNotificationCaches();
   await invalidateStorefrontRedisCache().catch((error) => {
     logger.error("Unable to invalidate storefront Redis cache during startup.", {
       error: error.message,
@@ -145,38 +151,68 @@ app.use((req, res, next) => {
 app.use((req, res, next) => {
   if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return next();
   const invalidatesStorefrontCache = shouldInvalidateStorefrontCache(req.method, req.path);
+  const invalidatesCustomerStatus = shouldInvalidateCustomerStatusCache(req.method, req.path);
+  const invalidatesPortalNotifications = shouldInvalidatePortalNotificationCache(req.method, req.path);
   const invalidatesCustomerCartCaches =
     invalidatesStorefrontCache && req.path.startsWith("/api/product/");
-  let storefrontInvalidation;
-  const invalidateStorefrontCache = () => {
-    if (!storefrontInvalidation) {
-      const invalidations = [invalidateStorefrontRedisCache()];
+  let cacheInvalidation;
+  const invalidateCachesAfterMutation = () => {
+    if (!cacheInvalidation) {
+      const invalidations = [];
+      if (invalidatesStorefrontCache) {
+        invalidations.push(invalidateStorefrontRedisCache());
+      }
       if (invalidatesCustomerCartCaches) {
         invalidations.push(invalidateAllCustomerCartCaches());
       }
-      storefrontInvalidation = Promise.all(invalidations).catch((error) => {
-        logger.error("Unable to invalidate storefront Redis cache after a catalog mutation.", {
+      if (invalidatesCustomerStatus) {
+        invalidations.push(invalidateCustomerStatusCaches());
+      }
+      cacheInvalidation = Promise.all(invalidations).catch((error) => {
+        logger.error("Unable to invalidate Redis caches after a successful mutation.", {
           method: req.method,
           path: req.path,
           error: error.message,
         });
       });
     }
-    return storefrontInvalidation;
+    return cacheInvalidation;
   };
 
-  if (invalidatesStorefrontCache) {
+  if (invalidatesStorefrontCache || invalidatesCustomerStatus) {
     const originalJson = res.json.bind(res);
     res.json = (body) => {
       if (res.statusCode >= 200 && res.statusCode < 400) {
-        void invalidateStorefrontCache().finally(() => originalJson(body));
+        void invalidateCachesAfterMutation().finally(() => originalJson(body));
         return res;
       }
       return originalJson(body);
     };
     res.once("finish", () => {
       if (res.statusCode >= 200 && res.statusCode < 400) {
-        void invalidateStorefrontCache();
+        void invalidateCachesAfterMutation();
+      }
+    });
+  }
+
+  if (invalidatesPortalNotifications) {
+    let notificationInvalidation;
+    const invalidateNotificationCache = () => {
+      if (!notificationInvalidation) {
+        notificationInvalidation = invalidatePortalNotificationCaches();
+      }
+      return notificationInvalidation;
+    };
+    const originalJson = res.json.bind(res);
+    res.json = (body) => {
+      if (res.statusCode >= 200 && res.statusCode < 400) {
+        void invalidateNotificationCache();
+      }
+      return originalJson(body);
+    };
+    res.once("finish", () => {
+      if (res.statusCode >= 200 && res.statusCode < 400) {
+        void invalidateNotificationCache();
       }
     });
   }

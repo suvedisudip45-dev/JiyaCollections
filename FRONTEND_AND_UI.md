@@ -286,7 +286,11 @@ its left.
 
 The customer storefront places the authenticated customer's bell in the responsive
 top navigation. It shows order lifecycle updates and new-product announcements
-for active customer accounts. Product announcements are shared records merged
+for active customer accounts; order status messages show product names instead of
+order references, and the internal `letter_ready` step does not create a customer
+notification. Notification pages and unread counts use bounded, recipient-scoped
+Redis caching; successful API writes invalidate the cache, with MySQL remaining
+authoritative. Product announcements are shared records merged
 into the customer feed; opening one records a read receipt for that customer
 without generating a notification row for every customer at publish time. The
 customer and Marketing Partner inboxes use the same unread badge, newest-first

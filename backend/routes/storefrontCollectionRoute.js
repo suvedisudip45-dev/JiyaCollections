@@ -15,7 +15,7 @@ const storefrontCollectionRouter = express.Router();
 
 storefrontCollectionRouter.get(
   "/",
-  storefrontResponseCache("storefront-collections", { ttlSeconds: 30 }),
+  storefrontResponseCache("storefront-collections"),
   listStorefrontCollections,
 );
 storefrontCollectionRouter.get(
@@ -45,7 +45,7 @@ storefrontCollectionRouter.put(
 );
 storefrontCollectionRouter.get(
   "/:slug",
-  storefrontResponseCache("storefront-collection", { ttlSeconds: 30 }),
+  storefrontResponseCache("storefront-collection"),
   getStorefrontCollection,
 );
 

@@ -36,6 +36,10 @@ import {
   redeemCustomerBenefit,
   resolveCustomerQr,
 } from "../services/marketingCardCustomerService.js";
+import {
+  cacheCustomerStatus,
+  getCachedCustomerStatus,
+} from "../services/storefrontRedisCache.js";
 
 const sendError = (res, error) => {
   const status = error.code === "MARKETING_CARD_FORBIDDEN" ? 403
@@ -297,11 +301,25 @@ export const distributorBulkUpdateCards = async (req, res) => {
 };
 
 export const customerListCards = async (req, res) => {
-  try { return res.json({ success: true, cards: await listCustomerCards(req.userId) }); } catch (error) { return sendError(res, error); }
+  try {
+    const cached = await getCachedCustomerStatus("marketing-cards", req.userId);
+    if (cached?.hit) return res.json({ success: true, cards: cached.data });
+
+    const cards = await listCustomerCards(req.userId);
+    if (cached) await cacheCustomerStatus("marketing-cards", req.userId, cards, cached.generation);
+    return res.json({ success: true, cards });
+  } catch (error) { return sendError(res, error); }
 };
 
 export const customerListRewards = async (req, res) => {
-  try { return res.json({ success: true, rewards: await listClaimedCustomerRewards(req.userId) }); } catch (error) { return sendError(res, error); }
+  try {
+    const cached = await getCachedCustomerStatus("marketing-rewards", req.userId);
+    if (cached?.hit) return res.json({ success: true, rewards: cached.data });
+
+    const rewards = await listClaimedCustomerRewards(req.userId);
+    if (cached) await cacheCustomerStatus("marketing-rewards", req.userId, rewards, cached.generation);
+    return res.json({ success: true, rewards });
+  } catch (error) { return sendError(res, error); }
 };
 
 export const customerClaimReward = async (req, res) => {

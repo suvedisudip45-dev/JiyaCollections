@@ -9,6 +9,10 @@ import {
   decimalFromStoredFloat,
   pricingSnapshotAmounts,
 } from "../services/checkoutPricingService.js";
+import {
+  cacheCustomerStatus,
+  getCachedCustomerStatus,
+} from "../services/storefrontRedisCache.js";
 
 // Default initial loyalty tiers with customizable combination perks
 const DEFAULT_LEVELS = [
@@ -439,13 +443,18 @@ export const deleteLevel = async (req, res) => {
 // GET /api/loyalty/my-status (Authenticated User)
 export const getUserLoyaltyStatus = async (req, res) => {
   try {
-    const userId = req.userId || req.body.userId;
+    const userId = req.userId;
     if (!userId) {
       return res.json({ success: false, message: "User ID required" });
     }
 
+    const cached = await getCachedCustomerStatus("loyalty", userId);
+    if (cached?.hit) return res.json({ success: true, loyalty: cached.data });
+
     const loyaltyData = await calculateUserLoyalty(userId);
-    res.json({ success: true, loyalty: buildPublicLoyaltySummary(loyaltyData) });
+    const loyalty = buildPublicLoyaltySummary(loyaltyData);
+    if (cached) await cacheCustomerStatus("loyalty", userId, loyalty, cached.generation);
+    res.json({ success: true, loyalty });
   } catch (error) {
     console.error("Error fetching user loyalty status:", error);
     res.json({ success: false, message: error.message });

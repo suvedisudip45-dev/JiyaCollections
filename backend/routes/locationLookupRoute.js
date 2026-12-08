@@ -6,7 +6,7 @@ const locationLookupRouter = express.Router();
 
 locationLookupRouter.get(
   "/nepal",
-  storefrontResponseCache("nepal-location-lookups", { ttlSeconds: 600 }),
+  storefrontResponseCache("nepal-location-lookups"),
   getNepalLocationLookups,
 );
 

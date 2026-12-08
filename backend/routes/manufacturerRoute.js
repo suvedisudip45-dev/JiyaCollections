@@ -52,7 +52,7 @@ const requireAdminRole = (req, res, next) => {
 manufacturerRouter.post("/login", loginRateLimitForPortal("MANUFACTURER"), resetLoginRateLimitOnSuccess, loginManufacturer);
 manufacturerRouter.get(
   "/branches",
-  storefrontResponseCache("ncm-branches", { ttlSeconds: 600 }),
+  storefrontResponseCache("ncm-branches"),
   getAvailableNcmBranches,
 );
 manufacturerRouter.post("/admin/branches/sync", authenticate, authorize("manufacturer:branches_sync"), syncNcmBranches);

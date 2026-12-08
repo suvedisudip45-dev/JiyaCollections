@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   createAdminPortalNotifications,
+  createCustomerOrderNotification,
   createPortalNotification,
   createPortalNotificationForProfile,
   createStorefrontProductAnnouncement,
@@ -133,6 +134,78 @@ test("profile notifications support customer, driver, and marketing accounts wit
     profileId: "customer-1",
     recipientRole: "DRIVER",
   }));
+});
+
+test("customer order status notifications show product names instead of order references", async () => {
+  let savedNotification;
+  const client = {
+    order: {
+      findUnique: async ({ where }) => {
+        assert.equal(where.id, "order-1");
+        return {
+          userId: "customer-1",
+          items: [
+            { name: "Everyday Shirt", quantity: 1 },
+            { name: "Denim Trousers", quantity: 1 },
+          ],
+        };
+      },
+    },
+    user: {
+      findUnique: async () => ({ accountId: "customer-account" }),
+    },
+    portalNotification: {
+      createMany: async ({ data }) => {
+        [savedNotification] = data;
+        return { count: 1 };
+      },
+    },
+  };
+
+  await createCustomerOrderNotification(client, {
+    customerProfileId: "customer-1",
+    category: "ORDER_STATUS",
+    title: "Order fulfillment update",
+    message: "Your order ORD-123 is now package details complete.",
+    entityType: "Order",
+    entityId: "order-1",
+    dedupeKey: "ORDER_STATUS:order-1:PACKAGE_DETAILS_COMPLETE",
+  });
+
+  assert.equal(
+    savedNotification.message,
+    "Your order for Everyday Shirt and 1 other product is now package details complete.",
+  );
+});
+
+test("customer order status notifications omit order references when product names are unavailable", async () => {
+  let savedNotification;
+  const client = {
+    order: {
+      findUnique: async () => ({ userId: "customer-1", items: [] }),
+    },
+    user: {
+      findUnique: async () => ({ accountId: "customer-account" }),
+    },
+    portalNotification: {
+      createMany: async ({ data }) => {
+        [savedNotification] = data;
+        return { count: 1 };
+      },
+    },
+  };
+
+  await createCustomerOrderNotification(client, {
+    customerProfileId: "customer-1",
+    category: "ORDER_STATUS",
+    title: "Order delivery update",
+    message: "Your order ORD-456 is now dispatched.",
+    entityType: "Order",
+    entityId: "order-2",
+    dedupeKey: "ORDER_STATUS:order-2:DISPATCHED",
+  });
+
+  assert.equal(savedNotification.message, "Your order is now dispatched.");
 });
 
 test("new product announcements create one shared announcement and avoid legacy duplicates", async () => {
