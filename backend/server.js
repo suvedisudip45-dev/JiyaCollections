@@ -67,6 +67,7 @@ import {
 } from "./services/runtimeStatus.js";
 import { invalidatePrismaQueryCache } from "./utils/prismaQueryCache.js";
 import {
+  invalidateAllCustomerCartCaches,
   connectStorefrontRedisCache,
   invalidateStorefrontRedisCache,
   shouldInvalidateStorefrontCache,
@@ -84,6 +85,7 @@ const startServer = async () => {
   if (!connected) throw new Error("Database connection is required before startup.");
   await connectCloudinary();
   await connectStorefrontRedisCache();
+  await invalidateAllCustomerCartCaches();
   await invalidateStorefrontRedisCache().catch((error) => {
     logger.error("Unable to invalidate storefront Redis cache during startup.", {
       error: error.message,
@@ -143,10 +145,16 @@ app.use((req, res, next) => {
 app.use((req, res, next) => {
   if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return next();
   const invalidatesStorefrontCache = shouldInvalidateStorefrontCache(req.method, req.path);
+  const invalidatesCustomerCartCaches =
+    invalidatesStorefrontCache && req.path.startsWith("/api/product/");
   let storefrontInvalidation;
   const invalidateStorefrontCache = () => {
     if (!storefrontInvalidation) {
-      storefrontInvalidation = invalidateStorefrontRedisCache().catch((error) => {
+      const invalidations = [invalidateStorefrontRedisCache()];
+      if (invalidatesCustomerCartCaches) {
+        invalidations.push(invalidateAllCustomerCartCaches());
+      }
+      storefrontInvalidation = Promise.all(invalidations).catch((error) => {
         logger.error("Unable to invalidate storefront Redis cache after a catalog mutation.", {
           method: req.method,
           path: req.path,

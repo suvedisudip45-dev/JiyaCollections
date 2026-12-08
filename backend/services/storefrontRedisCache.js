@@ -9,9 +9,24 @@ const inflateRawAsync = promisify(inflateRaw);
 const CACHE_PREFIX = "jiya:storefront:v1";
 const GENERATION_KEY = `${CACHE_PREFIX}:generation`;
 const LRU_KEY = `${CACHE_PREFIX}:lru`;
+const CUSTOMER_CART_GENERATION_KEY = `${CACHE_PREFIX}:customer-cart:generation`;
+const CUSTOMER_CART_LRU_KEY = `${CACHE_PREFIX}:customer-cart:lru`;
 const DEFAULT_TTL_SECONDS = 180;
 const DEFAULT_MAX_ENTRIES = 256;
 const DEFAULT_MAX_ENTRY_BYTES = 128 * 1024;
+const CUSTOMER_CART_TTL_SECONDS = 3 * 24 * 60 * 60;
+const CUSTOMER_CART_MAX_ENTRIES = 1000;
+const CUSTOMER_CART_MAX_ENTRY_BYTES = 24 * 1024;
+const SET_CUSTOMER_CART_IF_UNCHANGED_SCRIPT = `
+  if (redis.call("get", KEYS[1]) or "0") ~= ARGV[1] then return 0 end
+  if (redis.call("get", KEYS[2]) or "0") ~= ARGV[2] then return 0 end
+  local revision = redis.call("incr", KEYS[2])
+  redis.call("expire", KEYS[2], tonumber(ARGV[5]))
+  local key = ARGV[3] .. tostring(revision)
+  redis.call("set", key, ARGV[4], "EX", tonumber(ARGV[5]))
+  redis.call("zadd", KEYS[3], tonumber(ARGV[6]), key)
+  return revision
+`;
 const REDIS_COMMAND_TIMEOUT_MS = 1000;
 const MAX_LOG_INTERVAL_MS = 60_000;
 
@@ -44,6 +59,7 @@ export const createStorefrontRedisCache = ({
   let connectionPromise = null;
   let nextConnectionAttemptAt = 0;
   let invalidationPending = false;
+  let customerCartInvalidationPending = false;
 
   const logCacheError = (message, error) => {
     const now = Date.now();
@@ -86,6 +102,25 @@ export const createStorefrontRedisCache = ({
   };
 
   const getGeneration = async () => (await command(client.get(GENERATION_KEY))) || "0";
+  const getCustomerCartGeneration = async () =>
+    (await command(client.get(CUSTOMER_CART_GENERATION_KEY))) || "0";
+  const customerCartRevisionKey = (userDigest) =>
+    `${CACHE_PREFIX}:customer-cart:revision:${userDigest}`;
+  const customerCartDataKey = (generation, userDigest, revision) =>
+    `${CACHE_PREFIX}:customer-cart:data:${generation}:${userDigest}:${revision}`;
+  const ensureCustomerCartGeneration = async () => {
+    if (!(await connect())) return null;
+    if (customerCartInvalidationPending) {
+      try {
+        await command(client.incr(CUSTOMER_CART_GENERATION_KEY));
+        customerCartInvalidationPending = false;
+      } catch (error) {
+        logCacheError("Customer cart cache invalidation is pending; bypassing the cache.", error);
+        return null;
+      }
+    }
+    return getCustomerCartGeneration();
+  };
 
   const prepareKey = async (namespace, request) => {
     if (!(await connect())) return null;
@@ -171,6 +206,152 @@ export const createStorefrontRedisCache = ({
     }
   };
 
+  const getCustomerCart = async (userId) => {
+    if (userId === undefined || userId === null || String(userId).length === 0) return null;
+
+    try {
+      const generation = await ensureCustomerCartGeneration();
+      if (generation === null) return null;
+
+      const userDigest = createDigest(String(userId));
+      const revisionKey = customerCartRevisionKey(userDigest);
+      const revision = (await command(client.get(revisionKey))) || "0";
+      const version = { generation, revision };
+      const key = customerCartDataKey(generation, userDigest, revision);
+      const value = await command(client.get(key));
+      if (value === null) return { hit: false, version };
+
+      const [currentGeneration, currentRevision] = await Promise.all([
+        getCustomerCartGeneration(),
+        command(client.get(revisionKey)),
+      ]);
+      if (currentGeneration !== generation || (currentRevision || "0") !== revision) {
+        return {
+          hit: false,
+          version: { generation: currentGeneration, revision: currentRevision || "0" },
+        };
+      }
+
+      try {
+        const json = await inflateRawAsync(Buffer.from(value, "base64"));
+        const cartData = JSON.parse(json.toString("utf8"));
+        if (!cartData || typeof cartData !== "object" || Array.isArray(cartData)) {
+          throw new Error("Cached customer cart has an invalid shape.");
+        }
+        await command(client.zAdd(CUSTOMER_CART_LRU_KEY, [{ score: Date.now(), value: key }]));
+        await command(client.expire(key, CUSTOMER_CART_TTL_SECONDS));
+        await command(client.expire(revisionKey, CUSTOMER_CART_TTL_SECONDS));
+        const [confirmedGeneration, confirmedRevision] = await Promise.all([
+          getCustomerCartGeneration(),
+          command(client.get(revisionKey)),
+        ]);
+        if (confirmedGeneration !== generation || (confirmedRevision || "0") !== revision) {
+          return {
+            hit: false,
+            version: {
+              generation: confirmedGeneration,
+              revision: confirmedRevision || "0",
+            },
+          };
+        }
+        return { hit: true, cartData, version };
+      } catch (error) {
+        logCacheError("Invalid customer cart cache entry; falling back to the database.", error);
+        await command(client.del(key));
+        await command(client.zRem(CUSTOMER_CART_LRU_KEY, key));
+        return { hit: false, version };
+      }
+    } catch (error) {
+      logCacheError("Customer cart Redis cache unavailable; falling back to the database.", error);
+      return null;
+    }
+  };
+
+  const trimCustomerCartEntries = async () => {
+    const count = await command(client.zCard(CUSTOMER_CART_LRU_KEY));
+    if (count <= CUSTOMER_CART_MAX_ENTRIES) return;
+    const oldestKeys = await command(
+      client.zRange(CUSTOMER_CART_LRU_KEY, 0, count - CUSTOMER_CART_MAX_ENTRIES - 1),
+    );
+    for (const key of oldestKeys) {
+      await command(client.del(key));
+      await command(client.zRem(CUSTOMER_CART_LRU_KEY, key));
+    }
+  };
+
+  const setCustomerCart = async (userId, cartData, expectedVersion) => {
+    if (userId === undefined || userId === null || String(userId).length === 0) return false;
+    if (!cartData || typeof cartData !== "object" || Array.isArray(cartData)) return false;
+    if (!expectedVersion?.generation || expectedVersion.revision === undefined) return false;
+
+    try {
+      const generation = await ensureCustomerCartGeneration();
+      if (generation === null || generation !== expectedVersion.generation) return false;
+
+      const userDigest = createDigest(String(userId));
+      const revisionKey = customerCartRevisionKey(userDigest);
+      const compressed = await deflateRawAsync(Buffer.from(JSON.stringify(cartData), "utf8"));
+      if (compressed.byteLength > CUSTOMER_CART_MAX_ENTRY_BYTES) return false;
+
+      const keyPrefix = `${CACHE_PREFIX}:customer-cart:data:${generation}:${userDigest}:`;
+      const writtenRevision = await command(client.eval(SET_CUSTOMER_CART_IF_UNCHANGED_SCRIPT, {
+        keys: [CUSTOMER_CART_GENERATION_KEY, revisionKey, CUSTOMER_CART_LRU_KEY],
+        arguments: [
+          expectedVersion.generation,
+          expectedVersion.revision,
+          keyPrefix,
+          compressed.toString("base64"),
+          String(CUSTOMER_CART_TTL_SECONDS),
+          String(Date.now()),
+        ],
+      }));
+      if (!writtenRevision) return false;
+      await trimCustomerCartEntries();
+      return true;
+    } catch (error) {
+      customerCartInvalidationPending = true;
+      logCacheError("Unable to update the customer cart cache; MySQL remains authoritative.", error);
+      return false;
+    }
+  };
+
+  const invalidateCustomerCart = async (userId) => {
+    if (userId === undefined || userId === null || String(userId).length === 0) return false;
+    try {
+      const generation = await ensureCustomerCartGeneration();
+      if (generation === null) {
+        customerCartInvalidationPending = true;
+        return false;
+      }
+
+      const userDigest = createDigest(String(userId));
+      const revisionKey = customerCartRevisionKey(userDigest);
+      await command(client.incr(revisionKey));
+      await command(client.expire(revisionKey, CUSTOMER_CART_TTL_SECONDS));
+      return true;
+    } catch (error) {
+      customerCartInvalidationPending = true;
+      logCacheError("Unable to invalidate the customer cart cache; MySQL remains authoritative.", error);
+      return false;
+    }
+  };
+
+  const invalidateAllCustomerCarts = async () => {
+    if (!(await connect())) {
+      customerCartInvalidationPending = true;
+      return false;
+    }
+    try {
+      await command(client.incr(CUSTOMER_CART_GENERATION_KEY));
+      customerCartInvalidationPending = false;
+      return true;
+    } catch (error) {
+      customerCartInvalidationPending = true;
+      logCacheError("Unable to invalidate customer cart caches; MySQL remains authoritative.", error);
+      return false;
+    }
+  };
+
   const middleware = (namespace, { ttlSeconds: entryTtlSeconds = ttlSeconds } = {}) => (req, res, next) => {
     if (req.auth?.role === "ADMIN") return next();
 
@@ -205,7 +386,18 @@ export const createStorefrontRedisCache = ({
     });
   };
 
-  return { connect, get, invalidate, middleware, prepareKey, set };
+  return {
+    connect,
+    get,
+    getCustomerCart,
+    invalidate,
+    invalidateCustomerCart,
+    invalidateAllCustomerCarts,
+    middleware,
+    prepareKey,
+    set,
+    setCustomerCart,
+  };
 };
 
 const redisUrl = String(process.env.REDIS_URL || "").trim();
@@ -263,6 +455,11 @@ export const connectStorefrontRedisCache = async () => {
 
 export const storefrontResponseCache = (namespace, options) => storefrontCache.middleware(namespace, options);
 export const invalidateStorefrontRedisCache = () => storefrontCache.invalidate();
+export const getCachedCustomerCart = (userId) => storefrontCache.getCustomerCart(userId);
+export const cacheCustomerCart = (userId, cartData, expectedVersion) =>
+  storefrontCache.setCustomerCart(userId, cartData, expectedVersion);
+export const invalidateCustomerCartCache = (userId) => storefrontCache.invalidateCustomerCart(userId);
+export const invalidateAllCustomerCartCaches = () => storefrontCache.invalidateAllCustomerCarts();
 
 const CATALOG_MUTATION_PREFIXES = [
   "/api/product",

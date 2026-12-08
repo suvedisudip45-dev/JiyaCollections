@@ -30,6 +30,30 @@ class FakeRedisClient {
     return value;
   }
 
+  async expire() {
+    return 1;
+  }
+
+  async eval(_script, options) {
+    const [generationKey, revisionKey, lruKey] = options.keys;
+    const [
+      expectedGeneration,
+      expectedRevision,
+      keyPrefix,
+      value,
+      ttl,
+      score,
+    ] = options.arguments;
+    if ((this.values.get(generationKey) || "0") !== expectedGeneration) return 0;
+    if ((this.values.get(revisionKey) || "0") !== expectedRevision) return 0;
+    const revision = await this.incr(revisionKey);
+    await this.expire(revisionKey, Number(ttl));
+    const key = `${keyPrefix}${revision}`;
+    await this.set(key, value, { EX: Number(ttl) });
+    await this.zAdd(lruKey, [{ score: Number(score), value: key }]);
+    return revision;
+  }
+
   async del(key) {
     this.values.delete(key);
     return 1;
@@ -279,6 +303,96 @@ test("falls back to the handler when Redis is unavailable", async () => {
   assert.deepEqual(response, { success: true, call: 1 });
   assert.equal(handlerCalls, 1);
   assert.equal(await cache.invalidate(), false);
+  assert.equal(await cache.getCustomerCart("customer-1"), null);
+  assert.equal(await cache.invalidateCustomerCart("customer-1"), false);
+});
+
+test("caches logged-in carts privately with a 72-hour TTL and per-user revisions", async () => {
+  const client = new FakeRedisClient();
+  const cache = createStorefrontRedisCache({ client, log: quietLogger });
+
+  const firstUserSnapshot = await cache.getCustomerCart("customer-1");
+  assert.equal(firstUserSnapshot.hit, false);
+  assert.equal(await cache.setCustomerCart(
+    "customer-1",
+    { productA: { "M-Black": 1 } },
+    firstUserSnapshot.version,
+  ), true);
+  const secondUserSnapshot = await cache.getCustomerCart("customer-2");
+  assert.equal(await cache.setCustomerCart(
+    "customer-2",
+    { productB: { "S-White": 2 } },
+    secondUserSnapshot.version,
+  ), true);
+  const firstUserCart = await cache.getCustomerCart("customer-1");
+  assert.equal(firstUserCart.hit, true);
+  assert.deepEqual(firstUserCart.cartData, {
+    productA: { "M-Black": 1 },
+  });
+  const secondUserCart = await cache.getCustomerCart("customer-2");
+  assert.deepEqual(secondUserCart.cartData, {
+    productB: { "S-White": 2 },
+  });
+
+  assert.equal(await cache.setCustomerCart(
+    "customer-1",
+    { productA: { "M-Black": 3 } },
+    firstUserCart.version,
+  ), true);
+  assert.deepEqual((await cache.getCustomerCart("customer-1")).cartData, {
+    productA: { "M-Black": 3 },
+  });
+  assert.deepEqual((await cache.getCustomerCart("customer-2")).cartData, {
+    productB: { "S-White": 2 },
+  });
+  assert.deepEqual(client.setOptions, [
+    { EX: 3 * 24 * 60 * 60 },
+    { EX: 3 * 24 * 60 * 60 },
+    { EX: 3 * 24 * 60 * 60 },
+  ]);
+  assert.equal([...client.values.keys()].some((key) => key.includes("customer-1")), false);
+});
+
+test("invalidates cached customer carts when product visibility changes", async () => {
+  const client = new FakeRedisClient();
+  const cache = createStorefrontRedisCache({ client, log: quietLogger });
+
+  const snapshot = await cache.getCustomerCart("customer-1");
+  await cache.setCustomerCart("customer-1", { removedProduct: { "M-Black": 1 } }, snapshot.version);
+  assert.equal((await cache.getCustomerCart("customer-1")).hit, true);
+
+  assert.equal(await cache.invalidateAllCustomerCarts(), true);
+  assert.equal((await cache.getCustomerCart("customer-1")).hit, false);
+});
+
+test("invalidates only the changed customer's cached cart", async () => {
+  const client = new FakeRedisClient();
+  const cache = createStorefrontRedisCache({ client, log: quietLogger });
+
+  const firstUserSnapshot = await cache.getCustomerCart("customer-1");
+  const secondUserSnapshot = await cache.getCustomerCart("customer-2");
+  await cache.setCustomerCart("customer-1", { productA: { "M-Black": 1 } }, firstUserSnapshot.version);
+  await cache.setCustomerCart("customer-2", { productB: { "S-White": 2 } }, secondUserSnapshot.version);
+  assert.equal(await cache.invalidateCustomerCart("customer-1"), true);
+
+  assert.equal((await cache.getCustomerCart("customer-1")).hit, false);
+  assert.deepEqual((await cache.getCustomerCart("customer-2")).cartData, {
+    productB: { "S-White": 2 },
+  });
+});
+
+test("does not cache a cart read against an obsolete mutation revision", async () => {
+  const client = new FakeRedisClient();
+  const cache = createStorefrontRedisCache({ client, log: quietLogger });
+  const staleSnapshot = await cache.getCustomerCart("customer-1");
+
+  assert.equal(await cache.invalidateCustomerCart("customer-1"), true);
+  assert.equal(await cache.setCustomerCart(
+    "customer-1",
+    { oldProduct: { "M-Black": 1 } },
+    staleSnapshot.version,
+  ), false);
+  assert.equal((await cache.getCustomerCart("customer-1")).hit, false);
 });
 
 test("invalidates only catalog-affecting writes", () => {

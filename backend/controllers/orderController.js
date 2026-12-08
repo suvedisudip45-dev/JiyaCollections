@@ -31,6 +31,7 @@ import { resolveLocationProductPrices } from "../services/locationPricingService
 import { getAddressProvince } from "../services/deliveryLocationService.js";
 import { campaignMatchesOrder } from "../services/marketingCardService.js";
 import { calculateMarketingCardDiscount } from "../services/marketingCardReward.js";
+import { invalidateCustomerCartCache } from "../services/storefrontRedisCache.js";
 import { containsSqlInjection, sanitizeText } from "../middleware/sanitize.js";
 import { bindGiftRewardsToCheckout, createPendingGiftEntitlement } from "../services/giftService.js";
 import { createOrderIdentity } from "../utils/orderReference.js";
@@ -1265,6 +1266,9 @@ const placeOrder = async (req, res) => {
           data: { cartData: {} },
         });
       }
+    }
+    if (!comboBundleRecord) {
+      await invalidateCustomerCartCache(userId);
     }
 
     // Aggregate all requested items by product ID and variant
