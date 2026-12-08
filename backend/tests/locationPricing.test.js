@@ -8,6 +8,10 @@ import {
   saveLocationProductDiscount,
   selectLocationProductRule,
 } from "../services/locationPricingService.js";
+import {
+  invalidatePrismaQueryCache,
+  prismaQueryCacheMiddleware,
+} from "../utils/prismaQueryCache.js";
 
 const stubMethod = (t, target, name, implementation) => {
   const original = target[name];
@@ -114,6 +118,36 @@ test("without a selected distributor, distributor-specific rules do not change t
   });
   assert.equal(result.items[0].discountSource, "PRODUCT");
   assert.equal(result.items[0].effectiveDiscountPercentage, 5);
+});
+
+test("location pricing fetches current product prices instead of the Prisma read cache", async () => {
+  invalidatePrismaQueryCache();
+  let currentPrice = 1250;
+  let productReads = 0;
+  const client = {
+    product: {
+      findMany: (args) => prismaQueryCacheMiddleware({
+        model: "Product",
+        action: "findMany",
+        args,
+      }, async () => {
+        productReads += 1;
+        return [{ id: "product-1", price: currentPrice, discount: 0 }];
+      }),
+    },
+    locationProductDiscount: { findMany: async () => [] },
+  };
+  const request = {
+    items: [{ productId: "product-1", quantity: 1 }],
+    province: "Bagmati Province",
+    district: "Kathmandu",
+    client,
+  };
+
+  assert.equal((await resolveLocationProductPrices(request)).items[0].effectiveUnitPrice, 1250);
+  currentPrice = 1600;
+  assert.equal((await resolveLocationProductPrices(request)).items[0].effectiveUnitPrice, 1600);
+  assert.equal(productReads, 2);
 });
 
 test("saving a place-wise rule scopes its unique key to the distributor", async (t) => {

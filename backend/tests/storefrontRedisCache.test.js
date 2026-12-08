@@ -145,10 +145,10 @@ test("caches public responses and isolates query variants", async () => {
   assert.equal(handlerCalls, 2);
 });
 
-test("isolates location-price quotes by location, branch, and requested items", async () => {
+test("isolates parameterized cached requests by location, branch, and requested items", async () => {
   const client = new FakeRedisClient();
   const cache = createStorefrontRedisCache({ client, log: quietLogger });
-  const middleware = cache.middleware("location-price-quote", { ttlSeconds: 30 });
+  const middleware = cache.middleware("parameterized-location-request", { ttlSeconds: 30 });
   let handlerCalls = 0;
   const handler = (req, res) => res.json({
     success: true,

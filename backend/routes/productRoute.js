@@ -48,11 +48,7 @@ productRouter.get("/subcategory-bestsellers", authenticateProductList, getSubcat
 productRouter.post("/remove", authenticate, authorize("product:delete"), removeProduct);
 productRouter.post("/single", authenticateProductList, storefrontResponseCache("product-single"), singleProduct);
 productRouter.get("/list", authenticateProductList, storefrontResponseCache("product-list"), listProducts);
-productRouter.post(
-  "/resolve-prices",
-  storefrontResponseCache("location-price-quote", { ttlSeconds: 30 }),
-  resolveProductPrices,
-);
+productRouter.post("/resolve-prices", resolveProductPrices);
 productRouter.post("/adjust-stock", authenticate, authorize("stock:adjust"), adjustStock);
 productRouter.get("/stock-logs", authenticate, authorize("stock:logs_read"), getStockLogs);
 productRouter.post("/transliterate", transliterateProductText);

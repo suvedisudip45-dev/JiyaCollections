@@ -32,6 +32,7 @@ import { getAddressProvince } from "../services/deliveryLocationService.js";
 import { campaignMatchesOrder } from "../services/marketingCardService.js";
 import { calculateMarketingCardDiscount } from "../services/marketingCardReward.js";
 import { invalidateCustomerCartCache } from "../services/storefrontRedisCache.js";
+import { withPrismaQueryCacheBypass } from "../utils/prismaQueryCache.js";
 import { containsSqlInjection, sanitizeText } from "../middleware/sanitize.js";
 import { bindGiftRewardsToCheckout, createPendingGiftEntitlement } from "../services/giftService.js";
 import { createOrderIdentity } from "../utils/orderReference.js";
@@ -564,12 +565,12 @@ const placeOrder = async (req, res) => {
 
       const initialMemberProducts = comboBundleRecord.products.map((entry) => entry.product).filter(Boolean);
       await Promise.all(initialMemberProducts.map((product) => syncProductStock(product.id)));
-      const currentProducts = await prisma.product.findMany({
+      const currentProducts = await withPrismaQueryCacheBypass(() => prisma.product.findMany({
         where: {
           id: { in: initialMemberProducts.map((product) => product.id) },
           collaborationLink: null,
         },
-      });
+      }));
       const currentProductsById = new Map(currentProducts.map((product) => [product.id, product]));
       comboBundleRecord.products = comboBundleRecord.products.map((entry) => ({
         ...entry,
@@ -613,9 +614,9 @@ const placeOrder = async (req, res) => {
     // Extract product IDs and query current DB records to freeze price snapshots
     const productIds = items.map((i) => i._id || i.id || i.productId).filter(Boolean);
     const [dbProducts, manufacturerInventory] = await Promise.all([
-      prisma.product.findMany({
+      withPrismaQueryCacheBypass(() => prisma.product.findMany({
         where: { id: { in: productIds }, collaborationLink: null },
-      }),
+      })),
       prisma.manufacturerInventory.findMany({
         where: { productId: { in: productIds } },
       }),

@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 const CACHE_TTL_MS = 5_000;
 const MAX_CACHE_ENTRIES = 2_000;
 const cacheableActions = new Set(["findMany", "count", "aggregate", "groupBy"]);
@@ -14,6 +16,7 @@ const writeActions = new Set([
 ]);
 const cacheableModels = new Set(["category", "color", "comboBundle", "product", "subCategory"]);
 const entries = new Map();
+const cacheBypassContext = new AsyncLocalStorage();
 let generation = 0;
 
 const serialize = (value) => {
@@ -61,6 +64,9 @@ export const invalidatePrismaQueryCache = () => {
   entries.clear();
 };
 
+export const withPrismaQueryCacheBypass = (callback) =>
+  cacheBypassContext.run(true, callback);
+
 export const prismaQueryCacheMiddleware = async (params, next) => {
   const modelKey = params.model
     ? `${params.model[0].toLowerCase()}${params.model.slice(1)}`
@@ -68,7 +74,7 @@ export const prismaQueryCacheMiddleware = async (params, next) => {
   const cacheable = cacheableModels.has(modelKey)
     && cacheableActions.has(params.action)
     && !params.runInTransaction;
-  if (!cacheable) {
+  if (!cacheable || cacheBypassContext.getStore()) {
     const result = await next(params);
     if (writeActions.has(params.action)) invalidatePrismaQueryCache();
     return result;

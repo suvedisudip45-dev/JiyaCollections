@@ -63,6 +63,7 @@ export const updateLocationDiscount = async (req, res) => {
 };
 
 export const resolveProductPrices = async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   try {
     const province = req.body.province;
     const district = req.body.district;

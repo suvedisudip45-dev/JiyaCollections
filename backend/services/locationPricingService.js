@@ -7,6 +7,7 @@ import {
   decimalFromStoredFloat,
 } from "./checkoutPricingService.js";
 import { serializeAccountingDecimal } from "./accountingDecimal.js";
+import { withPrismaQueryCacheBypass } from "../utils/prismaQueryCache.js";
 
 const cleanKey = (value) => String(value || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
 const LOCATION_ALIASES = new Map([
@@ -91,7 +92,9 @@ export const resolveLocationProductPrices = async ({
   const normalizedItems = validateInputItems(items);
   const location = canonicalizeNepalLocation(provinceValue, districtValue);
   const productIds = [...new Set(normalizedItems.map((item) => item.productId))];
-  const products = await client.product.findMany({ where: { id: { in: productIds } } });
+  const products = await withPrismaQueryCacheBypass(() =>
+    client.product.findMany({ where: { id: { in: productIds } } })
+  );
   const productMap = new Map(products.map((product) => [product.id, product]));
   const missingProductId = productIds.find((productId) => !productMap.has(productId));
   if (missingProductId) {
