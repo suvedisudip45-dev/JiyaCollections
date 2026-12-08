@@ -66,6 +66,11 @@ import {
   setStockProjectionStatus,
 } from "./services/runtimeStatus.js";
 import { invalidatePrismaQueryCache } from "./utils/prismaQueryCache.js";
+import {
+  connectStorefrontRedisCache,
+  invalidateStorefrontRedisCache,
+  shouldInvalidateStorefrontCache,
+} from "./services/storefrontRedisCache.js";
 import { verifyRequestSignature } from "./middleware/verifyRequestSignature.js";
 import { requestBodyErrorHandler } from "./middleware/requestBodyErrorHandler.js";
 
@@ -78,6 +83,12 @@ const startServer = async () => {
   const connected = await connectDB();
   if (!connected) throw new Error("Database connection is required before startup.");
   await connectCloudinary();
+  await connectStorefrontRedisCache();
+  await invalidateStorefrontRedisCache().catch((error) => {
+    logger.error("Unable to invalidate storefront Redis cache during startup.", {
+      error: error.message,
+    });
+  });
   startSystemAuditOutboxWorker();
   startDeliveryAccountingOutboxWorker();
 
@@ -91,6 +102,11 @@ const startServer = async () => {
     .then((syncedCount) => {
       setStockProjectionStatus("ready");
       logger.info("Startup stock projection synchronization completed.", { syncedCount });
+      void invalidateStorefrontRedisCache().catch((error) => {
+        logger.error("Unable to invalidate storefront Redis cache after stock synchronization.", {
+          error: error.message,
+        });
+      });
     })
     .catch((error) => {
       setStockProjectionStatus("failed");
@@ -126,6 +142,37 @@ app.use((req, res, next) => {
 
 app.use((req, res, next) => {
   if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return next();
+  const invalidatesStorefrontCache = shouldInvalidateStorefrontCache(req.method, req.path);
+  let storefrontInvalidation;
+  const invalidateStorefrontCache = () => {
+    if (!storefrontInvalidation) {
+      storefrontInvalidation = invalidateStorefrontRedisCache().catch((error) => {
+        logger.error("Unable to invalidate storefront Redis cache after a catalog mutation.", {
+          method: req.method,
+          path: req.path,
+          error: error.message,
+        });
+      });
+    }
+    return storefrontInvalidation;
+  };
+
+  if (invalidatesStorefrontCache) {
+    const originalJson = res.json.bind(res);
+    res.json = (body) => {
+      if (res.statusCode >= 200 && res.statusCode < 400) {
+        void invalidateStorefrontCache().finally(() => originalJson(body));
+        return res;
+      }
+      return originalJson(body);
+    };
+    res.once("finish", () => {
+      if (res.statusCode >= 200 && res.statusCode < 400) {
+        void invalidateStorefrontCache();
+      }
+    });
+  }
+
   res.once("finish", () => {
     if (res.statusCode >= 200 && res.statusCode < 400) invalidatePrismaQueryCache();
   });
