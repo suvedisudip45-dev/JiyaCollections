@@ -111,6 +111,48 @@ const toCustomerDisplayItems = (items = []) => {
 
 const getOrderItemKey = (item) => `${item.productId || item._id || item.id}|${item.size || ""}|${item.color || ""}`;
 const getOrderLineKey = (item, index) => `${getOrderItemKey(item)}|${index}`;
+const getRequestClaimKey = (item) => [
+  String(item.productId || item._id || item.id || ""),
+  String(item.size || "").trim().toLowerCase(),
+  String(item.color || "").trim().toLowerCase(),
+].join("|");
+const getAvailableOrderItems = (order, returnRequests, exchangeRequests) => {
+  const claims = new Map();
+  const addClaims = (requests, isReturn) => {
+    for (const request of requests) {
+      if (request.orderId !== order.id) continue;
+      const status = String(isReturn ? request.lifecycleStatus : request.status || "").toUpperCase();
+      if (isReturn
+        ? ["REJECTED_BY_ADMIN", "INSPECTED_FAILED", "CANCELLED"].includes(status)
+        : ["REJECTED", "CANCELLED"].includes(status)) continue;
+      for (const item of parseArray(request.items)) {
+        const key = getRequestClaimKey(item);
+        claims.set(key, (claims.get(key) || 0) + Number(item.quantity || 0));
+      }
+    }
+  };
+  addClaims(returnRequests, true);
+  addClaims(exchangeRequests, false);
+
+  const availableByKey = new Map();
+  for (const item of order.items || []) {
+    const key = getRequestClaimKey(item);
+    availableByKey.set(key, (availableByKey.get(key) || 0) + Math.max(0, Number(item.quantity || 0)));
+  }
+  for (const [key, quantity] of claims) {
+    availableByKey.set(key, Math.max(0, (availableByKey.get(key) || 0) - quantity));
+  }
+
+  return (order.items || []).map((item) => {
+    const key = getRequestClaimKey(item);
+    const availableQuantity = Math.min(
+      Math.max(0, Number(item.quantity || 0)),
+      availableByKey.get(key) || 0,
+    );
+    availableByKey.set(key, Math.max(0, (availableByKey.get(key) || 0) - availableQuantity));
+    return { ...item, availableQuantity };
+  }).filter((item) => item.availableQuantity > 0);
+};
 const getInitialItemQuantities = (items = []) => Object.fromEntries(
   items.map((item, index) => [getOrderLineKey(item, index), index === 0 ? 1 : 0])
 );
@@ -475,16 +517,22 @@ const Orders = () => {
   };
 
   const openExchangeRequest = (order) => {
-    setExchangeOrderTarget(order);
+    const availableItems = getAvailableOrderItems(order, returnRequests, exchangeRequests);
+    if (!availableItems.length) {
+      toast.info("No unclaimed quantities remain for exchange on this order.");
+      return;
+    }
+    const availableOrder = { ...order, items: availableItems };
+    setExchangeOrderTarget(availableOrder);
     setExchangeMode("VARIANT_SWAP");
     setExchangeProductSearch("");
     setExchangeProducts([]);
     setReplacementProducts({});
     setExchangeReasonCode("SIZE_OR_FIT");
     setExchangeReasonDetails("");
-    setExchangeQuantities(getInitialItemQuantities(order.items || []));
+    setExchangeQuantities(getInitialItemQuantities(availableItems));
     setReplacementVariants({});
-    setReplacementVariants(Object.fromEntries((order.items || []).map((item) => {
+    setReplacementVariants(Object.fromEntries(availableItems.map((item) => {
       const productId = item.productId || item._id || item.id;
       const key = `${productId}|${item.size || ""}|${item.color || ""}`;
       return [key, { size: item.size || "", color: item.color || "" }];
@@ -529,9 +577,14 @@ const Orders = () => {
   };
 
   const openReturnRequest = (order) => {
-    setReturnOrderTarget(order);
+    const availableItems = getAvailableOrderItems(order, returnRequests, exchangeRequests);
+    if (!availableItems.length) {
+      toast.info("No unclaimed quantities remain for return on this order.");
+      return;
+    }
+    setReturnOrderTarget({ ...order, items: availableItems });
     setReturnReason("");
-    setReturnQuantities(getInitialItemQuantities(order.items || []));
+    setReturnQuantities(getInitialItemQuantities(availableItems));
     setReturnRequestKey(crypto.randomUUID());
   };
 
@@ -770,12 +823,6 @@ const Orders = () => {
   const invoiceReturns = invoiceOrder
     ? returnRequests.filter((request) => request.orderId === invoiceOrder.id)
     : [];
-  const invoiceHasActiveExchange = invoiceExchanges.some(
-    (request) => !["REJECTED", "CANCELLED"].includes(request.status)
-  );
-  const invoiceHasActiveReturn = invoiceReturns.some(
-    (request) => !["REJECTED_BY_ADMIN", "REFUNDED", "INSPECTED_FAILED"].includes(request.lifecycleStatus)
-  );
   const exchangePriceSummary = useMemo(() => {
     if (!exchangeOrderTarget) return { original: 0, replacement: 0, complete: false };
     const selectedItems = (exchangeOrderTarget.items || [])
@@ -1174,7 +1221,7 @@ const Orders = () => {
                         </div>
                       )}
                     </div>
-                    <label className="text-[10px] font-semibold text-slate-500">Qty<input type="number" min="0" max={Number(item.quantity || 1)} step="1" value={exchangeQuantities[lineKey] ?? 0} onChange={(event) => setExchangeQuantities({ ...exchangeQuantities, [lineKey]: event.target.value })} className="mt-1 w-full border border-slate-300 rounded-md px-2 py-1.5 text-xs text-slate-900" /></label>
+                    <label className="text-[10px] font-semibold text-slate-500">Qty<input type="number" min="0" max={Number(item.availableQuantity ?? item.quantity ?? 1)} step="1" value={exchangeQuantities[lineKey] ?? 0} onChange={(event) => setExchangeQuantities({ ...exchangeQuantities, [lineKey]: event.target.value })} className="mt-1 w-full border border-slate-300 rounded-md px-2 py-1.5 text-xs text-slate-900" /></label>
                   </div>
                 );
               })}
@@ -1222,7 +1269,7 @@ const Orders = () => {
                 return (
                   <div key={`${key}-${index}`} className={`grid grid-cols-[1fr_92px] items-center gap-3 rounded-lg border p-3 transition-colors ${selected ? "border-rose-300 bg-rose-50/40" : "border-slate-200"}`}>
                     <div><p className="text-xs font-semibold text-slate-800">{item.name || "Product"}</p><p className="text-[11px] text-slate-500">{item.size || "One size"}{item.color ? ` · ${item.color}` : ""} · Purchased {Number(item.quantity || 1)}</p></div>
-                    <label className="text-[10px] font-semibold text-slate-500">Qty<input type="number" min="0" max={Number(item.quantity || 1)} step="1" value={returnQuantities[lineKey] ?? 0} onChange={(event) => setReturnQuantities({ ...returnQuantities, [lineKey]: event.target.value })} className="mt-1 w-full border border-slate-300 rounded-md px-2 py-1.5 text-xs text-slate-900" /></label>
+                    <label className="text-[10px] font-semibold text-slate-500">Qty<input type="number" min="0" max={Number(item.availableQuantity ?? item.quantity ?? 1)} step="1" value={returnQuantities[lineKey] ?? 0} onChange={(event) => setReturnQuantities({ ...returnQuantities, [lineKey]: event.target.value })} className="mt-1 w-full border border-slate-300 rounded-md px-2 py-1.5 text-xs text-slate-900" /></label>
                   </div>
                 );
               })}
@@ -1539,6 +1586,11 @@ const Orders = () => {
                   <p className="mt-1 font-semibold text-slate-800">{currency}{Number(exchangeViewRequest.priceDifference || 0).toLocaleString()}</p>
                 </div>
               </div>
+              {exchangeViewRequest.deliveryRoute === "NCM" && exchangeViewRequest.ncmReplacementVerificationStatus !== "VERIFIED" && (
+                <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-900">
+                  NCM replacement verification: {String(exchangeViewRequest.ncmReplacementVerificationStatus || "PENDING ADMIN REVIEW").replace(/_/g, " ")}. Delivery completion is held until the replacement matches the approved plan.
+                </p>
+              )}
 
               {[["Items requested for exchange", exchangeViewRequest.items], ["Replacement items", exchangeViewRequest.replacementItems]].map(([title, items]) => (
                 <div key={title}>
@@ -1804,7 +1856,7 @@ const Orders = () => {
                     Cancel order
                   </button>
                 )}
-                {isDeliveredOrder(invoiceOrder) && !invoiceHasActiveExchange && (
+                {isDeliveredOrder(invoiceOrder) && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1816,7 +1868,7 @@ const Orders = () => {
                     Request exchange
                   </button>
                 )}
-                {isDeliveredOrder(invoiceOrder) && !invoiceHasActiveReturn && (
+                {isDeliveredOrder(invoiceOrder) && (
                   <button
                     type="button"
                     onClick={() => {

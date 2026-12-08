@@ -1,4 +1,8 @@
 import { prisma } from "../config/db.js";
+import {
+  cachePortalNotificationData,
+  getCachedPortalNotificationData,
+} from "./storefrontRedisCache.js";
 
 export const PORTAL_NOTIFICATION_ROLES = new Set([
   "ADMIN",
@@ -60,6 +64,15 @@ const normalizeNotification = (notification) => ({
     : null,
 });
 
+const restorePortalNotificationDates = (result) => ({
+  ...result,
+  notifications: result.notifications.map((notification) => ({
+    ...notification,
+    createdAt: new Date(notification.createdAt),
+    readAt: notification.readAt ? new Date(notification.readAt) : null,
+  })),
+});
+
 export const createPortalNotification = async (client, {
   recipientAccountId,
   recipientRole,
@@ -119,15 +132,63 @@ export const createPortalNotificationForProfile = async (client, {
   });
 };
 
+const customerOrderProductNames = (items) => {
+  let orderItems = items;
+  if (typeof orderItems === "string") {
+    try {
+      orderItems = JSON.parse(orderItems);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(orderItems)) return [];
+  return [...new Set(orderItems
+    .map((item) => String(item?.name || item?.productName || "").trim())
+    .filter(Boolean))];
+};
+
+const includeOrderProductName = async (client, customerProfileId, notification) => {
+  if (String(notification.category || "").toUpperCase() !== "ORDER_STATUS" ||
+      String(notification.entityType || "").toLowerCase() !== "order" ||
+      !notification.entityId || typeof client.order?.findUnique !== "function") {
+    return notification;
+  }
+
+  const order = await client.order.findUnique({
+    where: { id: String(notification.entityId) },
+    select: { userId: true, items: true },
+  });
+  if (!order || order.userId !== customerProfileId) return notification;
+
+  const names = customerOrderProductNames(order.items);
+  const status = String(notification.message || "").match(/^Your order\b.*\bis now (.+?)(?:\.)?$/i)?.[1];
+  if (!status) return notification;
+
+  const productDescription = names.length === 1
+    ? names[0]
+    : names.length > 1
+      ? `${names[0]} and ${names.length - 1} other product${names.length === 2 ? "" : "s"}`
+      : null;
+  return {
+    ...notification,
+    message: productDescription
+      ? `Your order for ${productDescription} is now ${status}.`
+      : `Your order is now ${status}.`,
+  };
+};
+
 export const createCustomerOrderNotification = async (client, {
   customerProfileId,
   ...notification
-}) => createPortalNotificationForProfile(client, {
-  ...notification,
-  profileType: "user",
-  profileId: customerProfileId,
-  recipientRole: "CUSTOMER",
-});
+}) => {
+  const customerNotification = await includeOrderProductName(client, customerProfileId, notification);
+  return createPortalNotificationForProfile(client, {
+    ...customerNotification,
+    profileType: "user",
+    profileId: customerProfileId,
+    recipientRole: "CUSTOMER",
+  });
+};
 
 export const createStorefrontProductAnnouncement = async (client, { productId, productName }) => {
   if (!productId || !productName) {
@@ -203,6 +264,16 @@ export const listPortalNotifications = async ({
   }
   const pageSize = Math.min(PORTAL_NOTIFICATION_PAGE_SIZE, Math.max(1, Number(limit) || PORTAL_NOTIFICATION_PAGE_SIZE));
   const decodedCursor = decodePortalNotificationCursor(cursor);
+  const cacheKey = {
+    kind: "page",
+    recipientAccountId,
+    recipientRole: normalizedRole,
+    cursor: cursor || null,
+    pageSize,
+  };
+  const cached = await getCachedPortalNotificationData(cacheKey);
+  if (cached?.hit) return restorePortalNotificationDates(cached.data);
+
   const [portalRows, announcementRows] = await Promise.all([
     client.portalNotification.findMany({
       where: {
@@ -247,7 +318,7 @@ export const listPortalNotifications = async ({
   const hasMore = rows.length > pageSize;
   const page = rows.slice(0, pageSize);
   const last = page[page.length - 1];
-  return {
+  const result = {
     notifications: page.map(({ notification }) => notification),
     hasMore,
     nextCursor: hasMore && last
@@ -258,6 +329,8 @@ export const listPortalNotifications = async ({
       })
       : null,
   };
+  if (cached) await cachePortalNotificationData(cacheKey, result, cached.generation);
+  return result;
 };
 
 const cursorWhereForSource = (cursor, sourceType) => {
@@ -300,6 +373,14 @@ export const getPortalNotificationUnreadCount = async ({
   if (!recipientAccountId || !PORTAL_NOTIFICATION_ROLES.has(normalizedRole)) {
     throw new Error("A valid notification recipient and workspace role are required.");
   }
+  const cacheKey = {
+    kind: "unread-count",
+    recipientAccountId,
+    recipientRole: normalizedRole,
+  };
+  const cached = await getCachedPortalNotificationData(cacheKey);
+  if (cached?.hit) return cached.data;
+
   const [portalCount, announcementCount] = await Promise.all([
     client.portalNotification.count({
       where: { recipientAccountId, recipientRole: normalizedRole, isRead: false },
@@ -310,7 +391,9 @@ export const getPortalNotificationUnreadCount = async ({
       })
       : Promise.resolve(0),
   ]);
-  return portalCount + announcementCount;
+  const count = portalCount + announcementCount;
+  if (cached) await cachePortalNotificationData(cacheKey, count, cached.generation);
+  return count;
 };
 
 export const markPortalNotificationRead = async ({

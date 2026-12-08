@@ -4,6 +4,11 @@ const CACHE_TTL_MS = 10000;
 const MAX_CACHE_ENTRIES = 100;
 const entries = new Map();
 
+const isRedisBackedCatalogRequest = (config) => {
+  const requestUrl = `${config.baseURL || ""}${config.url || ""}`;
+  return /\/api\/(?:product\/list|category\/(?:list|navigation)|subcategory\/list|color\/list|storefront-collections(?:\/[^?#]*)?|storefront-content)(?:[?#]|$)/.test(requestUrl);
+};
+
 const serialize = (value) => {
   if (value instanceof URLSearchParams) {
     return [...value.entries()].sort(([left], [right]) => left.localeCompare(right));
@@ -64,6 +69,7 @@ export const installResponseCache = (client, getAccessToken, getScope = () => ""
     if (
       config.method?.toLowerCase() !== "get"
       || config.cacheResponse === false
+      || isRedisBackedCatalogRequest(config)
       || (config.responseType && config.responseType !== "json")
     ) return config;
 

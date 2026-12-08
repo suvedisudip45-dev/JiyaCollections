@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   invalidatePrismaQueryCache,
   prismaQueryCacheMiddleware,
+  withPrismaQueryCacheBypass,
 } from "../utils/prismaQueryCache.js";
 
 const makeParams = (overrides = {}) => ({
@@ -61,6 +62,23 @@ test("bypasses transaction reads and invalidates after writes", async () => {
   await prismaQueryCacheMiddleware(makeParams(), next);
 
   assert.equal(calls, 4);
+});
+
+test("checkout-scoped reads bypass stale cached product prices", async () => {
+  invalidatePrismaQueryCache();
+  let calls = 0;
+  let currentPrice = 100;
+  const readProduct = () => prismaQueryCacheMiddleware(makeParams(), async () => {
+    calls += 1;
+    return [{ id: "product-1", price: currentPrice }];
+  });
+
+  assert.equal((await readProduct())[0].price, 100);
+  currentPrice = 125;
+  const freshCheckoutRead = await withPrismaQueryCacheBypass(readProduct);
+  assert.equal(freshCheckoutRead[0].price, 125);
+  assert.equal((await readProduct())[0].price, 100);
+  assert.equal(calls, 2);
 });
 
 test("distinguishes date-valued query arguments", async () => {

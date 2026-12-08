@@ -66,6 +66,16 @@ import {
   setStockProjectionStatus,
 } from "./services/runtimeStatus.js";
 import { invalidatePrismaQueryCache } from "./utils/prismaQueryCache.js";
+import {
+  invalidateAllCustomerCartCaches,
+  connectStorefrontRedisCache,
+  invalidateStorefrontRedisCache,
+  invalidateCustomerStatusCaches,
+  invalidatePortalNotificationCaches,
+  shouldInvalidateStorefrontCache,
+  shouldInvalidateCustomerStatusCache,
+  shouldInvalidatePortalNotificationCache,
+} from "./services/storefrontRedisCache.js";
 import { verifyRequestSignature } from "./middleware/verifyRequestSignature.js";
 import { requestBodyErrorHandler } from "./middleware/requestBodyErrorHandler.js";
 
@@ -78,6 +88,15 @@ const startServer = async () => {
   const connected = await connectDB();
   if (!connected) throw new Error("Database connection is required before startup.");
   await connectCloudinary();
+  await connectStorefrontRedisCache();
+  await invalidateAllCustomerCartCaches();
+  await invalidateCustomerStatusCaches();
+  await invalidatePortalNotificationCaches();
+  await invalidateStorefrontRedisCache().catch((error) => {
+    logger.error("Unable to invalidate storefront Redis cache during startup.", {
+      error: error.message,
+    });
+  });
   startSystemAuditOutboxWorker();
   startDeliveryAccountingOutboxWorker();
 
@@ -91,6 +110,11 @@ const startServer = async () => {
     .then((syncedCount) => {
       setStockProjectionStatus("ready");
       logger.info("Startup stock projection synchronization completed.", { syncedCount });
+      void invalidateStorefrontRedisCache().catch((error) => {
+        logger.error("Unable to invalidate storefront Redis cache after stock synchronization.", {
+          error: error.message,
+        });
+      });
     })
     .catch((error) => {
       setStockProjectionStatus("failed");
@@ -126,6 +150,73 @@ app.use((req, res, next) => {
 
 app.use((req, res, next) => {
   if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return next();
+  const invalidatesStorefrontCache = shouldInvalidateStorefrontCache(req.method, req.path);
+  const invalidatesCustomerStatus = shouldInvalidateCustomerStatusCache(req.method, req.path);
+  const invalidatesPortalNotifications = shouldInvalidatePortalNotificationCache(req.method, req.path);
+  const invalidatesCustomerCartCaches =
+    invalidatesStorefrontCache && req.path.startsWith("/api/product/");
+  let cacheInvalidation;
+  const invalidateCachesAfterMutation = () => {
+    if (!cacheInvalidation) {
+      const invalidations = [];
+      if (invalidatesStorefrontCache) {
+        invalidations.push(invalidateStorefrontRedisCache());
+      }
+      if (invalidatesCustomerCartCaches) {
+        invalidations.push(invalidateAllCustomerCartCaches());
+      }
+      if (invalidatesCustomerStatus) {
+        invalidations.push(invalidateCustomerStatusCaches());
+      }
+      cacheInvalidation = Promise.all(invalidations).catch((error) => {
+        logger.error("Unable to invalidate Redis caches after a successful mutation.", {
+          method: req.method,
+          path: req.path,
+          error: error.message,
+        });
+      });
+    }
+    return cacheInvalidation;
+  };
+
+  if (invalidatesStorefrontCache || invalidatesCustomerStatus) {
+    const originalJson = res.json.bind(res);
+    res.json = (body) => {
+      if (res.statusCode >= 200 && res.statusCode < 400) {
+        void invalidateCachesAfterMutation().finally(() => originalJson(body));
+        return res;
+      }
+      return originalJson(body);
+    };
+    res.once("finish", () => {
+      if (res.statusCode >= 200 && res.statusCode < 400) {
+        void invalidateCachesAfterMutation();
+      }
+    });
+  }
+
+  if (invalidatesPortalNotifications) {
+    let notificationInvalidation;
+    const invalidateNotificationCache = () => {
+      if (!notificationInvalidation) {
+        notificationInvalidation = invalidatePortalNotificationCaches();
+      }
+      return notificationInvalidation;
+    };
+    const originalJson = res.json.bind(res);
+    res.json = (body) => {
+      if (res.statusCode >= 200 && res.statusCode < 400) {
+        void invalidateNotificationCache();
+      }
+      return originalJson(body);
+    };
+    res.once("finish", () => {
+      if (res.statusCode >= 200 && res.statusCode < 400) {
+        void invalidateNotificationCache();
+      }
+    });
+  }
+
   res.once("finish", () => {
     if (res.statusCode >= 200 && res.statusCode < 400) invalidatePrismaQueryCache();
   });

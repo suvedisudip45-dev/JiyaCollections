@@ -34,6 +34,7 @@ import { authenticate, authorize, setManufacturerContext } from "../middleware/u
 import { requireManufacturerTransferSourceLocation } from "../middleware/locationScope.js";
 import { loginRateLimitForPortal, publicRegistrationRateLimit, resetLoginRateLimitOnSuccess } from "../middleware/authRateLimit.js";
 import { securePdfUpload } from "../middleware/secureUpload.js";
+import { storefrontResponseCache } from "../services/storefrontRedisCache.js";
 
 const manufacturerRouter = express.Router();
 const requireAdminRole = (req, res, next) => {
@@ -49,7 +50,11 @@ const requireAdminRole = (req, res, next) => {
 
 // Public
 manufacturerRouter.post("/login", loginRateLimitForPortal("MANUFACTURER"), resetLoginRateLimitOnSuccess, loginManufacturer);
-manufacturerRouter.get("/branches", getAvailableNcmBranches);
+manufacturerRouter.get(
+  "/branches",
+  storefrontResponseCache("ncm-branches"),
+  getAvailableNcmBranches,
+);
 manufacturerRouter.post("/admin/branches/sync", authenticate, authorize("manufacturer:branches_sync"), syncNcmBranches);
 manufacturerRouter.post("/register", publicRegistrationRateLimit, ...securePdfUpload("contractDoc"), registerManufacturerSelf);
 manufacturerRouter.post(

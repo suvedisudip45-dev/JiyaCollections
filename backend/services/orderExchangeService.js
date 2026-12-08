@@ -28,8 +28,16 @@ import {
   createCustomerOrderNotification,
   createPortalNotificationForProfile,
 } from "./portalNotificationService.js";
+import {
+  ACTIVE_EXCHANGE_CLAIM_STATES,
+  lockAndGetOrderReturnExchangeClaims,
+} from "./returnExchangeClaims.js";
+import {
+  canAutomaticallyCreateNcmExchange,
+  compareNcmReplacementItems,
+} from "./ncmExchangeReplacementVerification.js";
 
-const ACTIVE_STATUSES = ["REQUESTED", "APPROVED", "APPROVED_FOR_DISTRIBUTOR", "SUBMITTING", "NCM_SUBMISSION_UNKNOWN", "NCM_WAYBILLS_VERIFYING", "NCM_REJECTED", "NCM_CREATED", "RETURN_PICKUP_COMPLETE", "RETURN_RECEIVED", "INSPECTED", "COMPLETED", "IN_PROGRESS"];
+const ACTIVE_STATUSES = ACTIVE_EXCHANGE_CLAIM_STATES;
 const REASONS = new Set(["SIZE_OR_FIT", "DEFECTIVE", "WRONG_ITEM", "DAMAGED_IN_TRANSIT", "STITCHING_DEFECT", "THREADING_ISSUE", "OTHER"]);
 const WARRANTY_REASONS = new Set(["STITCHING_DEFECT", "THREADING_ISSUE"]);
 
@@ -249,7 +257,7 @@ const findRequestDuplicate = async (requestKey, customerId, orderId, requestHash
   return existing;
 };
 
-const snapshotRequestedItems = (orderItems, requestedItems, priorExchanges) => {
+export const snapshotRequestedItems = (orderItems, requestedItems, priorExchanges) => {
   const purchased = new Map();
   for (const item of parseArray(orderItems)) {
     const productId = String(item.productId || item._id || item.id || "");
@@ -495,11 +503,8 @@ export const createCustomerExchangeRequest = async ({ customerId, orderId, reque
       }
     }
 
-    const existingRequests = await tx.orderExchangeRequest.findMany({
-      where: { orderId, status: { in: ACTIVE_STATUSES } },
-      select: { items: true },
-    });
-    const requestedItems = snapshotRequestedItems(order.items, items || [], existingRequests);
+    const previousClaims = await lockAndGetOrderReturnExchangeClaims(tx, orderId);
+    const requestedItems = snapshotRequestedItems(order.items, items || [], previousClaims);
     const requestedProductsMissingCost = [...new Set(
       requestedItems.filter((item) => item.unitCostPrice === null || item.unitCostPrice === undefined)
         .map((item) => item.productId),
@@ -730,6 +735,7 @@ export const listCustomerExchangeRequests = ({ customerId, orderId }) => prisma.
     status: true,
     decisionReason: true,
     decidedAt: true,
+    ncmReplacementVerificationStatus: true,
     returnPickupStatus: true,
     returnPickupCompletedAt: true,
     replacementStatus: true,
@@ -761,8 +767,11 @@ export const toAdminExchangeRequestDto = (request, lifetimeReturnedUnits = 0) =>
   lifetimeReturnedUnits,
 });
 
-export const listAdminExchangeRequests = async ({ status, skip = 0, take = 30 }) => {
-  const where = status ? { status } : {};
+export const listAdminExchangeRequests = async ({ status, skip = 0, take = 30, orderId }) => {
+  const where = {
+    ...(status ? { status } : {}),
+    ...(orderId ? { orderId } : {}),
+  };
   const [requests, total] = await prisma.$transaction([
     prisma.orderExchangeRequest.findMany({
       where,
@@ -982,8 +991,17 @@ export const decideCustomerExchangeRequest = async ({
         distributor,
       });
     }
+    const requiresManualNcmExchange = normalizedDecision === "APPROVE" &&
+      route.route === "NCM" &&
+      !canAutomaticallyCreateNcmExchange({
+        orderItems: current.order.items,
+        requestedItems: parseArray(current.items),
+        replacementItems: parseArray(current.replacementItems),
+      });
     const nextStatus = normalizedDecision === "APPROVE"
-      ? route.route === "DISTRIBUTOR" ? "APPROVED_FOR_DISTRIBUTOR" : "APPROVED"
+      ? route.route === "DISTRIBUTOR"
+        ? "APPROVED_FOR_DISTRIBUTOR"
+        : requiresManualNcmExchange ? "NCM_MANUAL_REQUIRED" : "APPROVED"
       : "REJECTED";
     const shippingConfig = normalizedDecision === "APPROVE" ? await tx.shippingConfig.findFirst() : null;
     const now = new Date();
@@ -1021,6 +1039,12 @@ export const decideCustomerExchangeRequest = async ({
         ...(normalizedDecision === "APPROVE" && ((route.route === "NCM" && current.manufacturerId) || route.route === "DISTRIBUTOR") && !current.replacementStockReservedAt ? { replacementStockReservedAt: now } : {}),
         ...(normalizedDecision === "REJECT" && current.replacementStockReservedAt && !current.replacementStockReleasedAt ? { replacementStockReleasedAt: now } : {}),
         ...(normalizedDecision === "APPROVE" && route.route === "NCM" ? { ncmChargePayer: "MERCHANT" } : {}),
+        ...(normalizedDecision === "APPROVE" && route.route === "NCM" ? {
+          ncmReplacementVerificationStatus: "PENDING",
+          ...(requiresManualNcmExchange
+            ? { ncmSubmissionError: "NCM exchange-create cannot apply the selected items or replacement variant. Create the exchange manually in NCM and register both verified waybills." }
+            : {}),
+        } : {}),
         ...(approvedNcmCodAmount ? { priceDifferenceCodAmount: approvedNcmCodAmount } : {}),
         ...(normalizedDecision === "APPROVE" ? {
           logisticsSettlementAmount: resolveReturnExchangeSettlementRate(shippingConfig, route.route, "EXCHANGE"),
@@ -1058,6 +1082,7 @@ export const decideCustomerExchangeRequest = async ({
           replacementCodAmount: approvedNcmCodAmount.toFixed(2),
           waivedUpgradeAmount: priceDifference.minus(approvedNcmCodAmount).toFixed(2),
         } : {}),
+        ...(requiresManualNcmExchange ? { requiresManualNcmExchange: true } : {}),
         ...(distributorReplacementReservations.length ? { replacementReservations: distributorReplacementReservations } : {}),
       } : undefined,
       idempotencyKey: `EXCHANGE:${current.id}:${nextStatus}`,
@@ -1091,6 +1116,9 @@ export const decideCustomerExchangeRequest = async ({
     return updated;
   }, { isolationLevel: "Serializable" });
 
+  if (request.status === "NCM_MANUAL_REQUIRED") {
+    return { request, ncmSubmission: "MANUAL_NCM_REQUIRED" };
+  }
   if (request.status === "APPROVED") {
     const priceDifference = new Prisma.Decimal(String(request.priceDifference || 0)).toDecimalPlaces(2);
     if (request.deliveryRoute === "NCM" && priceDifference.isNegative()) {
@@ -1514,6 +1542,20 @@ export const submitApprovedExchange = async (requestId) => {
       initialReturnDetailResult: returnDetailResult,
       initialReplacementDetailResult: replacementDetailResult,
     });
+    const replacementVerification = compareNcmReplacementItems(
+      submission.request.replacementItems,
+      normalizedWaybills.replacementDetail.status === "fulfilled"
+        ? normalizedWaybills.replacementDetail.value.data
+        : null,
+    );
+    const verificationStatus = replacementVerification.result === "MATCH"
+      ? "VERIFIED"
+      : replacementVerification.result === "MISMATCH"
+        ? "MISMATCH"
+        : "NEEDS_ADMIN_REVIEW";
+    const verificationMessage = verificationStatus === "MISMATCH"
+      ? "NCM replacement items differ from the approved replacement plan. Hold fulfillment and resolve with NCM."
+      : "NCM replacement item details were unavailable. Admin verification is required before fulfillment can be recorded.";
     const completedAuditResponse = {
       ...auditResponse,
       returnPickupAddressRedirect: normalizedWaybills.returnPickup.data,
@@ -1524,12 +1566,14 @@ export const submitApprovedExchange = async (requestId) => {
       replacementOrderDetailAfterNormalization: normalizedWaybills.replacementDetail.status === "fulfilled" ? normalizedWaybills.replacementDetail.value.data : null,
       returnOrderDetailAfterNormalizationError: normalizedWaybills.returnDetail.status === "rejected" ? getNcmErrorMessage(normalizedWaybills.returnDetail.reason) : null,
       replacementOrderDetailAfterNormalizationError: normalizedWaybills.replacementDetail.status === "rejected" ? getNcmErrorMessage(normalizedWaybills.replacementDetail.reason) : null,
+      replacementItemVerification: replacementVerification,
     };
     createdExchange = {
       ...createdExchange,
       returnCharge: normalizedWaybills.returnCharge,
       replacementCharge: normalizedWaybills.replacementCharge,
       totalCharge: normalizedWaybills.totalCharge,
+      replacementVerificationStatus: verificationStatus,
       auditResponse: completedAuditResponse,
     };
     return await prisma.$transaction(async (tx) => {
@@ -1543,11 +1587,14 @@ export const submitApprovedExchange = async (requestId) => {
           ncmReplacementOrderId: replacementOrderId,
           returnPickupStatus: "AWAITING_PICKUP",
           replacementStatus: "CREATED",
+          ncmReplacementVerificationStatus: verificationStatus,
           ncmReturnCharge: normalizedWaybills.returnCharge,
           ncmReplacementCharge: normalizedWaybills.replacementCharge,
           ncmTotalCharge: normalizedWaybills.totalCharge,
           ncmChargePayer: "MERCHANT",
-          ncmSubmissionError: null,
+          ncmSubmissionError: verificationStatus === "VERIFIED"
+            ? null
+            : verificationMessage,
         },
       });
       await tx.returnExchangeNcmAttempt.update({
@@ -1561,6 +1608,18 @@ export const submitApprovedExchange = async (requestId) => {
         toStatus: "NCM_CREATED",
         metadata: { returnOrderId, replacementOrderId, returnCharge: updated.ncmReturnCharge, replacementCharge: updated.ncmReplacementCharge, totalCharge: updated.ncmTotalCharge, ncmResponse: response.data },
         idempotencyKey: `EXCHANGE:${requestId}:NCM_CREATED`,
+      });
+      await addEvent(tx, {
+        exchangeRequestId: requestId,
+        eventType: verificationStatus === "VERIFIED"
+          ? "NCM_REPLACEMENT_VARIANT_VERIFIED"
+          : "NCM_REPLACEMENT_VARIANT_REVIEW_REQUIRED",
+        fromStatus: "NCM_CREATED",
+        toStatus: "NCM_CREATED",
+        actorRole: "SYSTEM",
+        reason: verificationMessage,
+        metadata: replacementVerification,
+        idempotencyKey: `EXCHANGE:${requestId}:NCM_REPLACEMENT_VARIANT:${verificationStatus}`,
       });
       return updated;
     });
@@ -1686,6 +1745,7 @@ export const registerNcmExchangeWaybills = async ({
   ncmReturnOrderId,
   ncmReplacementOrderId,
   returnPickupMode,
+  replacementItemsVerified = false,
   reason,
   allowUnknownOutcome = false,
 }) => {
@@ -1714,7 +1774,7 @@ export const registerNcmExchangeWaybills = async ({
     if (!request) throw fail("Exchange request not found.", "EXCHANGE_NOT_FOUND", 404);
     const allowedStatuses = allowUnknownOutcome
       ? ["SUBMITTING", "NCM_SUBMISSION_UNKNOWN"]
-      : ["NCM_REJECTED"];
+      : ["NCM_REJECTED", "NCM_MANUAL_REQUIRED"];
     const staleVerification = request.status === "NCM_WAYBILLS_VERIFYING" &&
       Date.now() - request.updatedAt.getTime() >= 120000;
     if (!allowedStatuses.includes(request.status) && !staleVerification) {
@@ -1725,6 +1785,26 @@ export const registerNcmExchangeWaybills = async ({
         allowUnknownOutcome ? "EXCHANGE_NOT_UNKNOWN" : "EXCHANGE_NOT_MANUALLY_REGISTERABLE",
         409,
       );
+    }
+    const priceDifference = new Prisma.Decimal(String(request.priceDifference || 0)).toDecimalPlaces(2);
+    if (request.deliveryRoute === "NCM" && priceDifference.isNegative()) {
+      const verifiedRefund = await tx.distributorCashEvent.findFirst({
+        where: {
+          orderExchangeRequestId: request.id,
+          distributorId: request.settlementDistributorId,
+          eventType: "EXCHANGE_DOWNGRADE_REFUND",
+          status: "VERIFIED",
+          amount: priceDifference.abs(),
+        },
+        select: { id: true },
+      });
+      if (!verifiedRefund) {
+        throw fail(
+          "The exact distributor downgrade refund must be verified before registering NCM exchange waybills.",
+          "EXCHANGE_PAYMENT_NOT_VERIFIED",
+          409,
+        );
+      }
     }
     if (
       request.status === "SUBMITTING" &&
@@ -1868,6 +1948,16 @@ export const registerNcmExchangeWaybills = async ({
       getOrder(returnId),
       getOrder(replacementId),
     ]);
+    const replacementVerification = compareNcmReplacementItems(
+      registration.request.replacementItems,
+      replacementDetail.status === "fulfilled" ? replacementDetail.value.data : null,
+    );
+    if (replacementVerification.result === "MISMATCH") {
+      throw fail("The NCM replacement waybill does not match the approved product, variant, or quantity.", "NCM_REPLACEMENT_ITEMS_MISMATCH", 409);
+    }
+    if (replacementVerification.result === "UNVERIFIABLE" && !replacementItemsVerified) {
+      throw fail("The NCM order details do not expose replacement items. Confirm in the NCM portal that the replacement matches the approved plan.", "NCM_REPLACEMENT_ITEMS_UNVERIFIED", 409);
+    }
     const returnCharge = returnDetail.status === "fulfilled"
       ? extractNcmDeliveryCharge(returnDetail.value.data)
       : null;
@@ -1918,6 +2008,7 @@ export const registerNcmExchangeWaybills = async ({
           ncmReplacementOrderId: replacementId,
           returnPickupStatus: "AWAITING_PICKUP",
           replacementStatus: "CREATED",
+          ncmReplacementVerificationStatus: "VERIFIED",
           ncmReturnCharge: returnCharge,
           ncmReplacementCharge: replacementCharge,
           ncmTotalCharge: totalCharge,
@@ -1936,6 +2027,10 @@ export const registerNcmExchangeWaybills = async ({
             replacementOrderDetail: replacementDetail.status === "fulfilled" ? replacementDetail.value.data : null,
             returnOrderDetailError: returnDetail.status === "rejected" ? getNcmErrorMessage(returnDetail.reason) : null,
             replacementOrderDetailError: replacementDetail.status === "rejected" ? getNcmErrorMessage(replacementDetail.reason) : null,
+            replacementItemVerification: {
+              ...replacementVerification,
+              verificationSource: replacementVerification.result === "MATCH" ? "NCM_ORDER_DETAILS" : "ADMIN_ATTESTATION",
+            },
           },
           finishedAt: new Date(),
         },
@@ -1958,6 +2053,8 @@ export const registerNcmExchangeWaybills = async ({
           returnPickupOriginAttestedByAdmin: true,
           replacementCodAmount,
           replacementRecipientVerified: true,
+          replacementItemsVerified: true,
+          replacementVerificationSource: replacementVerification.result === "MATCH" ? "NCM_ORDER_DETAILS" : "ADMIN_ATTESTATION",
           returnCharge,
           replacementCharge,
           totalCharge,
@@ -2002,6 +2099,131 @@ export const registerNcmExchangeWaybills = async ({
   }
 };
 
+export const verifyNcmExchangeReplacementItems = async ({
+  requestId,
+  adminId,
+  reason,
+  verifiedInNcmPortal = false,
+}) => {
+  const verificationReason = String(reason || "").trim();
+  if (!requestId || verificationReason.length < 5) {
+    throw fail("Record how the replacement waybill was verified.", "NCM_REPLACEMENT_VERIFICATION_REASON_REQUIRED");
+  }
+  const request = await prisma.orderExchangeRequest.findUnique({
+    where: { id: requestId },
+    include: { order: true },
+  });
+  if (!request) throw fail("Exchange request not found.", "EXCHANGE_NOT_FOUND", 404);
+  if (
+    request.deliveryRoute !== "NCM" ||
+    !request.ncmReplacementOrderId ||
+    !["NCM_CREATED", "IN_PROGRESS", "RETURN_PICKUP_COMPLETE", "RETURN_RECEIVED", "INSPECTED"].includes(request.status)
+  ) {
+    throw fail("Only an active NCM exchange with a replacement waybill can be verified.", "NCM_REPLACEMENT_NOT_VERIFIABLE", 409);
+  }
+  if (request.ncmReplacementVerificationStatus === "VERIFIED") {
+    return { request, duplicate: true };
+  }
+
+  const response = await getOrder(request.ncmReplacementOrderId);
+  const comparison = compareNcmReplacementItems(
+    request.replacementItems,
+    response.data,
+  );
+  if (comparison.result === "MISMATCH") {
+    await prisma.$transaction(async (tx) => {
+      const changed = await tx.orderExchangeRequest.updateMany({
+        where: {
+          id: request.id,
+          OR: [
+            { ncmReplacementVerificationStatus: null },
+            { ncmReplacementVerificationStatus: { not: "VERIFIED" } },
+          ],
+        },
+        data: { ncmReplacementVerificationStatus: "MISMATCH" },
+      });
+      if (changed.count) {
+        await addEvent(tx, {
+          exchangeRequestId: request.id,
+          eventType: "NCM_REPLACEMENT_VARIANT_MISMATCH",
+          fromStatus: request.status,
+          toStatus: request.status,
+          actorId: adminId,
+          actorRole: "ADMIN",
+          reason: verificationReason,
+          metadata: { replacementOrderId: request.ncmReplacementOrderId, comparison },
+          idempotencyKey: `EXCHANGE:${request.id}:NCM_REPLACEMENT_VARIANT:MISMATCH:${request.ncmReplacementOrderId}:${randomUUID()}`,
+        });
+      }
+    });
+    throw fail("The NCM replacement waybill does not match the approved product, variant, or quantity.", "NCM_REPLACEMENT_ITEMS_MISMATCH", 409);
+  }
+  if (comparison.result === "UNVERIFIABLE" && !verifiedInNcmPortal) {
+    await prisma.$transaction(async (tx) => {
+      const changed = await tx.orderExchangeRequest.updateMany({
+        where: {
+          id: request.id,
+          OR: [
+            { ncmReplacementVerificationStatus: null },
+            { ncmReplacementVerificationStatus: { not: "VERIFIED" } },
+          ],
+        },
+        data: { ncmReplacementVerificationStatus: "NEEDS_ADMIN_REVIEW" },
+      });
+      if (changed.count) {
+        await addEvent(tx, {
+          exchangeRequestId: request.id,
+          eventType: "NCM_REPLACEMENT_VARIANT_UNVERIFIABLE",
+          fromStatus: request.status,
+          toStatus: request.status,
+          actorId: adminId,
+          actorRole: "ADMIN",
+          reason: verificationReason,
+          metadata: { replacementOrderId: request.ncmReplacementOrderId, comparison },
+          idempotencyKey: `EXCHANGE:${request.id}:NCM_REPLACEMENT_VARIANT:UNVERIFIABLE:${request.ncmReplacementOrderId}:${randomUUID()}`,
+        });
+      }
+    });
+    throw fail("The NCM order details do not expose replacement items. Confirm the product, variant, and quantity in the NCM portal.", "NCM_REPLACEMENT_ITEMS_UNVERIFIED", 409);
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const claimed = await tx.orderExchangeRequest.updateMany({
+      where: {
+        id: request.id,
+        status: { in: ["NCM_CREATED", "IN_PROGRESS", "RETURN_PICKUP_COMPLETE", "RETURN_RECEIVED", "INSPECTED"] },
+        OR: [
+          { ncmReplacementVerificationStatus: null },
+          { ncmReplacementVerificationStatus: { not: "VERIFIED" } },
+        ],
+      },
+      data: { ncmReplacementVerificationStatus: "VERIFIED", ncmSubmissionError: null },
+    });
+    if (claimed.count !== 1) {
+      const current = await tx.orderExchangeRequest.findUnique({ where: { id: request.id } });
+      if (current?.ncmReplacementVerificationStatus === "VERIFIED") return { request: current, duplicate: true };
+      throw fail("The NCM exchange changed while its replacement was being verified.", "NCM_REPLACEMENT_VERIFICATION_CONFLICT", 409);
+    }
+    const updated = await tx.orderExchangeRequest.findUnique({ where: { id: request.id } });
+    await addEvent(tx, {
+      exchangeRequestId: request.id,
+      eventType: "NCM_REPLACEMENT_VARIANT_VERIFIED",
+      fromStatus: request.status,
+      toStatus: request.status,
+      actorId: adminId,
+      actorRole: "ADMIN",
+      reason: verificationReason,
+      metadata: {
+        replacementOrderId: request.ncmReplacementOrderId,
+        comparison,
+        verificationSource: comparison.result === "MATCH" ? "NCM_ORDER_DETAILS" : "ADMIN_ATTESTATION",
+      },
+      idempotencyKey: `EXCHANGE:${request.id}:NCM_REPLACEMENT_VARIANT:VERIFIED`,
+    });
+    return { request: updated, duplicate: false };
+  }, { isolationLevel: "Serializable" });
+};
+
 export const resolveUnknownExchangeSubmission = async ({ requestId, adminId, outcome, ncmReturnOrderId, ncmReplacementOrderId, returnPickupMode, reason }) => {
   const resolution = String(outcome || "").trim().toUpperCase();
   const resolutionReason = String(reason || "").trim();
@@ -2027,6 +2249,24 @@ export const resolveUnknownExchangeSubmission = async ({ requestId, adminId, out
     }
     if (request.status === "SUBMITTING" && request.ncmSubmissionAttemptedAt && Date.now() - request.ncmSubmissionAttemptedAt.getTime() < 120000) {
       throw fail("The NCM exchange request may still be in progress. Wait two minutes before resolving it manually.", "NCM_SUBMISSION_STILL_ACTIVE", 409);
+    }
+    if (
+      request.deliveryRoute === "NCM" &&
+      new Prisma.Decimal(String(request.priceDifference || 0)).isNegative()
+    ) {
+      const verifiedRefund = await tx.distributorCashEvent.findFirst({
+        where: {
+          orderExchangeRequestId: request.id,
+          distributorId: request.settlementDistributorId,
+          eventType: "EXCHANGE_DOWNGRADE_REFUND",
+          status: "VERIFIED",
+          amount: new Prisma.Decimal(String(request.priceDifference)).abs(),
+        },
+        select: { id: true },
+      });
+      if (!verifiedRefund) {
+        throw fail("The exact distributor downgrade refund must be verified before creating NCM exchange waybills.", "EXCHANGE_PAYMENT_NOT_VERIFIED", 409);
+      }
     }
 
     const nextStatus = "NCM_REJECTED";
@@ -2102,6 +2342,31 @@ export const applyExchangeNcmStatus = async ({
     const fromStatus = current.status;
     const currentLegStatus = isReturnLeg ? current.returnPickupStatus : current.replacementStatus;
     const mappedLegStatus = mapExchangeNcmStatus(status, event);
+    if (
+      !isReturnLeg &&
+      mappedLegStatus === "DELIVERED" &&
+      current.ncmReplacementVerificationStatus !== "VERIFIED"
+    ) {
+      await addEvent(tx, {
+        exchangeRequestId: current.id,
+        eventType: "NCM_REPLACEMENT_DELIVERY_HELD_UNVERIFIED",
+        fromStatus: current.status,
+        toStatus: current.status,
+        actorRole: source,
+        reason: "Carrier reports delivery, but the replacement item has not been verified against the approved plan.",
+        metadata: {
+          ncmOrderId: numericId,
+          status,
+          event,
+          verificationStatus: current.ncmReplacementVerificationStatus,
+          occurredAt: happenedAt.toISOString(),
+        },
+        idempotencyKey: `EXCHANGE_NCM_HELD:${numericId}:${timestamp || status || event || "NO_TIMESTAMP"}`,
+      }).catch((error) => {
+        if (error.code !== "P2002") throw error;
+      });
+      return current;
+    }
     const returnReceiptConfirmed = isReturnLeg && isExchangeReturnReceiptConfirmed({
       mappedStatus: mappedLegStatus,
       currentStatus: currentLegStatus,

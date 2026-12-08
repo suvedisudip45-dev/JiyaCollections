@@ -1,4 +1,18 @@
 import { prisma } from "../config/db.js";
+import {
+  cacheCustomerCart,
+  getCachedCustomerCart,
+  invalidateCustomerCartCache,
+} from "../services/storefrontRedisCache.js";
+
+const persistCartData = async (req, cartData) => {
+  const { userId } = req.body;
+  await prisma.user.update({
+    where: { id: userId },
+    data: { cartData },
+  });
+  if (req.auth?.userId) await invalidateCustomerCartCache(req.auth.userId);
+};
 
 // Helper: Calculate available stock for a product and optional variant
 const getProductAvailableStock = (product, size, color) => {
@@ -92,10 +106,7 @@ const addToCart = async (req, res) => {
       cartData[itemId][variantKey] = 1;
     }
 
-    await prisma.user.update({
-      where: { id: userId },
-      data: { cartData },
-    });
+    await persistCartData(req, cartData);
     res.json({ success: true, message: "Added To Cart" });
   } catch (error) {
     console.error("addToCart error:", error);
@@ -137,10 +148,7 @@ const updateCart = async (req, res) => {
         if (Object.keys(cartData[itemId]).length === 0) {
           delete cartData[itemId];
         }
-        await prisma.user.update({
-          where: { id: userId },
-          data: { cartData },
-        });
+        await persistCartData(req, cartData);
         return res.json({
           success: false,
           message: "This product is unavailable for sale and was removed from your cart.",
@@ -152,10 +160,7 @@ const updateCart = async (req, res) => {
         if (Object.keys(cartData[itemId]).length === 0) {
           delete cartData[itemId];
         }
-        await prisma.user.update({
-          where: { id: userId },
-          data: { cartData },
-        });
+        await persistCartData(req, cartData);
         return res.json({
           success: false,
           message: "This item is out of stock and was removed from your cart.",
@@ -164,10 +169,7 @@ const updateCart = async (req, res) => {
 
       if (quantity > maxStock) {
         cartData[itemId][variantKey] = maxStock;
-        await prisma.user.update({
-          where: { id: userId },
-          data: { cartData },
-        });
+        await persistCartData(req, cartData);
         return res.json({
           success: false,
           message: `Only ${maxStock} item(s) available in stock. Quantity adjusted.`,
@@ -177,10 +179,7 @@ const updateCart = async (req, res) => {
       cartData[itemId][variantKey] = quantity;
     }
 
-    await prisma.user.update({
-      where: { id: userId },
-      data: { cartData },
-    });
+    await persistCartData(req, cartData);
     res.json({ success: true, message: "Cart Updated" });
   } catch (error) {
     console.error("updateCart error:", error);
@@ -192,6 +191,13 @@ const updateCart = async (req, res) => {
 const getUserCart = async (req, res) => {
   try {
     const { userId } = req.body;
+    const cachedCart = req.auth?.userId
+      ? await getCachedCustomerCart(req.auth.userId)
+      : null;
+    if (cachedCart?.hit) {
+      return res.json({ success: true, cartData: cachedCart.cartData });
+    }
+
     const userData = await prisma.user.findUnique({ where: { id: userId } });
 
     if (!userData) {
@@ -215,10 +221,9 @@ const getUserCart = async (req, res) => {
       Object.entries(storedCart).filter(([productId]) => availableProductIds.has(productId))
     );
     if (Object.keys(cartData).length !== productIds.length) {
-      await prisma.user.update({
-        where: { id: userId },
-        data: { cartData },
-      });
+      await persistCartData(req, cartData);
+    } else if (req.auth?.userId) {
+      await cacheCustomerCart(req.auth.userId, cartData, cachedCart?.version);
     }
 
     res.json({ success: true, cartData });
@@ -258,10 +263,7 @@ const syncCart = async (req, res) => {
       }
     }
 
-    await prisma.user.update({
-      where: { id: userId },
-      data: { cartData },
-    });
+    await persistCartData(req, cartData);
 
     res.json({ success: true });
   } catch (error) {

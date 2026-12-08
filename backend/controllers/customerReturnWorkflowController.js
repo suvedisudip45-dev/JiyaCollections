@@ -2,6 +2,7 @@ import { getPagination } from "../utils/pagination.js";
 import {
   createCustomerReturnRequest as createRequest,
   decideCustomerReturnRequest,
+  getAdminCustomerReturnOrderDetails,
   inspectCustomerReturn,
   listAdminCustomerReturns,
   listCustomerReturnRequests,
@@ -72,7 +73,6 @@ export const adminCreateReturnRequest = async (req, res) => {
   try {
     const result = await createRequest({
       orderId: req.body.orderId,
-      customerId: req.body.customerId || null,
       adminId: req.adminId,
       requestKey: req.body.requestKey,
       reason: req.body.reason,
@@ -85,6 +85,15 @@ export const adminCreateReturnRequest = async (req, res) => {
   }
 };
 
+export const adminGetCustomerReturnOrderDetails = async (req, res) => {
+  try {
+    const result = await getAdminCustomerReturnOrderDetails(req.params.orderIdentifier);
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
 export const adminListReturnRequests = async (req, res) => {
   try {
     const pagination = getPagination(req.query);
@@ -92,6 +101,7 @@ export const adminListReturnRequests = async (req, res) => {
       skip: pagination.skip,
       take: pagination.limit,
       status: req.query.status,
+      orderId: req.params.orderId || req.query.orderId,
     });
     return res.json({
       success: true,

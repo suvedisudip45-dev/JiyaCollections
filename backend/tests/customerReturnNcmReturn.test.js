@@ -3,6 +3,7 @@ import test from "node:test";
 import { prisma } from "../config/db.js";
 import {
   applyCustomerReturnNcmStatus,
+  getAdminCustomerReturnOrderDetails,
   listAdminCustomerReturns,
   retryNcmCustomerReturn,
   submitApprovedNcmCustomerReturn,
@@ -101,6 +102,46 @@ const restoreEnv = (key, value) => {
   if (value === undefined) delete process.env[key];
   else process.env[key] = value;
 };
+
+test("admin return order lookup resolves public references and excludes previously returned quantities", async (t) => {
+  const order = {
+    id: "order-uuid",
+    orderReference: "22D35F12224B111",
+    userId: "customer-uuid",
+    status: "Delivered",
+    items: [
+      { productId: "product-1", name: "Tshirt", size: "M", color: "Black", quantity: 2, purchasedUnitPrice: 1270 },
+      { productId: "product-1", name: "Tshirt", size: "L", color: "Black", quantity: 1, purchasedUnitPrice: 1270 },
+    ],
+    deliveryOrder: { state: "DELIVERED", deliveryType: "Door2Door", ncmOrderId: 456 },
+  };
+  let orderQuery;
+  const restore = replaceMethods([
+    [prisma.order, "findFirst", async (args) => {
+      orderQuery = args;
+      return order;
+    }],
+    [prisma.orderAssignment, "findUnique", async () => null],
+    [prisma.customerReturn, "findMany", async () => [{
+      items: [{ productId: "product-1", size: "M", color: "Black", quantity: 1 }],
+    }]],
+    [prisma.orderExchangeRequest, "findMany", async () => [{
+      items: [{ productId: "product-1", size: "M", color: "Black", quantity: 1 }],
+    }]],
+    [prisma.customerReturn, "findFirst", async () => null],
+  ]);
+  t.after(restore);
+
+  const result = await getAdminCustomerReturnOrderDetails("22D35F12224B111");
+
+  assert.deepEqual(orderQuery.where, {
+    OR: [{ id: "22D35F12224B111" }, { orderReference: "22D35F12224B111" }],
+  });
+  assert.deepEqual(result.order, { id: "order-uuid", orderReference: "22D35F12224B111", status: "Delivered" });
+  assert.deepEqual(result.items.map(({ size, availableQuantity }) => ({ size, availableQuantity })), [
+    { size: "L", availableQuantity: 1 },
+  ]);
+});
 
 const createReturn = (overrides = {}) => ({
   id: "return-123",
@@ -289,10 +330,18 @@ test("Admin return list retains the original delivery distributor", async () => 
     ncmAttempts: [],
     distributorCashEvents: [],
   };
+  let returnQueryWhere;
+  let returnCountWhere;
   const restore = replaceMethods([
     [prisma, "$transaction", async (operations) => Promise.all(operations)],
-    [prisma.customerReturn, "findMany", async () => [record]],
-    [prisma.customerReturn, "count", async () => 1],
+    [prisma.customerReturn, "findMany", async ({ where }) => {
+      returnQueryWhere = where;
+      return [record];
+    }],
+    [prisma.customerReturn, "count", async ({ where }) => {
+      returnCountWhere = where;
+      return 1;
+    }],
     [prisma.order, "findMany", async () => [{
       id: record.orderId,
       amount: 100,
@@ -313,7 +362,9 @@ test("Admin return list retains the original delivery distributor", async () => 
   ]);
 
   try {
-    const result = await listAdminCustomerReturns({});
+    const result = await listAdminCustomerReturns({ orderId: record.orderId });
+    assert.equal(returnQueryWhere.orderId, record.orderId);
+    assert.equal(returnCountWhere.orderId, record.orderId);
     assert.equal(result.returns[0].assignedDistributor.distributorId, "reassigned-distributor");
     assert.equal(result.returns[0].returnDistributor.id, "original-distributor");
     assert.equal(result.returns[0].returnDistributor.address, "Original Warehouse");

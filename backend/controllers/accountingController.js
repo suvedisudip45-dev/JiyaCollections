@@ -932,8 +932,28 @@ export const getRealtimeFinancialStatements = async (req, res) => {
         fiscalYearBankCharges,
       ),
     );
+    const unclosedProfitLoss = allAccounts.reduce((total, account) => {
+      if (account.accountType !== "REVENUE" && account.accountType !== "EXPENSE") return total;
+      const balance = accountCumulativeMap[account.id] || zero();
+      const incomeContribution = account.normalBalance === "CREDIT"
+        ? balance
+        : subtractDecimals(zero(), balance);
+      return addDecimals(total, incomeContribution);
+    }, zero());
+    const unclosedPriorPeriodProfitLoss = subtractDecimals(
+      unclosedProfitLoss,
+      currentFiscalYearNetProfit,
+    );
 
     // 2. BALANCE SHEET BREAKDOWN (Cumulative as of endDate)
+    const mappedAssetCodes = new Set([
+      "1110", "1120", "1130", "1140", "1150", "1160", "1165", "1170", "1180", "1190",
+      "1510", "1520", "1530", "1590",
+    ]);
+    const mappedLiabilityCodes = new Set([
+      "2110", "2120", "2130", "2140", "2150", "2160", "2170", "2180", "2185", "2186",
+      "2190", "2510",
+    ]);
     let cash = zero();
     let bank = zero();
     let ar = zero();
@@ -944,6 +964,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
     let inputVat = zero();
     let supplierAdvances = zero();
     let vatTaxPrepayments = zero();
+    let otherAssets = zero();
     let fixedAssetsGross = zero();
     let accumulatedDepreciation = zero();
 
@@ -953,15 +974,20 @@ export const getRealtimeFinancialStatements = async (req, res) => {
     let marketingPartnerPayable = zero();
     let carrierPayable = zero();
     let ncmVarianceSuspense = zero();
+    let ncmExchangeCodClearing = zero();
     let outputVat = zero();
     let taxPayable = zero();
     let customerRefundsPayable = zero();
     let dividendsPayable = zero();
     let bankLoans = zero();
+    let otherLiabilities = zero();
 
     let shareCapital = zero();
     let sharePremium = zero();
     let retainedEarnings = zero();
+    let currentYearProfitLossAccount = zero();
+    let partnerDrawings = zero();
+    let otherEquity = zero();
 
     allAccounts.forEach((a) => {
       const cumBal = accountCumulativeMap[a.id] || zero();
@@ -985,6 +1011,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       else if (code === "2170") marketingPartnerPayable = addDecimals(marketingPartnerPayable, cumBal);
       else if (code === "2180") carrierPayable = addDecimals(carrierPayable, cumBal);
       else if (code === "2185") ncmVarianceSuspense = addDecimals(ncmVarianceSuspense, cumBal);
+      else if (code === "2186") ncmExchangeCodClearing = addDecimals(ncmExchangeCodClearing, cumBal);
       else if (code === "2120") outputVat = addDecimals(outputVat, cumBal);
       else if (code === "2130") taxPayable = addDecimals(taxPayable, cumBal);
       else if (code === "2140") customerRefundsPayable = addDecimals(customerRefundsPayable, cumBal);
@@ -993,6 +1020,15 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       else if (code === "3100") shareCapital = addDecimals(shareCapital, cumBal);
       else if (code === "3200") sharePremium = addDecimals(sharePremium, cumBal);
       else if (code === "3300") retainedEarnings = addDecimals(retainedEarnings, cumBal);
+      else if (code === "3400") currentYearProfitLossAccount = addDecimals(currentYearProfitLossAccount, cumBal);
+      else if (code === "3500") partnerDrawings = subtractDecimals(partnerDrawings, cumBal);
+      else if (a.accountType === "ASSET" && !mappedAssetCodes.has(code)) {
+        otherAssets = addDecimals(otherAssets, cumBal);
+      } else if (a.accountType === "LIABILITY" && !mappedLiabilityCodes.has(code)) {
+        otherLiabilities = addDecimals(otherLiabilities, cumBal);
+      } else if (a.accountType === "EQUITY") {
+        otherEquity = addDecimals(otherEquity, cumBal);
+      }
     });
 
     const netFixedAssets = subtractDecimals(fixedAssetsGross, accumulatedDepreciation);
@@ -1008,7 +1044,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       supplierAdvances,
       vatTaxPrepayments,
     );
-    const totalAssets = addDecimals(totalCurrentAssets, netFixedAssets);
+    const totalAssets = addDecimals(totalCurrentAssets, netFixedAssets, otherAssets);
 
     const totalCurrentLiabilities = addDecimals(
       ap,
@@ -1017,20 +1053,28 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       marketingPartnerPayable,
       carrierPayable,
       ncmVarianceSuspense,
+      ncmExchangeCodClearing,
       outputVat,
       taxPayable,
       customerRefundsPayable,
       dividendsPayable,
     );
     const totalLongTermLiabilities = bankLoans;
-    const totalLiabilities = addDecimals(totalCurrentLiabilities, totalLongTermLiabilities);
+    const totalLiabilities = addDecimals(
+      totalCurrentLiabilities,
+      totalLongTermLiabilities,
+      otherLiabilities,
+    );
 
-    // Retained Earnings + Current Year Net Profit from P&L
+    // Include all unclosed income-statement balances; completed closes already move earnings to equity.
     const totalEquity = addDecimals(
       shareCapital,
       sharePremium,
       retainedEarnings,
-      currentFiscalYearNetProfit,
+      currentYearProfitLossAccount,
+      partnerDrawings,
+      otherEquity,
+      unclosedProfitLoss,
     );
     const totalLiabilitiesAndEquity = addDecimals(totalLiabilities, totalEquity);
 
@@ -1102,6 +1146,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
             accumulatedDepreciation,
             netFixedAssets,
           },
+          otherAssets,
           totalAssets,
         },
         liabilities: {
@@ -1112,6 +1157,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
             marketingPartnerPayable,
             carrierPayable,
             ncmVarianceSuspense,
+            ncmExchangeCodClearing,
             outputVat,
             taxPayable,
             customerRefundsPayable,
@@ -1122,6 +1168,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
             bankLoans,
             totalLongTermLiabilities,
           },
+          otherLiabilities,
           totalLiabilities,
         },
         equity: {
@@ -1129,6 +1176,11 @@ export const getRealtimeFinancialStatements = async (req, res) => {
           sharePremium,
           retainedEarnings,
           currentFiscalYearNetProfit,
+          unclosedPriorPeriodProfitLoss,
+          unclosedProfitLoss,
+          currentYearProfitLossAccount,
+          partnerDrawings,
+          otherEquity,
           totalEquity,
         },
         totalLiabilitiesAndEquity,

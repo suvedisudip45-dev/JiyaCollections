@@ -1867,7 +1867,7 @@ const updateAssignmentStatus = async (req, res) => {
           data: { fulfillmentStatus: normalizedStatus },
         });
       }
-      if (orderBefore?.userId) {
+      if (orderBefore?.userId && normalizedStatus !== "letter_ready") {
         await createCustomerOrderNotification(tx, {
           customerProfileId: orderBefore.userId,
           category: "ORDER_STATUS",

@@ -18,6 +18,7 @@ import {
   adminCompleteReturnRefund,
   adminCreateReturnRequest,
   adminDecideReturnRequest,
+  adminGetCustomerReturnOrderDetails,
   adminInspectReturn,
   adminListReturnRequests,
   adminReconcileCustomerReturnNcmStatus,
@@ -44,6 +45,7 @@ import {
   distributorListExchangeRequests,
   distributorSubmitExchangePaymentEvidence,
   adminReviewExchangePaymentEvidence,
+  adminVerifyExchangeNcmReplacement,
 } from "../controllers/orderExchangeController.js";
 
 const returnsRouter = express.Router();
@@ -64,6 +66,7 @@ returnsRouter.get("/exchange/customer", authenticate, authorize("exchange:custom
 returnsRouter.get("/exchange/distributor", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorListExchangeRequests);
 returnsRouter.post("/exchange/distributor/:id/process", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorProcessExchangeRequest);
 returnsRouter.post("/exchange/distributor/:id/payment-evidence", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, ...secureEvidenceUpload("evidence"), distributorSubmitExchangePaymentEvidence);
+returnsRouter.get("/exchange/admin/order/:orderId", authenticate, authorizeAny("exchange:admin_read", "exchange:admin_create"), adminListExchangeRequests);
 returnsRouter.get("/exchange/admin", authenticate, authorize("exchange:admin_read"), adminListExchangeRequests);
 returnsRouter.post("/exchange/admin", authenticate, authorize("exchange:admin_create"), adminCreateExchangeRequest);
 returnsRouter.post("/exchange/admin/:id/decision", authenticate, authorize("exchange:admin_review"), adminDecideExchangeRequest);
@@ -72,6 +75,7 @@ returnsRouter.post("/exchange/admin/:id/reconcile", authenticate, authorize("exc
 returnsRouter.post("/exchange/admin/:id/inspection", authenticate, authorize("exchange:admin_review"), adminRecordExchangeInspection);
 returnsRouter.post("/exchange/admin/:id/resolve-ncm", authenticate, authorize("exchange:admin_review"), adminResolveUnknownExchange);
 returnsRouter.post("/exchange/admin/:id/ncm-waybills", authenticate, authorize("exchange:admin_review"), adminRegisterExchangeNcmWaybills);
+returnsRouter.post("/exchange/admin/:id/verify-replacement", authenticate, authorize("exchange:admin_review"), adminVerifyExchangeNcmReplacement);
 returnsRouter.post("/exchange/admin/:id/payment-review", authenticate, authorize("exchange:admin_review"), adminReviewExchangePaymentEvidence);
 
 // Customer Returns (RMA)
@@ -79,7 +83,9 @@ returnsRouter.post("/customer/request", authenticate, authorize("returns:custome
 returnsRouter.get("/customer/requests", authenticate, authorize("returns:customer_read"), customerListReturnRequests);
 returnsRouter.get("/customer/manufacturer", authenticate, authorizeAny("distributor:delivery_return", "manufacturer:delivery_return", "returns:customer_read", "returns:admin_read"), setFulfillmentContext, manufacturerListReturnRequests);
 returnsRouter.get("/customer/list", authenticate, authorize("returns:admin_read"), getCustomerReturns);
+returnsRouter.get("/customer/admin/order/:orderIdentifier", authenticate, authorize("returns:admin_create"), adminGetCustomerReturnOrderDetails);
 returnsRouter.post("/customer/create", authenticate, authorize("returns:admin_create"), adminCreateReturnRequest);
+returnsRouter.get("/customer/admin/requests/order/:orderId", authenticate, authorizeAny("returns:admin_read", "returns:admin_create"), adminListReturnRequests);
 returnsRouter.get("/customer/admin/requests", authenticate, authorize("returns:admin_read"), adminListReturnRequests);
 returnsRouter.post("/customer/admin/:id/decision", authenticate, authorize("returns:admin_review"), adminDecideReturnRequest);
 returnsRouter.post("/customer/admin/:id/reconcile-ncm", authenticate, authorize("returns:admin_review"), adminReconcileCustomerReturnNcmStatus);

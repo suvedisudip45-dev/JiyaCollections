@@ -269,9 +269,11 @@ The balance sheet is the company position as of a date. It shows:
 
 ### 7.2 Important balance-sheet rule
 
-Balance-sheet profit must be based on current fiscal-year earnings up to the balance-sheet date, not just the currently selected P&L period.
+Balance-sheet equity includes posted equity-account balances and all unclosed profit or loss in revenue and expense accounts through the balance-sheet date. Current-fiscal-year earnings are shown separately, while any earlier-period earnings still in P&L remain included until an approved closing journal transfers them to retained earnings.
 
-This avoids a common bug: a user selects a shorter reporting range and accidentally changes the equity position shown on the balance sheet.
+The selected P&L report range must not change the balance-sheet position. Closing a fiscal year moves its P&L balances into retained earnings; until that close is posted, the balance sheet must continue to include those unclosed balances. Do not enter a manual balancing journal to hide an unclosed-profit difference.
+
+The report includes standard mapped accounts and separately totals other asset, liability, and equity accounts by their account type. Contra accounts use their configured normal balance, including partner drawings.
 
 ### 7.3 Balance-sheet sections in this project
 

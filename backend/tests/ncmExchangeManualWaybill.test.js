@@ -135,6 +135,7 @@ test("manual exchange waybills are label-verified before registration", async ()
       ncmReturnOrderId: 1001,
       ncmReplacementOrderId: 1002,
       returnPickupMode: "CUSTOMER_DOOR_PICKUP",
+      replacementItemsVerified: true,
       reason: "Created in NCM after confirmed rejection",
     });
     assert.equal(result.status, "NCM_CREATED");

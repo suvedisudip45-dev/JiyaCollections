@@ -9,10 +9,15 @@ import {
 } from "../controllers/storefrontCollectionController.js";
 import { authenticate, authorize, authorizeAny } from "../middleware/unifiedAuth.js";
 import { secureSingleImageUpload } from "../middleware/secureUpload.js";
+import { storefrontResponseCache } from "../services/storefrontRedisCache.js";
 
 const storefrontCollectionRouter = express.Router();
 
-storefrontCollectionRouter.get("/", listStorefrontCollections);
+storefrontCollectionRouter.get(
+  "/",
+  storefrontResponseCache("storefront-collections"),
+  listStorefrontCollections,
+);
 storefrontCollectionRouter.get(
   "/admin",
   authenticate,
@@ -38,6 +43,10 @@ storefrontCollectionRouter.put(
   authorize("product:update"),
   updateStorefrontCollection,
 );
-storefrontCollectionRouter.get("/:slug", getStorefrontCollection);
+storefrontCollectionRouter.get(
+  "/:slug",
+  storefrontResponseCache("storefront-collection"),
+  getStorefrontCollection,
+);
 
 export default storefrontCollectionRouter;
