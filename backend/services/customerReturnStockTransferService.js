@@ -75,7 +75,6 @@ export const createCustomerReturnStockTransfer = async (
   const now = new Date();
   const transferLines = lines.map((line) => ({
     id: randomUUID(),
-    stockTransferId: transferId,
     inventorySkuId: line.inventorySkuId,
     requestedQuantity: line.quantity,
     approvedQuantity: line.quantity,

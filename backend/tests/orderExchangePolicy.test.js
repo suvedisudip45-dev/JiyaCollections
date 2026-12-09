@@ -1169,7 +1169,6 @@ test("first Admin approval creates standard NCM return and replacement waybills 
     8102: {
       orderid: 8102,
       cod_charge: "100.00",
-      receiver: { name: "Customer One", phone: "9800000001", address: "Kathmandu, Thamel Street" },
     },
   };
   let createdOrderCount = 0;
@@ -1298,9 +1297,169 @@ test("first Admin approval creates standard NCM return and replacement waybills 
   assert.match(orderPayloads[1].package, /1 x Shirt, Size M, Color Blue/);
   assert.equal(request.ncmReturnOrderId, 8101);
   assert.equal(request.ncmReplacementOrderId, 8102);
+  assert.equal(request.ncmSubmissionError, null);
   assert.equal(attempts[0].result, "SUCCESS");
+  assert.equal(attempts[0].responseJson.replacementRecipientVerificationSource, "NCM_CREATE_REQUEST");
   assert.ok(events.some(({ eventType }) => eventType === "NCM_EXCHANGE_CREATED"));
   assert.equal(ncmRequests.some(({ url }) => url.pathname === "/api/v2/vendor/order/exchange-create"), false);
+});
+
+test("exchange normalization retry recovers saved waybill IDs and uses the successful replacement payload", async (t) => {
+  const originalFetch = global.fetch;
+  const originalToken = process.env.NCM_API_TOKEN;
+  const originalBaseUrl = process.env.NCM_API_BASE_URL;
+  const request = {
+    id: "exchange-ncm-normalization-recovery",
+    orderId: "order-ncm-recovery",
+    status: "NCM_CREATED",
+    deliveryRoute: "NCM",
+    distributorId: "original-distributor",
+    settlementDistributorId: "original-distributor",
+    priceDifference: new Prisma.Decimal("50.00"),
+    priceDifferenceCodAmount: new Prisma.Decimal("50.00"),
+    customerExchangeCharge: new Prisma.Decimal("0.00"),
+    ncmReturnOrderId: null,
+    ncmReplacementOrderId: null,
+    ncmSubmissionError: "NCM_EXCHANGE_REPLACEMENT_RECIPIENT_INCOMPLETE: label omits recipient",
+    order: {
+      deliveryOrder: {
+        ncmOrderId: 6540,
+        vendorReference: "JIYA-ORDER-6540",
+        distributorId: "original-distributor",
+      },
+      address: {
+        name: "Customer One",
+        phone: "9800000001",
+        ncmCoveredArea: "Kathmandu",
+        street: "Thamel Street",
+      },
+    },
+  };
+  const creationAttempt = {
+    requestJson: {
+      strategy: "STANDARD_RETURN_AND_REPLACEMENT_ORDERS",
+      replacementOrder: {
+        name: "Customer One",
+        phone: "9800000001",
+        address: "Kathmandu, Thamel Street",
+        cod_charge: "50.00",
+      },
+    },
+    responseJson: {
+      ncmOrderCreation: {
+        returnOrder: { orderid: 8101 },
+        replacementOrder: { orderid: 8102 },
+      },
+    },
+  };
+  const priorNormalizationAttempt = {
+    responseJson: {
+      normalizationError: { code: "NCM_EXCHANGE_REPLACEMENT_RECIPIENT_INCOMPLETE" },
+      priorWaybillStates: [{ waybillRole: "RETURN", redirectOutcome: "VERIFIED" }],
+    },
+  };
+  const distributor = {
+    name: "Original Distributor",
+    phone: "9800000000",
+    address: "Main Road",
+    city: "Lalitpur",
+    district: "Lalitpur",
+    province: "Bagmati Province",
+    ncmPickupBranch: "LALITPUR",
+  };
+  const attempts = [];
+  const ncmRequests = [];
+  const events = [];
+  const tx = {
+    orderExchangeRequest: {
+      findUnique: async () => ({ ...request }),
+      updateMany: async ({ data }) => {
+        Object.assign(request, data);
+        return { count: 1 };
+      },
+      update: async ({ data }) => {
+        Object.assign(request, data);
+        return { ...request };
+      },
+    },
+    orderAssignment: { findUnique: async () => ({ distributorId: "original-distributor" }) },
+    distributor: { findUnique: async () => distributor },
+    distributorCashEvent: { findFirst: async () => null },
+    returnExchangeNcmAttempt: {
+      findFirst: async ({ where }) => (
+        where.operation === "CREATE_EXCHANGE" ? creationAttempt : priorNormalizationAttempt
+      ),
+      count: async () => 0,
+      create: async ({ data }) => {
+        const attempt = { id: "normalization-attempt-1", ...data };
+        attempts.push(attempt);
+        return attempt;
+      },
+      update: async ({ data }) => {
+        Object.assign(attempts[0], data);
+        return attempts[0];
+      },
+    },
+    orderExchangeEvent: {
+      create: async ({ data }) => {
+        events.push(data);
+        return data;
+      },
+    },
+  };
+  process.env.NCM_API_TOKEN = "test-ncm-token";
+  process.env.NCM_API_BASE_URL = "https://ncm.test";
+  global.fetch = async (url, options) => {
+    const parsedUrl = new URL(String(url));
+    ncmRequests.push({ url: parsedUrl, options });
+    if (parsedUrl.pathname === "/api/v2/vendor/order/label/8101") {
+      return new Response(JSON.stringify({
+        orderid: 8101,
+        cod_charge: "0",
+        receiver: {
+          name: distributor.name,
+          phone: distributor.phone,
+          address: "Main Road, Lalitpur, Bagmati Province",
+        },
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (parsedUrl.pathname === "/api/v2/vendor/order/label/8102") {
+      return new Response(JSON.stringify({ orderid: 8102, cod_charge: "50.00" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (parsedUrl.pathname === "/api/v1/order") {
+      const orderId = Number(parsedUrl.searchParams.get("id"));
+      return new Response(JSON.stringify({ orderid: orderId, delivery_charge: 100 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({ success: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  stubMethod(t, prisma, "$transaction", async (callback) => callback(tx));
+  t.after(() => {
+    global.fetch = originalFetch;
+    if (originalToken === undefined) delete process.env.NCM_API_TOKEN;
+    else process.env.NCM_API_TOKEN = originalToken;
+    if (originalBaseUrl === undefined) delete process.env.NCM_API_BASE_URL;
+    else process.env.NCM_API_BASE_URL = originalBaseUrl;
+  });
+
+  const result = await submitApprovedExchange(request.id);
+
+  assert.equal(result.ncmReturnOrderId, 8101);
+  assert.equal(result.ncmReplacementOrderId, 8102);
+  assert.equal(result.ncmSubmissionError, null);
+  assert.equal(attempts[0].result, "SUCCESS");
+  assert.equal(attempts[0].requestJson.replacementWaybill.pk, 8102);
+  assert.equal(ncmRequests.filter(({ url }) => url.pathname === "/api/v1/order/create").length, 0);
+  assert.equal(ncmRequests.filter(({ url }) => url.pathname === "/api/v2/vendor/order/redirect").length, 0);
+  assert.ok(events.some(({ eventType }) => eventType === "NCM_EXCHANGE_WAYBILLS_NORMALIZED"));
 });
 
 test("NCM exchange downgrade approval defers carrier submission until the distributor refund is verified", async (t) => {

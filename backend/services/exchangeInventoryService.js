@@ -437,7 +437,6 @@ export const dispatchHeldExchangeItemsToCustomer = async ({
   const now = new Date();
   const lines = grouped.map((line) => ({
     id: randomUUID(),
-    stockTransferId: transferId,
     inventorySkuId: line.inventorySkuId,
     requestedQuantity: line.quantity,
     approvedQuantity: line.quantity,

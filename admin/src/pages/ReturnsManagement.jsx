@@ -6,6 +6,7 @@ import { toast } from "react-toastify";
 import { backendUrl, currency } from "../App";
 import ExchangeRequestsPanel from "../components/ExchangeRequestsPanel";
 import CustomerReturnRequestsPanel from "../components/CustomerReturnRequestsPanel";
+import Pagination from "../components/Pagination";
 import { usePermissions } from "../auth/PermissionsContext";
 import {
   addDecimalStrings,
@@ -39,14 +40,20 @@ const createSupplierForm = () => ({
   items: [{ productId: "", name: "", quantity: 1, unitCostPrice: "" }],
 });
 
+const PAGE_SIZE = 10;
+
 const ReturnsManagement = ({ token }) => {
   const { can } = usePermissions();
   const canReadSupplierReconciliation = can("finance:payables_read");
   const canApplySupplierCredit = can("finance:payable_settle");
   const [activeTab, setActiveTab] = useState("CUSTOMER"); // CUSTOMER or SUPPLIER
   const [customerReturns, setCustomerReturns] = useState([]);
+  const [customerPage, setCustomerPage] = useState(1);
+  const [customerPagination, setCustomerPagination] = useState({ page: 1, limit: PAGE_SIZE, total: 0, totalPages: 0 });
   const [returnOrderLookup, setReturnOrderLookup] = useState({ loading: false, error: "", order: null, items: [] });
   const [supplierReturns, setSupplierReturns] = useState([]);
+  const [supplierPage, setSupplierPage] = useState(1);
+  const [supplierPagination, setSupplierPagination] = useState({ page: 1, limit: PAGE_SIZE, total: 0, totalPages: 0 });
   const [supplierVendors, setSupplierVendors] = useState([]);
   const [products, setProducts] = useState([]);
   const [accounts, setAccounts] = useState([]);
@@ -91,8 +98,8 @@ const ReturnsManagement = ({ token }) => {
     try {
       setLoading(true);
       const [custRes, suppRes, vendorRes, prodRes, accRes, reconRes] = await Promise.all([
-        axios.get(`${backendUrl}/api/returns/customer/list`, { headers: { token } }),
-        axios.get(`${backendUrl}/api/returns/supplier/list`, { headers: { token } }),
+        axios.get(`${backendUrl}/api/returns/customer/list`, { headers: { token }, params: { page: customerPage, limit: PAGE_SIZE } }),
+        axios.get(`${backendUrl}/api/returns/supplier/list`, { headers: { token }, params: { page: supplierPage, limit: PAGE_SIZE } }),
         axios.get(`${backendUrl}/api/expense/vendors`, { headers: { token } }),
         axios.get(`${backendUrl}/api/product/list`, { params: { limit: 50 } }),
         axios.get(`${backendUrl}/api/finance/treasury-accounts`, { headers: { token } }),
@@ -102,8 +109,24 @@ const ReturnsManagement = ({ token }) => {
           : Promise.resolve({ data: { success: false, message: "Finance payables-read permission is required." }, status: 403 }),
       ]);
 
-      if (custRes.data.success) setCustomerReturns(custRes.data.returns || []);
-      if (suppRes.data.success) setSupplierReturns(suppRes.data.returns || []);
+      if (custRes.data.success) {
+        setCustomerReturns(custRes.data.returns || []);
+        setCustomerPagination(custRes.data.pagination || {
+          page: customerPage,
+          limit: PAGE_SIZE,
+          total: (custRes.data.returns || []).length,
+          totalPages: Math.ceil((custRes.data.returns || []).length / PAGE_SIZE),
+        });
+      }
+      if (suppRes.data.success) {
+        setSupplierReturns(suppRes.data.returns || []);
+        setSupplierPagination(suppRes.data.pagination || {
+          page: supplierPage,
+          limit: PAGE_SIZE,
+          total: (suppRes.data.returns || []).length,
+          totalPages: Math.ceil((suppRes.data.returns || []).length / PAGE_SIZE),
+        });
+      }
       if (vendorRes.data.success) setSupplierVendors(vendorRes.data.vendors || []);
       if (prodRes.data.success) setProducts(prodRes.data.products || []);
       if (accRes.data.success) setAccounts(accRes.data.accounts || []);
@@ -122,7 +145,7 @@ const ReturnsManagement = ({ token }) => {
     } finally {
       setLoading(false);
     }
-  }, [token, canReadSupplierReconciliation]);
+  }, [token, canReadSupplierReconciliation, customerPage, supplierPage]);
 
   useEffect(() => {
     if (token) fetchData();
@@ -259,7 +282,8 @@ const ReturnsManagement = ({ token }) => {
           items: [{ productId: "", name: "", size: "M", color: "Black", quantity: 1, unitPrice: "", refundAmount: "", condition: "RESTOCKABLE" }],
         });
         setReturnOrderLookup({ loading: false, error: "", order: null, items: [] });
-        fetchData();
+        if (customerPage === 1) fetchData();
+        else setCustomerPage(1);
       } else {
         toast.error(res.data.message);
       }
@@ -343,7 +367,8 @@ const ReturnsManagement = ({ token }) => {
         }
         setShowSupplierModal(false);
         setSupplierForm(createSupplierForm());
-        fetchData();
+        if (supplierPage === 1) fetchData();
+        else setSupplierPage(1);
       } else {
         toast.error(res.data.message);
       }
@@ -541,11 +566,11 @@ const ReturnsManagement = ({ token }) => {
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div className="p-5 bg-white rounded-2xl border border-slate-200/80 shadow-xs flex items-center justify-between">
           <div>
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Total Customer Refunds (RMA)</p>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Customer Refunds (current page)</p>
             <p className="text-2xl font-black text-rose-600 mt-1">
               {currency}{totalCustomerRefunds.toLocaleString()}
             </p>
-            <p className="text-xs text-slate-400 mt-1">{customerReturns.length} customer return records</p>
+            <p className="text-xs text-slate-400 mt-1">{customerPagination.total} records · page {customerPage} total</p>
           </div>
           <span className="p-3 bg-rose-50 text-rose-600 rounded-2xl">
             <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -556,11 +581,11 @@ const ReturnsManagement = ({ token }) => {
 
         <div className="p-5 bg-white rounded-2xl border border-slate-200/80 shadow-xs flex items-center justify-between">
           <div>
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Total Supplier Debit Claims</p>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Supplier Debit Claims (current page)</p>
             <p className="text-2xl font-black text-emerald-600 mt-1">
               {formatNpr(totalSupplierDebits)}
             </p>
-            <p className="text-xs text-slate-400 mt-1">{supplierReturns.length} supplier debit notes</p>
+            <p className="text-xs text-slate-400 mt-1">{supplierPagination.total} records · page {supplierPage} total</p>
           </div>
           <span className="p-3 bg-emerald-50 text-emerald-600 rounded-2xl">
             <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -581,7 +606,7 @@ const ReturnsManagement = ({ token }) => {
                 : "bg-slate-100 text-slate-600 hover:bg-slate-200"
             }`}
           >
-            Customer Returns &amp; RMA ({customerReturns.length})
+            Customer Returns &amp; RMA ({customerPagination.total})
           </button>
           <button
             onClick={() => setActiveTab("SUPPLIER")}
@@ -591,7 +616,7 @@ const ReturnsManagement = ({ token }) => {
                 : "bg-slate-100 text-slate-600 hover:bg-slate-200"
             }`}
           >
-            Supplier Returns &amp; Debit Notes ({supplierReturns.length})
+            Supplier Returns &amp; Debit Notes ({supplierPagination.total})
           </button>
           <button
             onClick={() => setActiveTab("EXCHANGE")}
@@ -610,31 +635,11 @@ const ReturnsManagement = ({ token }) => {
         {activeTab === "EXCHANGE" ? (
           <ExchangeRequestsPanel token={token} />
         ) : activeTab === "CUSTOMER" ? (
-          /* CUSTOMER RETURNS TABLE */
-          <div className="overflow-x-auto mt-4">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="bg-slate-50 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-100">
-                  <th className="p-3">RMA ID &amp; Date</th>
-                  <th className="p-3">Customer</th>
-                  <th className="p-3">Items Returned</th>
-                  <th className="p-3">Inventory Action</th>
-                  <th className="p-3">Reason</th>
-                  <th className="p-3 text-right">Refund Amount</th>
-                  <th className="p-3 text-right">13% VAT Reversed</th>
-                  <th className="p-3 text-center">Status</th>
-                  <th className="p-3 text-center">Distributor refund controls</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-slate-700">
-                {customerReturns.length === 0 ? (
-                  <tr>
-                    <td colSpan="9" className="p-6 text-center text-slate-400 font-medium">
-                      No customer returns processed yet.
-                    </td>
-                  </tr>
-                ) : (
-                  customerReturns.map((ret) => {
+          <div className="mt-4 space-y-2">
+            {customerReturns.length === 0 ? (
+              <p className="p-6 text-center text-slate-400 font-medium">No customer returns processed yet.</p>
+            ) : (
+              customerReturns.map((ret) => {
                     let items = [];
                     try {
                       items = typeof ret.items === "string" ? JSON.parse(ret.items) : (ret.items || []);
@@ -652,7 +657,43 @@ const ReturnsManagement = ({ token }) => {
                     const hasRestockableItems = items.some((item) => String(item.condition || "").toUpperCase() === "RESTOCKABLE");
                     const hasDamagedItems = items.some((item) => String(item.condition || "").toUpperCase() === "DAMAGED");
                     return (
-                      <tr key={ret.id} className="hover:bg-slate-50/50 transition-colors">
+                      <details key={ret.id} className="group rounded-lg border border-slate-200 bg-white">
+                        <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 p-4 [&::-webkit-details-marker]:hidden">
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-xs font-bold text-slate-900">
+                              RMA-{ret.id.slice(0, 8)} · Order #{ret.order?.orderReference || String(ret.orderId || "").slice(0, 8)}
+                            </span>
+                            <span className="mt-1 block text-[11px] text-slate-600">
+                              {ret.customerName} · {ret.customerPhone || "No phone"} · {new Date(ret.returnDate).toLocaleDateString()}
+                            </span>
+                          </span>
+                          <span className="flex flex-wrap items-center gap-2">
+                            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">{ret.refundStatus}</span>
+                            <span className="text-xs font-black text-rose-600">
+                              Refund {currency}{Number(ret.approvedRefundAmount ?? ret.totalRefundAmount).toLocaleString()}
+                            </span>
+                            <svg className="h-4 w-4 text-slate-500 transition-transform group-open:rotate-180" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                              <path fillRule="evenodd" d="M5.22 7.22a.75.75 0 011.06 0L10 10.94l3.72-3.72a.75.75 0 111.06 1.06l-4.25 4.25a.75.75 0 01-1.06 0L5.22 8.28a.75.75 0 010-1.06z" clipRule="evenodd" />
+                            </svg>
+                          </span>
+                        </summary>
+                        <div className="overflow-x-auto border-t border-slate-100 p-3">
+                          <table className="w-full min-w-[900px] text-left text-xs">
+                            <thead>
+                              <tr className="bg-slate-50 text-slate-500 uppercase tracking-wider font-semibold">
+                                <th className="p-3">RMA ID &amp; Date</th>
+                                <th className="p-3">Customer</th>
+                                <th className="p-3">Items Returned</th>
+                                <th className="p-3">Inventory Action</th>
+                                <th className="p-3">Reason</th>
+                                <th className="p-3 text-right">Refund Amount</th>
+                                <th className="p-3 text-right">VAT Reversed</th>
+                                <th className="p-3 text-center">Status</th>
+                                <th className="p-3 text-center">Distributor refund controls</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 text-slate-700">
+                      <tr className="hover:bg-slate-50/50 transition-colors">
                         <td className="p-3">
                           <p className="font-mono font-bold text-slate-900">RMA-{ret.id.slice(0, 8)}</p>
                           <p className="text-[10px] text-slate-400">{new Date(ret.returnDate).toLocaleDateString()}</p>
@@ -843,11 +884,21 @@ const ReturnsManagement = ({ token }) => {
                           )}
                         </td>
                       </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                      </details>
                     );
                   })
-                )}
-              </tbody>
-            </table>
+            )}
+            <Pagination
+              page={customerPagination.page || customerPage}
+              totalPages={customerPagination.totalPages}
+              total={customerPagination.total}
+              limit={customerPagination.limit || PAGE_SIZE}
+              onPageChange={setCustomerPage}
+              loading={loading}
+            />
           </div>
         ) : (
           /* SUPPLIER RETURNS TABLE */
@@ -865,31 +916,11 @@ const ReturnsManagement = ({ token }) => {
               </p>
             </div>
           ) : null}
-          <div className="overflow-x-auto mt-4">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="bg-slate-50 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-100">
-                  <th className="p-3">Debit Note ID &amp; Date</th>
-                  <th className="p-3">Supplier Name</th>
-                  <th className="p-3">Returned Items</th>
-                  <th className="p-3">Settlement Type</th>
-                  <th className="p-3">Reason</th>
-                  <th className="p-3 text-right">Debit Amount</th>
-                  <th className="p-3 text-right">Input VAT Reversal</th>
-                  <th className="p-3">Accounting References</th>
-                  <th className="p-3 text-center">Status</th>
-                  <th className="p-3 text-center">Supplier credit</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-slate-700">
-                {supplierReturns.length === 0 ? (
-                  <tr>
-                    <td colSpan="10" className="p-6 text-center text-slate-400 font-medium">
-                      No supplier debit notes recorded yet.
-                    </td>
-                  </tr>
-                ) : (
-                  supplierReturns.map((ret) => {
+          <div className="mt-4 space-y-2">
+            {supplierReturns.length === 0 ? (
+              <p className="p-6 text-center text-slate-400 font-medium">No supplier debit notes recorded yet.</p>
+            ) : (
+              supplierReturns.map((ret) => {
                     let items = [];
                     try {
                       items = typeof ret.items === "string" ? JSON.parse(ret.items) : (ret.items || []);
@@ -897,7 +928,40 @@ const ReturnsManagement = ({ token }) => {
                       items = [];
                     }
                     return (
-                      <tr key={ret.id} className="hover:bg-slate-50/50 transition-colors">
+                      <details key={ret.id} className="group rounded-lg border border-slate-200 bg-white">
+                        <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 p-4 [&::-webkit-details-marker]:hidden">
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-xs font-bold text-slate-900">
+                              DN-{ret.id.slice(0, 8)} · {ret.supplierName}
+                            </span>
+                            <span className="mt-1 block text-[11px] text-slate-600">{new Date(ret.returnDate).toLocaleDateString()}</span>
+                          </span>
+                          <span className="flex flex-wrap items-center gap-2">
+                            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">{ret.status}</span>
+                            <span className="text-xs font-black text-emerald-700">Debit {formatNpr(ret.totalDebitAmount)}</span>
+                            <svg className="h-4 w-4 text-slate-500 transition-transform group-open:rotate-180" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                              <path fillRule="evenodd" d="M5.22 7.22a.75.75 0 011.06 0L10 10.94l3.72-3.72a.75.75 0 111.06 1.06l-4.25 4.25a.75.75 0 01-1.06 0L5.22 8.28a.75.75 0 010-1.06z" clipRule="evenodd" />
+                            </svg>
+                          </span>
+                        </summary>
+                        <div className="overflow-x-auto border-t border-slate-100 p-3">
+                          <table className="w-full min-w-[1000px] text-left text-xs">
+                            <thead>
+                              <tr className="bg-slate-50 text-slate-500 uppercase tracking-wider font-semibold">
+                                <th className="p-3">Debit Note ID &amp; Date</th>
+                                <th className="p-3">Supplier Name</th>
+                                <th className="p-3">Returned Items</th>
+                                <th className="p-3">Settlement Type</th>
+                                <th className="p-3">Reason</th>
+                                <th className="p-3 text-right">Debit Amount</th>
+                                <th className="p-3 text-right">Input VAT Reversal</th>
+                                <th className="p-3">Accounting References</th>
+                                <th className="p-3 text-center">Status</th>
+                                <th className="p-3 text-center">Supplier credit</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 text-slate-700">
+                      <tr className="hover:bg-slate-50/50 transition-colors">
                         <td className="p-3">
                           <p className="font-mono font-bold text-slate-900">DN-{ret.id.slice(0, 8)}</p>
                           <p className="text-[10px] text-slate-400">{new Date(ret.returnDate).toLocaleDateString()}</p>
@@ -952,11 +1016,21 @@ const ReturnsManagement = ({ token }) => {
                           )}
                         </td>
                       </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                      </details>
                     );
                   })
-                )}
-              </tbody>
-            </table>
+            )}
+            <Pagination
+              page={supplierPagination.page || supplierPage}
+              totalPages={supplierPagination.totalPages}
+              total={supplierPagination.total}
+              limit={supplierPagination.limit || PAGE_SIZE}
+              onPageChange={setSupplierPage}
+              loading={loading}
+            />
           </div>
           </>
         )}
