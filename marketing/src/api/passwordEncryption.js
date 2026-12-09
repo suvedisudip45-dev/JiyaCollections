@@ -1,5 +1,3 @@
-import { signRequestWithLegacyHmac } from "../utils/hmac";
-
 const isLoopback = (hostname) =>
   hostname === "localhost" ||
   hostname === "127.0.0.1" ||
@@ -29,13 +27,7 @@ export const encryptPassword = async (password, purpose, backendUrl) => {
   }
 
   const backend = assertSecureOrigins(backendUrl);
-  const signedRequest = await signRequestWithLegacyHmac({
-    method: "GET",
-    url: "/api/auth/password-encryption-key",
-    baseURL: backend.origin,
-  });
   const keyResponse = await fetch(new URL("/api/auth/password-encryption-key", backend), {
-    headers: { "Request-Signature": signedRequest.headers["Request-Signature"] },
     cache: "no-store",
     credentials: "omit",
   });

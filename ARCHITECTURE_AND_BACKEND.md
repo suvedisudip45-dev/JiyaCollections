@@ -1,10 +1,10 @@
 # Architecture and Backend Reference
 
-## Request signing and HMAC compatibility
+## Runtime configuration and portal security
 
-All portal clients sign `/api` requests, including authentication calls. Backend middleware verifies `Request-Signature` after JSON parsing but before sanitization and route dispatch; missing or invalid values are rejected, and an unset backend secret fails closed. The JSON parser retains the raw request body for signature verification so it matches the exact text sent by the portal; absent bodies remain distinct from JSON `{}`. Structured warning/error logs identify missing configuration, missing signatures, and mismatches with request metadata and signature lengths; secret values, signature contents, authorization headers, and request bodies are never logged. The canonical string is `METHOD|canonicalUrl|bodyText`, where the URL path is lowercased and query parameters are lowercased and sorted before hashing. The shared secret is appended to the canonical message, SHA-256 is computed, the digest is uppercased to hex, and the resulting hex string is base64-encoded. NCM webhook receiver routes are excluded from this middleware and retain their dedicated validation path.
+The backend reads exact browser origins from `CORS_ALLOWED_ORIGINS`; it has no built-in production or localhost origin allowlist. Configure this variable separately for local, staging, and production environments. Each portal requires `VITE_BACKEND_URL` at Vite startup/build and production builds require HTTPS. The backend URL is public client configuration, not a secret.
 
-Configure `HMAC_SECRET` on the backend and the matching `VITE_HMAC_SECRET` in each portal. `VITE_` settings are public in browser bundles; this legacy compatibility signing flow does not replace JWT authentication or authorization and must not be treated as a confidential client secret.
+Portal API authorization uses the existing session-aware JWT, workspace context, and RBAC middleware. Browser-shipped shared-secret request signing was removed because `VITE_` values are embedded in public bundles and cannot act as confidential credentials. Passwords submitted to the login endpoint use the server-public-key envelope; the matching private key remains backend-only in `PASSWORD_ENCRYPTION_PRIVATE_KEY` or its protected file path. Continue to require HTTPS and enforce authentication/authorization on protected routes.
 
 ## 1. System Architecture
 
@@ -90,7 +90,7 @@ creating one notification row per customer.
 | `backend/controllers/` | HTTP request handlers for auth, products, orders, accounting, delivery, returns |
 | `backend/routes/` | Router definitions grouped by domain |
 | `backend/services/` | Domain logic, RBAC, token generation, delivery/NCM reconciliation, accounting engine |
-| `backend/middleware/` | Auth, pre-route request-signature verification, sanitization, rate limiting, request-level RBAC |
+| `backend/middleware/` | Authentication, sanitization, rate limiting, request-level RBAC |
 | `backend/security/` | MFA policies and security-specific code |
 | `backend/prisma/schema.prisma` | Canonical database schema |
 | `backend/tests/` | Regression tests for order exchange, delivery automation, marketing-card security |
@@ -692,12 +692,11 @@ The backend uses a deterministic middleware pipeline:
 
 1. Correlation IDs and API security headers are attached before request parsing.
 2. Request logging and active-request tracking include preflights and parser errors.
-3. CORS runs before JSON parsing, request-signature checks, and route auth; valid
+3. CORS runs before JSON parsing and route auth; valid
    `OPTIONS` preflights terminate here without reaching authentication.
-4. `express.json({ limit: "1mb" })` parses JSON payloads and preserves raw bytes
-   for request-signature verification.
-5. Cache invalidation, HMAC verification, and sanitization run before route
-   handling.
+4. `express.json({ limit: "1mb" })` parses JSON payloads without retaining a
+   duplicate raw-body buffer.
+5. Cache invalidation and sanitization run before route handling.
 6. Route authentication and authorization execute before controllers call
    services and Prisma.
 7. Request-body failures return explicit 400/413 responses; a final error

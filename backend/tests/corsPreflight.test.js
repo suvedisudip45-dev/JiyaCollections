@@ -20,7 +20,7 @@ test("CORS preflight completes before route authentication and rejects unknown o
     const url = `http://127.0.0.1:${server.address().port}/api/product/list`;
     const preflightHeaders = {
       "Access-Control-Request-Method": "POST",
-      "Access-Control-Request-Headers": "authorization,content-type,request-signature,token",
+      "Access-Control-Request-Headers": "authorization,content-type,token",
     };
 
     const allowed = await fetch(url, {
@@ -29,7 +29,8 @@ test("CORS preflight completes before route authentication and rejects unknown o
     });
     assert.equal(allowed.status, 204);
     assert.equal(allowed.headers.get("access-control-allow-origin"), "https://portal.example.com");
-    assert.match(allowed.headers.get("access-control-allow-headers"), /request-signature/i);
+    assert.match(allowed.headers.get("access-control-allow-headers"), /authorization/i);
+    assert.doesNotMatch(allowed.headers.get("access-control-allow-headers"), /request-signature/i);
 
     const rejected = await fetch(url, {
       method: "OPTIONS",

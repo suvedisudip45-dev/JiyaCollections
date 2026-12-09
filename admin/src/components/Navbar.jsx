@@ -9,7 +9,7 @@ import { usePermissions } from "../auth/PermissionsContext";
 import { revokeAuthSession } from "../auth/tokenStorage";
 import NotificationBell from "./NotificationBell";
 
-const backendUrl = import.meta.env.VITE_BACKEND_URL || "http://localhost:4000";
+const backendUrl = import.meta.env.VITE_BACKEND_URL;
 const profileImageMaxSize = 10 * 1024 * 1024;
 const allowedProfileImageTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
 

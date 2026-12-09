@@ -172,7 +172,7 @@ test("login response is an explicit allow-list", () => {
     account: {
       id: "account-id",
       email: "admin@example.com",
-      phone: "9846008536",
+      phone: "test-phone",
       role: "ADMIN",
       status: "ACTIVE",
       mustChangePassword: true,

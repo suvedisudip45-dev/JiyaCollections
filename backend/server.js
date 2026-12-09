@@ -78,7 +78,6 @@ import {
   shouldInvalidateCustomerStatusCache,
   shouldInvalidatePortalNotificationCache,
 } from "./services/storefrontRedisCache.js";
-import { verifyRequestSignature } from "./middleware/verifyRequestSignature.js";
 import { requestBodyErrorHandler } from "./middleware/requestBodyErrorHandler.js";
 import { apiErrorHandler } from "./middleware/apiErrorHandler.js";
 import { startRuntimeTelemetry, trackActiveRequest } from "./utils/runtimeTelemetry.js";
@@ -166,12 +165,7 @@ app.use((req, res, next) => {
 app.use(trackActiveRequest);
 app.use(cors(createCorsOptions()));
 
-app.use(express.json({
-  limit: "1mb",
-  verify: (req, res, buffer) => {
-    req.rawBody = buffer;
-  },
-}));
+app.use(express.json({ limit: "1mb" }));
 
 app.use((req, res, next) => {
   if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return next();
@@ -248,7 +242,6 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(verifyRequestSignature);
 app.use(sanitizeMiddleware);
 
 app.get("/health", createReadinessHandler());

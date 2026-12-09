@@ -1,8 +1,10 @@
 # Database and Schemas
 
-## Request signing and infrastructure notes
+## Security and infrastructure notes
 
-Request signing is enforced by backend middleware and does not add database models. Portal clients send the compatibility `Request-Signature`; the backend verifies it before sanitization and route handling using `HMAC_SECRET`. NCM webhook receiver routes are excluded. Browser `VITE_` variables are public and do not provide confidential key storage.
+Portal API access uses session-aware JWT authentication, workspace context, and backend RBAC; there is no shared-secret browser request-signature layer. Browser `VITE_` variables are public build-time configuration and must never contain credentials or private keys. Password envelopes use a backend public key and keep the corresponding private key server-side.
+
+Portal API origins are supplied through `VITE_BACKEND_URL`; Vite rejects URLs containing credentials, a path, query, or fragment, and production requires HTTPS. `CORS_ALLOWED_ORIGINS` is backend environment configuration. `Admin.phone` has no hardcoded default in the current schema or seed; the baseline migration remains unchanged for checksum compatibility, and the follow-up migration drops its prior database default.
 
 ## 1. Database Engine and ORM
 

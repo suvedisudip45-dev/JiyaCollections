@@ -1,5 +1,7 @@
 # Authentication Architecture Analysis
 
+> **Historical analysis:** The observations below describe an earlier implementation snapshot and are not a statement of current behavior. Current portal authentication uses the unified backend auth flow and purpose-bound public-key password envelopes; use `SECURITY_DATA_FLOW_AND_UI_AUDIT.md` and `docs/unified-authentication-design.md` for current controls.
+
 ## 1. Executive Summary
 This document analyzes the existing authentication and authorization architecture of the Clothes Store E-Commerce system across its backend and four frontend portals:
 1. **Customer Portal** (`frontend`)
@@ -31,16 +33,16 @@ This document analyzes the existing authentication and authorization architectur
    - Manufacturer: JWT payload `{ manufacturerId, role: "manufacturer" }`.
    - Marketing Partner: JWT payload `{ partnerId, role: "marketing_partner" }`.
 
-3. **In-Transit Encryption Discrepancies**:
-   - Customer, Admin, and Marketing portals utilize client-side AES-256-CBC encryption.
-   - Manufacturer portal submits raw plaintext passwords over HTTP.
+3. **In-Transit Encryption Discrepancies (historical finding)**:
+   - Earlier portal clients used differing password transport formats.
+   - Current clients use a purpose-bound public-key envelope over HTTPS; TLS remains required.
 
 4. **Security Vulnerabilities**:
    - `adminAuth.js` contains a legacy backdoor checking `process.env.ADMIN_EMAIL + process.env.ADMIN_PASSWORD`.
    - User enumeration is possible due to different error messages (`"User doesn't exist"` vs `"Invalid credentials"`).
    - Lack of account lockout upon brute-force attempts.
    - No audit trail for authentication security events.
-   - Admin entity lacks a mobile number (`9846008536`).
+   - The earlier audit noted that the Admin entity lacked a populated contact phone; no personal contact value is documented here.
 
 ## 4. Target Unified Authentication Architecture
 

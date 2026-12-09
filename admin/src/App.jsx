@@ -77,7 +77,7 @@ import { installAuthInterceptor } from "./api/authInterceptor";
 
 installAuthInterceptor();
 
-export const backendUrl = String(import.meta.env.VITE_BACKEND_URL || "http://localhost:4000").replace(/\/+$/, "");
+export const backendUrl = String(import.meta.env.VITE_BACKEND_URL || "").replace(/\/+$/, "");
 export const currency = "Rs ";
 
 const AccessRoute = ({ requiredPermissions = [], children }) => {

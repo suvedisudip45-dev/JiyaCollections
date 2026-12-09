@@ -201,7 +201,7 @@ The NCM integration is server-to-server. The manufacturer portal does **not** ca
 
 ### Actual outbound NCM API calls
 
-The client uses `NCM_API_BASE_URL` (fallback: `https://demo.nepalcanmove.com`), `NCM_API_TOKEN`, JSON request/response handling and `Authorization: Token <server-side token>`. The client defaults to a 30-second timeout. Its general HTTP helper retries eligible HTTP 5xx responses up to 1–5 configured attempts (default 3) with a delay; bulk order creation deliberately calls the one-shot method and does not retry. Relevant optional settings are `NCM_API_TIMEOUT_MS`, `NCM_HTTP_MAX_ATTEMPTS`, and `NCM_HTTP_RETRY_DELAY_MS`. The related operations used in the transfer flow are:
+The client requires an explicit credential-free HTTPS `NCM_API_BASE_URL` and server-side `NCM_API_TOKEN`; it has no hardcoded provider endpoint. It uses JSON request/response handling and `Authorization: Token <server-side token>`. The client defaults to a 30-second timeout. Its general HTTP helper retries eligible HTTP 5xx responses up to 1–5 configured attempts (default 3) with a delay; bulk order creation deliberately calls the one-shot method and does not retry. Relevant optional settings are `NCM_API_TIMEOUT_MS`, `NCM_HTTP_MAX_ATTEMPTS`, and `NCM_HTTP_RETRY_DELAY_MS`. The related operations used in the transfer flow are:
 
 | Purpose | Provider call | What the application consumes |
 | --- | --- | --- |

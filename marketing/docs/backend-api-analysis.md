@@ -22,9 +22,9 @@
   - `role: "marketing_partner"`
   - `partnerId`
 - Login endpoint: `POST /api/marketing-cards/partner/login`
-- Supported login fields:
-  - `email`
-  - AES-encrypted credentials (`encryptedPassword`) and encrypted `targetPortal`; the IV is environment-configured and is not sent in the request
+- Supported login fields in the current portal flow:
+  - account identifier and selected portal
+  - purpose-bound `passwordEnvelope` encrypted with the backend's published RSA public key; the private key is backend-only
 - On success, the API returns:
   - `token`
   - `partner`: `{ id, code, name, email, status }`

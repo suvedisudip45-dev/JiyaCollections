@@ -37,12 +37,12 @@ test("CORS permits idempotency keys used by state-changing API requests", async 
   assert.ok(ALLOWED_CORS_HEADERS.some((header) => header.toLowerCase() === "idempotency-key"));
 });
 
-test("CORS permits request-signature headers used by portal clients", async () => {
+test("CORS does not allow legacy request-signature headers", async () => {
   const { ALLOWED_CORS_HEADERS } = await loadCorsConfig();
   const allowedHeaders = ALLOWED_CORS_HEADERS.map((header) => header.toLowerCase());
 
-  assert.ok(allowedHeaders.includes("request-signature"));
-  assert.ok(allowedHeaders.includes("x-request-signature"));
+  assert.ok(!allowedHeaders.includes("request-signature"));
+  assert.ok(!allowedHeaders.includes("x-request-signature"));
 });
 
 test("CORS accepts the unified origin list and ignores legacy origin variables", async () => {
@@ -57,8 +57,8 @@ test("CORS accepts the unified origin list and ignores legacy origin variables",
     const { getAllowedOrigins, isOriginAllowed } = await loadCorsConfig();
     const allowed = getAllowedOrigins();
 
-    assert.ok(allowed.includes("http://localhost:5173"));
     assert.ok(allowed.includes("https://shop.example.com"));
+    assert.ok(!isOriginAllowed("http://localhost:5173"));
     assert.ok(isOriginAllowed("https://shop.example.com"));
     assert.ok(!isOriginAllowed("https://accepted.example.com"));
     assert.ok(!isOriginAllowed("https://frontend.example.com"));

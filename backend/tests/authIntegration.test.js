@@ -12,17 +12,23 @@ async function runTests() {
   try {
     // Test 1: Admin Login with Seeded Credentials
     console.log("1️⃣ Testing Seeded Admin Authentication...");
+    const adminEmail = String(process.env.ADMIN_EMAIL || "").trim();
+    const adminPhone = String(process.env.ADMIN_SEED_PHONE || "").trim();
+    const adminPassword = String(process.env.ADMIN_SEED_PASSWORD || "");
+    if (!adminEmail || !adminPhone || !adminPassword) {
+      throw new Error("ADMIN_EMAIL, ADMIN_SEED_PHONE, and ADMIN_SEED_PASSWORD are required for this integration test.");
+    }
     const adminResult = await authenticateAccount({
-      identifier: "sudeepsubedi72@gmail.com",
-      password: process.env.ADMIN_SEED_PASSWORD || "Admin@1234",
+      identifier: adminEmail,
+      password: adminPassword,
       targetPortal: "ADMIN",
     });
-    console.log(`✅ Admin password accepted; MFA required. Role: ${adminResult.account.role}, Phone: ${adminResult.account.phone}`);
+    console.log(`✅ Admin password accepted; MFA required. Role: ${adminResult.account.role}`);
     if (!adminResult.requiresTwoFactor || adminResult.token) {
       throw new Error("Security failure: password-only admin authentication issued a privileged token.");
     }
-    if (adminResult.account.phone !== "9846008536") {
-      throw new Error(`Expected admin phone 9846008536, got ${adminResult.account.phone}`);
+    if (adminResult.account.phone !== adminPhone) {
+      throw new Error("Seeded Admin phone did not match the configured test account.");
     }
 
     // Test 2: Marketing Partner Login with an isolated fixture
@@ -131,7 +137,7 @@ async function runTests() {
 
     // Test 6: OTP Lifecycle Test
     console.log("\n6️⃣ Testing OTP Challenge Lifecycle...");
-    const otpDest = "9846008536";
+    const otpDest = adminPhone;
     const challenge = await createOtpChallenge({
       destination: otpDest,
       purpose: "LOGIN",

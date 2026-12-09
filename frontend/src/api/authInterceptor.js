@@ -1,6 +1,5 @@
 import axios from "axios";
 import { clearResponseCache, installResponseCache } from "./responseCache";
-import { signRequestWithLegacyHmac } from "../utils/hmac";
 import {
   ACCESS_TOKEN_KEY,
   clearAuthTokens,
@@ -10,7 +9,7 @@ import {
   storeAuthTokens,
 } from "../auth/tokenStorage";
 
-const backendUrl = String(import.meta.env.VITE_BACKEND_URL || "http://localhost:4000").replace(/\/+$/, "");
+const backendUrl = String(import.meta.env.VITE_BACKEND_URL || "").replace(/\/+$/, "");
 let installed = false;
 let refreshPromise = null;
 let expiryTimer = null;
@@ -119,8 +118,6 @@ export const installAuthInterceptor = () => {
       config.withCredentials = true;
     }
 
-    await signRequestWithLegacyHmac(config);
-
     return config;
   });
 
@@ -128,10 +125,6 @@ export const installAuthInterceptor = () => {
     (response) => response,
     async (error) => {
       const originalRequest = error.config;
-      const errorCode = error.response?.data?.code;
-      if (typeof errorCode === "string" && errorCode.startsWith("HMAC_")) {
-        return Promise.reject(error);
-      }
       const isAuthRequest = /\/api\/auth\/(login|refresh)/.test(originalRequest?.url || "");
       const headers = originalRequest?.headers;
       const hasAccessToken = Boolean(

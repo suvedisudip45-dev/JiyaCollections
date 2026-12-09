@@ -2,9 +2,6 @@
   command = "npm run build"
   publish = "dist"
 
-[build.environment]
-  SECRETS_SCAN_OMIT_KEYS = "VITE_AES_KEY,VITE_AES_IV,VITE_HMAC_SECRET"
-
 [[headers]]
   for = "/*"
   [headers.values]
