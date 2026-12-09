@@ -79,6 +79,10 @@ const Navbar = () => {
 
   const activeMobileGroup = categoryLinks.find((group) => group.name === activeMobileCategory) || categoryLinks[0];
   const announcement = storefrontContent || {};
+  const announcementMessages = (Array.isArray(announcement.announcements)
+    ? announcement.announcements
+    : [announcement.announcementPrimary, announcement.announcementSecondary])
+    .filter((message) => typeof message === "string" && message.trim());
   const storeName = getStorefrontName(storefrontContent);
 
   const handleSearchClick = () => {
@@ -99,14 +103,17 @@ const Navbar = () => {
 
   return (
     <>
-      {(announcement.announcementPrimary || announcement.announcementSecondary) && (
+      {announcementMessages.length > 0 && (
         <div className="announcement-bar" aria-label="Store announcements">
           <div className="announcement-track">
             {[1, 2].map((copy) => (
               <span className="announcement-copy" key={copy} aria-hidden={copy === 2}>
-                {announcement.announcementPrimary}
-                {announcement.announcementPrimary && announcement.announcementSecondary && <b>•</b>}
-                {announcement.announcementSecondary}
+                {announcementMessages.map((message, index) => (
+                  <span className="inline-flex items-center gap-4" key={`${index}-${message}`}>
+                    {index > 0 && <b>•</b>}
+                    {message}
+                  </span>
+                ))}
               </span>
             ))}
           </div>

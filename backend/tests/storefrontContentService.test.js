@@ -36,10 +36,41 @@ test("legacy placeholder contact details are not exposed as storefront contact i
   assert.equal(content.contactEmail, "");
 });
 
+test("legacy announcement fields normalize to the multi-message list", async () => {
+  const content = await getStorefrontContent({
+    storefrontContentConfig: {
+      findUnique: async () => ({
+        announcementPrimary: "Free delivery",
+        announcementSecondary: "New season arrivals",
+      }),
+    },
+  });
+
+  assert.deepEqual(content.announcements, ["Free delivery", "New season arrivals"]);
+});
+
+test("legacy announcement fields remain accepted when saving storefront content", async () => {
+  const content = { ...DEFAULT_STOREFRONT_CONTENT };
+  delete content.announcements;
+  content.announcementPrimary = "Free delivery";
+  content.announcementSecondary = "New season arrivals";
+  const client = {
+    storefrontContentConfig: {
+      findUnique: async () => null,
+      upsert: async ({ create }) => create,
+    },
+  };
+
+  const saved = await updateStorefrontContent(content, client);
+
+  assert.deepEqual(saved.announcements, ["Free delivery", "New season arrivals"]);
+});
+
 test("storefront content update saves announcements and benefit cards", async () => {
   const content = {
     ...DEFAULT_STOREFRONT_CONTENT,
     announcementPrimary: "Free delivery",
+    announcements: [" Free delivery ", "", "New season arrivals"],
     logoImage: "https://res.cloudinary.com/store/logo.png",
     footerDescription: "A shorter store description.",
     contactPhone: "+977 9800000000",
@@ -75,6 +106,8 @@ test("storefront content update saves announcements and benefit cards", async ()
   const result = await updateStorefrontContent(content, client);
 
   assert.equal(result.announcementPrimary, "Free delivery");
+  assert.equal(result.announcementSecondary, "New season arrivals");
+  assert.deepEqual(result.announcements, ["Free delivery", "New season arrivals"]);
   assert.equal(result.logoImage, "https://res.cloudinary.com/store/logo.png");
   assert.equal(result.footerDescription, "A shorter store description.");
   assert.equal(result.contactPhone, "+977 9800000000");
@@ -85,7 +118,33 @@ test("storefront content update saves announcements and benefit cards", async ()
   assert.deepEqual(saved.update.termsAndConditions.conditions, content.termsAndConditions.conditions);
   assert.equal(result.benefits[0].image, content.benefits[0].image);
   assert.deepEqual(saved.update.benefits, content.benefits);
+  assert.deepEqual(saved.update.announcements, ["Free delivery", "New season arrivals"]);
   assert.deepEqual(saved.update.heroCarousel, content.heroCarousel);
+});
+
+test("storefront announcements accept an empty list and reject messages longer than 180 characters", async () => {
+  const client = {
+    storefrontContentConfig: {
+      findUnique: async () => null,
+      upsert: async ({ create }) => create,
+    },
+  };
+
+  const emptyList = await updateStorefrontContent({
+    ...DEFAULT_STOREFRONT_CONTENT,
+    announcements: [],
+  }, client);
+  assert.deepEqual(emptyList.announcements, []);
+  assert.equal(emptyList.announcementPrimary, "");
+  assert.equal(emptyList.announcementSecondary, "");
+
+  await assert.rejects(
+    updateStorefrontContent({
+      ...DEFAULT_STOREFRONT_CONTENT,
+      announcements: ["x".repeat(181)],
+    }, client),
+    { code: "INVALID_STOREFRONT_CONTENT", status: 400 },
+  );
 });
 
 test("storefront name changes are saved and reflected in existing Terms & Conditions branding", async () => {
