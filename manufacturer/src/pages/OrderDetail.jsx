@@ -173,7 +173,7 @@ const OrderDetail = () => {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [id, token, backendUrl, navigate]);
+  }, [id, token, backendUrl, navigate, isDistributor]);
 
   const fetchStoryLetterStatus = useCallback(async () => {
     if (!isDistributor || !lettersEnabled) {

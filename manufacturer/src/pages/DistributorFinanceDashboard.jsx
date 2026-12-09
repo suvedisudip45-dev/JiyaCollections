@@ -15,6 +15,7 @@ import {
   absoluteDecimalString,
   compareDecimalStrings,
   formatNprAmount,
+  subtractDecimalStrings,
 } from "../utils/decimalDisplay";
 
 const DistributorFinanceDashboard = () => {
@@ -63,6 +64,10 @@ const DistributorFinanceDashboard = () => {
   const transactions = statement?.transactions || [];
   const cashPosition = statement?.cashPosition || {};
   const settlementPosition = statement?.settlementPosition || {};
+  const netBalance = subtractDecimalStrings(
+    settlementPosition.outstandingReceivable || "0",
+    settlementPosition.outstandingPayable || "0",
+  );
   const remittances = statement?.remittances || [];
   const settlementRequests = statement?.settlementRequests || [];
 
@@ -323,8 +328,8 @@ const DistributorFinanceDashboard = () => {
             ["Company payable to you", settlementPosition.outstandingPayable],
             ["Receivable owed to company", settlementPosition.outstandingReceivable],
             [
-              compareDecimalStrings(settlementPosition.netBalance || "0", "0") > 0 ? "Net you owe company" : "Net company owes you",
-              absoluteDecimalString(settlementPosition.netBalance || "0"),
+              compareDecimalStrings(netBalance, "0") > 0 ? "Net you owe company" : "Net company owes you",
+              absoluteDecimalString(netBalance),
             ],
             ["Remittance awaiting Admin review", cashPosition.pendingRemittance],
           ].map(([label, amount]) => (

@@ -438,7 +438,11 @@ count and loads newest-first batches of ten on scroll; clicking an item marks it
 read, and the menu can mark all unread notifications in the active workspace as
 read. Switching workspaces clears and reloads the inbox so notifications remain
 separated by account and active role. Drivers receive manifest assignment
-notifications. Marketing Partners use the separate header bell in their portal.
+notifications. Distributor order-assignment notifications link to assignment
+details, with order-ID links from older notifications resolved only within the
+active distributor's assignments. Distributor Finance calculates the displayed
+net position as company receivables minus payables, matching the gross balances
+shown on the same card. Marketing Partners use the separate header bell in their portal.
 The account avatar menu is aligned at the top-right with the bell immediately
 to its left. Manufacturer and Distributor users can update the account image,
 open Pickup setup, switch between available workspaces, request Distributor
