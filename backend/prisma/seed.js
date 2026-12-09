@@ -149,6 +149,13 @@ async function main() {
   if (!adminEmail) {
     throw new Error("ADMIN_EMAIL is required to seed the designated owner Admin account.");
   }
+  const adminPhone = String(process.env.ADMIN_SEED_PHONE || "").trim() || null;
+  const rawPassword = String(process.env.ADMIN_SEED_PASSWORD || "");
+  if (rawPassword.length < 8) {
+    throw new Error(
+      "ADMIN_SEED_PASSWORD must be configured and at least 8 characters."
+    );
+  }
 
   await ensureStandardChartOfAccounts(prisma);
   await prisma.accountingPeriodCloseChecklistTemplate.upsert({
@@ -185,18 +192,6 @@ async function main() {
     },
   });
 
-  const adminPhone = String(process.env.ADMIN_SEED_PHONE || "").trim();
-  const rawPassword = String(process.env.ADMIN_SEED_PASSWORD || "");
-
-  if (!adminPhone) {
-    throw new Error("ADMIN_SEED_PHONE is required to seed the designated owner Admin account.");
-  }
-  if (rawPassword.length < 8) {
-    throw new Error(
-      "ADMIN_SEED_PASSWORD must be configured and at least 8 characters."
-    );
-  }
-
   const salt = await bcrypt.genSalt(10);
   const hashedPassword = await bcrypt.hash(rawPassword, salt);
 
@@ -215,7 +210,7 @@ async function main() {
         status: "ACTIVE",
         mustChangePassword: true,
         isEmailVerified: true,
-        isPhoneVerified: true,
+        isPhoneVerified: Boolean(adminPhone),
       },
     });
   } else {
@@ -248,11 +243,11 @@ async function main() {
     where: { email: adminEmail },
     select: { displayName: true, firstName: true, lastName: true },
   });
-  const admin = await prisma.admin.upsert({
+  await prisma.admin.upsert({
     where: { email: adminEmail },
     update: {
       accountId: adminAccount.id,
-      phone: adminPhone,
+      ...(adminPhone ? { phone: adminPhone } : {}),
       ...(!existingAdminProfile?.displayName ? { displayName: seededAdminDisplayName } : {}),
       ...(!existingAdminProfile?.firstName && seededAdminFirstName ? { firstName: seededAdminFirstName } : {}),
       ...(!existingAdminProfile?.lastName && seededAdminLastName ? { lastName: seededAdminLastName } : {}),
@@ -264,13 +259,13 @@ async function main() {
       lastName: seededAdminLastName || null,
       email: adminEmail,
       password: hashedPassword,
-      phone: adminPhone,
+      phone: adminPhone || adminAccount.phone || null,
     },
   });
 
-  console.log(`✅ Admin seeded: ${admin.email} (Mobile: ${admin.phone})`);
+  console.log("✅ Designated Admin account seeded.");
   console.log(
-    "⚠️  Remember to change the default password via the Admin Panel → Change Password."
+    "⚠️  Change the initial seed password from the Admin Panel after first login."
   );
 
   await seedRbac(adminEmail);
