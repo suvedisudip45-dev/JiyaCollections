@@ -55,6 +55,7 @@ export const DEFAULT_STOREFRONT_CONTENT = Object.freeze({
   storeName: "Haven",
   announcementPrimary: "Free shipping on orders over Rs 3,000",
   announcementSecondary: "Made for everyday movement",
+  announcements: ["Free shipping on orders over Rs 3,000", "Made for everyday movement"],
   logoImage: "",
   footerDescription: "",
   contactPhone: "",
@@ -175,31 +176,49 @@ const normalizeHeroCarousel = (slides) => {
   return [...fixedSlides, ...exploreSlides];
 };
 
-const normalizeContent = (config) => ({
-  storeName: config?.storeName ?? DEFAULT_STOREFRONT_CONTENT.storeName,
-  announcementPrimary: config?.announcementPrimary ?? DEFAULT_STOREFRONT_CONTENT.announcementPrimary,
-  announcementSecondary: config?.announcementSecondary ?? DEFAULT_STOREFRONT_CONTENT.announcementSecondary,
-  logoImage: config?.logoImage ?? DEFAULT_STOREFRONT_CONTENT.logoImage,
-  footerDescription: config?.footerDescription ?? DEFAULT_STOREFRONT_CONTENT.footerDescription,
-  contactPhone:
-    config?.contactPhone && config.contactPhone !== "+1-8515-56789"
-      ? config.contactPhone
-      : DEFAULT_STOREFRONT_CONTENT.contactPhone,
-  contactEmail:
-    config?.contactEmail && config.contactEmail !== "contact@aamacollections.com"
-      ? config.contactEmail
-      : DEFAULT_STOREFRONT_CONTENT.contactEmail,
-  heroCarousel: normalizeHeroCarousel(config?.heroCarousel),
-  aboutPage: config?.aboutPage && typeof config.aboutPage === "object"
-    ? { ...DEFAULT_STOREFRONT_CONTENT.aboutPage, ...config.aboutPage }
-    : DEFAULT_STOREFRONT_CONTENT.aboutPage,
-  termsAndConditions: config?.termsAndConditions && typeof config.termsAndConditions === "object"
-    ? { ...DEFAULT_STOREFRONT_CONTENT.termsAndConditions, ...config.termsAndConditions }
-    : DEFAULT_STOREFRONT_CONTENT.termsAndConditions,
-  benefits: Array.isArray(config?.benefits) && config.benefits.length === 3
-    ? config.benefits
-    : DEFAULT_STOREFRONT_CONTENT.benefits,
-});
+const normalizeAnnouncementMessages = (config) => {
+  const legacyMessages = [config?.announcementPrimary, config?.announcementSecondary]
+    .filter((message) => typeof message === "string" && message.trim());
+  const messages = Array.isArray(config?.announcements)
+    ? config.announcements
+    : legacyMessages.length
+      ? legacyMessages
+      : DEFAULT_STOREFRONT_CONTENT.announcements;
+  return messages
+    .filter((message) => typeof message === "string")
+    .map((message) => message.trim())
+    .filter(Boolean);
+};
+
+const normalizeContent = (config) => {
+  const announcements = normalizeAnnouncementMessages(config);
+  return {
+    storeName: config?.storeName ?? DEFAULT_STOREFRONT_CONTENT.storeName,
+    announcementPrimary: announcements[0] ?? "",
+    announcementSecondary: announcements[1] ?? "",
+    announcements,
+    logoImage: config?.logoImage ?? DEFAULT_STOREFRONT_CONTENT.logoImage,
+    footerDescription: config?.footerDescription ?? DEFAULT_STOREFRONT_CONTENT.footerDescription,
+    contactPhone:
+      config?.contactPhone && config.contactPhone !== "+1-8515-56789"
+        ? config.contactPhone
+        : DEFAULT_STOREFRONT_CONTENT.contactPhone,
+    contactEmail:
+      config?.contactEmail && config.contactEmail !== "contact@aamacollections.com"
+        ? config.contactEmail
+        : DEFAULT_STOREFRONT_CONTENT.contactEmail,
+    heroCarousel: normalizeHeroCarousel(config?.heroCarousel),
+    aboutPage: config?.aboutPage && typeof config.aboutPage === "object"
+      ? { ...DEFAULT_STOREFRONT_CONTENT.aboutPage, ...config.aboutPage }
+      : DEFAULT_STOREFRONT_CONTENT.aboutPage,
+    termsAndConditions: config?.termsAndConditions && typeof config.termsAndConditions === "object"
+      ? { ...DEFAULT_STOREFRONT_CONTENT.termsAndConditions, ...config.termsAndConditions }
+      : DEFAULT_STOREFRONT_CONTENT.termsAndConditions,
+    benefits: Array.isArray(config?.benefits) && config.benefits.length === 3
+      ? config.benefits
+      : DEFAULT_STOREFRONT_CONTENT.benefits,
+  };
+};
 
 const replaceTermsStoreName = (terms, oldNames, storeName) => {
   const names = [...new Set(oldNames.filter((name) => typeof name === "string" && name && name !== storeName))];
@@ -240,6 +259,7 @@ export const getStorefrontContent = async (client = prisma) => {
       storeName: true,
       announcementPrimary: true,
       announcementSecondary: true,
+      announcements: true,
       logoImage: true,
       footerDescription: true,
       contactPhone: true,
@@ -344,6 +364,21 @@ export const updateStorefrontContent = async (content, client = prisma) => {
   const heroCarousel = Object.hasOwn(content, "heroCarousel")
     ? normalizeHeroCarouselForSave(content.heroCarousel)
     : undefined;
+  const announcementInput = Object.hasOwn(content, "announcements")
+    ? content.announcements
+    : [
+      content.announcementPrimary ?? DEFAULT_STOREFRONT_CONTENT.announcementPrimary,
+      content.announcementSecondary ?? DEFAULT_STOREFRONT_CONTENT.announcementSecondary,
+    ];
+  if (!Array.isArray(announcementInput)) {
+    const error = new Error("Announcements must be provided as a list.");
+    error.status = 400;
+    error.code = "INVALID_STOREFRONT_CONTENT";
+    throw error;
+  }
+  const announcements = announcementInput
+    .map((message, index) => requireText(message, `Announcement ${index + 1}`, 180))
+    .filter(Boolean);
   const existing = await client.storefrontContentConfig.findUnique({
     where: { id: "default" },
     select: { storeName: true },
@@ -363,8 +398,9 @@ export const updateStorefrontContent = async (content, client = prisma) => {
   );
   const data = {
     storeName,
-    announcementPrimary: requireText(content.announcementPrimary, "Primary announcement", 180),
-    announcementSecondary: requireText(content.announcementSecondary, "Secondary announcement", 180),
+    announcementPrimary: announcements[0] ?? "",
+    announcementSecondary: announcements[1] ?? "",
+    announcements,
     logoImage: requireText(content.logoImage ?? "", "Storefront logo image", 2048),
     footerDescription: requireText(content.footerDescription, "Footer description", 5000, true, true),
     contactPhone: requireText(content.contactPhone, "Contact phone", 80),
@@ -413,6 +449,7 @@ export const updateStorefrontContent = async (content, client = prisma) => {
       storeName: true,
       announcementPrimary: true,
       announcementSecondary: true,
+      announcements: true,
       logoImage: true,
       footerDescription: true,
       contactPhone: true,

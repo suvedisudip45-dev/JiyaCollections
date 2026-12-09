@@ -4,6 +4,13 @@ import axios from "axios";
 import { toast } from "react-toastify";
 import { backendUrl } from "../App";
 
+const getAnnouncementMessages = (content) => (
+  Array.isArray(content?.announcements)
+    ? content.announcements
+    : [content?.announcementPrimary, content?.announcementSecondary]
+      .filter((message) => typeof message === "string" && message.trim())
+);
+
 const StorefrontContentSettings = ({ token }) => {
   const [content, setContent] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -35,6 +42,29 @@ const StorefrontContentSettings = ({ token }) => {
 
   const updateAnnouncement = (field, value) => {
     setContent((current) => ({ ...current, [field]: value }));
+  };
+
+  const updateAnnouncementMessage = (index, value) => {
+    setContent((current) => ({
+      ...current,
+      announcements: getAnnouncementMessages(current).map((message, messageIndex) => (
+        messageIndex === index ? value : message
+      )),
+    }));
+  };
+
+  const addAnnouncement = () => {
+    setContent((current) => ({
+      ...current,
+      announcements: [...getAnnouncementMessages(current), ""],
+    }));
+  };
+
+  const removeAnnouncement = (index) => {
+    setContent((current) => ({
+      ...current,
+      announcements: getAnnouncementMessages(current).filter((_, messageIndex) => messageIndex !== index),
+    }));
   };
 
   const updateBenefit = (index, field, value) => {
@@ -299,25 +329,45 @@ const StorefrontContentSettings = ({ token }) => {
       </section>
 
       <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-        <h2 className="text-base font-bold text-slate-900">Announcement bar</h2>
-        <label className="block text-sm font-semibold text-slate-700">
-          First message
-          <input
-            value={content.announcementPrimary}
-            onChange={(event) => updateAnnouncement("announcementPrimary", event.target.value)}
-            maxLength={180}
-            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal"
-          />
-        </label>
-        <label className="block text-sm font-semibold text-slate-700">
-          Second message
-          <input
-            value={content.announcementSecondary}
-            onChange={(event) => updateAnnouncement("announcementSecondary", event.target.value)}
-            maxLength={180}
-            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal"
-          />
-        </label>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">Announcement bar</h2>
+            <p className="mt-1 text-xs text-slate-500">Messages appear together in the existing scrolling announcement bar. Each message can contain up to 180 characters.</p>
+          </div>
+          <button
+            type="button"
+            onClick={addAnnouncement}
+            className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-50"
+          >
+            + Add announcement
+          </button>
+        </div>
+        <div className="space-y-3">
+          {getAnnouncementMessages(content).map((message, index) => (
+            <div key={`announcement-${index}`} className="flex items-end gap-3">
+              <label className="block flex-1 text-sm font-semibold text-slate-700">
+                Announcement {index + 1}
+                <input
+                  value={message}
+                  onChange={(event) => updateAnnouncementMessage(index, event.target.value)}
+                  maxLength={180}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => removeAnnouncement(index)}
+                aria-label={`Remove announcement ${index + 1}`}
+                className="mb-1 rounded-lg px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50"
+              >
+                Remove
+              </button>
+            </div>
+          ))}
+          {getAnnouncementMessages(content).length === 0 && (
+            <p className="text-xs text-slate-500">No announcement messages. Use “Add announcement” to create one.</p>
+          )}
+        </div>
       </section>
 
       <section className="space-y-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">

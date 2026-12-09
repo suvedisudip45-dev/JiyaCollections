@@ -10,6 +10,7 @@ export const DEFAULT_STOREFRONT_CONTENT = {
   storeName: DEFAULT_STORE_NAME,
   announcementPrimary: "Free shipping on orders over Rs 3,000",
   announcementSecondary: "Made for everyday movement",
+  announcements: ["Free shipping on orders over Rs 3,000", "Made for everyday movement"],
   logoImage: "",
   footerDescription: "",
   contactPhone: "",
