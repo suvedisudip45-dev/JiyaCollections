@@ -1284,9 +1284,17 @@ test("first Admin approval creates standard NCM return and replacement waybills 
   assert.equal(orderPayloads[0].name, distributor.name);
   assert.equal(orderPayloads[0].address, "Main Road, Lalitpur, Bagmati Province");
   assert.equal(orderPayloads[0].cod_charge, "0");
+  assert.equal(orderPayloads[0].package_type, "Box");
+  assert.equal(orderPayloads[0].handling, "Non-Fragile");
+  assert.ok(orderPayloads[0].vref_id.length <= 13);
+  assert.ok(orderPayloads[0].instruction.length <= 100);
   assert.match(orderPayloads[0].package, /1 x Shirt, Size S, Color Blue/);
   assert.equal(orderPayloads[1].name, "Customer One");
   assert.equal(orderPayloads[1].cod_charge, "100.00");
+  assert.equal(orderPayloads[1].package_type, "Box");
+  assert.equal(orderPayloads[1].handling, "Non-Fragile");
+  assert.ok(orderPayloads[1].vref_id.length <= 13);
+  assert.ok(orderPayloads[1].instruction.length <= 100);
   assert.match(orderPayloads[1].package, /1 x Shirt, Size M, Color Blue/);
   assert.equal(request.ncmReturnOrderId, 8101);
   assert.equal(request.ncmReplacementOrderId, 8102);

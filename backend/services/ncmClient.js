@@ -1,4 +1,29 @@
+import { createHash } from "node:crypto";
 import { logger } from "../utils/logger.js";
+
+const NCM_VENDOR_REFERENCE_MAX_LENGTH = 13;
+const NCM_INSTRUCTION_MAX_LENGTH = 100;
+
+export const createNcmVendorReference = (prefix, id, suffix = "") => {
+  const normalizedPrefix = String(prefix || "N").replace(/[^A-Z0-9]/gi, "").toUpperCase().slice(0, 2);
+  const normalizedSuffix = String(suffix || "").replace(/[^A-Z0-9]/gi, "").toUpperCase().slice(0, 2);
+  const hashLength = NCM_VENDOR_REFERENCE_MAX_LENGTH - normalizedPrefix.length - normalizedSuffix.length;
+  const idHash = createHash("sha256").update(String(id || "")).digest("hex");
+  return `${normalizedPrefix}${idHash.slice(0, hashLength)}${normalizedSuffix}`;
+};
+
+export const normalizeNcmInstruction = (value) =>
+  String(value ?? "").replace(/\s+/g, " ").trim().slice(0, NCM_INSTRUCTION_MAX_LENGTH);
+
+export const buildNcmCustomerPickupInstruction = ({ name, phone, address }) => {
+  const customerName = String(name || "Customer").trim().slice(0, 20);
+  const customerPhone = String(phone || "").trim().slice(0, 16);
+  const suffix = " (No COD)";
+  const prefix = `Pickup ${customerName} ${customerPhone} at `;
+  const addressLength = Math.max(0, NCM_INSTRUCTION_MAX_LENGTH - prefix.length - suffix.length);
+  const customerAddress = String(address || "").replace(/\s+/g, " ").trim();
+  return `${prefix}${customerAddress.slice(0, addressLength)}${suffix}`;
+};
 
 export const normalizeNcmPackageName = (value, fallback = "Box") => {
   const packageName = String(value ?? "").trim() || fallback;
@@ -80,7 +105,7 @@ const sanitizeUrl = (url) => url.replace(/([?&]token=)[^&]+/i, "$1[REDACTED]");
 export const getNcmErrorMessage = (error) => {
   const response = error?.response;
   const detail = response && typeof response === "object"
-    ? response.detail || response.message || response.error || response.raw
+    ? response.Error || response.error || response.detail || response.message || response.Message || response.raw
     : response;
   const readableDetail = detail && typeof detail === "object" ? JSON.stringify(detail) : String(detail || "").trim();
   return `${error?.message || "NCM request failed"}${readableDetail ? `: ${readableDetail}` : ""}`.slice(0, 4000);

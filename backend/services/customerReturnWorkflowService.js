@@ -2,11 +2,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import {
+  buildNcmCustomerPickupInstruction,
+  createNcmVendorReference,
   createOrderOnce,
   extractNcmCharge,
   getNcmResponseRejection,
   getNcmErrorMessage,
   getShippingRate,
+  normalizeNcmInstruction,
   getOrderStatus,
 } from "./ncmClient.js";
 import { syncProductStock } from "./stockSyncService.js";
@@ -125,8 +128,12 @@ export const buildCustomerReturnNcmOrderPayload = ({ returnRecord, orderAddress,
   }
 
   const handoffInstruction = handoffMethod === "DOORSTEP_PICKUP"
-    ? `Collect from customer ${customerName}, ${customerPhone}, ${customerAddress}.`
-    : `Customer will drop the parcel at NCM branch ${originBranch}.`;
+    ? buildNcmCustomerPickupInstruction({
+        name: customerName,
+        phone: customerPhone,
+        address: customerAddress,
+      })
+    : normalizeNcmInstruction(`Drop at NCM branch ${originBranch}. No COD.`);
   const itemSummary = parseArray(returnRecord.items)
     .map((item) => `${item.quantity} x ${item.name || "Returned item"}${item.size ? ` (${item.size})` : ""}`)
     .join(", ")
@@ -141,8 +148,10 @@ export const buildCustomerReturnNcmOrderPayload = ({ returnRecord, orderAddress,
     fbranch: originBranch,
     branch: destinationBranch,
     package: `Customer return RMA ${returnRecord.id.slice(0, 8)}${itemSummary ? `: ${itemSummary}` : ""}`,
-    vref_id: `RMA-${returnRecord.id}`,
-    instruction: `${handoffInstruction} No COD collection.`.slice(0, 500),
+    package_type: "Box",
+    handling: "Non-Fragile",
+    vref_id: createNcmVendorReference("R", returnRecord.id),
+    instruction: handoffInstruction,
     delivery_type: handoffMethod === "DOORSTEP_PICKUP" ? "Door2Door" : "Branch2Door",
     weight: "1",
   };

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
-import { createExchangeOrder, createOrderComment, createOrderOnce, extractNcmCharge, extractNcmDeliveryCharge, getNcmErrorMessage, getNcmResponseRejection, getOrder, getOrderStatus, getShippingRate } from "./ncmClient.js";
+import { buildNcmCustomerPickupInstruction, createExchangeOrder, createNcmVendorReference, createOrderComment, createOrderOnce, extractNcmCharge, extractNcmDeliveryCharge, getNcmErrorMessage, getNcmResponseRejection, getOrder, getOrderStatus, getShippingRate, normalizeNcmInstruction } from "./ncmClient.js";
 import { syncProductStock } from "./stockSyncService.js";
 import { postAdminCustomerRefundAccounting } from "./customerRefundAccountingService.js";
 import { calculateCustomerReturnRefundPolicy } from "./customerReturnWorkflowService.js";
@@ -195,8 +195,10 @@ const buildStandardNcmExchangeOrderPayloads = ({ request, distributor, replaceme
     fbranch: customerBranch,
     branch: distributorBranch,
     package: `Exchange return ${request.id.slice(0, 8)}: ${returnSummary}`.slice(0, 500),
-    vref_id: `EXCHANGE-${request.id}-RETURN`,
-    instruction: `Collect from customer ${customer.name}, ${customer.phone}, ${customer.address}. Return to the original distributor. No COD collection.`.slice(0, 500),
+    package_type: "Box",
+    handling: "Non-Fragile",
+    vref_id: createNcmVendorReference("X", request.id, "R"),
+    instruction: buildNcmCustomerPickupInstruction(customer),
     delivery_type: "Door2Door",
     weight: "1",
   };
@@ -213,8 +215,8 @@ const buildStandardNcmExchangeOrderPayloads = ({ request, distributor, replaceme
     package: `Exchange replacement ${request.id.slice(0, 8)}: ${replacementSummary}`.slice(0, 500),
     package_type: "Box",
     handling: "Non-Fragile",
-    vref_id: `EXCHANGE-${request.id}-REPLACEMENT`,
-    instruction: `Approved exchange replacement. Verify items: ${replacementSummary}.`.slice(0, 500),
+    vref_id: createNcmVendorReference("X", request.id, "P"),
+    instruction: normalizeNcmInstruction(`Exchange replacement. Verify items: ${replacementSummary}.`),
     delivery_type: "Door2Door",
     weight: "1",
   };
