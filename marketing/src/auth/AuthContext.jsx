@@ -1,12 +1,13 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
 import { authApi } from "../api/auth";
-import { getErrorMessage } from "../api/client";
+import api, { getErrorMessage } from "../api/client";
 import { clearAuthTokens, getAccessToken, revokeAuthSession, storeAuthTokens } from "./tokenStorage";
 
 const AuthContext = createContext(null);
 
 const TOKEN_KEY   = "mp_token";
 const PARTNER_KEY = "mp_partner";
+const DEFAULT_STOREFRONT_BRANDING = { storeName: "Haven", logoImage: "" };
 
 export const AuthProvider = ({ children }) => {
   const [partner,         setPartner]         = useState(() => {
@@ -15,6 +16,7 @@ export const AuthProvider = ({ children }) => {
   const [token,           setToken]           = useState(() => getAccessToken() || null);
   const [loading,         setLoading]         = useState(true); // initial session restore
   const [authError,       setAuthError]       = useState(null);
+  const [storefrontBranding, setStorefrontBranding] = useState(DEFAULT_STOREFRONT_BRANDING);
 
   const isAuthenticated = Boolean(token && partner);
 
@@ -65,6 +67,46 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   useEffect(() => { refreshUser(); }, [refreshUser]);
+
+  useEffect(() => {
+    let active = true;
+    api.get("/api/storefront-content")
+      .then((response) => {
+        if (!response.data?.success || !response.data.content) {
+          throw new Error(response.data?.message || "Platform branding could not be loaded.");
+        }
+        if (active) {
+          setStorefrontBranding({
+            storeName: typeof response.data.content.storeName === "string" && response.data.content.storeName.trim()
+              ? response.data.content.storeName.trim()
+              : DEFAULT_STOREFRONT_BRANDING.storeName,
+            logoImage: response.data.content.logoImage || "",
+          });
+        }
+      })
+      .catch((error) => {
+        console.error("Unable to load platform branding:", error);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    document.title = `Marketing Partner Portal — ${storefrontBranding.storeName}`;
+    const icons = document.querySelectorAll('link[rel="icon"]');
+    if (!storefrontBranding.logoImage) {
+      icons.forEach((icon) => icon.remove());
+      return;
+    }
+    const icon = icons[0] || document.createElement("link");
+    icon.rel = "icon";
+    icon.href = storefrontBranding.logoImage;
+    if (!icon.isConnected) document.head.appendChild(icon);
+    icons.forEach((existingIcon) => {
+      if (existingIcon !== icon) existingIcon.remove();
+    });
+  }, [storefrontBranding]);
 
   // ── Login ──────────────────────────────────────────────
   const login = async (email, password) => {
@@ -133,6 +175,7 @@ export const AuthProvider = ({ children }) => {
     verifyTwoFactor,
     logout,
     refreshUser,
+    storefrontBranding,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

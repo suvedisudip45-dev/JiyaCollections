@@ -44,6 +44,21 @@ const ShopContextProvider = (props) => {
   }, [backendUrl]);
 
   useEffect(() => {
+    const icons = document.querySelectorAll('link[rel="icon"]');
+    if (!storefrontContent?.logoImage) {
+      icons.forEach((icon) => icon.remove());
+      return;
+    }
+    const icon = icons[0] || document.createElement("link");
+    icon.rel = "icon";
+    icon.href = storefrontContent.logoImage;
+    if (!icon.isConnected) document.head.appendChild(icon);
+    icons.forEach((existingIcon) => {
+      if (existingIcon !== icon) existingIcon.remove();
+    });
+  }, [storefrontContent?.logoImage]);
+
+  useEffect(() => {
     let mounted = true;
     axios.get(`${backendUrl}/api/storefront-content`)
       .then((response) => {

@@ -19,11 +19,13 @@ const ManufacturerContext = createContext();
 
 export const backendUrl = import.meta.env.VITE_BACKEND_URL;
 export const currency = "Rs ";
+const DEFAULT_STOREFRONT_BRANDING = { storeName: "Haven", logoImage: "" };
 
 export const ManufacturerProvider = ({ children }) => {
   const [token, setToken] = useState(() => getAccessToken());
   const [platformFeatures, setPlatformFeatures] = useState(null);
   const [companyContact, setCompanyContact] = useState({ email: "", phone: "" });
+  const [storefrontBranding, setStorefrontBranding] = useState(DEFAULT_STOREFRONT_BRANDING);
   const [account, setAccount] = useState(null);
   const [manufacturer, setManufacturer] = useState(null);    // active manufacturer profile (null if distributor-only view)
   const [distributor, setDistributor] = useState(null);      // active distributor profile (null if manufacturer-only view)
@@ -56,6 +58,46 @@ export const ManufacturerProvider = ({ children }) => {
       mounted = false;
     };
   }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    axios.get(`${backendUrl}/api/storefront-content`)
+      .then((response) => {
+        if (!response.data?.success || !response.data.content) {
+          throw new Error(response.data?.message || "Platform branding could not be loaded.");
+        }
+        if (mounted) {
+          setStorefrontBranding({
+            storeName: typeof response.data.content.storeName === "string" && response.data.content.storeName.trim()
+              ? response.data.content.storeName.trim()
+              : DEFAULT_STOREFRONT_BRANDING.storeName,
+            logoImage: response.data.content.logoImage || "",
+          });
+        }
+      })
+      .catch((error) => {
+        console.error("Unable to load platform branding:", error);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    document.title = `${storefrontBranding.storeName} Manufacturer Portal`;
+    const icons = document.querySelectorAll('link[rel="icon"]');
+    if (!storefrontBranding.logoImage) {
+      icons.forEach((icon) => icon.remove());
+      return;
+    }
+    const icon = icons[0] || document.createElement("link");
+    icon.rel = "icon";
+    icon.href = storefrontBranding.logoImage;
+    if (!icon.isConnected) document.head.appendChild(icon);
+    icons.forEach((existingIcon) => {
+      if (existingIcon !== icon) existingIcon.remove();
+    });
+  }, [storefrontBranding]);
 
   useEffect(() => {
     const updateToken = (event) => {
@@ -285,6 +327,7 @@ export const ManufacturerProvider = ({ children }) => {
         currency,
         platformFeatures,
         companyContact,
+        storefrontBranding,
       }}
     >
       {children}

@@ -16,7 +16,7 @@ This is a source-based inventory of the current admin portal for design handoff 
 
 ### Header
 
-- Sticky, translucent-white header with a subtle lower border/shadow and backdrop blur. Left side: mobile-only sidebar toggle, Aama Clothings logo, and brand title/subtitle (“Aama Clothings” / “Admin Management Console”).
+- Sticky, translucent-white header with a subtle lower border/shadow and backdrop blur. Left side: mobile-only sidebar toggle, the backend-configured company logo and brand title, and the “Admin Management Console” subtitle.
 - Right side: “Jump to a page” quick-navigation trigger; date pill in Nepal time on medium screens and wider; circular dark-green “AD” avatar and administrator/admin-console labels on small screens and wider; outlined Logout action.
 - Quick navigation opens a centered, top-offset dialog with a search field, six permission-filtered quick links, result descriptions and route paths. It opens with Ctrl/Cmd+K, closes with Escape or the close button, submits the first matching option with Enter, and includes a note that record searching is done in page filters.
 - Logout revokes the current session, then clears the local authentication token.
@@ -40,7 +40,7 @@ Collapsible section groups with icons, active-route styling, nested links, and p
 | General Ledger | Chart of Accounts, Journal Entries, General Ledger, Trial Balance, Fiscal Periods, Accounting Health |
 | Customers & CRM | Customer Profiles, VIP Loyalty Tiers, Gift Promotions, Product Reviews, Story Letter Library |
 
-Section headers are uppercase, compact, letter-spaced, and use line-style icons plus a rotating chevron. Groups expand/collapse; the group containing the current route opens by default. Individual links are hidden when the administrator lacks their route permissions; a group is hidden when none of its required section permissions are present. Active links use a pale brand tint, stronger brand text/icon, subtle shadow and thin ring; inactive links gain a subtle neutral hover background. Child links are indented and grouped by a faint vertical rule. The sidebar scrolls independently and keeps its footer visible, with **Change Password** and an Aama Clothings / Admin workspace identity card. On small screens it opens as a dismissible overlay/drawer and can be closed by navigation or its backdrop. See [`admin/src/components/Sidebar.jsx`](./admin/src/components/Sidebar.jsx).
+- Section headers are uppercase, compact, letter-spaced, and use line-style icons plus a rotating chevron. Groups expand/collapse; the group containing the current route opens by default. Individual links are hidden when the administrator lacks their route permissions; a group is hidden when none of its required section permissions are present. Active links use a pale brand tint, stronger brand text/icon, subtle shadow and thin ring; inactive links gain a subtle neutral hover background. Child links are indented and grouped by a faint vertical rule. The sidebar scrolls independently and keeps its footer visible, with **Change Password** and the backend-configured company name/logo. On small screens it opens as a dismissible overlay/drawer and can be closed by navigation or its backdrop. See [`admin/src/components/Sidebar.jsx`](./admin/src/components/Sidebar.jsx).
 
 ### Breadcrumbs and page container
 
@@ -51,7 +51,7 @@ Section headers are uppercase, compact, letter-spaced, and use line-style icons 
 ### Login, session, permissions
 
 - Login form steps: email/password; optional delivery-method selection (SMS or email); numeric one-time code; expiry countdown; resend cooldown; back/restart actions.
-- The auth entry also displays the Aama Clothings/Admin Panel brand and a credential-encryption note.
+- The auth entry also displays the configured company brand/Admin Panel identity and a credential-encryption note.
 - Calls: `POST /api/auth/login`, `POST /api/auth/admin/2fa/send`, `POST /api/auth/admin/2fa/verify`, `POST /api/auth/2fa/resend`.
 - A stored token causes `GET /api/auth/me`; the shell requires a successful response with an `ADMIN` role. Until then it shows “Checking session…”. Invalid sessions clear auth and return to login.
 - A required password change replaces the regular shell content with the password form until completion; success navigates to `/list`.
@@ -279,7 +279,7 @@ The following is a handoff brief for generating an improved admin UI. It combine
 
 ### Product and audience
 
-Design a polished, dependable back-office console for Aama Clothings, a Nepal-based clothing e-commerce business. Primary users are administrators handling orders, fulfillment, catalog, distributors/manufacturers, inventory, finance, customer care, marketing, and role-based access. Prioritize rapid scanning, low-error operational actions, dense but readable data, and traceable status. This is an operational tool, not a customer storefront or marketing landing page.
+Design a polished, dependable back-office console for Haven, a Nepal-based clothing e-commerce business. Primary users are administrators handling orders, fulfillment, catalog, distributors/manufacturers, inventory, finance, customer care, marketing, and role-based access. Prioritize rapid scanning, low-error operational actions, dense but readable data, and traceable status. This is an operational tool, not a customer storefront or marketing landing page.
 
 ### Design outcomes
 
@@ -343,7 +343,7 @@ Use an 8px spacing rhythm. Suggested scale: 4px icon gaps/tight label offset; 8p
 
 **Top navigation details**
 
-- Left: hamburger (mobile), brand logo, “Aama Clothings”, “Admin Management Console”.
+- Left: hamburger (mobile), backend-configured company logo/name, “Admin Management Console”.
 - Right: global quick-jump search with `Ctrl/Cmd + K` hint on larger screens; localized date display marked NPT; administrator avatar/name; Logout.
 - Global quick jump is navigation only; it does not replace each page's record search.
 - Keyboard behavior must be included: open quick jump with Ctrl/Cmd+K, focus input, Escape closes, Enter opens the first match, clicking the backdrop closes.
@@ -446,4 +446,4 @@ Ask Stitch to return:
 
 ### Copy/paste prompt for Stitch
 
-> Redesign the Aama Clothings Admin Management Console as a premium, calm, highly usable back-office for Nepal-based clothing e-commerce operations. Use the route/page inventory and existing workflows in `ADMIN_PORTAL_UI_REFERENCE.md` as requirements. Preserve all current features, permissions, status distinctions, search-first customer privacy, NCM and distributor self-delivery paths, order/return/exchange flows, inventory/ledger distinctions, finance actions, and printing. Create a desktop shell with sticky top navigation, permission-aware grouped sidebar, breadcrumbs, max-width content, and responsive mobile drawer. Use a restrained slate/white/teal palette (primary `#0d7a68`, hover `#0b6657`, canvas `#f8fafc`, surface `#ffffff`, text `#0f172a`, muted `#64748b`, border `#e2e8f0`), Outfit UI type, Space Grotesk display headings, JetBrains Mono for IDs and numeric columns, 8px spacing rhythm, subtle borders/shadows, and accessible semantic status colors. Design reusable dense-but-readable tables, filters, forms, pagination, status chips, toasts, empty/loading/error states, confirmation dialogs, drawers, upload/print previews, and a Ctrl/Cmd+K quick-jump palette. Provide desktop/tablet/mobile variants and representative high-fidelity screens for Orders, Create Direct Order, Catalog, Delivery Monitor, Shipping Rates, Finance, Customer Search/Customer 360, and Access Control. Do not invent new business rules, remove existing fields/actions, or present customer records before an explicit search. Clearly label any workflow change ideas separately from visual changes.
+> Redesign the configured-company Admin Management Console as a premium, calm, highly usable back-office for Nepal-based clothing e-commerce operations. Use the route/page inventory and existing workflows in `ADMIN_PORTAL_UI_REFERENCE.md` as requirements. Preserve all current features, permissions, status distinctions, search-first customer privacy, NCM and distributor self-delivery paths, order/return/exchange flows, inventory/ledger distinctions, finance actions, and printing. Create a desktop shell with sticky top navigation, permission-aware grouped sidebar, breadcrumbs, max-width content, and responsive mobile drawer. Use a restrained slate/white/teal palette (primary `#0d7a68`, hover `#0b6657`, canvas `#f8fafc`, surface `#ffffff`, text `#0f172a`, muted `#64748b`, border `#e2e8f0`), Outfit UI type, Space Grotesk display headings, JetBrains Mono for IDs and numeric columns, 8px spacing rhythm, subtle borders/shadows, and accessible semantic status colors. Design reusable dense-but-readable tables, filters, forms, pagination, status chips, toasts, empty/loading/error states, confirmation dialogs, drawers, upload/print previews, and a Ctrl/Cmd+K quick-jump palette. Provide desktop/tablet/mobile variants and representative high-fidelity screens for Orders, Create Direct Order, Catalog, Delivery Monitor, Shipping Rates, Finance, Customer Search/Customer 360, and Access Control. Do not invent new business rules, remove existing fields/actions, or present customer records before an explicit search. Clearly label any workflow change ideas separately from visual changes.

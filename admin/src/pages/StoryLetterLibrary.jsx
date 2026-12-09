@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import { backendUrl } from "../App";
 import { toast } from "react-toastify";
+import { useBranding } from "../context/BrandingContext";
 
 const defaultTemplateBody = `Dear {{customer.first_name}},
 
@@ -45,6 +46,7 @@ const emptyTemplateForm = {
 };
 
 const StoryLetterLibrary = ({ token }) => {
+  const { storeName } = useBranding();
   const [stories, setStories] = useState([]);
   const [templates, setTemplates] = useState([]);
   const [selectedStoryId, setSelectedStoryId] = useState("");
@@ -70,8 +72,8 @@ const StoryLetterLibrary = ({ token }) => {
       .replace(/{{story_content}}/g, "A simple letter arrives carrying a warm new chapter of hope and joy.")
       .replace(/{{continuity}}/g, "The journey continues with gentle wind, trust, and the glow of a bright tomorrow.")
       .replace(/{{closing}}/g, "For now, this special letter brings warmth and comfort to your heart.")
-      .replace(/{{signature}}/g, "With love,\nThe Aashrit Corner Story Team");
-  }, [templateForm.body]);
+      .replace(/{{signature}}/g, `With love,\nThe ${storeName} Story Team`);
+  }, [storeName, templateForm.body]);
 
   const fetchLibrary = async () => {
     try {

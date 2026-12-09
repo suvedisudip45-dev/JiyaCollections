@@ -6,6 +6,7 @@ import { Layers, Package, RefreshCw, RotateCw, Search, ShieldCheck, Truck, Weigh
 import { backendUrl, currency } from "../App";
 import { usePermissions } from "../auth/PermissionsContext";
 import Pagination from "../components/Pagination";
+import { useBranding } from "../context/BrandingContext";
 
 const ASSIGNMENT_PAGE_SIZE = 10;
 const UNASSIGNED_PAGE_SIZE = 10;
@@ -27,6 +28,7 @@ const getPendingAgeLabel = (order) => {
 };
 
 const OrderAssignments = ({ token }) => {
+  const { storeName } = useBranding();
   const { can } = usePermissions();
   const canRetryAllocation = can("assignment:create");
   const canControlOrders = can("order:control");
@@ -656,7 +658,7 @@ const OrderAssignments = ({ token }) => {
 
               <label className="block text-xs font-semibold text-slate-700">
                 Quality Inspection &amp; Packaging Notes
-                <textarea rows={3} value={ncmForm.packagingNotes || ""} onChange={(event) => setNcmForm({ ...ncmForm, packagingNotes: event.target.value })} placeholder="e.g. Ironed, tagged with Aashrit Corner hologram, wrapped in waterproof polybag." className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs font-normal text-slate-800" />
+                <textarea rows={3} value={ncmForm.packagingNotes || ""} onChange={(event) => setNcmForm({ ...ncmForm, packagingNotes: event.target.value })}                 placeholder={`e.g. Ironed, tagged with ${storeName} hologram, wrapped in waterproof polybag.`} className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs font-normal text-slate-800" />
               </label>
             </section>
 

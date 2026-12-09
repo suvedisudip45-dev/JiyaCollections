@@ -5,7 +5,7 @@ import ProductItem from "../components/ProductItem";
 import SeoHead from "../components/SeoHead";
 import { cleanSeoText, getAbsoluteSiteUrl } from "../utils/seo";
 import axios from "axios";
-import { Loader2, ArrowUpDown } from "lucide-react";
+import { ChevronDown, Loader2 } from "lucide-react";
 
 const Collection = () => {
   const { search, showSearch, backendUrl } = useContext(ShopContext);
@@ -14,7 +14,7 @@ const Collection = () => {
   // Filters from URL
   const [category, setCategory] = useState([]);
   const [subCategory, setSubCategory] = useState([]);
-  const [sortType, setSortType] = useState("relavent");
+  const [sortType, setSortType] = useState("relevant");
   const featuredFilter = searchParams.get("featured");
 
   // Metadata for subcategory / category banner & description
@@ -358,20 +358,24 @@ const Collection = () => {
 
       <div className="sticky top-0 z-30 border-b border-[var(--line)] bg-[var(--paper)]/95 px-4 py-2 backdrop-blur-md sm:px-8">
           <div className="flex items-center justify-end">
-            <div className="flex items-center gap-2">
-              <ArrowUpDown size={14} className="hidden text-[var(--muted)] sm:inline-block" />
+            <div className="relative">
               <select
                 aria-label="Sort products"
                 value={sortType}
                 onChange={(event) => setSortType(event.target.value)}
-                className="h-9 w-40 rounded-full border border-[var(--line)] bg-[var(--white)] px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--ink)] outline-none transition-colors focus-visible:border-[var(--accent)] focus-visible:ring-2 focus-visible:ring-[var(--accent)]/20 sm:w-44 sm:text-xs"
+                className="h-9 w-44 cursor-pointer appearance-none bg-transparent pl-3 pr-8 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#18324b] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/30 sm:text-[11px]"
               >
-                <option value="relavent">Relevant</option>
+                <option value="relevant">Most relevant</option>
                 <option value="newest">Newest arrivals</option>
                 <option value="top-rated">Top rated</option>
                 <option value="low-high">Price: Low to High</option>
                 <option value="high-low">Price: High to Low</option>
               </select>
+              <ChevronDown
+                size={14}
+                aria-hidden="true"
+                className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[#18324b]"
+              />
             </div>
           </div>
       </div>

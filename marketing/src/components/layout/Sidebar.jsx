@@ -40,7 +40,7 @@ const NavItem = ({ to, label, icon: Icon, mobile, onClick }) => (
 );
 
 const SidebarContent = ({ onNavClick }) => {
-  const { partner, logout } = useAuth();
+  const { partner, logout, storefrontBranding } = useAuth();
   const navigate = useNavigate();
 
   const handleLogout = () => {
@@ -53,12 +53,14 @@ const SidebarContent = ({ onNavClick }) => {
       {/* Logo */}
       <div className="px-4 pt-5 pb-4 border-b border-[var(--mp-line)]">
         <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-brand-600 to-brand-800 flex items-center justify-center shadow-sm">
-            <BadgeCheck size={18} className="text-white" strokeWidth={2} />
-          </div>
+          {storefrontBranding.logoImage
+            ? <img src={storefrontBranding.logoImage} alt={`${storefrontBranding.storeName} logo`} className="h-9 w-9 rounded-xl object-contain" />
+            : <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-brand-600 to-brand-800 flex items-center justify-center shadow-sm">
+              <BadgeCheck size={18} className="text-white" strokeWidth={2} />
+            </div>}
           <div>
             <p className="text-xs font-bold uppercase tracking-widest text-brand-600">Marketing</p>
-            <p className="text-[10px] text-[var(--mp-muted)] -mt-0.5">Aashrit Corner</p>
+            <p className="text-[10px] text-[var(--mp-muted)] -mt-0.5">{storefrontBranding.storeName}</p>
           </div>
         </div>
       </div>

@@ -6,6 +6,7 @@ import PrintSheetModal from "../components/PrintSheetModal";
 import MarketingPartnerOverview from "../components/marketing/MarketingPartnerOverview";
 import MarketingCardAnalytics from "../components/marketing/MarketingCardAnalytics";
 import { getDistrictsForProvince, useLocationLookups } from "../utils/locationLookups";
+import { useBranding } from "../context/BrandingContext";
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 const fmt = (n) => (n ?? 0).toLocaleString();
@@ -146,6 +147,7 @@ const TABS = [
 
 // ════════════════════════════════════════════════════════════════════════════
 const MarketingCards = ({ token }) => {
+  const { storeName } = useBranding();
   const { lookups: locationLookups, lookupError } = useLocationLookups(backendUrl);
   const [tab, setTab] = useState("overview");
   const [setupStep, setSetupStep] = useState(1);
@@ -1054,7 +1056,7 @@ const MarketingCards = ({ token }) => {
                     <label className="text-[11px] font-bold uppercase text-slate-500">Select Campaign</label>
                     <select className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" value={batch.campaignId} onChange={(e) => setBatch({ ...batch, campaignId: e.target.value })}>
                       <option value="">-- Choose Campaign --</option>
-                      {campaigns.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.marketingPartner?.name || "Aashrit Corner"})</option>)}
+                      {campaigns.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.marketingPartner?.name || storeName})</option>)}
                     </select>
                   </div>
                   {campaigns.length === 0 && (
@@ -1091,7 +1093,7 @@ const MarketingCards = ({ token }) => {
                       setPrintModalData({
                         isOpen: true,
                         batchCode: r.batch.batchCode,
-                        partnerName: selCampaign?.marketingPartner?.name || "Aashrit Corner",
+                        partnerName: selCampaign?.marketingPartner?.name || storeName,
                         campaignName: selCampaign?.name || "Marketing Campaign",
                         campaignScope: selCampaign?.targetScopeType || "Nationwide",
                         cardExpiresAt: selCampaign?.cardExpiresAt || null,

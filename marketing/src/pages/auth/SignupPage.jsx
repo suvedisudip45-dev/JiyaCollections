@@ -4,9 +4,11 @@ import { AlertCircle, BadgeCheck, CheckCircle2, Loader2 } from "lucide-react";
 import { authApi } from "../../api/auth";
 import { getErrorMessage } from "../../api/client";
 import { getPasswordPolicyError } from "../../api/passwordEncryption";
+import { useAuth } from "../../auth/AuthContext";
 
 const SignupPage = () => {
   const navigate = useNavigate();
+  const { storefrontBranding } = useAuth();
   const [form, setForm] = useState({ name: "", email: "", password: "", confirmPassword: "", contactPhone: "", website: "", address: "" });
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -51,11 +53,13 @@ const SignupPage = () => {
           <div className="h-1.5 bg-gradient-to-r from-brand-400 via-brand-600 to-brand-800" />
           <div className="px-7 py-8 sm:px-10">
             <div className="flex flex-col items-center mb-7">
-              <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-brand-500 to-brand-800 flex items-center justify-center shadow-lg mb-3">
-                <BadgeCheck size={26} className="text-white" />
-              </div>
+              {storefrontBranding.logoImage
+                ? <img src={storefrontBranding.logoImage} alt={`${storefrontBranding.storeName} logo`} className="mb-3 h-14 w-14 rounded-2xl object-contain shadow-lg" />
+                : <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-brand-500 to-brand-800 flex items-center justify-center shadow-lg mb-3">
+                  <BadgeCheck size={26} className="text-white" />
+                </div>}
               <h1 className="text-2xl font-bold text-[var(--mp-ink)]">Create Partner Account</h1>
-              <p className="text-sm text-[var(--mp-muted)] mt-1 text-center">Submit your business details for Aashrit Corner verification</p>
+              <p className="text-sm text-[var(--mp-muted)] mt-1 text-center">Submit your business details for {storefrontBranding.storeName} verification</p>
             </div>
 
             {error && <div role="alert" className="flex items-start gap-2.5 bg-red-50 border border-red-200 text-red-700 rounded-xl px-4 py-3 mb-5 text-sm"><AlertCircle size={16} className="mt-0.5 flex-shrink-0" /><span>{error}</span></div>}

@@ -6,10 +6,12 @@ import { backendUrl } from "../App";
 import { toast } from "react-toastify";
 import { storeAuthTokens } from "../auth/tokenStorage";
 import { encryptPassword } from "../utils/passwordEncryption";
+import { useBranding } from "../context/BrandingContext";
 
 const formatCountdown = (seconds) => `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 
 const Login = ({ setToken }) => {
+  const { storeName, logoImage } = useBranding();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [step, setStep] = useState("credentials");
@@ -115,11 +117,11 @@ const Login = ({ setToken }) => {
       <div className="bg-white shadow-lg rounded-2xl px-10 py-8 max-w-md w-full border border-slate-100">
         {/* Header */}
         <div className="mb-6 text-center">
-          <div className="w-14 h-14 rounded-full bg-slate-900 text-white flex items-center justify-center text-xl font-bold mx-auto mb-3 shadow">
-            AC
-          </div>
+          {logoImage
+            ? <img src={logoImage} alt={`${storeName} logo`} className="mx-auto mb-3 h-14 w-14 rounded-full object-contain shadow" />
+            : <div className="w-14 h-14 rounded-full bg-slate-900 text-white flex items-center justify-center text-xl font-bold mx-auto mb-3 shadow">{storeName.charAt(0).toUpperCase()}</div>}
           <h1 className="text-2xl font-bold text-slate-900">Admin Panel</h1>
-          <p className="text-sm text-slate-500 mt-1">Aashrit Corner Management Console</p>
+          <p className="text-sm text-slate-500 mt-1">{storeName} Management Console</p>
         </div>
 
         {step === "credentials" && (

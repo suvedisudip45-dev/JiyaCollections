@@ -26,7 +26,7 @@ const getOrderName = (order) =>
   "Customer";
 
 const DistributorCourierSlip = ({ orders, onClose }) => {
-  const { distributor, manufacturer, companyContact } = useManufacturer();
+  const { distributor, manufacturer, companyContact, storefrontBranding } = useManufacturer();
   const sender = distributor || manufacturer || {};
   const senderName = sender.name || sender.businessName || "Distributor";
   const senderContactName = sender.pickupContactName || sender.name || sender.businessName || "Distributor";
@@ -69,7 +69,8 @@ const DistributorCourierSlip = ({ orders, onClose }) => {
             return (
               <article className="courier-slip" key={record.assignmentId || orderId}>
                 <div className="courier-slip-brand">
-                  <strong>AASHRIT CORNER</strong>
+                  {storefrontBranding.logoImage && <img src={storefrontBranding.logoImage} alt="" className="mb-1 h-7 max-w-24 object-contain object-left" />}
+                  <strong>{storefrontBranding.storeName.toUpperCase()}</strong>
                   <span>PARCEL SLIP · PLACE OUTSIDE PACKAGE</span>
                 </div>
 
@@ -147,7 +148,8 @@ const DistributorCourierSlip = ({ orders, onClose }) => {
                   {[senderAddress, sender.city].filter(Boolean).length > 0 && (
                     <span>{[senderAddress, sender.city].filter(Boolean).join(" · ")}</span>
                   )}
-                  <b>Company: Aashrit Corner</b>
+                  {storefrontBranding.logoImage && <img src={storefrontBranding.logoImage} alt="" className="my-1 h-8 max-w-24 object-contain object-left" />}
+                  <b>Company: {storefrontBranding.storeName}</b>
                   {(companyContact?.email || companyContact?.phone) && (
                     <span>Contact: {[companyContact.email, companyContact.phone].filter(Boolean).join(" · ")}</span>
                   )}

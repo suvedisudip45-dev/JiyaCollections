@@ -52,7 +52,7 @@ const LEGACY_DEFAULT_EXPLORE_SLIDES = [
 ];
 
 export const DEFAULT_STOREFRONT_CONTENT = Object.freeze({
-  storeName: "Aashrit Corner",
+  storeName: "Haven",
   announcementPrimary: "Free shipping on orders over Rs 3,000",
   announcementSecondary: "Made for everyday movement",
   logoImage: "",
@@ -131,6 +131,8 @@ export const DEFAULT_STOREFRONT_CONTENT = Object.freeze({
     },
   ],
 });
+
+const LEGACY_STOREFRONT_NAMES = ["Aashrit Corner", "Aama Clothings Inc."];
 
 const normalizeHeroCarousel = (slides) => {
   if (
@@ -251,7 +253,7 @@ export const getStorefrontContent = async (client = prisma) => {
   const content = normalizeContent(config);
   content.termsAndConditions = replaceTermsStoreName(
     normalizeTermsAndConditions(content.termsAndConditions),
-    [DEFAULT_STOREFRONT_CONTENT.storeName],
+    [DEFAULT_STOREFRONT_CONTENT.storeName, ...LEGACY_STOREFRONT_NAMES],
     content.storeName,
   );
   return {
@@ -291,7 +293,7 @@ export const recordCustomerTermsAcceptance = async ({
     normalizeTermsAndConditions(
       config?.termsAndConditions ?? DEFAULT_STOREFRONT_CONTENT.termsAndConditions
     ),
-    [DEFAULT_STOREFRONT_CONTENT.storeName],
+    [DEFAULT_STOREFRONT_CONTENT.storeName, ...LEGACY_STOREFRONT_NAMES],
     storeName,
   );
   const currentVersion = getTermsAndConditionsVersion(termsSnapshot);
@@ -356,7 +358,7 @@ export const updateStorefrontContent = async (content, client = prisma) => {
   const normalizedTerms = normalizeTermsAndConditions(content.termsAndConditions);
   const termsAndConditions = replaceTermsStoreName(
     normalizedTerms,
-    [previousStoreName, DEFAULT_STOREFRONT_CONTENT.storeName],
+    [previousStoreName, DEFAULT_STOREFRONT_CONTENT.storeName, ...LEGACY_STOREFRONT_NAMES],
     storeName,
   );
   const data = {

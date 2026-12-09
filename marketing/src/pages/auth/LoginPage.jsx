@@ -7,7 +7,7 @@ import { authApi } from "../../api/auth";
 const formatCountdown = (seconds) => `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 
 const LoginPage = () => {
-  const { login, verifyTwoFactor, isAuthenticated } = useAuth();
+  const { login, verifyTwoFactor, isAuthenticated, storefrontBranding } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const from = location.state?.from?.pathname || "/dashboard";
@@ -121,11 +121,13 @@ const LoginPage = () => {
           <div className="px-8 py-10">
             {/* Logo */}
             <div className="flex flex-col items-center mb-8">
-              <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-brand-500 to-brand-800 flex items-center justify-center shadow-lg mb-4">
-                <BadgeCheck size={28} className="text-white" strokeWidth={2} />
-              </div>
+              {storefrontBranding.logoImage
+                ? <img src={storefrontBranding.logoImage} alt={`${storefrontBranding.storeName} logo`} className="mb-4 h-16 w-16 rounded-2xl object-contain shadow-lg" />
+                : <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-brand-500 to-brand-800 flex items-center justify-center shadow-lg mb-4">
+                  <BadgeCheck size={28} className="text-white" strokeWidth={2} />
+                </div>}
               <h1 className="text-2xl font-bold text-[var(--mp-ink)]">Marketing Portal</h1>
-              <p className="text-sm text-[var(--mp-muted)] mt-1">Aashrit Corner Partner Access</p>
+              <p className="text-sm text-[var(--mp-muted)] mt-1">{storefrontBranding.storeName} Partner Access</p>
             </div>
 
             {/* Error */}
@@ -285,7 +287,7 @@ const LoginPage = () => {
         </div>
 
         <p className="text-center text-xs text-brand-200/70 mt-6">
-          Marketing Partner Portal · Aashrit Corner
+          Marketing Partner Portal · {storefrontBranding.storeName}
         </p>
       </div>
     </div>

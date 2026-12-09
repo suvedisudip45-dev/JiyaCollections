@@ -200,6 +200,7 @@ const StorefrontContentSettings = ({ token }) => {
       if (!response.data?.success) throw new Error(response.data?.message || "Unable to save storefront content.");
       setContent(response.data.content);
       setLogoHasChanges(false);
+      window.dispatchEvent(new Event("storefront-branding-updated"));
       toast.success("Storefront content saved.");
     } catch (error) {
       toast.error(error.response?.data?.message || error.message || "Unable to save storefront content.");

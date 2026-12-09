@@ -4,10 +4,10 @@ import axios from "axios";
 import { CalendarDays, Camera, Command, LogOut, Menu, Search, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "react-toastify";
-import { assets } from "../assets/assets";
 import { usePermissions } from "../auth/PermissionsContext";
 import { revokeAuthSession } from "../auth/tokenStorage";
 import NotificationBell from "./NotificationBell";
+import { useBranding } from "../context/BrandingContext";
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL;
 const profileImageMaxSize = 10 * 1024 * 1024;
@@ -25,6 +25,7 @@ const QUICK_LINKS = [
 const Navbar = ({ token, setToken, onProfileImageUpdated, onToggleSidebar }) => {
   const navigate = useNavigate();
   const { account, canAny } = usePermissions();
+  const { storeName, logoImage } = useBranding();
   const [quickNavOpen, setQuickNavOpen] = useState(false);
   const [quickNavQuery, setQuickNavQuery] = useState("");
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -153,10 +154,16 @@ const Navbar = ({ token, setToken, onProfileImageUpdated, onToggleSidebar }) => 
           >
             <Menu className="h-4 w-4" aria-hidden="true" />
           </button>
-          <img className="h-8 w-36 object-contain" src={assets.logo} alt="Aashrit Corner" />
+          {logoImage ? (
+            <img className="h-8 w-12 object-contain" src={logoImage} alt={`${storeName} logo`} />
+          ) : (
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-700 text-sm font-bold text-white" aria-hidden="true">
+              {storeName.charAt(0).toUpperCase()}
+            </span>
+          )}
           <div className="hidden border-l border-border-light pl-3 sm:block">
             <h1 className="text-sm font-bold leading-none tracking-tight text-ink-primary">
-              Aashrit Corner
+              {storeName}
             </h1>
             <p className="mt-1 text-[11px] font-medium text-ink-muted">
               Admin Management Console

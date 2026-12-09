@@ -8,8 +8,8 @@ import OurPolicy from "../components/OurPolicy";
 import ProductRail from "../components/ProductRail";
 import { Link } from "react-router-dom";
 import { ShopContext } from "../context/ShopContext";
-import { getStorefrontName } from "../constants/storefrontContent";
-import { assets } from "../assets/assets";
+import { DEFAULT_STOREFRONT_CONTENT, getStorefrontName } from "../constants/storefrontContent";
+import { assets, products as bundledProducts } from "../assets/assets";
 import axios from "axios";
 import SeoHead from "../components/SeoHead";
 import { getAbsoluteSiteUrl } from "../utils/seo";
@@ -117,6 +117,36 @@ const Home = () => {
   const storeName = getStorefrontName(storefrontContent);
   const [subcategories, setSubcategories] = useState([]);
   const [featuredCollections, setFeaturedCollections] = useState([]);
+  const promoBanners = useMemo(() => {
+    const configuredSlides = Array.isArray(storefrontContent?.heroCarousel)
+      && storefrontContent.heroCarousel.length >= DEFAULT_STOREFRONT_CONTENT.heroCarousel.length
+      && storefrontContent.heroCarousel.length <= DEFAULT_STOREFRONT_CONTENT.heroCarousel.length + 4
+      ? storefrontContent.heroCarousel
+      : DEFAULT_STOREFRONT_CONTENT.heroCarousel;
+    const catalog = (products?.length ? products : bundledProducts)
+      .filter((product) => getProductCover(product));
+    const fallbacks = {
+      "new-in-store": catalog.find((product) => product.newInStore) || catalog[0],
+      "featured-product": catalog.find((product) => product.bestseller) || catalog[0],
+    };
+
+    return Object.fromEntries(
+      ["new-in-store", "featured-product"].map((id) => {
+        const slide = configuredSlides.find((item) => item.id === id);
+        const image = slide?.image || getProductCover(fallbacks[id]) || assets.hero_img;
+        return [
+          id,
+          {
+            image,
+            mobileImage: slide?.mobileImage || image,
+            href: id === "new-in-store" ? "/shop?featured=new" : "/shop?featured=bestseller",
+            bannerTitle: id === "new-in-store" ? "Explore New In" : "Explore Best Sellers",
+            bannerActionLabel: "Shop now",
+          },
+        ];
+      })
+    );
+  }, [products, storefrontContent?.heroCarousel]);
   const featuredProduct =
     products.find((product) => product.newInStore) || products[0] || null;
   const featuredImage = Array.isArray(featuredProduct?.image)
@@ -229,12 +259,16 @@ const Home = () => {
 
       {/* --- CATEGORY SHOWCASE TILES --- */}
       <section className="home-category-showcase pt-1 pb-6 sm:pt-2 sm:pb-8 lg:pt-3 lg:pb-12">
-        <div className="grid grid-cols-1 gap-[3px] md:grid-cols-2">
+        <div
+          role="region"
+          aria-label="Shop by category"
+          className="flex snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain px-4 pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:grid md:grid-cols-2 md:gap-[3px] md:overflow-visible md:px-0 md:pb-0"
+        >
           {categoryTiles.map((tile) => (
             <Link
               key={tile.label}
               to={tile.query ? `/shop?category=${tile.query}` : "/shop"}
-              className="group relative flex aspect-[3/4] min-w-0 flex-col justify-between overflow-hidden p-5 transition-shadow duration-300 sm:p-7"
+              className="group relative flex aspect-[3/4] w-[88%] max-w-[420px] shrink-0 snap-center flex-col justify-between overflow-hidden p-5 transition-shadow duration-300 sm:p-7 md:w-auto md:max-w-none"
             >
               <CategoryImageCarousel images={tile.images} />
 
@@ -308,16 +342,18 @@ const Home = () => {
         description="Fresh shapes, easy layers, and the pieces that set the tone for your next fit."
         products={arrivals.length ? arrivals : fallbackArrivals}
         actionLabel="Shop new arrivals"
+        promo={promoBanners["new-in-store"]}
       />
-      <FestiveOfferSection />
       <ProductRail
         eyebrow="The repeat rotation"
         title="Best sellers"
         description="The fits our community keeps reaching for, now in the everyday edit."
         products={bestsellers.length ? bestsellers : products}
         actionLabel="Shop best sellers"
+        promo={promoBanners["featured-product"]}
       />
       <CategoryShowcase />
+      <FestiveOfferSection />
       <OurPolicy />
     </div>
   );

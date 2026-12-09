@@ -74,6 +74,7 @@ import { ADMIN_ROUTE_PERMISSIONS } from "./auth/adminRoutePermissions";
 import { ToastContainer, toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 import { installAuthInterceptor } from "./api/authInterceptor";
+import { BrandingProvider } from "./context/BrandingContext";
 
 installAuthInterceptor();
 
@@ -184,8 +185,9 @@ const App = () => {
     const isCheckingSession = authLoading || (Boolean(token) && !sessionValidated.current);
 
     return (
-      <div className="admin-shell min-h-screen bg-surface-base">
-        <ToastContainer />
+      <BrandingProvider>
+        <div className="admin-shell min-h-screen bg-surface-base">
+          <ToastContainer />
           {
             isCheckingSession?(
         <div className = "min-h-[70vh] flex items-center justify-center text-sm text-slate-500" > Checking session...</div>
@@ -295,7 +297,8 @@ const App = () => {
       </PermissionsProvider>
     )
   }
-    </div >
+      </div >
+    </BrandingProvider>
   );
 };
 

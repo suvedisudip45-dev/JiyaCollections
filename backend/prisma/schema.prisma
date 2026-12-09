@@ -921,7 +921,7 @@ model PlatformFeatureConfig {
 
 model StorefrontContentConfig {
   id                    String   @id @default("default")
-  storeName             String   @default("Aashrit Corner") @db.VarChar(120)
+  storeName             String   @default("Haven") @db.VarChar(120)
   announcementPrimary   String   @default("Free shipping on orders over Rs 3,000") @db.VarChar(180)
   announcementSecondary String   @default("Made for everyday movement") @db.VarChar(180)
   logoImage             String?  @db.Text

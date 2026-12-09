@@ -60,7 +60,7 @@ const defaultDistributorForm = {
 const formatCountdown = (seconds) => `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 
 const Login = () => {
-  const { setToken, backendUrl } = useManufacturer();
+  const { setToken, backendUrl, storefrontBranding } = useManufacturer();
   const { lookups: locationLookups, lookupError } = useLocationLookups(backendUrl);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -574,7 +574,7 @@ const Login = () => {
                 <div>
                   <h2 className="text-2xl font-black text-white tracking-tight">Register as Manufacturer</h2>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Join Aashrit Corner's distributed apparel fulfillment network
+                    Join {storefrontBranding.storeName}&apos;s distributed apparel fulfillment network
                   </p>
                 </div>
               </div>
@@ -1011,14 +1011,16 @@ const Login = () => {
       <div className="w-full max-w-md relative z-10">
         {/* Header */}
         <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 mb-4 shadow-lg shadow-emerald-500/5">
-            <Factory className="w-8 h-8" />
-          </div>
+          {storefrontBranding.logoImage
+            ? <img src={storefrontBranding.logoImage} alt={`${storefrontBranding.storeName} logo`} className="mx-auto mb-4 h-16 w-16 rounded-2xl object-contain shadow-lg shadow-emerald-500/5" />
+            : <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 mb-4 shadow-lg shadow-emerald-500/5">
+              <Factory className="w-8 h-8" />
+            </div>}
           <h1 className="text-2xl font-black text-white tracking-tight">
             {loginPortal === "DRIVER" ? "Driver Workspace" : loginPortal === "DISTRIBUTOR" ? "Distributor Workspace" : "Manufacturer Hub"}
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            {loginPortal === "DRIVER" ? "Sign in to view and complete assigned deliveries" : `Sign in to manage your ${loginPortal === "DISTRIBUTOR" ? "distribution" : "manufacturing"} operations`}
+            {storefrontBranding.storeName} · {loginPortal === "DRIVER" ? "Sign in to view and complete assigned deliveries" : `Sign in to manage your ${loginPortal === "DISTRIBUTOR" ? "distribution" : "manufacturing"} operations`}
           </p>
         </div>
 
@@ -1100,7 +1102,7 @@ const Login = () => {
 
           {loginPortal !== "DRIVER" && (
             <div className="mt-6 pt-6 border-t border-slate-800 text-center">
-              <p className="text-xs text-slate-400 mb-3">Choose how you want to partner with Aashrit Corner</p>
+              <p className="text-xs text-slate-400 mb-3">Choose how you want to partner with {storefrontBranding.storeName}</p>
               <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
                 <button
                   type="button"

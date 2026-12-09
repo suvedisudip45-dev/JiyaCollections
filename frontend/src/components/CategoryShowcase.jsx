@@ -171,7 +171,7 @@ const CategoryShowcase = () => {
                   aria-label={`Browse ${catName} products by`}
                   className="min-w-36 max-w-full border border-[#c9c6bc] bg-[#fffefa] px-2.5 py-1.5 text-[11px] font-semibold text-[#45463f] outline-none transition-colors focus:border-[#161714]"
                 >
-                  <option value="combined">Curated Mix</option>
+                  <option value="combined">Most Relevant</option>
                   <option value="newest">New Arrivals</option>
                   <option value="top_rated">Top Rated</option>
                 </select>
