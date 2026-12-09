@@ -865,6 +865,10 @@ export const connectStorefrontRedisCache = async () => {
   return storefrontCache.connect();
 };
 
+export const closeStorefrontRedisCache = async () => {
+  if (redisClient?.isOpen) await redisClient.quit();
+};
+
 export const storefrontResponseCache = (namespace) => storefrontCache.middleware(namespace);
 export const invalidateStorefrontRedisCache = () => storefrontCache.invalidate();
 export const getCachedCustomerCart = (userId) => storefrontCache.getCustomerCart(userId);

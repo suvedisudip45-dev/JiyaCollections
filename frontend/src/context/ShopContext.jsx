@@ -358,12 +358,13 @@ const ShopContextProvider = (props) => {
     return totalAmount;
   };
 
-  const getProductsData = async (locationOverride = priceLocation) => {
+  const getProductsData = useCallback(async (locationOverride = priceLocation, { signal } = {}) => {
     try {
       const response = await axios.get(backendUrl + "/api/product/list", {
         params: locationOverride?.province && locationOverride?.district
           ? { limit: 50, province: locationOverride.province, district: locationOverride.district }
           : { limit: 50 },
+        signal,
       });
       if (response.data.success) {
         setProducts(response.data.products);
@@ -371,10 +372,11 @@ const ShopContextProvider = (props) => {
         toast.error(response.data.message);
       }
     } catch (error) {
+      if (axios.isCancel(error)) return;
       console.log(error);
       toast.error(error.message);
     }
-  };
+  }, [backendUrl, priceLocation]);
 
   const resolveLocationPrices = async ({ items, province, district, ncmBranch = "" }) => {
     const response = await axios.post(backendUrl + "/api/product/resolve-prices", {
@@ -473,8 +475,10 @@ const ShopContextProvider = (props) => {
   }, []);
 
   useEffect(() => {
-    getProductsData(priceLocation);
-  }, [priceLocation?.province, priceLocation?.district]);
+    const controller = new AbortController();
+    getProductsData(priceLocation, { signal: controller.signal });
+    return () => controller.abort();
+  }, [getProductsData, priceLocation]);
 
   const cartProductIds = Object.entries(cartItems)
     .filter(([, variants]) => Object.values(variants || {}).some((quantity) => Number(quantity) > 0))
@@ -483,6 +487,7 @@ const ShopContextProvider = (props) => {
 
   useEffect(() => {
     if (!cartProductIdsKey) return undefined;
+    const controller = new AbortController();
     let active = true;
     const requestedIds = cartProductIdsKey.split(",");
     const fetchCartProducts = async () => {
@@ -494,6 +499,7 @@ const ShopContextProvider = (props) => {
                 ids: requestedIds.slice(index * 50, (index + 1) * 50).join(","),
                 limit: 50,
               },
+              signal: controller.signal,
             })
           )
         );
@@ -532,7 +538,7 @@ const ShopContextProvider = (props) => {
           toast.info("Unavailable products were removed from your cart.");
         }
       } catch (error) {
-        if (active) {
+        if (active && !axios.isCancel(error)) {
           console.error("Unable to verify products saved in the cart:", error);
         }
       }
@@ -541,8 +547,9 @@ const ShopContextProvider = (props) => {
     fetchCartProducts();
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [backendUrl, cartProductIdsKey, products, token]);
+  }, [backendUrl, cartProductIdsKey, token]);
 
   useEffect(() => {
     const storedToken = getAccessToken();

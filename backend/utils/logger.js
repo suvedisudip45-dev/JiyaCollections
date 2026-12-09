@@ -120,6 +120,7 @@ export const logger = {
       url: req.path || req.url?.split("?")[0] || req.originalUrl?.split("?")[0] || "",
       statusCode: res.statusCode,
       durationMs,
+      correlationId: req.correlationId || null,
       ip: req.ip || req.headers["x-forwarded-for"] || "unknown",
       userAgent: req.headers["user-agent"] || "unknown",
       accountId: req.auth?.accountId || null,

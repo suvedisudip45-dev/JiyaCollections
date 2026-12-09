@@ -50,3 +50,17 @@ export const isOriginAllowed = (origin) => {
   }
   return getAllowedOrigins().includes(normalizedOrigin);
 };
+
+export const createCorsOptions = () => ({
+  origin: (origin, callback) => {
+    if (!origin || isOriginAllowed(origin)) return callback(null, true);
+
+    const error = new Error("Origin is not allowed by CORS.");
+    error.code = "CORS_ORIGIN_DENIED";
+    error.statusCode = 403;
+    return callback(error);
+  },
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ALLOWED_CORS_HEADERS,
+  credentials: true,
+});

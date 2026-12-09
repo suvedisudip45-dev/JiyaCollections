@@ -1,9 +1,10 @@
 import express from "express";
 import cors from "cors";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import "dotenv/config";
 import { flushLogs, logger } from "./utils/logger.js";
-import { ALLOWED_CORS_HEADERS, getAllowedOrigins, isOriginAllowed } from "./config/cors.js";
+import { createCorsOptions } from "./config/cors.js";
 import connectDB, { prisma } from "./config/db.js";
 import connectCloudinary from "./config/cloudinary.js";
 import { validateJwtConfig } from "./config/jwt.js";
@@ -69,6 +70,7 @@ import { invalidatePrismaQueryCache } from "./utils/prismaQueryCache.js";
 import {
   invalidateAllCustomerCartCaches,
   connectStorefrontRedisCache,
+  closeStorefrontRedisCache,
   invalidateStorefrontRedisCache,
   invalidateCustomerStatusCaches,
   invalidatePortalNotificationCaches,
@@ -78,10 +80,17 @@ import {
 } from "./services/storefrontRedisCache.js";
 import { verifyRequestSignature } from "./middleware/verifyRequestSignature.js";
 import { requestBodyErrorHandler } from "./middleware/requestBodyErrorHandler.js";
+import { apiErrorHandler } from "./middleware/apiErrorHandler.js";
+import { startRuntimeTelemetry, trackActiveRequest } from "./utils/runtimeTelemetry.js";
 
 // App Config
 const app = express();
+app.disable("x-powered-by");
 const port = process.env.PORT || 4000;
+let httpServer = null;
+let stopRuntimeTelemetry = null;
+let shutdownPromise = null;
+let stockSyncPromise = null;
 
 const startServer = async () => {
   validateJwtConfig();
@@ -102,11 +111,12 @@ const startServer = async () => {
 
   markApplicationInitialized();
   setStockProjectionStatus("syncing");
-  app.listen(port, () => {
+  httpServer = app.listen(port, () => {
     logger.info("Server started", { port });
   });
+  stopRuntimeTelemetry = startRuntimeTelemetry({ database: prisma });
 
-  void syncAllProductsStock()
+  stockSyncPromise = syncAllProductsStock()
     .then((syncedCount) => {
       setStockProjectionStatus("ready");
       logger.info("Startup stock projection synchronization completed.", { syncedCount });
@@ -126,16 +136,21 @@ const startServer = async () => {
 };
 
 // Middleware
-app.use(express.json({
-  limit: "1mb",
-  verify: (req, res, buffer) => {
-    req.rawBody = buffer;
-  },
-}));
 app.use((req, res, next) => {
   const suppliedId = String(req.headers["x-correlation-id"] || "").trim();
   req.correlationId = /^[A-Za-z0-9._:-]{1,128}$/.test(suppliedId) ? suppliedId : randomUUID();
   res.setHeader("X-Correlation-ID", req.correlationId);
+  next();
+});
+
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
+  if (process.env.NODE_ENV === "production") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000");
+  }
   next();
 });
 
@@ -147,6 +162,16 @@ app.use((req, res, next) => {
   });
   next();
 });
+
+app.use(trackActiveRequest);
+app.use(cors(createCorsOptions()));
+
+app.use(express.json({
+  limit: "1mb",
+  verify: (req, res, buffer) => {
+    req.rawBody = buffer;
+  },
+}));
 
 app.use((req, res, next) => {
   if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return next();
@@ -223,21 +248,6 @@ app.use((req, res, next) => {
   next();
 });
 
-const allowedOrigins = getAllowedOrigins();
-
-const corsOptions = {
-  origin: (origin, callback) => {
-    if (!origin) return callback(null, true);
-    if (isOriginAllowed(origin)) return callback(null, true);
-    callback(new Error(`CORS: Origin ${origin} not allowed`));
-  },
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ALLOWED_CORS_HEADERS,
-  credentials: true,
-};
-
-app.use(cors(corsOptions));
-app.options('*', cors(corsOptions));
 app.use(verifyRequestSignature);
 app.use(sanitizeMiddleware);
 
@@ -307,6 +317,74 @@ app.get("/", (req, res) => {
 });
 
 app.use(requestBodyErrorHandler);
+app.use(apiErrorHandler);
+
+process.on("uncaughtExceptionMonitor", (error, origin) => {
+  logger.error("Uncaught exception observed; Node.js will terminate.", {
+    origin,
+    errorName: error?.name || "Error",
+    errorCode: error?.code || null,
+  });
+});
+
+const shutdown = (signal) => {
+  if (shutdownPromise) return shutdownPromise;
+  shutdownPromise = (async () => {
+    logger.info("Graceful shutdown started.", { signal });
+    stopRuntimeTelemetry?.();
+
+    const forceExitTimer = setTimeout(() => {
+      logger.error("Graceful shutdown exceeded its 15-second deadline.", { signal });
+      httpServer?.closeAllConnections?.();
+      process.exit(1);
+    }, 15_000);
+
+    try {
+      if (httpServer) {
+        const closed = once(httpServer, "close");
+        httpServer.close();
+        httpServer.closeIdleConnections?.();
+        await closed;
+      }
+
+      await Promise.all([
+        stopSystemAuditOutboxWorker(),
+        stopDeliveryAccountingOutboxWorker(),
+      ]);
+      await stockSyncPromise;
+      await Promise.all([
+        prisma.$disconnect(),
+        closeStorefrontRedisCache(),
+      ]);
+      logger.info("Graceful shutdown completed.", { signal });
+    } finally {
+      clearTimeout(forceExitTimer);
+      await flushLogs();
+    }
+  })();
+  return shutdownPromise;
+};
+
+process.on("SIGTERM", () => {
+  void shutdown("SIGTERM").catch((error) => {
+    logger.error("Graceful shutdown failed.", {
+      signal: "SIGTERM",
+      errorName: error?.name || "Error",
+      errorCode: error?.code || null,
+    });
+    process.exitCode = 1;
+  });
+});
+process.on("SIGINT", () => {
+  void shutdown("SIGINT").catch((error) => {
+    logger.error("Graceful shutdown failed.", {
+      signal: "SIGINT",
+      errorName: error?.name || "Error",
+      errorCode: error?.code || null,
+    });
+    process.exitCode = 1;
+  });
+});
 
 startServer().catch(async (error) => {
   logger.error("Server startup failed; the API will not listen.", {

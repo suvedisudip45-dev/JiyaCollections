@@ -2,7 +2,12 @@ import axios from "axios";
 
 const CACHE_TTL_MS = 10000;
 const MAX_CACHE_ENTRIES = 100;
+const MAX_TRANSIENT_RETRIES = 2;
+const MAX_RETRY_DELAY_MS = 5000;
 const entries = new Map();
+const inFlightRequests = new Map();
+const retryDelays = new Map();
+let cacheGeneration = 0;
 
 const serialize = (value) => {
   if (value instanceof URLSearchParams) {
@@ -57,10 +62,18 @@ const readEntry = (key) => {
   return entry;
 };
 
-export const clearResponseCache = () => entries.clear();
+export const clearResponseCache = () => {
+  entries.clear();
+  inFlightRequests.clear();
+  retryDelays.clear();
+  cacheGeneration += 1;
+};
 
 export const installResponseCache = (client, getAccessToken, getScope = () => "") => {
   client.interceptors.request.use((config) => {
+    if (!Number.isSafeInteger(config._responseCacheGeneration)) {
+      config._responseCacheGeneration = cacheGeneration;
+    }
     if (
       config.method?.toLowerCase() !== "get"
       || config.cacheResponse === false
@@ -71,6 +84,7 @@ export const installResponseCache = (client, getAccessToken, getScope = () => ""
     if (!token && config.withCredentials) return config;
 
     const key = createCacheKey(config, token, getScope());
+    const canCoalesce = !config.signal && !config.cancelToken;
     const baseAdapter = config._responseCacheBaseAdapter || axios.getAdapter(config.adapter);
     config._responseCacheBaseAdapter = baseAdapter;
     config.adapter = async (requestConfig) => {
@@ -85,21 +99,43 @@ export const installResponseCache = (client, getAccessToken, getScope = () => ""
         };
       }
 
-      const response = await baseAdapter(requestConfig);
-      if (response.status >= 200 && response.status < 300 && isJsonResponse(response)) {
-        entries.delete(key);
-        entries.set(key, {
-          data: cloneJson(response.data),
-          status: response.status,
-          statusText: response.statusText,
-          headers: response.headers,
-          expiresAt: Date.now() + CACHE_TTL_MS,
-        });
-        while (entries.size > MAX_CACHE_ENTRIES) {
-          entries.delete(entries.keys().next().value);
-        }
+      const pendingRequest = canCoalesce ? inFlightRequests.get(key) : null;
+      if (pendingRequest) {
+        const response = await pendingRequest;
+        return {
+          ...response,
+          data: isJsonResponse(response) ? cloneJson(response.data) : response.data,
+          config: requestConfig,
+        };
       }
-      return response;
+
+      const requestGeneration = cacheGeneration;
+      const networkRequest = Promise.resolve().then(() => baseAdapter(requestConfig));
+      if (canCoalesce) inFlightRequests.set(key, networkRequest);
+      try {
+        const response = await networkRequest;
+        if (
+          requestGeneration === cacheGeneration
+          && response.status >= 200
+          && response.status < 300
+          && isJsonResponse(response)
+        ) {
+          entries.delete(key);
+          entries.set(key, {
+            data: cloneJson(response.data),
+            status: response.status,
+            statusText: response.statusText,
+            headers: response.headers,
+            expiresAt: Date.now() + CACHE_TTL_MS,
+          });
+          while (entries.size > MAX_CACHE_ENTRIES) {
+            entries.delete(entries.keys().next().value);
+          }
+        }
+        return response;
+      } finally {
+        if (canCoalesce && inFlightRequests.get(key) === networkRequest) inFlightRequests.delete(key);
+      }
     };
     return config;
   });
@@ -109,6 +145,60 @@ export const installResponseCache = (client, getAccessToken, getScope = () => ""
       if (response.config.method?.toLowerCase() !== "get") clearResponseCache();
       return response;
     },
-    (error) => Promise.reject(error),
+    async (error) => {
+      const config = error.config;
+      const retryCount = Number(config?._transientRetryCount || 0);
+      const status = error.response?.status;
+      const isRetryableStatus = [408, 429, 502, 503, 504].includes(status);
+      const isRetryableNetworkFailure = !error.response && (
+        Boolean(error.request)
+        || ["ECONNABORTED", "ETIMEDOUT", "ERR_NETWORK"].includes(error.code)
+      );
+      if (
+        !config
+        || config.method?.toLowerCase() !== "get"
+        || axios.isCancel(error)
+        || (!isRetryableStatus && !isRetryableNetworkFailure)
+        || retryCount >= MAX_TRANSIENT_RETRIES
+      ) {
+        return Promise.reject(error);
+      }
+
+      const retryAfterHeader = error.response?.headers?.get?.("retry-after")
+        || error.response?.headers?.["retry-after"];
+      const retryAfterSeconds = Number(retryAfterHeader);
+      const retryAfterDate = Date.parse(retryAfterHeader || "");
+      const retryAfterMs = Number.isFinite(retryAfterSeconds) && retryAfterSeconds >= 0
+        ? retryAfterSeconds * 1000
+        : Number.isFinite(retryAfterDate)
+          ? Math.max(0, retryAfterDate - Date.now())
+          : null;
+      const exponentialCeiling = Math.min(MAX_RETRY_DELAY_MS, 250 * (2 ** retryCount));
+      const delayMs = retryAfterMs === null
+        ? Math.random() * exponentialCeiling
+        : Math.min(MAX_RETRY_DELAY_MS, retryAfterMs) + Math.random() * 250;
+
+      const retryGeneration = config._responseCacheGeneration;
+      config._transientRetryCount = retryCount + 1;
+      const retryKey = createCacheKey(
+        config,
+        getRequestToken(config, getAccessToken),
+        getScope(),
+      );
+      let sharedDelay = retryDelays.get(retryKey);
+      if (!sharedDelay) {
+        sharedDelay = new Promise((resolve) => setTimeout(resolve, delayMs));
+        retryDelays.set(retryKey, sharedDelay);
+      }
+      try {
+        await sharedDelay;
+      } finally {
+        if (retryDelays.get(retryKey) === sharedDelay) retryDelays.delete(retryKey);
+      }
+      if (config.signal?.aborted || retryGeneration !== cacheGeneration) {
+        return Promise.reject(new axios.CanceledError("Request canceled during retry backoff.", config));
+      }
+      return client(config);
+    },
   );
 };
