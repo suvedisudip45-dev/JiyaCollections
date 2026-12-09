@@ -2,12 +2,7 @@ import React, { useEffect, useState } from "react";
 import axios from "axios";
 import { useManufacturer } from "../context/ManufacturerContext";
 import { TrendingUp, Wallet, PackageCheck, RotateCcw, FileText } from "lucide-react";
-import {
-  absoluteDecimalString,
-  compareDecimalStrings,
-  formatNprAmount,
-  subtractDecimalStrings,
-} from "../utils/decimalDisplay";
+import { formatNprAmount } from "../utils/decimalDisplay";
 
 const rangeOptions = [
   { value: "day", label: "Today" },
@@ -76,20 +71,17 @@ const Finance = () => {
   }, [backendUrl, settlementPage, token]);
 
   const summary = data?.summary || {};
+  const periodActivity = summary.periodActivity || {};
+  const currentPosition = summary.currentPosition || {};
   const orders = data?.orders || [];
   const transactions = data?.transactions || [];
-  const netOwed = subtractDecimalStrings(
-    summary.remainingPayable ?? summary.payable ?? "0",
-    summary.remainingReceivable ?? summary.receivable ?? "0",
-  );
-  const netPayable = compareDecimalStrings(netOwed, "0") >= 0;
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
         <div>
           <p className="text-[10px] uppercase tracking-[0.2em] text-slate-500">Manufacturer finance</p>
-          <h1 className="text-2xl font-black text-slate-900">Payables, receivables & net summary</h1>
+          <h1 className="text-2xl font-black text-slate-900">Period activity and outstanding balances</h1>
         </div>
 
         <div className="flex flex-wrap gap-2">
@@ -121,43 +113,43 @@ const Finance = () => {
                 <p className="text-[10px] uppercase tracking-wider text-slate-500 font-bold">Approved COGS Earned</p>
                 <TrendingUp className="w-4 h-4 text-emerald-600" />
               </div>
-              <p className="mt-3 text-2xl font-black text-slate-900">{money(summary.receivable ?? "0")}</p>
+              <p className="mt-3 text-2xl font-black text-slate-900">{money(periodActivity.approvedCogs ?? "0")}</p>
               <p className="mt-1 text-[11px] text-slate-500">
-                COGS earned · Remaining this period: {money(summary.remainingReceivable ?? summary.receivable ?? "0")}
+                Selected period · Paid to you: {money(periodActivity.paidToManufacturer ?? "0")}
               </p>
             </div>
 
             <div className="bg-white border border-red-200 rounded-2xl p-4">
               <div className="flex items-center justify-between">
-                <p className="text-[10px] uppercase tracking-wider text-red-500 font-bold">Direct Sales Due to Platform</p>
+                <p className="text-[10px] uppercase tracking-wider text-red-500 font-bold">Direct Sales Margin</p>
                 <Wallet className="w-4 h-4 text-red-500" />
               </div>
-              <p className="mt-3 text-2xl font-black text-red-700">{money(summary.payable ?? "0")}</p>
+              <p className="mt-3 text-2xl font-black text-red-700">{money(periodActivity.directSalesMargin ?? "0")}</p>
               <p className="mt-1 text-[11px] text-slate-500">
-                Received this period: {money(summary.collectedAmount ?? "0")} · Remaining this period: {money(summary.remainingPayable ?? summary.payable ?? "0")}
+                Selected period · Collected by platform: {money(periodActivity.collectedFromManufacturer ?? "0")}
               </p>
             </div>
 
             <div className="bg-white border border-blue-200 rounded-2xl p-4">
               <div className="flex items-center justify-between">
-                <p className="text-[10px] uppercase tracking-wider text-blue-500 font-bold">Net Settlement Position</p>
+                <p className="text-[10px] uppercase tracking-wider text-blue-500 font-bold">COGS Payable Outstanding</p>
                 <PackageCheck className="w-4 h-4 text-blue-500" />
               </div>
-              <p className={`mt-3 text-2xl font-black ${netPayable ? "text-amber-700" : "text-blue-700"}`}>
-                {money(absoluteDecimalString(netOwed))}
+              <p className="mt-3 text-2xl font-black text-blue-700">
+                {money(currentPosition.payableToManufacturer ?? "0")}
               </p>
               <p className="mt-1 text-[11px] text-slate-500">
-                {netPayable ? "⚠️ Net payable owed to platform" : "✅ Net receivable owed to you"}
+                Current balance owed to you by the platform
               </p>
             </div>
 
             <div className="bg-white border border-emerald-200 rounded-2xl p-4">
               <div className="flex items-center justify-between">
-                <p className="text-[10px] uppercase tracking-wider text-emerald-500 font-bold">Payouts Received This Period</p>
+                <p className="text-[10px] uppercase tracking-wider text-emerald-500 font-bold">Direct Margin Receivable</p>
                 <FileText className="w-4 h-4 text-emerald-500" />
               </div>
-              <p className="mt-3 text-2xl font-black text-emerald-700">{money(summary.paidAmount ?? "0")}</p>
-              <p className="mt-1 text-[11px] text-slate-500">{transactions.length} settlement transaction(s)</p>
+              <p className="mt-3 text-2xl font-black text-emerald-700">{money(currentPosition.receivableFromManufacturer ?? "0")}</p>
+              <p className="mt-1 text-[11px] text-slate-500">Current balance owed to the platform</p>
             </div>
           </div>
 

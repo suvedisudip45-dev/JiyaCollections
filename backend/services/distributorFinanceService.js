@@ -821,7 +821,7 @@ export const getDistributorFinancialStatement = async ({
 
   const currentEarnings = Boolean(withVat) ? totalWithVat : totalWithoutVat;
   const grossOutstandingPayableBalance = Number(Math.max(0, currentEarnings - totalSettledPaid).toFixed(2));
-  const netPayableBalance = Number(Math.max(0, grossOutstandingPayableBalance - pendingSettlementAmount).toFixed(2));
+  const availableForSettlementBalance = Number(Math.max(0, grossOutstandingPayableBalance - pendingSettlementAmount).toFixed(2));
 
   return {
     success: true,
@@ -846,10 +846,10 @@ export const getDistributorFinancialStatement = async ({
       totalWithoutVat,
       totalSettledPaid: Number(totalSettledPaid.toFixed(2)),
       pendingSettlementAmount: Number(pendingSettlementAmount.toFixed(2)),
-      netPayableBalance, // Outstanding amount platform owes to distributor
+      availableForSettlementBalance,
+      netPayableBalance: availableForSettlementBalance,
       grossOutstandingPayableBalance,
       receivables: grossOutstandingPayableBalance,
-      payables: grossOutstandingPayableBalance,
     },
     transactions: itemizedTransactions,
     bonusProgram: bonusPreview,
@@ -924,7 +924,7 @@ export const submitDistributorSettlementRequest = async ({
         client: tx,
       });
       const statement = await getDistributorFinancialStatement({ distributorId, withVat, client: tx });
-      const availableBalance = statement.summary.netPayableBalance;
+      const availableBalance = statement.summary.availableForSettlementBalance;
       if (numAmount > availableBalance) {
         throw fail(
           `Requested amount (Rs. ${numAmount.toFixed(2)}) exceeds available net settlement payable (Rs. ${availableBalance.toFixed(2)}).`,
@@ -982,7 +982,7 @@ export const submitDistributorSettlementRequest = async ({
         vatMode: withVat ? "WITH_VAT" : "WITHOUT_VAT",
         vatIncluded: withVat,
         requestedAmount: numAmount,
-        availableBalance: statement.summary.netPayableBalance,
+        availableBalance: statement.summary.availableForSettlementBalance,
         summary: statement.summary,
         lineItems: settlementLineItems
           .map((item) => ({

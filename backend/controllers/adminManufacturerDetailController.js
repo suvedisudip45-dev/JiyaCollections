@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { getManufacturerSettlementSummary } from "../services/manufacturerSettlementService.js";
 import { serializeAccountingDecimal } from "../services/accountingDecimal.js";
+import { calculateManufacturerDirectReceivableBalance } from "../services/nonExpensePartyReportingService.js";
 import { requestAccountingActionApproval } from "../services/accountingActionApprovalService.js";
 import { getPagination, paginatedResponse } from "../utils/pagination.js";
 
@@ -118,13 +119,42 @@ export const getAdminManufacturerFinance = async (req, res) => {
       return res.status(404).json({ success: false, message: "Manufacturer profile not found." });
     }
 
-    const receivableTotals = accountingParty
-      ? await prisma.accountingDocument.aggregate({
-          where: { partyId: accountingParty.id, side: "RECEIVABLE", status: { not: "CANCELLED" } },
-          _sum: { originalAmount: true, remainingAmount: true },
-          _count: { _all: true },
-        })
-      : null;
+    const [receivableTotals, directOrders, products, manufacturerInventories, directReceivableRecord] = await Promise.all([
+      accountingParty
+        ? prisma.accountingDocument.aggregate({
+            where: { partyId: accountingParty.id, side: "RECEIVABLE", status: { not: "CANCELLED" } },
+            _sum: { originalAmount: true, remainingAmount: true },
+            _count: { _all: true },
+          })
+        : Promise.resolve(null),
+      prisma.order.findMany({
+        where: {
+          manufacturerId,
+          status: { notIn: ["Cancelled"] },
+          orderType: "DIRECT_MANUFACTURER",
+          directOrderType: { in: ["PHONE_ORDER", "HUB_VISIT"] },
+        },
+      }),
+      prisma.product.findMany({ select: { id: true, costPrice: true } }),
+      prisma.manufacturerInventory.findMany({
+        where: { manufacturerId },
+        select: { productId: true, agreedCostPrice: true, proposedCostPrice: true },
+      }),
+      prisma.accountReceivable.findFirst({
+        where: {
+          referenceType: "MANUFACTURER_DIRECT",
+          referenceId: manufacturerId,
+        },
+        select: { receivedAmount: true },
+      }),
+    ]);
+    const directSalesMarginReceivable = calculateManufacturerDirectReceivableBalance({
+      manufacturerId,
+      orders: directOrders,
+      products,
+      manufacturerInventories,
+      receivedAmount: directReceivableRecord?.receivedAmount ?? "0",
+    });
     return res.json({
       success: true,
       finance: {
@@ -141,6 +171,12 @@ export const getAdminManufacturerFinance = async (req, res) => {
           outstanding: serializeAccountingDecimal(receivableTotals?._sum.remainingAmount ?? "0"),
           documents: Number(receivableTotals?._count._all || 0),
           source: "ACCOUNTING_DOCUMENTS",
+        },
+        directSalesMarginReceivable: {
+          total: serializeAccountingDecimal(directSalesMarginReceivable.total),
+          collected: serializeAccountingDecimal(directSalesMarginReceivable.collected),
+          outstanding: serializeAccountingDecimal(directSalesMarginReceivable.outstanding),
+          source: "DIRECT_MANUFACTURER_ORDERS_AND_CASH_TRANSACTIONS",
         },
       },
     });

@@ -139,6 +139,18 @@ textarea:focus-visible {
   padding: 0.15rem;
 }
 
+.storefront-nav {
+  background: var(--paper);
+  position: sticky;
+  top: 0;
+  transition: box-shadow 180ms ease;
+  z-index: 40;
+}
+
+.storefront-nav.is-scrolled {
+  box-shadow: 0 8px 24px rgb(22 23 20 / 8%);
+}
+
 .icon-button:hover {
   color: var(--accent);
 }

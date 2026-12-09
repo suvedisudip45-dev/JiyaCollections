@@ -79,6 +79,7 @@ import {
   isExpenseLinkedPayable,
 } from "../services/expensePayableReportingService.js";
 import {
+  calculateManufacturerDirectReceivableBalance,
   calculateManufacturerDirectReceivableTotal,
   buildNonExpensePartyReport,
   summarizePayablesAndReceivables,
@@ -297,7 +298,15 @@ export const getManufacturerFinancialSummary = async (req, res) => {
 
     if (manufacturerId) {
       // 1. Single Manufacturer Scope (Manufacturer portal or Admin scoped filter)
-      const [orders, manufacturer, inventoryRows, allProducts, mfgTransactions] = await Promise.all([
+      const [
+        orders,
+        manufacturer,
+        inventoryRows,
+        allProducts,
+        mfgTransactions,
+        allDirectOrders,
+        directReceivableRecord,
+      ] = await Promise.all([
         prisma.order.findMany({
           where: {
             manufacturerId,
@@ -337,7 +346,30 @@ export const getManufacturerFinancialSummary = async (req, res) => {
           },
           orderBy: { date: "desc" },
         }),
+        prisma.order.findMany({
+          where: {
+            manufacturerId,
+            status: { notIn: ["Cancelled"] },
+            orderType: "DIRECT_MANUFACTURER",
+            directOrderType: { in: ["PHONE_ORDER", "HUB_VISIT"] },
+          },
+        }),
+        prisma.accountReceivable.findFirst({
+          where: {
+            referenceType: "MANUFACTURER_DIRECT",
+            referenceId: manufacturerId,
+          },
+          select: { receivedAmount: true },
+        }),
       ]);
+
+      const currentDirectReceivable = calculateManufacturerDirectReceivableBalance({
+        manufacturerId,
+        orders: allDirectOrders,
+        products: allProducts,
+        manufacturerInventories: inventoryRows,
+        receivedAmount: directReceivableRecord?.receivedAmount ?? "0",
+      }).outstanding;
 
       const payableAccount = await prisma.account.findUnique({
         where: { accountCode: "2160" },
@@ -365,6 +397,7 @@ export const getManufacturerFinancialSummary = async (req, res) => {
         transactions: mfgTransactions,
         postedPayableLines,
         isAdminView: req.auth?.role === "ADMIN",
+        currentDirectReceivable,
       });
 
       return res.json({
@@ -416,6 +449,47 @@ export const getManufacturerFinancialSummary = async (req, res) => {
       }),
     ]);
 
+    const manufacturerIds = manufacturers.map(({ id }) => id);
+    const [allDirectOrders, directReceivableRecords] = await Promise.all([
+      prisma.order.findMany({
+        where: {
+          status: { notIn: ["Cancelled"] },
+          orderType: "DIRECT_MANUFACTURER",
+          directOrderType: { in: ["PHONE_ORDER", "HUB_VISIT"] },
+        },
+      }),
+      manufacturerIds.length
+        ? prisma.accountReceivable.findMany({
+          where: {
+            referenceType: "MANUFACTURER_DIRECT",
+            referenceId: { in: manufacturerIds },
+          },
+          orderBy: { createdAt: "asc" },
+          select: { referenceId: true, receivedAmount: true },
+        })
+        : Promise.resolve([]),
+    ]);
+    const directReceivableByManufacturer = new Map();
+    for (const record of directReceivableRecords) {
+      if (!directReceivableByManufacturer.has(record.referenceId)) {
+        directReceivableByManufacturer.set(record.referenceId, record.receivedAmount);
+      }
+    }
+    const currentReceivableByManufacturer = new Map();
+    for (const manufacturer of manufacturers) {
+      const directReceivable = calculateManufacturerDirectReceivableBalance({
+        manufacturerId: manufacturer.id,
+        orders: allDirectOrders,
+        products: allProducts,
+        manufacturerInventories: inventoryRows,
+        receivedAmount: directReceivableByManufacturer.get(manufacturer.id) ?? "0",
+      });
+      currentReceivableByManufacturer.set(
+        manufacturer.id,
+        directReceivable.outstanding,
+      );
+    }
+
     const payableAccount = await prisma.account.findUnique({ where: { accountCode: "2160" }, select: { id: true } });
     const payableLines = payableAccount
       ? await prisma.journalLine.findMany({
@@ -439,6 +513,7 @@ export const getManufacturerFinancialSummary = async (req, res) => {
       supplierPayments,
       apRecords,
       postedPayableLines: payableLines,
+      currentReceivableByManufacturer,
     });
 
     return res.json({
@@ -3662,7 +3737,15 @@ export const payManufacturer = async (req, res) => {
       });
     }
 
-    const [manufacturer, fromAccount, orders, allProducts, inventoryRows, pastTransactions] = await Promise.all([
+    const [
+      manufacturer,
+      fromAccount,
+      orders,
+      allProducts,
+      inventoryRows,
+      pastTransactions,
+      directReceivableRecord,
+    ] = await Promise.all([
       prisma.manufacturer.findUnique({ where: { id: manufacturerId } }),
       prisma.financialAccount.findUnique({ where: { id: fromAccountId } }),
       prisma.order.findMany({
@@ -3691,8 +3774,13 @@ export const payManufacturer = async (req, res) => {
             { referenceId: manufacturerId },
             { partyName: manufacturerId },
           ],
+          category: "SUPPLIER_PAYMENT",
         },
         select: { amount: true, type: true, category: true },
+      }),
+      prisma.accountReceivable.findFirst({
+        where: { referenceType: "MANUFACTURER_DIRECT", referenceId: manufacturerId },
+        select: { receivedAmount: true },
       }),
     ]);
 
@@ -3739,11 +3827,15 @@ export const payManufacturer = async (req, res) => {
       items.forEach((item) => {
         const quantity = accountingDecimal(String(item.quantity || 1));
         const productId = item.productId || item._id || item.id;
+        const acceptedCost = item.agreedUnitCogsVatInclusiveAtAcceptance ??
+          item.legacyUnitCogsVatInclusiveAtAcceptance;
         const customCost = inventoryMap.get(productId);
         const productCost = productCostMap.get(productId);
-        const unitCost = customCost && compareDecimals(customCost, "0") > 0
-          ? customCost
-          : productCost || accountingDecimal("0");
+        const unitCost = acceptedCost !== null && acceptedCost !== undefined
+          ? accountingDecimal(String(acceptedCost), "Accepted manufacturer COGS")
+          : customCost && compareDecimals(customCost, "0") > 0
+            ? customCost
+            : productCost || accountingDecimal("0");
         orderCost = addDecimals(orderCost, multiplyDecimals(quantity, unitCost));
       });
       orderCost = quantizeNprAmount(orderCost);
@@ -3762,10 +3854,9 @@ export const payManufacturer = async (req, res) => {
     });
 
     let prevPaid = accountingDecimal("0");
-    let prevCollected = accountingDecimal("0");
+    const prevCollected = accountingDecimal(String(directReceivableRecord?.receivedAmount ?? "0"));
     pastTransactions.forEach((transaction) => {
       if (transaction.type === "OUTFLOW") prevPaid = addDecimals(prevPaid, transaction.amount || "0");
-      if (transaction.type === "INFLOW") prevCollected = addDecimals(prevCollected, transaction.amount || "0");
     });
 
     const estimatedPayable = subtractDecimals(totalCogs, prevPaid);
@@ -3853,7 +3944,7 @@ export const payManufacturer = async (req, res) => {
     if (compareDecimals(settlementAmount, "0") <= 0 && compareDecimals(remainingPayable, "0") === 0) {
       return res.status(400).json({
         success: false,
-        message: `No outstanding net payable for ${manufacturer.name}. (Approved COGS: Rs ${totalCogs.toFixed(2)}, Paid: Rs ${prevPaid.toFixed(2)}, Direct Margin Offset: Rs ${remainingReceivable.toFixed(2)})`,
+        message: `No outstanding manufacturer payable for ${manufacturer.name}. (Approved COGS: Rs ${totalCogs.toFixed(2)}, Paid: Rs ${prevPaid.toFixed(2)}, Direct Sales Receivable: Rs ${remainingReceivable.toFixed(2)}; receivables are settled separately.)`,
       });
     }
 
@@ -3978,7 +4069,7 @@ export const payManufacturer = async (req, res) => {
       fromAccountId,
       accountName: fromAccount.accountName,
       externalPaymentReference,
-      notes: payoutNotes || `Net settlement payout to ${manufacturer.name}`,
+      notes: payoutNotes || `Manufacturer payable payout to ${manufacturer.name}`,
     };
     history.push(settlementEntry);
 
@@ -3989,7 +4080,7 @@ export const payManufacturer = async (req, res) => {
       : accountingDecimal("0");
     const newStatus = compareDecimals(finalRemainingPayable, "0") === 0 ? "SETTLED" : "PARTIALLY_PAID";
 
-    const description = `Net Settlement to ${manufacturer.name}: Approved COGS Rs ${remainingPayable.toFixed(2)} less Direct Margin Rs ${remainingReceivable.toFixed(2)} = Net Paid Rs ${payAmount.toFixed(2)}${payoutNotes ? ` (${payoutNotes})` : ""}`;
+    const description = `Manufacturer payable settlement to ${manufacturer.name}: Cash paid Rs ${payAmount.toFixed(2)}; direct-sales receivable settled separately.${payoutNotes ? ` (${payoutNotes})` : ""}`;
 
     const { updatedAccount, documentAllocation } = await prisma.$transaction(async (tx) => {
       if (payoutRecord) {
@@ -4145,8 +4236,8 @@ export const payManufacturer = async (req, res) => {
     res.json({
       success: true,
       message: documentAllocation.unallocatedAmount.greaterThan(0)
-      ? `Successfully paid Net Rs ${payAmount.toFixed(2)} to ${manufacturer.name}. Part of the settlement applies to legacy payable balances not represented by delivery bills.`
-      : `Successfully paid Net Rs ${payAmount.toFixed(2)} to ${manufacturer.name} from ${fromAccount.accountName}. (Gross COGS: Rs ${remainingPayable.toFixed(2)}, Direct Offset: Rs ${offsetApplied.toFixed(2)}). Remaining balance in ${fromAccount.accountName}: Rs ${serializeAccountingDecimal(updatedAccount.currentBalance)}`,
+      ? `Successfully paid Rs ${payAmount.toFixed(2)} to ${manufacturer.name}. Part of the settlement applies to legacy payable balances not represented by delivery bills.`
+      : `Successfully paid Rs ${payAmount.toFixed(2)} to ${manufacturer.name} from ${fromAccount.accountName}. Direct-sales receivables remain separate. Remaining balance in ${fromAccount.accountName}: Rs ${serializeAccountingDecimal(updatedAccount.currentBalance)}`,
       newAccountBalance: serializeAccountingDecimal(updatedAccount.currentBalance),
       netDisbursed: payAmount.toFixed(2),
       offsetApplied: offsetApplied.toFixed(2),
@@ -5327,7 +5418,9 @@ export const getFinancialStatements = async (req, res) => {
       items.forEach((item) => {
         const qty = Number(item.quantity || 1);
         const pId = item.productId || item._id || item.id;
-        cogsIncVat += (costMap[pId] || 0) * qty;
+        const acceptedUnitCogs = item.legacyUnitCogsVatInclusiveAtAcceptance
+          ?? item.agreedUnitCogsVatInclusiveAtAcceptance;
+        cogsIncVat += Number(acceptedUnitCogs ?? costMap[pId] ?? 0) * qty;
       });
     });
 

@@ -10,6 +10,7 @@ import NotificationBell from "./NotificationBell";
 
 const Navbar = () => {
   const [visible, setVisible] = useState(false);
+  const [isScrolled, setIsScrolled] = useState(false);
   const [activeMobileCategory, setActiveMobileCategory] = useState("");
   const [activeDesktopCategory, setActiveDesktopCategory] = useState("");
   const location = useLocation();
@@ -26,6 +27,30 @@ const Navbar = () => {
   } = useContext(ShopContext);
 
   const [navigationGroups, setNavigationGroups] = useState([]);
+
+  useEffect(() => {
+    const updateScrollState = () => setIsScrolled(window.scrollY > 8);
+
+    updateScrollState();
+    window.addEventListener("scroll", updateScrollState, { passive: true });
+    return () => window.removeEventListener("scroll", updateScrollState);
+  }, []);
+
+  useEffect(() => {
+    if (!visible) return undefined;
+
+    const previousOverflow = document.body.style.overflow;
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape") setVisible(false);
+    };
+
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [visible]);
 
   useEffect(() => {
     const fetchNavigationOptions = async () => {
@@ -87,7 +112,7 @@ const Navbar = () => {
           </div>
         </div>
       )}
-      <nav className="relative z-40 border-b border-[var(--line)] bg-[var(--paper)] font-medium">
+      <nav className={`storefront-nav border-b border-[var(--line)] font-medium ${isScrolled ? "is-scrolled" : ""}`}>
         <div className="mx-auto flex max-w-[1440px] items-center justify-between px-2 py-4 sm:px-8 lg:px-12">
       <Link to={"/"} className="z-10 flex min-w-0 items-center gap-2 sm:gap-3" aria-label={`${storeName} home`}>
         {announcement.logoImage
@@ -187,8 +212,8 @@ const Navbar = () => {
 
       </nav>
 
-      {visible && <div onClick={() => setVisible(false)} className="fixed inset-0 z-50 bg-black/45 xl:hidden" />}
-      <div className={`fixed right-0 top-0 z-[60] h-full overflow-x-hidden overflow-y-auto bg-[var(--paper)] shadow-2xl transition-all duration-300 xl:hidden ${visible ? "w-full max-w-[390px]" : "pointer-events-none w-0 overflow-hidden"}`}>
+      {visible && <button type="button" onClick={() => setVisible(false)} aria-label="Close navigation menu" className="fixed inset-0 z-50 bg-black/45 xl:hidden" />}
+      <div role="dialog" aria-modal="true" aria-label="Store navigation" className={`fixed right-0 top-0 z-[60] h-full overflow-x-hidden overflow-y-auto bg-[var(--paper)] shadow-2xl transition-all duration-300 xl:hidden ${visible ? "w-full max-w-[390px]" : "pointer-events-none w-0 overflow-hidden"}`}>
         <div className="flex items-center justify-between border-b border-[var(--line)] px-5 py-4">
           <button onClick={() => setVisible(false)} className="icon-button" aria-label="Close menu"><X size={27} strokeWidth={1.8} /></button>
           <button onClick={() => { setVisible(false); navigate(token ? "/profile" : "/login"); }} className="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.08em] text-[var(--ink)]">
@@ -197,13 +222,13 @@ const Navbar = () => {
           <Link to="/cart" onClick={() => setVisible(false)} className="icon-button" aria-label="Shopping bag"><ShoppingBag size={23} strokeWidth={1.7} /></Link>
         </div>
 
-        <div className="flex border-b border-[var(--line)] px-4 pt-4">
+        <div className="flex flex-nowrap overflow-x-auto border-b border-[var(--line)] px-4 pt-4">
           {categoryLinks.map((group) => (
             <button
               key={group.name}
               type="button"
               onClick={() => setActiveMobileCategory(group.name)}
-              className={`min-h-11 flex-1 border-b-2 px-2 pb-3 text-center text-sm font-bold capitalize transition-colors ${activeMobileCategory === group.name ? "border-[var(--accent)] text-[var(--ink)]" : "border-transparent text-[var(--muted)] hover:text-[var(--ink)]"}`}
+              className={`min-h-11 shrink-0 border-b-2 px-3 pb-3 text-center text-sm font-bold capitalize transition-colors ${activeMobileCategory === group.name ? "border-[var(--accent)] text-[var(--ink)]" : "border-transparent text-[var(--muted)] hover:text-[var(--ink)]"}`}
             >
               {group.name}
             </button>

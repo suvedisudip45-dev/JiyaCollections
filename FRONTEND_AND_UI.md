@@ -356,8 +356,11 @@ The application exposes modules such as:
 
 In Manufacturer Management, admins can update manufacturer profile, pickup,
 contract, quality, and availability details. The manufacturer finance view
-shows approved COGS, direct-sale balances, and settlement history; it has no
-commission proposal or rate editor.
+shows selected-period COGS/direct-sales activity separately from current COGS
+payable and direct-sales margin receivable balances. These balances are settled
+independently, without automatic netting. Admin manufacturer finance also shows
+direct-sales margin receivables separately from accounting-document receivables;
+it has no commission proposal or rate editor.
 - Manufacturer `/finance` includes a paginated settlement-request history with requested, paid, and remaining amounts plus expandable per-attempt payout, treasury, evidence, cash-transaction, and journal references; Admin manufacturer settlement details can filter pending, partially paid, paid, and rejected requests and inspect the same payout trail.
 - `/platform-features` (requires `platform:features_manage`)
 - `/access-control/users`, `/access-control/roles`, `/access-control/permissions`

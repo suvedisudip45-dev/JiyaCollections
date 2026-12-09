@@ -193,15 +193,18 @@ const DistributorFinanceDashboard = () => {
         {/* Net Outstanding Balance */}
         <div className="bg-[#ffffff] border border-[#dedbd3] rounded-2xl p-5 shadow-xs space-y-2">
           <div className="flex items-center justify-between text-[#575757]">
-            <span className="text-xs font-bold uppercase tracking-wider">Distributor Earnings Payable</span>
+            <span className="text-xs font-bold uppercase tracking-wider">Earnings Owed to You</span>
             <Wallet className="w-4 h-4 text-[#171717]" />
           </div>
           <p className="text-2xl font-bold text-[#171717]">
             {currency}
-            {(summary.netPayableBalance || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {Number(summary.grossOutstandingPayableBalance ?? summary.netPayableBalance ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
           </p>
           <p className="text-[11px] text-[#575757]">
-            Delivery, stock-transfer, hub-sale, service, and bonus earnings owed to you; excludes COD and customer-return balances.
+            Gross outstanding after settled payments. Available to request: {currency}
+            {Number(summary.availableForSettlementBalance ?? summary.netPayableBalance ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}.
+            Pending settlements: {currency}{Number(summary.pendingSettlementAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}.
+            Excludes COD and customer-return balances.
           </p>
         </div>
 

@@ -63,9 +63,15 @@ const calculateOrderCost = (items, orderManufacturerId, inventoryCostMap, produc
   const orderCost = items.reduce((total, item) => {
     const productId = item.productId || item._id || item.id;
     const manufacturerId = item.manufacturerId || orderManufacturerId;
+    const acceptedCost = item.agreedUnitCogsVatInclusiveAtAcceptance ??
+      item.legacyUnitCogsVatInclusiveAtAcceptance;
     const customCost = manufacturerId ? inventoryCostMap.get(keyOf(manufacturerId, productId)) : undefined;
     const fallbackCost = productCostMap.get(productId) || zero();
-    const unitCost = customCost && compareDecimals(customCost, "0") > 0 ? customCost : fallbackCost;
+    const unitCost = acceptedCost !== null && acceptedCost !== undefined
+      ? sourceDecimal(acceptedCost, "Accepted manufacturer COGS")
+      : customCost && compareDecimals(customCost, "0") > 0
+        ? customCost
+        : fallbackCost;
     return addDecimals(total, multiplyDecimals(sourceDecimal(item.quantity || 1, "Order quantity"), unitCost));
   }, zero());
 
@@ -180,7 +186,7 @@ const buildOrderMetrics = ({
   const manufacturerPayable = isDirect
     ? maxZero(nprDecimal(subtractDecimals(orderSales, orderCost)))
     : zero();
-  const manufacturerReceivable = orderCost;
+  const manufacturerReceivable = isDirect ? zero() : orderCost;
 
   return {
     items,
@@ -204,6 +210,7 @@ export const buildSingleManufacturerSummary = ({
   transactions = [],
   postedPayableLines = [],
   isAdminView = false,
+  currentDirectReceivable,
 } = {}) => {
   const scopedOrders = orders.filter((order) => order.manufacturerId === manufacturerId);
   const scopedTransactions = transactions.filter(
@@ -267,8 +274,12 @@ export const buildSingleManufacturerSummary = ({
   let collectedFromManufacturer = zero();
   const formattedTransactions = scopedTransactions.map((transaction) => {
     const amount = sourceDecimal(transaction.amount, "Manufacturer transaction amount");
-    if (transaction.type === "OUTFLOW") paidToManufacturer = addDecimals(paidToManufacturer, amount);
-    if (transaction.type === "INFLOW") collectedFromManufacturer = addDecimals(collectedFromManufacturer, amount);
+    if (transaction.type === "OUTFLOW" && transaction.category === "SUPPLIER_PAYMENT") {
+      paidToManufacturer = addDecimals(paidToManufacturer, amount);
+    }
+    if (transaction.type === "INFLOW" && transaction.category === "SALES") {
+      collectedFromManufacturer = addDecimals(collectedFromManufacturer, amount);
+    }
     return {
       id: transaction.id,
       date: transaction.date || transaction.createdAt,
@@ -293,8 +304,20 @@ export const buildSingleManufacturerSummary = ({
   const totalPaidToManufacturer = sourceDecimal(postedPayable.paid);
   const remainingPayable = sourceDecimal(postedPayable.outstanding);
   const remainingReceivable = maxZero(nprDecimal(subtractDecimals(totals.receivable, paidAgainstReceivable)));
-  const netPayable = maxZero(nprDecimal(subtractDecimals(remainingPayable, remainingReceivable)));
-  const netReceivable = maxZero(nprDecimal(subtractDecimals(remainingReceivable, remainingPayable)));
+  const currentReceivable = currentDirectReceivable === undefined
+    ? remainingReceivable
+    : maxZero(nprDecimal(currentDirectReceivable));
+  const periodActivity = {
+    totalSales: amountString(totals.sales),
+    approvedCogs: amountString(isAdminView ? totals.payable : totals.receivable),
+    directSalesMargin: amountString(isAdminView ? totals.receivable : totals.payable),
+    paidToManufacturer: amountString(paidToManufacturer),
+    collectedFromManufacturer: amountString(collectedFromManufacturer),
+  };
+  const currentPosition = {
+    payableToManufacturer: amountString(remainingPayable),
+    receivableFromManufacturer: amountString(currentReceivable),
+  };
 
   const summary = {
     totalOrders: scopedOrders.length,
@@ -306,9 +329,8 @@ export const buildSingleManufacturerSummary = ({
     receivable: amountString(totals.receivable),
     collectedAmount: amountString(collectedFromManufacturer),
     remainingReceivable: amountString(remainingReceivable),
-    netPayable: amountString(netPayable),
-    netReceivable: amountString(netReceivable),
-    netSettlementDue: netPayable.isPositive() ? amountString(netPayable) : amountString(subtractDecimals("0", netReceivable)),
+    periodActivity,
+    currentPosition,
     itemsSold,
     itemsDelivered,
     itemsReturned,
@@ -370,6 +392,7 @@ export const buildAllManufacturersSummary = ({
   supplierPayments = [],
   apRecords = [],
   postedPayableLines = [],
+  currentReceivableByManufacturer,
 } = {}) => {
   const postedPayableMap = sumPostedPayablesByManufacturer(postedPayableLines, manufacturers);
   const paidByManufacturer = new Map();
@@ -438,6 +461,9 @@ export const buildAllManufacturersSummary = ({
   let itemsReturned = 0;
   let deliveredOrders = 0;
   let returnedOrders = 0;
+  let periodCogsPayable = zero();
+  let totalCurrentPayable = zero();
+  let totalCurrentReceivable = zero();
 
   const orderBreakdown = [];
   for (const order of orders) {
@@ -471,6 +497,7 @@ export const buildAllManufacturersSummary = ({
     totals.sales = addDecimals(totals.sales, metrics.isDirect ? metrics.orderSales : "0");
     totals.cogs = addDecimals(totals.cogs, metrics.orderCost);
     totals.receivable = addDecimals(totals.receivable, metrics.receivable);
+    periodCogsPayable = addDecimals(periodCogsPayable, metrics.payable);
     itemsSold += metrics.orderQuantity;
     if (metrics.isDelivered) {
       itemsDelivered += metrics.orderQuantity;
@@ -505,8 +532,15 @@ export const buildAllManufacturersSummary = ({
       group.paidAmount = nprDecimal(posted.paid);
     }
     group.remainingPayable = maxZero(nprDecimal(subtractDecimals(group.payable, group.paidAmount)));
-    group.netPayable = maxZero(nprDecimal(subtractDecimals(group.remainingPayable, group.receivable)));
-    group.netReceivable = maxZero(nprDecimal(subtractDecimals(group.receivable, group.remainingPayable)));
+    const currentReceivable = currentReceivableByManufacturer?.has(group.id)
+      ? maxZero(nprDecimal(currentReceivableByManufacturer.get(group.id)))
+      : maxZero(nprDecimal(group.receivable));
+    group.currentPosition = {
+      payableToManufacturer: amountString(group.remainingPayable),
+      receivableFromManufacturer: amountString(currentReceivable),
+    };
+    totalCurrentPayable = addDecimals(totalCurrentPayable, group.remainingPayable);
+    totalCurrentReceivable = addDecimals(totalCurrentReceivable, currentReceivable);
     totals.payable = addDecimals(totals.payable, group.payable);
     totals.paid = addDecimals(totals.paid, group.paidAmount);
     return {
@@ -517,14 +551,10 @@ export const buildAllManufacturersSummary = ({
       paidAmount: amountString(group.paidAmount),
       remainingPayable: amountString(group.remainingPayable),
       receivable: amountString(group.receivable),
-      netPayable: amountString(group.netPayable),
-      netReceivable: amountString(group.netReceivable),
     };
   });
 
   const remainingSummaryPayable = maxZero(nprDecimal(subtractDecimals(totals.payable, totals.paid)));
-  const netPayable = maxZero(nprDecimal(subtractDecimals(remainingSummaryPayable, totals.receivable)));
-  const netReceivable = maxZero(nprDecimal(subtractDecimals(totals.receivable, remainingSummaryPayable)));
   const summary = {
     totalOrders: orderBreakdown.length,
     totalSales: amountString(totals.sales),
@@ -533,8 +563,15 @@ export const buildAllManufacturersSummary = ({
     paidAmount: amountString(totals.paid),
     remainingPayable: amountString(remainingSummaryPayable),
     receivable: amountString(totals.receivable),
-    netPayable: amountString(netPayable),
-    netReceivable: amountString(netReceivable),
+    periodActivity: {
+      totalSales: amountString(totals.sales),
+      approvedCogs: amountString(periodCogsPayable),
+      directSalesMargin: amountString(totals.receivable),
+    },
+    currentPosition: {
+      payableToManufacturers: amountString(totalCurrentPayable),
+      receivableFromManufacturers: amountString(totalCurrentReceivable),
+    },
     itemsSold,
     itemsDelivered,
     itemsReturned,
