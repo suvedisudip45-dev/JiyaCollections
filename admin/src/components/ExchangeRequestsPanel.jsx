@@ -4,6 +4,9 @@ import PropTypes from "prop-types";
 import { toast } from "react-toastify";
 import { Link } from "react-router-dom";
 import { backendUrl, currency } from "../App";
+import Pagination from "./Pagination";
+
+const PAGE_SIZE = 10;
 
 const REASON_LABELS = {
   SIZE_OR_FIT: "Size or fit",
@@ -42,6 +45,8 @@ const periodLabel = (journalEntry) => journalEntry
 const ExchangeRequestsPanel = ({ token }) => {
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState({ page: 1, limit: PAGE_SIZE, total: 0, totalPages: 0 });
   const [busyId, setBusyId] = useState("");
   const [decisionReasons, setDecisionReasons] = useState({});
   const [customerExchangeCharges, setCustomerExchangeCharges] = useState({});
@@ -62,15 +67,24 @@ const ExchangeRequestsPanel = ({ token }) => {
       setLoading(true);
       const response = await axios.get(`${backendUrl}/api/returns/exchange/admin`, {
         headers: { token },
+        params: { page, limit: PAGE_SIZE },
       });
-      if (response.data.success) setRequests(response.data.requests || []);
+      if (response.data.success) {
+        setRequests(response.data.requests || []);
+        setPagination(response.data.pagination || {
+          page,
+          limit: PAGE_SIZE,
+          total: (response.data.requests || []).length,
+          totalPages: Math.ceil((response.data.requests || []).length / PAGE_SIZE),
+        });
+      }
       else toast.error(response.data.message || "Unable to load exchange requests");
     } catch (error) {
       toast.error(error.response?.data?.message || "Unable to load exchange requests");
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, [page, token]);
 
   useEffect(() => {
     if (token) fetchRequests();
@@ -130,7 +144,8 @@ const ExchangeRequestsPanel = ({ token }) => {
       toast.success("Exchange request created for admin review.");
       setCreateForm({ orderId: "", productId: "", size: "", color: "", quantity: 1, reasonCode: "DEFECTIVE", reasonDetails: "" });
       setShowCreateForm(false);
-      await fetchRequests();
+      if (page === 1) await fetchRequests();
+      else setPage(1);
     } catch (error) {
       toast.error(error.response?.data?.message || error.message || "Unable to create exchange request");
     } finally {
@@ -147,7 +162,7 @@ const ExchangeRequestsPanel = ({ token }) => {
   return (
     <div className="space-y-3 py-4">
       <div className="flex items-center justify-between">
-        <p className="text-xs text-slate-500">{requests.length} exchange request{requests.length === 1 ? "" : "s"}</p>
+        <p className="text-xs text-slate-500">{pagination.total} exchange request{pagination.total === 1 ? "" : "s"}</p>
         <div className="flex gap-2">
           <button onClick={() => setShowCreateForm((value) => !value)} className="px-3 py-1.5 bg-slate-900 text-white rounded-md text-xs font-semibold">{showCreateForm ? "Close form" : "Create exchange"}</button>
           <button onClick={fetchRequests} className="px-3 py-1.5 border border-slate-300 rounded-md text-xs font-semibold text-slate-700">Refresh</button>
@@ -319,22 +334,39 @@ const ExchangeRequestsPanel = ({ token }) => {
         const marketingCardReward = requestEvent?.metadata?.marketingCardReward;
 
         return (
-          <article key={request.id} className="border border-slate-200 rounded-lg bg-white p-4 space-y-3">
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-sm font-bold text-slate-900">Exchange {request.id.slice(0, 8).toUpperCase()}</h3>
-                  <span className={`px-2 py-0.5 border rounded-full text-[10px] font-bold uppercase ${statusClass}`}>
+          <details key={request.id} className="group rounded-lg border border-slate-200 bg-white">
+            <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 p-4 [&::-webkit-details-marker]:hidden">
+              <span className="min-w-0 flex-1">
+                <span className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-bold text-slate-900">Exchange {request.id.slice(0, 8).toUpperCase()}</span>
+                  <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${statusClass}`}>
                     {request.status.replace(/_/g, " ")}
                   </span>
-                </div>
-                <p className="text-xs text-slate-500 mt-1">Order #{request.order?.orderReference || request.orderId} · Requested {formatDate(request.createdAt)}</p>
-                <p className="mt-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                </span>
+                <span className="mt-1 block text-xs text-slate-600">
+                  Order #{request.order?.orderReference || request.orderId} · {request.customer?.name || request.customerName || "Customer"} · {formatDate(request.createdAt)}
+                </span>
+              </span>
+              <span className="flex items-center gap-3">
+                <span className="text-xs font-semibold text-slate-700">
+                  {settlementAmount > 0
+                    ? `Due ${formatMoney(settlementAmount)}`
+                    : settlementAmount < 0
+                      ? `Refund ${formatMoney(Math.abs(settlementAmount))}`
+                      : "No balance"}
+                </span>
+                <svg className="h-4 w-4 text-slate-500 transition-transform group-open:rotate-180" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                  <path fillRule="evenodd" d="M5.22 7.22a.75.75 0 011.06 0L10 10.94l3.72-3.72a.75.75 0 111.06 1.06l-4.25 4.25a.75.75 0 01-1.06 0L5.22 8.28a.75.75 0 010-1.06z" clipRule="evenodd" />
+                </svg>
+              </span>
+            </summary>
+            <div className="space-y-3 border-t border-slate-100 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
                   Requested by {readable(requestEvent?.actorRole || "UNKNOWN")}
                 </p>
+                <p className="text-xs font-semibold text-slate-700">Lifetime returned units: {request.lifetimeReturnedUnits}</p>
               </div>
-              <p className="text-xs font-semibold text-slate-700">Lifetime returned units: {request.lifetimeReturnedUnits}</p>
-            </div>
 
             <div className={`rounded-md border p-3 text-xs ${isNcmRoute ? "border-blue-200 bg-blue-50 text-blue-950" : isDistributorRoute ? "border-violet-200 bg-violet-50 text-violet-950" : "border-amber-200 bg-amber-50 text-amber-950"}`}>
               <p className="font-bold">
@@ -677,13 +709,18 @@ const ExchangeRequestsPanel = ({ token }) => {
               </div>
             )}
             {canRetryReturnPickupAddress && (
-              <button
-                disabled={busyId === request.id}
-                onClick={() => postAction(request.id, "retry-ncm", {}, "NCM exchange waybill settings verified")}
-                className="px-3 py-2 rounded-md bg-slate-900 text-white text-xs font-bold disabled:opacity-50"
-              >
-                Retry NCM waybill setup
-              </button>
+              <div className="space-y-2 rounded-md border border-blue-200 bg-blue-50 p-3">
+                <p className="text-[11px] text-blue-950">
+                  Reconciles the existing NCM bookings from their saved creation response; this does not create new waybills.
+                </p>
+                <button
+                  disabled={busyId === request.id}
+                  onClick={() => postAction(request.id, "retry-ncm", {}, "Existing NCM waybills reconciled")}
+                  className="px-3 py-2 rounded-md bg-slate-900 text-white text-xs font-bold disabled:opacity-50"
+                >
+                  Reconcile existing NCM waybills
+                </button>
+              </div>
             )}
             {isNcmRoute && request.ncmReturnOrderId && request.ncmReplacementOrderId && (
               <button disabled={busyId === request.id} onClick={() => postAction(request.id, "reconcile", {}, "NCM exchange statuses refreshed")} className="px-3 py-2 rounded-md border border-slate-300 text-slate-700 text-xs font-bold disabled:opacity-50">Reconcile latest NCM statuses</button>
@@ -875,9 +912,18 @@ const ExchangeRequestsPanel = ({ token }) => {
                 {request.status === "CLOSED_UNFULFILLED" && <p className="text-xs text-slate-700">This case was closed without inventory or GL posting.</p>}
               </div>
             )}
-          </article>
+            </div>
+          </details>
         );
       })}
+      <Pagination
+        page={pagination.page || page}
+        totalPages={pagination.totalPages}
+        total={pagination.total}
+        limit={pagination.limit || PAGE_SIZE}
+        onPageChange={setPage}
+        loading={loading}
+      />
     </div>
   );
 };

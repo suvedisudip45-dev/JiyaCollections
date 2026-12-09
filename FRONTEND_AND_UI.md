@@ -592,6 +592,7 @@ This portal is clearly structured around the backend `marketing-cards` router an
 7. Marketing Cards includes an Own Store Analytics tab with date, campaign, province, and district filters. It reports campaign and offer redemption totals and actual checkout discounts recorded in Own Store orders; it does not infer a currency amount for partner-store redemptions.
 8. The Marketing Cards page also lets Admins set, edit, or remove a preferred campaign for each product. A preferred campaign with active stock overrides its minimum-order and geographic targeting rules. Distributor order detail can attach or refresh a card before delivery handoff; campaign choice remains random among matching product preferences, while card serials are consumed in order.
 9. The Returns page displays the distributor assigned to each distributor-handled order, its fulfillment status, and return-received date alongside evidence; settling a verified distributor refund still requires selecting the company treasury payout account.
+10. Customer return requests, processed customer returns, supplier returns, and customer exchanges use server-side pagination. Each record starts as a compact summary with its order/reference, status, date, and financial amount; opening the row reveals its operational details and existing actions.
 
 ### Manufacturer flow
 

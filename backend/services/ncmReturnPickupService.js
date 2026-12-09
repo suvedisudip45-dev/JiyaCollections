@@ -294,6 +294,7 @@ export const ensureNcmExchangeReplacementCod = async ({
   ncmOrderId,
   expectedCod = 0,
   expectedRecipient,
+  allowMissingRecipientWhenCodMatches = false,
   redirect = redirectOrder,
   fetchLabel = getOrderLabel,
   allowRedirect = true,
@@ -318,21 +319,32 @@ export const ensureNcmExchangeReplacementCod = async ({
     phone: String(receiver.phone || "").trim(),
     address: String(receiver.address || "").trim(),
   };
-  if (!recipient.name || !recipient.phone || !recipient.address) {
+  const hasCompleteRecipient = Boolean(recipient.name && recipient.phone && recipient.address);
+  if (
+    !hasCompleteRecipient &&
+    !(allowMissingRecipientWhenCodMatches && expectedRecipient && cod === normalizedExpectedCod)
+  ) {
     throw fail(
       `NCM did not provide complete customer delivery details for replacement waybill ${ncmOrderId}.`,
       "NCM_EXCHANGE_REPLACEMENT_RECIPIENT_INCOMPLETE",
       502,
     );
   }
-  if (expectedRecipient && !recipientMatches(label, expectedRecipient)) {
+  if (hasCompleteRecipient && expectedRecipient && !recipientMatches(label, expectedRecipient)) {
     throw fail(
       `NCM replacement waybill ${ncmOrderId} does not match the customer's original delivery recipient.`,
       "NCM_EXCHANGE_REPLACEMENT_RECIPIENT_MISMATCH",
       502,
     );
   }
-  if (cod === normalizedExpectedCod) return { data: null, verifiedLabel: label, skipped: true };
+  if (cod === normalizedExpectedCod) {
+    return {
+      data: null,
+      verifiedLabel: label,
+      skipped: true,
+      recipientVerificationSource: hasCompleteRecipient ? "NCM_LABEL" : "NCM_CREATE_REQUEST",
+    };
+  }
 
   const vendorReference = String(label.description?.vendor_orderid || "").trim();
   const payload = {

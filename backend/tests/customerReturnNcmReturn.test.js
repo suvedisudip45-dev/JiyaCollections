@@ -29,6 +29,7 @@ const createTransaction = (initialReturn, initialAttempt = null) => {
   const events = [];
   const shipments = [];
   const shipmentEvents = [];
+  const stockTransferCreates = [];
   const transactionClient = {
     order: {
       findUnique: async () => ({
@@ -85,10 +86,13 @@ const createTransaction = (initialReturn, initialAttempt = null) => {
     },
     stockTransfer: {
       findUnique: async () => null,
-      create: async ({ data }) => ({
-        id: "return-transfer-1",
-        lines: data.lines.create,
-      }),
+      create: async ({ data }) => {
+        stockTransferCreates.push(data);
+        return {
+          id: "return-transfer-1",
+          lines: data.lines.create,
+        };
+      },
     },
     stockTransferShipment: {
       create: async ({ data }) => {
@@ -121,6 +125,7 @@ const createTransaction = (initialReturn, initialAttempt = null) => {
     events,
     shipments,
     shipmentEvents,
+    stockTransferCreates,
   };
 };
 
@@ -262,6 +267,8 @@ test("NCM customer return creates a new waybill to the original distributor", as
     assert.equal(state.shipmentEvents[0].eventType, "RETURN_ORDER_CREATED");
     assert.equal(state.shipmentEvents[0].payload.vendorReturn, false);
     assert.equal(state.events.some((event) => event.eventType === "NCM_RETURN_ORDER_CREATED"), true);
+    assert.equal(state.stockTransferCreates.length, 1);
+    assert.equal("stockTransferId" in state.stockTransferCreates[0].lines.create[0], false);
   } finally {
     restore();
     global.fetch = originalFetch;
@@ -320,6 +327,65 @@ test("Admin reconciliation links the confirmed new NCM waybill, not the original
   assert.equal(result.ncmReturnOrderId, 789);
   assert.equal(state.shipments[0].externalReference, "789");
   assert.equal(state.attempt.result, "RESOLVED_ACCEPTED");
+  assert.equal("stockTransferId" in state.stockTransferCreates[0].lines.create[0], false);
+});
+
+test("known NCM waybill is retained and can be linked after local transfer creation fails", async (t) => {
+  const originalFetch = global.fetch;
+  const originalToken = process.env.NCM_API_TOKEN;
+  const originalBaseUrl = process.env.NCM_API_BASE_URL;
+  const state = createTransaction(createReturn());
+  const createStockTransfer = state.transactionClient.stockTransfer.create;
+  let orderCreateCalls = 0;
+  state.transactionClient.stockTransfer.create = async () => {
+    throw new Error("Local stock transfer persistence failed.");
+  };
+  global.fetch = async (url) => {
+    if (String(url).includes("/api/v1/shipping-rate")) {
+      return new Response(JSON.stringify({ delivery_charge: 100 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    orderCreateCalls += 1;
+    return new Response(JSON.stringify({ orderid: 789, delivery_charge: 95 }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  process.env.NCM_API_TOKEN = "test-ncm-token";
+  process.env.NCM_API_BASE_URL = "https://ncm.test";
+  const restore = replaceMethods([
+    [prisma, "$transaction", async (callback) => callback(state.transactionClient)],
+  ]);
+  t.after(() => {
+    restore();
+    global.fetch = originalFetch;
+    restoreEnv("NCM_API_TOKEN", originalToken);
+    restoreEnv("NCM_API_BASE_URL", originalBaseUrl);
+  });
+
+  const failedLink = await submitApprovedNcmCustomerReturn({
+    returnId: "return-123",
+    adminId: "admin-123",
+    reason: "Approved",
+  });
+  assert.equal(failedLink.lifecycleStatus, "NCM_SUBMISSION_UNKNOWN");
+  assert.equal(state.attempt.responseJson.ncmOrderId, 789);
+  assert.match(failedLink.ncmSubmissionError, /waybill 789/);
+
+  state.transactionClient.stockTransfer.create = createStockTransfer;
+  const linked = await resolveUnknownCustomerReturn({
+    returnId: "return-123",
+    adminId: "admin-123",
+    outcome: "FOUND",
+    reason: "Confirmed previously created waybill",
+    ncmOrderId: 789,
+  });
+  assert.equal(linked.lifecycleStatus, "NCM_RETURN_INITIATED");
+  assert.equal(linked.ncmReturnOrderId, 789);
+  assert.equal(state.stockTransferCreates.length, 1);
+  assert.equal(orderCreateCalls, 1);
 });
 
 test("explicit NCM rejection is recorded as retryable; ambiguous result is not", async (t) => {

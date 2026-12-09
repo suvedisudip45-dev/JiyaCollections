@@ -4,7 +4,9 @@ import PropTypes from "prop-types";
 import { toast } from "react-toastify";
 import { Link } from "react-router-dom";
 import { backendUrl, currency } from "../App";
+import Pagination from "./Pagination";
 
+const PAGE_SIZE = 10;
 const money = (value) => `${currency}${Number(value || 0).toLocaleString("en-NP")}`;
 const readable = (value) => String(value || "").replace(/_/g, " ");
 const addressLabel = (value) => {
@@ -31,19 +33,32 @@ const CustomerReturnRequestsPanel = ({ token }) => {
   const [inspections, setInspections] = useState({});
   const [resolutions, setResolutions] = useState({});
   const [ncmHandoffMethods, setNcmHandoffMethods] = useState({});
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState({ page: 1, limit: PAGE_SIZE, total: 0, totalPages: 0 });
 
   const fetchReturns = useCallback(async () => {
     try {
       setLoading(true);
-      const response = await axios.get(`${backendUrl}/api/returns/customer/admin/requests`, { headers: { token } });
-      if (response.data.success) setReturns(response.data.returns || []);
+      const response = await axios.get(`${backendUrl}/api/returns/customer/admin/requests`, {
+        headers: { token },
+        params: { page, limit: PAGE_SIZE },
+      });
+      if (response.data.success) {
+        setReturns(response.data.returns || []);
+        setPagination(response.data.pagination || {
+          page,
+          limit: PAGE_SIZE,
+          total: (response.data.returns || []).length,
+          totalPages: Math.ceil((response.data.returns || []).length / PAGE_SIZE),
+        });
+      }
       else toast.error(response.data.message || "Unable to load return requests");
     } catch (error) {
       toast.error(error.response?.data?.message || "Unable to load return requests");
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, [page, token]);
 
   useEffect(() => {
     if (token) fetchReturns();
@@ -82,7 +97,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
   return (
     <section className="space-y-3 border-b border-slate-200 pb-5">
       <div className="flex items-center justify-between">
-        <h3 className="text-sm font-bold text-slate-900">Return requests awaiting review and fulfillment</h3>
+        <h3 className="text-sm font-bold text-slate-900">Return requests awaiting review and fulfillment ({pagination.total})</h3>
         <button type="button" onClick={fetchReturns} className="px-3 py-1.5 border border-slate-300 rounded-md text-xs font-semibold text-slate-700">Refresh</button>
       </div>
       {!returns.length && <p className="py-5 text-center text-xs text-slate-500">No return requests recorded.</p>}
@@ -125,15 +140,30 @@ const CustomerReturnRequestsPanel = ({ token }) => {
         const marketingCardReward = requestEvent?.metadata?.marketingCardReward;
         const returnDistributor = record.returnDistributor;
         return (
-          <article key={record.id} className="border border-slate-200 rounded-lg bg-white p-4 space-y-3">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <h4 className="text-xs font-bold text-slate-900">RMA-{record.id.slice(0, 8).toUpperCase()} · Order #{String(record.orderId || "").slice(0, 8).toUpperCase()}</h4>
-                <p className="text-[11px] text-slate-500">{record.customerName} · {record.customerPhone || "No phone"} · {new Date(record.createdAt).toLocaleString()}</p>
-                <p className="mt-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">Requested by {readable(requestedBy)}</p>
-              </div>
-              <span className="px-2 py-1 rounded-full border border-slate-200 bg-slate-50 text-[10px] font-bold uppercase text-slate-700">{readable(record.lifecycleStatus)}</span>
-            </div>
+          <details key={record.id} className="group rounded-lg border border-slate-200 bg-white">
+            <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 p-4 [&::-webkit-details-marker]:hidden">
+              <span className="min-w-0 flex-1">
+                <span className="block text-xs font-bold text-slate-900">
+                  RMA-{record.id.slice(0, 8).toUpperCase()} · Order #{record.order?.orderReference || String(record.orderId || "").slice(0, 8).toUpperCase()}
+                </span>
+                <span className="mt-1 block text-[11px] text-slate-600">
+                  {record.customerName} · {record.customerPhone || "No phone"} · {new Date(record.createdAt).toLocaleDateString()}
+                </span>
+              </span>
+              <span className="flex flex-wrap items-center gap-2">
+                <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-bold uppercase text-slate-700">
+                  {readable(record.lifecycleStatus)}
+                </span>
+                <span className="text-xs font-bold text-rose-700">
+                  Refund {money(record.approvedRefundAmount ?? record.totalRefundAmount)} · {readable(record.refundStatus)}
+                </span>
+                <svg className="h-4 w-4 text-slate-500 transition-transform group-open:rotate-180" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                  <path fillRule="evenodd" d="M5.22 7.22a.75.75 0 011.06 0L10 10.94l3.72-3.72a.75.75 0 111.06 1.06l-4.25 4.25a.75.75 0 01-1.06 0L5.22 8.28a.75.75 0 010-1.06z" clipRule="evenodd" />
+                </svg>
+              </span>
+            </summary>
+            <div className="space-y-3 border-t border-slate-100 p-4">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Requested by {readable(requestedBy)}</p>
             <div className={`rounded-md border p-3 text-xs ${isNcmRoute ? "border-blue-200 bg-blue-50 text-blue-950" : isDistributorRoute ? "border-violet-200 bg-violet-50 text-violet-950" : "border-amber-200 bg-amber-50 text-amber-950"}`}>
               <p className="font-bold">
                 {isNcmRoute ? "NCM handles this return" : isDistributorRoute ? "Assigned distributor handles this return" : "Delivery route needs verification"}
@@ -386,9 +416,18 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                 {Number(record.approvedRefundAmount ?? record.totalRefundAmount ?? 0) > 0 ? "Confirm payable settled" : "Complete return (no refund due)"}
               </button>
             )}
-          </article>
+            </div>
+          </details>
         );
       })}
+      <Pagination
+        page={pagination.page || page}
+        totalPages={pagination.totalPages}
+        total={pagination.total}
+        limit={pagination.limit || PAGE_SIZE}
+        onPageChange={setPage}
+        loading={loading}
+      />
     </section>
   );
 };

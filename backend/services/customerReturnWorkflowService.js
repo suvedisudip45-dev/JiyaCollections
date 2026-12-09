@@ -849,15 +849,20 @@ const submitNcmCustomerReturn = async ({
   }, { isolationLevel: "Serializable" });
 
   let orderCreationStarted = false;
+  let bookedNcmOrderId = null;
+  let bookedNcmResponse = null;
+  let ncmRateQuote = null;
   try {
     const rateResponse = await getShippingRate({
       creation: submission.requestJson.fbranch,
       destination: submission.requestJson.branch,
       type: submission.requestJson.delivery_type,
     });
+    ncmRateQuote = rateResponse.data;
     const quotedCharge = extractNcmCharge(rateResponse);
     orderCreationStarted = true;
     const response = await createOrderOnce(submission.requestJson);
+    bookedNcmResponse = response.data;
     const rejection = getNcmResponseRejection(response.data);
     if (rejection) {
       throw Object.assign(new Error(rejection), {
@@ -876,6 +881,7 @@ const submitNcmCustomerReturn = async ({
         response: response.data,
       });
     }
+    bookedNcmOrderId = ncmOrderId;
     const actualCharge = extractNcmCharge(response.data);
     return await completeNcmCustomerReturn({
       returnId,
@@ -898,7 +904,9 @@ const submitNcmCustomerReturn = async ({
       error.code === "NCM_API_TOKEN_MISSING" ||
       !orderCreationStarted;
     const nextStatus = explicitRejection ? "NCM_REJECTED" : "NCM_SUBMISSION_UNKNOWN";
-    const errorMessage = getNcmErrorMessage(error);
+    const errorMessage = bookedNcmOrderId
+      ? `NCM created return waybill ${bookedNcmOrderId}, but local shipment linking failed. Reconcile this existing waybill instead of retrying NCM creation.`
+      : getNcmErrorMessage(error);
     return prisma.$transaction(async (tx) => {
       const current = await tx.customerReturn.findUnique({ where: { id: returnId } });
       if (!current || current.lifecycleStatus !== "SUBMITTING") return current;
@@ -912,10 +920,12 @@ const submitNcmCustomerReturn = async ({
           result: explicitRejection ? "FAILED" : "UNKNOWN",
           httpStatus: error.httpStatus || null,
           responseJson: {
-            response: error.response || null,
+            response: error.response || bookedNcmResponse || null,
+            ncmOrderId: bookedNcmOrderId,
+            rateQuote: ncmRateQuote,
             handoffMethod: submission.handoffMethod,
           },
-          errorCode: error.code || "NCM_RETURN_SUBMISSION_FAILED",
+          errorCode: error.code || (bookedNcmOrderId ? "NCM_LOCAL_RETURN_FINALIZATION_FAILED" : "NCM_RETURN_SUBMISSION_FAILED"),
           errorMessage,
           finishedAt: new Date(),
         },

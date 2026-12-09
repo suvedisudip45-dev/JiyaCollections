@@ -283,6 +283,49 @@ test("exchange replacement COD already at the approved amount is not redirected 
   assert.equal(redirects, 0);
 });
 
+test("exchange replacement can use the recorded creation recipient when the NCM label omits it", async () => {
+  let redirects = 0;
+  const result = await ensureNcmExchangeReplacementCod({
+    ncmOrderId: 5681,
+    expectedCod: 50,
+    expectedRecipient: {
+      name: "Customer One",
+      phone: "9800000001",
+      address: "Kathmandu, Thamel Street",
+    },
+    allowMissingRecipientWhenCodMatches: true,
+    fetchLabel: async () => ({
+      data: { orderid: 5681, cod_charge: "50.00" },
+    }),
+    redirect: async () => {
+      redirects += 1;
+      return { httpStatus: 200, data: { message: "Redirected" } };
+    },
+  });
+
+  assert.equal(result.skipped, true);
+  assert.equal(result.recipientVerificationSource, "NCM_CREATE_REQUEST");
+  assert.equal(redirects, 0);
+});
+
+test("exchange replacement still rejects an incomplete recipient when creation did not establish it", async () => {
+  await assert.rejects(
+    ensureNcmExchangeReplacementCod({
+      ncmOrderId: 5682,
+      expectedCod: 50,
+      expectedRecipient: {
+        name: "Customer One",
+        phone: "9800000001",
+        address: "Kathmandu, Thamel Street",
+      },
+      fetchLabel: async () => ({
+        data: { orderid: 5682, cod_charge: "50.00" },
+      }),
+    }),
+    { code: "NCM_EXCHANGE_REPLACEMENT_RECIPIENT_INCOMPLETE" },
+  );
+});
+
 test("customer NCM waybill COD update preserves recipient and verifies the new amount", async () => {
   let label = {
     orderid: 9012,
