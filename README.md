@@ -102,6 +102,8 @@ On Windows, stop the running backend before `prisma generate` if its native quer
 
 `ADMIN_EMAIL` is required when seeding and identifies the configured owner Admin account. RBAC seeding grants the built-in broad `ADMIN` role only to that active account and deactivates that built-in role mapping for other Admin accounts while preserving their custom role mappings. Review the existing Admin role assignments and take a database backup before running the updated seed in an existing environment; do not treat seed execution as a substitute for reviewing who should retain privileged access. Never assign the `all:function` authorization bypass to a user or custom role.
 
+The initial Admin password must be supplied as `ADMIN_SEED_PASSWORD` through backend-only secret configuration and must be at least eight characters; the seeded account must change it after first login. `ADMIN_SEED_PHONE` is optional because the account can log in with its email. Do not commit initial credentials to source control.
+
 ---
 
 ## 📄 License
