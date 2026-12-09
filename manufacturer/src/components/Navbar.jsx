@@ -33,6 +33,7 @@ const Navbar = ({ onToggleSidebar }) => {
     activeWorkspace,
     availableWorkspaces,
     switchWorkspace,
+    storefrontBranding,
   } = useManufacturer();
   const navigate = useNavigate();
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -170,14 +171,16 @@ const Navbar = ({ onToggleSidebar }) => {
           <Menu className="h-4 w-4" aria-hidden="true" />
         </button>
         <div className="flex min-w-0 items-center gap-2.5">
-          <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-xs font-black text-white shadow-sm ${
-            isDriverView ? "bg-sky-700" : isDistributorView ? "bg-emerald-700" : "bg-[#171717]"
-          }`}>
-            AC
-          </div>
+          {storefrontBranding.logoImage
+            ? <img src={storefrontBranding.logoImage} alt={`${storefrontBranding.storeName} logo`} className="h-9 w-9 shrink-0 rounded-xl object-contain" />
+            : <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-xs font-black text-white shadow-sm ${
+              isDriverView ? "bg-sky-700" : isDistributorView ? "bg-emerald-700" : "bg-[#171717]"
+            }`}>
+              {storefrontBranding.storeName.charAt(0).toUpperCase()}
+            </div>}
           <div className="min-w-0">
             <h1 className="truncate text-sm font-bold leading-tight tracking-tight text-[#171717] sm:text-base">
-              Aashrit Corner
+              {storefrontBranding.storeName}
             </h1>
             <p className="hidden text-[11px] font-medium text-[#777] sm:block">
               {workspaceLabel}

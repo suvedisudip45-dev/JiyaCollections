@@ -30,9 +30,13 @@ const SeoHead = ({
 }) => {
   const storefrontContent = useContext(ShopContext)?.storefrontContent;
   const storeName = getStorefrontName(storefrontContent);
+  const legacyStoreNames = [DEFAULT_STORE_NAME, "Aashrit Corner", "Aama Clothings Inc."];
+  const escapedStoreNames = legacyStoreNames
+    .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|");
   const replaceLegacyStoreName = (value) => (
     typeof value === "string"
-      ? value.replace(new RegExp(DEFAULT_STORE_NAME, "g"), () => storeName)
+      ? value.replace(new RegExp(escapedStoreNames, "gi"), () => storeName)
       : value
   );
   const resolvedTitle = replaceLegacyStoreName(title);

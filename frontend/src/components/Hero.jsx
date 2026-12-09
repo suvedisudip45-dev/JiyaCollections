@@ -107,7 +107,7 @@ const Hero = () => {
       aria-roledescription="carousel"
       className="relative mx-auto w-full max-w-[1440px] overflow-hidden bg-[#d6c9b6] text-white"
     >
-      <div className="relative min-h-[520px] sm:min-h-[580px] lg:min-h-[620px]">
+      <div className="relative aspect-[3/4] md:aspect-[1920/820]">
         <picture key={`${activeSlide.id}-${activeIndex}`} className="absolute inset-0">
           {activeSlide.mobileImage && activeSlide.mobileImage !== activeSlide.image && (
             <source media="(max-width: 767px)" srcSet={activeSlide.mobileImage} />
@@ -120,29 +120,33 @@ const Hero = () => {
           />
         </picture>
 
-        <div className="relative z-10 flex min-h-[520px] items-end justify-center px-5 pb-20 pt-14 text-center sm:min-h-[580px] sm:px-10 lg:min-h-[620px]">
+        <div className="absolute inset-0 z-10 flex items-end justify-center px-5 pb-12 pt-14 text-center sm:px-10 sm:pb-14 lg:pb-14">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/50 via-black/10 to-transparent"
+          />
           <div key={`copy-${activeSlide.id}-${activeIndex}`} className="hero-carousel-copy mx-auto max-w-4xl">
-            <h1 className="text-balance font-display text-4xl font-bold uppercase leading-[1.02] tracking-[0.015em] text-white drop-shadow-lg sm:text-6xl lg:text-7xl">
+            <h1 className="text-balance font-display text-3xl font-bold uppercase leading-[1.05] tracking-[0.015em] text-white drop-shadow-lg sm:text-4xl lg:text-5xl xl:text-6xl">
               {activeSlide.title}
             </h1>
-            <p className="mx-auto mt-3 max-w-xl text-sm font-medium leading-6 text-white drop-shadow-md sm:text-base">
+            <p className="mx-auto mt-2 max-w-xl text-xs font-medium leading-5 text-white drop-shadow-md sm:text-sm sm:leading-6 lg:text-base">
               {activeSlide.description}
             </p>
 
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
               <Link
                 to={activeSlide.href}
-                className="inline-flex min-h-11 items-center gap-2 rounded-md border border-white bg-white px-6 py-3 text-xs font-semibold uppercase tracking-[0.08em] text-[#211f1a] transition-colors hover:border-[#f0ece4] hover:bg-[#f0ece4] sm:text-sm"
+                className="group inline-flex min-h-11 items-center gap-2 rounded-full border border-white/90 bg-white px-6 py-3 text-xs font-semibold uppercase tracking-[0.08em] text-[#211f1a] shadow-lg shadow-black/20 transition-all duration-300 hover:-translate-y-0.5 hover:border-[#f0ece4] hover:bg-[#f0ece4] hover:shadow-xl sm:text-sm"
               >
                 {activeSlide.actionLabel}
-                <ArrowRight size={15} aria-hidden="true" />
+                <ArrowRight size={15} aria-hidden="true" className="transition-transform duration-300 group-hover:translate-x-1" />
               </Link>
             </div>
           </div>
           {slides.length > 1 && (
             <div
               role="group"
-              className="absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2.5"
+              className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/20 bg-black/20 px-2 py-1 backdrop-blur-md sm:bottom-4"
               aria-label="Choose featured slide"
             >
               {slides.map((slide, index) => (

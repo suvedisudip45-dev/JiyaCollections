@@ -47,7 +47,7 @@ const isCampaignCardAttachable = (card) => {
 const OrderDetail = () => {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { token, backendUrl, currency, manufacturer, distributor, activeWorkspace, platformFeatures } = useManufacturer();
+  const { token, backendUrl, currency, manufacturer, distributor, activeWorkspace, platformFeatures, storefrontBranding } = useManufacturer();
   const loyaltyEnabled = Boolean(platformFeatures?.loyaltyEnabled);
   const marketingCardsEnabled = Boolean(platformFeatures?.marketingCardsEnabled);
   const lettersEnabled = Boolean(platformFeatures?.lettersEnabled);
@@ -173,7 +173,7 @@ const OrderDetail = () => {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [id, token, backendUrl, navigate]);
+  }, [id, token, backendUrl, navigate, isDistributor]);
 
   const fetchStoryLetterStatus = useCallback(async () => {
     if (!isDistributor || !lettersEnabled) {
@@ -1109,7 +1109,7 @@ const OrderDetail = () => {
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 mt-0.5">
-                      Personalized, handwritten note on Aashrit Corner brand paper enclosed inside the package.
+                      Personalized, handwritten note on {storefrontBranding.storeName} brand paper enclosed inside the package.
                     </p>
                   </div>
                 </div>
@@ -1392,7 +1392,7 @@ const OrderDetail = () => {
               </label>
               <textarea
                 rows={3}
-                placeholder="e.g. Ironed, tagged with Aashrit Corner hologram, wrapped in waterproof polybag."
+                placeholder={`e.g. Ironed, tagged with ${storefrontBranding.storeName} hologram, wrapped in waterproof polybag.`}
                 value={packagingNotes}
                 disabled={isDispatchLocked}
                 onChange={(e) => setPackagingNotes(e.target.value)}

@@ -31,7 +31,10 @@ import {
   resolveOutputVatRatePercent,
   resolveSellerTaxTreatment,
 } from "./sellerTaxProfileService.js";
-import { getExchangeCustomerSettlementAmount } from "./exchangeCustomerSettlement.js";
+import {
+  allocateExchangeSettlementOverride,
+  getExchangeCustomerSettlementAmount,
+} from "./exchangeCustomerSettlement.js";
 
 const parseAccountingItems = (items, sourceLabel) => {
   if (items == null || items === "") return [];
@@ -3000,8 +3003,11 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
   if (!customerExchangeCharge.isFinite() || customerExchangeCharge.isNegative()) {
     throw new Error("Customer exchange charge must be a non-negative amount.");
   }
-  const expectedSettlementAmount = itemPriceDifference.plus(customerExchangeCharge)
-    .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  const hasSettlementOverride = exchangeRequest.customerSettlementAmountOverride !== null &&
+    exchangeRequest.customerSettlementAmountOverride !== undefined;
+  const expectedSettlementAmount = hasSettlementOverride
+    ? getExchangeCustomerSettlementAmount(exchangeRequest)
+    : itemPriceDifference.plus(customerExchangeCharge).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   const recordedOriginal = new Prisma.Decimal(String(exchangeRequest.originalTotalValue || 0)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   const recordedReplacement = new Prisma.Decimal(String(exchangeRequest.replacementTotalValue || 0)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   if (
@@ -3046,13 +3052,25 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
   ) {
     throw new Error("Recorded NCM exchange COD must be between zero and the approved net customer exchange amount.");
   }
-  const accountingProductDifference = ncmUpgradeWaived && itemPriceDifference.isPositive()
-    ? Prisma.Decimal.min(itemPriceDifference, recordedCodAmount)
-    : itemPriceDifference;
-  const accountingExchangeCharge = ncmUpgradeWaived
-    ? recordedCodAmount.minus(accountingProductDifference)
-    : customerExchangeCharge;
-  if (accountingExchangeCharge.isNegative() || accountingExchangeCharge.greaterThan(customerExchangeCharge)) {
+  let accountingProductDifference = itemPriceDifference;
+  let accountingExchangeCharge = customerExchangeCharge;
+  if (ncmUpgradeWaived && itemPriceDifference.isPositive()) {
+    accountingProductDifference = Prisma.Decimal.min(itemPriceDifference, recordedCodAmount);
+    accountingExchangeCharge = recordedCodAmount.minus(accountingProductDifference);
+  } else if (hasSettlementOverride) {
+    ({
+      accountingProductDifference,
+      accountingExchangeCharge,
+    } = allocateExchangeSettlementOverride({
+      itemPriceDifference,
+      customerExchangeCharge,
+      settlementAmount: expectedSettlementAmount,
+    }));
+  }
+  if (
+    accountingExchangeCharge.isNegative() ||
+    accountingExchangeCharge.greaterThan(customerExchangeCharge)
+  ) {
     throw new Error("Recorded NCM exchange COD produces an invalid exchange charge allocation.");
   }
   const accountingReplacementGross = originalGross.plus(accountingProductDifference);

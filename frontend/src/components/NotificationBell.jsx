@@ -205,7 +205,7 @@ const NotificationBell = () => {
         aria-label={unreadCount ? `${unreadCount} unread notifications` : "Notifications"}
         aria-expanded={open}
         aria-controls="customer-notification-menu"
-        className="icon-button relative h-10 w-10 shrink-0"
+        className="icon-button relative inline-flex h-10 w-10 shrink-0"
       >
         <Bell size={19} strokeWidth={1.8} aria-hidden="true" />
         {unreadCount > 0 && (

@@ -294,7 +294,8 @@ export const ManufacturerFinanceSection = ({ manufacturerId, token, canApplyCred
       <SummaryCard label="Supplier credit outstanding" value={settlementAmount(finance.supplierCreditOutstanding)} />
       <SummaryCard label="Pending settlement requests" value={settlementAmount(finance.pendingSettlements)} />
       <SummaryCard label="Completed payments" value={settlementAmount(finance.completedPayments)} />
-      <SummaryCard label="Receivables outstanding" value={settlementAmount(finance.receivables?.outstanding)} />
+      <SummaryCard label="Receivable documents outstanding" value={settlementAmount(finance.receivables?.outstanding)} />
+      <SummaryCard label="Direct-sales margin receivable" value={settlementAmount(finance.directSalesMarginReceivable?.outstanding)} />
     </div>
     <section className="rounded-2xl border border-slate-200 bg-white p-5 text-xs text-slate-600">
       <h2 className="font-bold text-slate-900">Payable and receivable breakdown</h2>
@@ -303,8 +304,9 @@ export const ManufacturerFinanceSection = ({ manufacturerId, token, canApplyCred
         <Fact label="Logistics payable" value={settlementAmount(finance.logisticsOutstanding)} />
         <Fact label="Supplier credit outstanding" value={settlementAmount(finance.supplierCreditOutstanding)} />
         <Fact label="Receivable documents / total" value={`${finance.receivables?.documents || 0} / ${settlementAmount(finance.receivables?.total)}`} />
+        <Fact label="Direct margin collected / total" value={`${settlementAmount(finance.directSalesMarginReceivable?.collected)} / ${settlementAmount(finance.directSalesMarginReceivable?.total)}`} />
       </div>
-      <p className="mt-3 text-[11px] text-slate-500">Payables reuse the manufacturer settlement accounting service. Receivables are from manufacturer-linked accounting documents; they are not inferred from unrelated supplier/customer balances.</p>
+      <p className="mt-3 text-[11px] text-slate-500">Payables reuse the manufacturer settlement accounting service. Accounting-document receivables and direct-sales margin receivables are reported separately and are settled independently.</p>
     </section>
     <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
       <div>

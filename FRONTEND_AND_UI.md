@@ -39,6 +39,10 @@ The project uses a multi-app frontend architecture:
 - `axios` for API access
 - localStorage for token persistence and some client state persistence
 
+### Shared company branding
+
+The admin-managed `StorefrontContentConfig` is the canonical source for company/store name and optional logo. Each independent portal reads the public `GET /api/storefront-content` endpoint; the storefront, Admin, Manufacturer/Distributor, and Marketing shells and their branded print views use this saved identity. The initial/default name is Haven, while existing custom saved names are preserved. When no logo is configured, portals show the saved company name as text; browser tab icons use the saved logo when available. Admin storefront-content saves refresh branding immediately in the Admin session, and other portals read the latest value on load.
+
 ### List pagination and response caching
 
 Bulk APIs accept `page` and `limit` and return pagination metadata alongside records once under the endpoint-specific key (for example, `products` or `orders`). Do not add a generic `data` alias that repeats the same records. The public product list/detail responses use a storefront-specific projection and must not expose internal fields such as product cost or low-stock thresholds. Product creation and updates require at least one explicitly configured size/color variety; the admin does not generate a default size or `Standard` color. Product descriptions preserve paragraph whitespace and support paragraphs, bullet lists, and tables for About and Fabric & Care. An optional product-specific size chart is managed by admins and shown only in the storefront size-guide modal; its measurement columns and rows can vary by garment, including tops and bottoms. Legacy Size & Fit tables are read as charts for compatibility, but are no longer rendered in the description tab. Operational list screens request bounded pages and place recently updated records first where supported. Direct detail pages request the record by ID, so links remain valid regardless of which list page contains the record. The admin manufacturer directory and marketing campaign list now also use bounded server-side pagination and search, alongside the admin Orders and Delivery Monitor, admin Stock Transfers, manufacturer Factory Transfers, and distributor inbound-transfer lists.
@@ -108,6 +112,7 @@ The storefront app is bootstrapped through `frontend/src/App.jsx` and includes r
 Product-detail breadcrumbs follow actual storefront routes (`Home > Shop > product name`). Product category and subcategory are classification/filter fields, not separate breadcrumb pages.
 Product-detail tabs stack as full-width controls below the medium breakpoint to keep long labels accessible on narrow screens; they return to a horizontal row on wider screens. Product titles and tab-panel content wrap within the available viewport width.
 The home-page hero always includes four fixed destinations: Shop Men, Shop Women, New in Store, and Featured Product. Admins can add up to four optional Explore Shop slides; only slides they add are displayed. Headings, descriptions, desktop images, and optional mobile images are editable in Storefront Content Settings. At widths below 768px, a configured mobile image is used; when it is blank, the desktop image is reused. Catalog imagery fills a slide when no desktop image is configured. Recommended source sizes are 1920 × 820 px for desktop/tablet and 1080 × 1440 px for mobile. The Featured Product portal links to a catalog product, and no slide displays price or discount. The carousel auto-advances every four seconds with selectable circular progress indicators and stops auto-rotation for reduced-motion preferences.
+The home-page category image tiles show Men and Women in a shared 3:4 portrait aspect ratio and full-bleed layout. They stack on mobile and share a row at medium widths and above.
 
 ### Storefront SEO
 
@@ -356,8 +361,11 @@ The application exposes modules such as:
 
 In Manufacturer Management, admins can update manufacturer profile, pickup,
 contract, quality, and availability details. The manufacturer finance view
-shows approved COGS, direct-sale balances, and settlement history; it has no
-commission proposal or rate editor.
+shows selected-period COGS/direct-sales activity separately from current COGS
+payable and direct-sales margin receivable balances. These balances are settled
+independently, without automatic netting. Admin manufacturer finance also shows
+direct-sales margin receivables separately from accounting-document receivables;
+it has no commission proposal or rate editor.
 - Manufacturer `/finance` includes a paginated settlement-request history with requested, paid, and remaining amounts plus expandable per-attempt payout, treasury, evidence, cash-transaction, and journal references; Admin manufacturer settlement details can filter pending, partially paid, paid, and rejected requests and inspect the same payout trail.
 - `/platform-features` (requires `platform:features_manage`)
 - `/access-control/users`, `/access-control/roles`, `/access-control/permissions`
@@ -438,7 +446,11 @@ count and loads newest-first batches of ten on scroll; clicking an item marks it
 read, and the menu can mark all unread notifications in the active workspace as
 read. Switching workspaces clears and reloads the inbox so notifications remain
 separated by account and active role. Drivers receive manifest assignment
-notifications. Marketing Partners use the separate header bell in their portal.
+notifications. Distributor order-assignment notifications link to assignment
+details, with order-ID links from older notifications resolved only within the
+active distributor's assignments. Distributor Finance calculates the displayed
+net position as company receivables minus payables, matching the gross balances
+shown on the same card. Marketing Partners use the separate header bell in their portal.
 The account avatar menu is aligned at the top-right with the bell immediately
 to its left. Manufacturer and Distributor users can update the account image,
 open Pickup setup, switch between available workspaces, request Distributor
@@ -592,7 +604,7 @@ This portal is clearly structured around the backend `marketing-cards` router an
 7. Marketing Cards includes an Own Store Analytics tab with date, campaign, province, and district filters. It reports campaign and offer redemption totals and actual checkout discounts recorded in Own Store orders; it does not infer a currency amount for partner-store redemptions.
 8. The Marketing Cards page also lets Admins set, edit, or remove a preferred campaign for each product. A preferred campaign with active stock overrides its minimum-order and geographic targeting rules. Distributor order detail can attach or refresh a card before delivery handoff; campaign choice remains random among matching product preferences, while card serials are consumed in order.
 9. The Returns page displays the distributor assigned to each distributor-handled order, its fulfillment status, and return-received date alongside evidence; settling a verified distributor refund still requires selecting the company treasury payout account.
-10. Customer return requests, processed customer returns, supplier returns, and customer exchanges use server-side pagination. Each record starts as a compact summary with its order/reference, status, date, and financial amount; opening the row reveals its operational details and existing actions.
+10. Customer return requests, processed customer returns, supplier returns, and customer exchanges use server-side pagination. Customer return workflow and refund/accounting history are separate selectable views so the same return is not displayed twice at once. Each record starts as a compact summary with its order/reference, status, date, and financial amount; opening the row reveals its operational details and existing actions. Before inspection accounting or payment starts, Admin can update an approved customer refund with a required reason; the control explicitly leaves NCM return-waybill COD at zero. For an active exchange, Admin can adjust a booked NCM replacement COD after label verification or adjust a distributor self-delivery's signed settlement; both controls require a reason and are hidden after delivery or payment evidence.
 
 ### Manufacturer flow
 

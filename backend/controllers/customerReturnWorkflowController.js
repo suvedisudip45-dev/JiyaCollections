@@ -19,6 +19,7 @@ import {
   reviewDistributorRefundAdjustment,
   submitDistributorCustomerRefund,
 } from "../services/distributorReturnRefundService.js";
+import { updateCustomerReturnApprovedRefund } from "../services/returnExchangeAdminAmountService.js";
 import { requestAccountingActionApproval } from "../services/accountingActionApprovalService.js";
 import { deleteEvidenceImage, uploadEvidenceImage } from "../utils/evidenceImageUpload.js";
 
@@ -167,6 +168,21 @@ export const adminCompleteReturnRefund = async (req, res) => {
   try {
     const returnRecord = await markCustomerReturnRefunded({
       returnId: req.params.id,
+      adminId: req.adminId,
+      actorContext: actorContextFromRequest(req),
+    });
+    return res.json({ success: true, returnRecord });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+export const adminAdjustCustomerReturnRefund = async (req, res) => {
+  try {
+    const returnRecord = await updateCustomerReturnApprovedRefund({
+      returnId: req.params.id,
+      amount: req.body?.amount,
+      reason: req.body?.reason,
       adminId: req.adminId,
       actorContext: actorContextFromRequest(req),
     });

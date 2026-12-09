@@ -33,6 +33,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
   const [inspections, setInspections] = useState({});
   const [resolutions, setResolutions] = useState({});
   const [ncmHandoffMethods, setNcmHandoffMethods] = useState({});
+  const [refundAdjustmentForms, setRefundAdjustmentForms] = useState({});
   const [page, setPage] = useState(1);
   const [pagination, setPagination] = useState({ page: 1, limit: PAGE_SIZE, total: 0, totalPages: 0 });
 
@@ -71,6 +72,12 @@ const CustomerReturnRequestsPanel = ({ token }) => {
       const response = await axios.post(`${backendUrl}/api/returns/customer/admin/${returnId}/${path}`, payload, { headers: { token } });
       if (!response.data.success) throw new Error(response.data.message || "Return action failed");
       const record = response.data.returnRecord;
+      if (path === "refund-amount") {
+        setRefundAdjustmentForms((current) => ({ ...current, [returnId]: undefined }));
+        toast.success(successMessage);
+        await fetchReturns();
+        return;
+      }
       if (response.data.partial) {
         const latestStatus = path === "reconcile-ncm"
           ? ` Latest NCM status: ${response.data.latestNcmStatus || "No status reported"}.`
@@ -97,7 +104,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
   return (
     <section className="space-y-3 border-b border-slate-200 pb-5">
       <div className="flex items-center justify-between">
-        <h3 className="text-sm font-bold text-slate-900">Return requests awaiting review and fulfillment ({pagination.total})</h3>
+        <h3 className="text-sm font-bold text-slate-900">Customer return workflow ({pagination.total})</h3>
         <button type="button" onClick={fetchReturns} className="px-3 py-1.5 border border-slate-300 rounded-md text-xs font-semibold text-slate-700">Refresh</button>
       </div>
       {!returns.length && <p className="py-5 text-center text-xs text-slate-500">No return requests recorded.</p>}
@@ -139,6 +146,23 @@ const CustomerReturnRequestsPanel = ({ token }) => {
         const requestedBy = requestEvent?.metadata?.requestedByRole || requestEvent?.actorRole || "UNKNOWN";
         const marketingCardReward = requestEvent?.metadata?.marketingCardReward;
         const returnDistributor = record.returnDistributor;
+        const refundAdjustment = refundAdjustmentForms[record.id] || {
+          amount: String(record.approvedRefundAmount ?? record.totalRefundAmount ?? "0.00"),
+          reason: "",
+        };
+        const hasRefundPaymentEvidence = record.distributorCashEvents?.some((event) =>
+          event.eventType === "CUSTOMER_REFUND" &&
+          ["PENDING_VERIFICATION", "VERIFIED", "POSTED"].includes(event.status),
+        );
+        const canAdjustRefund = Boolean(record.approvedAt) &&
+          record.refundStatus === "PENDING" &&
+          !record.accountingJournalEntryId &&
+          !record.inventoryAccountingJournalEntryId &&
+          !hasRefundPaymentEvidence &&
+          !["REFUND_PENDING", "REFUNDED", "COMPLETED", "REJECTED_BY_ADMIN", "CLOSED_UNFULFILLED", "DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW"].includes(record.lifecycleStatus);
+        const refundAdjustmentAmountValid =
+          /^\d{1,18}(?:\.\d{1,2})?$/.test(String(refundAdjustment.amount).trim()) &&
+          Number(refundAdjustment.amount) <= Number(record.totalRefundAmount || 0);
         return (
           <details key={record.id} className="group rounded-lg border border-slate-200 bg-white">
             <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 p-4 [&::-webkit-details-marker]:hidden">
@@ -261,6 +285,48 @@ const CustomerReturnRequestsPanel = ({ token }) => {
             <div className="space-y-1 text-xs text-slate-700">
               {items.map((item, index) => <p key={`${item.productId}-${index}`}>{item.name} · {item.size || "One size"}{item.color ? ` · ${item.color}` : ""} · Qty {item.quantity} · Refund estimate {money(item.refundAmount)}</p>)}
             </div>
+            {canAdjustRefund && (
+              <div className="space-y-2 rounded-md border border-blue-200 bg-blue-50 p-3">
+                <p className="text-xs font-bold text-blue-950">Adjust approved customer refund</p>
+                <p className="text-[11px] text-blue-900">
+                  Maximum {money(record.totalRefundAmount)}. This changes the customer refund only; an NCM return waybill remains zero COD.
+                </p>
+                <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto]">
+                  <input
+                    type="number"
+                    min="0"
+                    max={record.totalRefundAmount}
+                    step="0.01"
+                    value={refundAdjustment.amount}
+                    onChange={(event) => setRefundAdjustmentForms({
+                      ...refundAdjustmentForms,
+                      [record.id]: { ...refundAdjustment, amount: event.target.value },
+                    })}
+                    className="min-w-0 rounded-md border border-blue-300 px-3 py-2 text-xs"
+                    aria-label="Approved customer refund amount"
+                  />
+                  <input
+                    value={refundAdjustment.reason}
+                    onChange={(event) => setRefundAdjustmentForms({
+                      ...refundAdjustmentForms,
+                      [record.id]: { ...refundAdjustment, reason: event.target.value },
+                    })}
+                    className="min-w-0 rounded-md border border-blue-300 px-3 py-2 text-xs"
+                    placeholder="Reason for amount change (required)"
+                  />
+                  <button
+                    disabled={busyId === record.id || !refundAdjustmentAmountValid || refundAdjustment.reason.trim().length < 5}
+                    onClick={() => postAction(record.id, "refund-amount", {
+                      amount: refundAdjustment.amount,
+                      reason: refundAdjustment.reason,
+                    }, "Approved customer refund amount updated")}
+                    className="rounded-md bg-blue-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+                  >
+                    Update refund
+                  </button>
+                </div>
+              </div>
+            )}
             {isNcmRoute && record.ncmSubmissionError && <p className="rounded-md border border-rose-200 bg-rose-50 p-2 text-xs text-rose-800">NCM response: {record.ncmSubmissionError}</p>}
             {record.lifecycleStatus === "DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW" && (
               <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-xs">

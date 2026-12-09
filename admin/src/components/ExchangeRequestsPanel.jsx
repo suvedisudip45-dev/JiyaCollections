@@ -19,6 +19,7 @@ const REASON_LABELS = {
 const STATUS_STYLES = {
   REQUESTED: "bg-amber-50 text-amber-800 border-amber-200",
   APPROVED: "bg-blue-50 text-blue-800 border-blue-200",
+  COD_UPDATE_PENDING: "bg-orange-50 text-orange-800 border-orange-200",
   NCM_SUBMISSION_UNKNOWN: "bg-orange-50 text-orange-800 border-orange-200",
   NCM_WAYBILLS_VERIFYING: "bg-orange-50 text-orange-800 border-orange-200",
   NCM_MANUAL_REQUIRED: "bg-orange-50 text-orange-800 border-orange-200",
@@ -51,6 +52,7 @@ const ExchangeRequestsPanel = ({ token }) => {
   const [decisionReasons, setDecisionReasons] = useState({});
   const [customerExchangeCharges, setCustomerExchangeCharges] = useState({});
   const [replacementCodAmounts, setReplacementCodAmounts] = useState({});
+  const [settlementAdjustmentForms, setSettlementAdjustmentForms] = useState({});
   const [inspectionForms, setInspectionForms] = useState({});
   const [ncmResolutionForms, setNcmResolutionForms] = useState({});
   const [manualWaybillForms, setManualWaybillForms] = useState({});
@@ -99,6 +101,12 @@ const ExchangeRequestsPanel = ({ token }) => {
       });
       if (response.data.success) {
         const request = response.data.request;
+        if (path === "settlement-amount") {
+          setSettlementAdjustmentForms((current) => ({ ...current, [requestId]: undefined }));
+          toast.success(successMessage);
+          await fetchRequests();
+          return;
+        }
         const latestStatuses = response.data.latestNcmStatuses;
         const latestStatusMessage = latestStatuses
           ? `Latest NCM statuses · Return: ${latestStatuses.return || "none"} · Replacement: ${latestStatuses.replacement || "none"}`
@@ -190,9 +198,11 @@ const ExchangeRequestsPanel = ({ token }) => {
         const decisionReason = decisionReasons[request.id] || "";
         const customerExchangeCharge = customerExchangeCharges[request.id] ??
           String(request.customerExchangeCharge ?? "0.00");
-        const settlementAmountCents =
-          Math.round(Number(request.priceDifference || 0) * 100) +
-          Math.round(Number(customerExchangeCharge || 0) * 100);
+        const settlementAmountCents = request.customerSettlementAmountOverride !== null &&
+          request.customerSettlementAmountOverride !== undefined
+          ? Math.round(Number(request.customerSettlementAmountOverride) * 100)
+          : Math.round(Number(request.priceDifference || 0) * 100) +
+            Math.round(Number(customerExchangeCharge || 0) * 100);
         const settlementAmount = settlementAmountCents / 100;
         const customerExchangeChargeIsValid = /^\d{1,18}(?:\.\d{1,2})?$/.test(String(customerExchangeCharge).trim());
         const replacementCodAmount = replacementCodAmounts[request.id] ??
@@ -248,6 +258,49 @@ const ExchangeRequestsPanel = ({ token }) => {
         const isDistributorRoute = request.deliveryRoute === "DISTRIBUTOR";
         const hasPhysicalReturn = Boolean(request.manufacturerReceivedAt || request.inspectedAt || request.returnPickupCompletedAt);
         const hasReplacementDelivery = Boolean(request.replacementDeliveredAt || request.replacementStatus === "DELIVERED");
+        const latestNcmCodAttempt = request.ncmAttempts
+          ?.filter((attempt) => attempt.operation === "UPDATE_EXCHANGE_COD")
+          .at(-1);
+        const ncmCodUpdateRetryReady = request.ncmReplacementVerificationStatus === "COD_UPDATE_PENDING" &&
+          ["STARTED", "UNKNOWN"].includes(latestNcmCodAttempt?.result) &&
+          Date.now() - new Date(latestNcmCodAttempt.startedAt || 0).getTime() >= 120000;
+        const settlementAdjustment = settlementAdjustmentForms[request.id] || {
+          amount: isNcmRoute
+            ? String(
+              request.ncmReplacementVerificationStatus === "COD_UPDATE_PENDING"
+                ? latestNcmCodAttempt?.requestJson?.cod_charge ?? request.priceDifferenceCodAmount ?? "0.00"
+                : request.priceDifferenceCodAmount ?? "0.00",
+            )
+            : String(request.customerSettlementAmountOverride ?? settlementAmount.toFixed(2)),
+          reason: "",
+        };
+        const baseSettlementAmount =
+          (Math.round(Number(request.priceDifference || 0) * 100) +
+            Math.round(Number(request.customerExchangeCharge || 0) * 100)) / 100;
+        const adjustmentAmountNumber = Number(settlementAdjustment.amount);
+        const hasSettlementPaymentEvidence = request.distributorCashEvents?.some((event) =>
+          ["PENDING_VERIFICATION", "VERIFIED", "POSTED"].includes(event.status),
+        );
+        const canAdjustExchangeSettlement = !hasReplacementDelivery &&
+          !request.exchangeJournalEntryId &&
+          !hasSettlementPaymentEvidence &&
+          (isNcmRoute
+            ? Boolean(request.ncmReplacementOrderId) &&
+              (request.ncmReplacementVerificationStatus === "VERIFIED" || ncmCodUpdateRetryReady)
+            : isDistributorRoute && [
+              "APPROVED_FOR_DISTRIBUTOR",
+              "NCM_CREATED",
+              "IN_PROGRESS",
+              "RETURN_PICKUP_COMPLETE",
+              "RETURN_RECEIVED",
+              "INSPECTED",
+            ].includes(request.status));
+        const settlementAdjustmentAmountValid = isNcmRoute
+          ? /^\d{1,18}(?:\.\d{1,2})?$/.test(String(settlementAdjustment.amount).trim()) &&
+            adjustmentAmountNumber <= Math.max(0, baseSettlementAmount)
+          : /^-?\d{1,18}(?:\.\d{1,2})?$/.test(String(settlementAdjustment.amount).trim()) &&
+            adjustmentAmountNumber >= Math.min(baseSettlementAmount, 0) &&
+            adjustmentAmountNumber <= Math.max(baseSettlementAmount, 0);
         const replacementStopped = Boolean(request.replacementStockRecoveredAt) ||
           ["DELIVERY_FAILED", "RETURNED_TO_VENDOR", "CANCELLED"].includes(String(request.replacementStatus || "").toUpperCase());
         const originalReturnDispatched = request.events?.some((event) => event.eventType === "ADMIN_ORIGINAL_ITEM_RETURN_DISPATCHED");
@@ -327,7 +380,8 @@ const ExchangeRequestsPanel = ({ token }) => {
           (["NCM_REJECTED", "NCM_MANUAL_REQUIRED"].includes(request.status) || canRecoverWaybillVerification);
         const canVerifyReplacement = isNcmRoute &&
           request.ncmReplacementOrderId &&
-          request.ncmReplacementVerificationStatus !== "VERIFIED";
+          request.ncmReplacementVerificationStatus !== "VERIFIED" &&
+          request.ncmReplacementVerificationStatus !== "COD_UPDATE_PENDING";
         const registeredWaybillsEvent = request.events?.filter((event) => event.eventType === "NCM_EXCHANGE_WAYBILLS_REGISTERED").at(-1);
         const registeredReturnPickupMode = registeredWaybillsEvent?.metadata?.returnPickupMode;
         const requestEvent = request.events?.find((event) => event.eventType === "REQUESTED");
@@ -440,6 +494,57 @@ const ExchangeRequestsPanel = ({ token }) => {
               {isNcmRoute && settlementAmount < 0 && (
                 <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
                   Customer net refund: {formatMoney(Math.abs(settlementAmount))}. The assigned distributor pays the customer and submits screenshot evidence for Admin verification; the resulting amount is payable to the distributor.
+                </p>
+              )}
+              {canAdjustExchangeSettlement && (
+                <div className="mt-3 space-y-2 rounded-md border border-blue-200 bg-blue-50 p-3">
+                  <p className="text-xs font-bold text-blue-950">
+                    {isNcmRoute ? "Update NCM replacement COD" : "Adjust distributor customer settlement"}
+                  </p>
+                  <p className="text-[11px] text-blue-900">
+                    {isNcmRoute
+                      ? `NCM COD must be between ${formatMoney(0)} and ${formatMoney(Math.max(0, baseSettlementAmount))}. The carrier label is re-read and verified; the return waybill remains zero COD.`
+                      : `The signed collection/refund must be between ${formatMoney(Math.min(baseSettlementAmount, 0))} and ${formatMoney(Math.max(baseSettlementAmount, 0))}.`}
+                  </p>
+                  <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto]">
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={isNcmRoute ? 0 : Math.min(baseSettlementAmount, 0)}
+                      max={isNcmRoute ? Math.max(0, baseSettlementAmount) : Math.max(baseSettlementAmount, 0)}
+                      value={settlementAdjustment.amount}
+                      onChange={(event) => setSettlementAdjustmentForms({
+                        ...settlementAdjustmentForms,
+                        [request.id]: { ...settlementAdjustment, amount: event.target.value },
+                      })}
+                      className="min-w-0 rounded-md border border-blue-300 px-3 py-2 text-xs"
+                      aria-label={isNcmRoute ? "NCM replacement COD" : "Distributor exchange settlement amount"}
+                    />
+                    <input
+                      value={settlementAdjustment.reason}
+                      onChange={(event) => setSettlementAdjustmentForms({
+                        ...settlementAdjustmentForms,
+                        [request.id]: { ...settlementAdjustment, reason: event.target.value },
+                      })}
+                      className="min-w-0 rounded-md border border-blue-300 px-3 py-2 text-xs"
+                      placeholder="Reason for amount change (required)"
+                    />
+                    <button
+                      disabled={busyId === request.id || !settlementAdjustmentAmountValid || settlementAdjustment.reason.trim().length < 5}
+                      onClick={() => postAction(request.id, "settlement-amount", {
+                        amount: settlementAdjustment.amount,
+                        reason: settlementAdjustment.reason,
+                      }, isNcmRoute ? "NCM replacement COD updated and verified" : "Distributor exchange settlement amount updated")}
+                      className="rounded-md bg-blue-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+                    >
+                      Update amount
+                    </button>
+                  </div>
+                </div>
+              )}
+              {isNcmRoute && request.ncmReplacementVerificationStatus === "COD_UPDATE_PENDING" && !ncmCodUpdateRetryReady && (
+                <p className="mt-2 rounded-md border border-orange-200 bg-orange-50 p-2 text-xs text-orange-900">
+                  NCM COD update outcome is unresolved. Replacement delivery remains held; wait two minutes, then retry to reconcile the carrier label.
                 </p>
               )}
               {request.distributorCashEvents?.map((payment) => (

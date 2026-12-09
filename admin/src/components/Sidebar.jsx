@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import { usePermissions } from "../auth/PermissionsContext";
 import { ADMIN_ROUTE_PERMISSIONS } from "../auth/adminRoutePermissions";
+import { useBranding } from "../context/BrandingContext";
 
 // ─── Icons ───────────────────────────────────────────────────────────────────
 const ChevronIcon = ({ open }) => (
@@ -139,6 +140,7 @@ const Icon = {
 // ─── Main Sidebar ─────────────────────────────────────────────────────────────
 const Sidebar = ({ isOpen = false, onClose }) => {
   const location = useLocation();
+  const { storeName, logoImage } = useBranding();
 
   useEffect(() => {
     onClose?.();
@@ -335,11 +337,11 @@ const Sidebar = ({ isOpen = false, onClose }) => {
         </NavLink>
 
         <div className="flex items-center gap-2 rounded-xl border border-border-light bg-surface-base px-2.5 py-2">
-          <div className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg bg-brand-100 text-brand-700">
-            {Icon.catalog}
-          </div>
+          {logoImage
+            ? <img src={logoImage} alt="" className="h-7 w-7 flex-shrink-0 rounded-lg object-contain" />
+            : <div className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg bg-brand-100 text-xs font-bold text-brand-700">{storeName.charAt(0).toUpperCase()}</div>}
           <div className="min-w-0 text-[11px] leading-tight">
-            <p className="truncate font-semibold text-ink-primary">Aashrit Corner</p>
+            <p className="truncate font-semibold text-ink-primary">{storeName}</p>
             <p className="text-[10px] text-ink-muted">Admin workspace</p>
           </div>
         </div>

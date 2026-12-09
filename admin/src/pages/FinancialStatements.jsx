@@ -8,6 +8,7 @@ import PostedLedgerBasisNotice from "../components/PostedLedgerBasisNotice";
 import NepaliDateRangePicker from "../components/NepaliDateRangePicker";
 import { getCurrentNepaliDateRange, getNepaliDateRangeForDate } from "../utils/nepaliDate";
 import { compareDecimalStrings, formatNprAmount } from "../utils/decimalDisplay";
+import { useBranding } from "../context/BrandingContext";
 
 const formatPostedAmount = (value) =>
   value === null || value === undefined ? "Unavailable" : `Rs ${formatNprAmount(value)}`;
@@ -35,6 +36,7 @@ const formatAdDate = (value) => {
 };
 
 const FinancialStatements = ({ token }) => {
+  const { storeName, logoImage } = useBranding();
   const [activeTab, setActiveTab] = useState("PL"); // PL, BS, CF
   const [loading, setLoading] = useState(true);
   const [calendarReady, setCalendarReady] = useState(false);
@@ -351,7 +353,8 @@ const FinancialStatements = ({ token }) => {
       {activeTab === "PL" && (
         <div id="financial-statement-print" className="bg-white p-6 sm:p-8 rounded-2xl border border-slate-200/80 shadow-xs max-w-4xl space-y-6">
           <div className="text-center pb-4 border-b border-slate-100">
-            <h2 className="text-lg font-black text-slate-900">Aama Clothings Inc.</h2>
+            {logoImage && <img src={logoImage} alt="" className="mx-auto mb-2 h-10 max-w-40 object-contain" />}
+            <h2 className="text-lg font-black text-slate-900">{storeName}</h2>
             <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Statement of Profit &amp; Loss</p>
             <p className="text-xs text-slate-500 font-medium mt-1">
               For Period: BS {displayedStartDate} to {endDate}
@@ -563,7 +566,8 @@ const FinancialStatements = ({ token }) => {
       {activeTab === "BS" && (
         <div id="financial-statement-print" className="bg-white p-6 sm:p-8 rounded-2xl border border-slate-200/80 shadow-xs max-w-4xl space-y-6">
           <div className="text-center pb-4 border-b border-slate-100">
-            <h2 className="text-lg font-black text-slate-900">Aama Clothings Inc.</h2>
+            {logoImage && <img src={logoImage} alt="" className="mx-auto mb-2 h-10 max-w-40 object-contain" />}
+            <h2 className="text-lg font-black text-slate-900">{storeName}</h2>
             <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Statement of Financial Position (Balance Sheet)</p>
             <p className="text-xs text-slate-500 font-medium mt-1">As of BS {endDate}</p>
           </div>
@@ -821,7 +825,8 @@ const FinancialStatements = ({ token }) => {
       {activeTab === "CF" && (
         <div id="financial-statement-print" className="bg-white p-6 sm:p-8 rounded-2xl border border-slate-200/80 shadow-xs max-w-4xl space-y-6">
           <div className="text-center pb-4 border-b border-slate-100">
-            <h2 className="text-lg font-black text-slate-900">Aama Clothings Inc.</h2>
+            {logoImage && <img src={logoImage} alt="" className="mx-auto mb-2 h-10 max-w-40 object-contain" />}
+            <h2 className="text-lg font-black text-slate-900">{storeName}</h2>
             <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Statement of Cash Flows (Direct Method &amp; Reconciled)</p>
             <p className="text-xs text-slate-500 font-medium mt-1">For Period: BS {startDate} to {endDate}</p>
           </div>

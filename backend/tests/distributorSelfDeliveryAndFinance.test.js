@@ -1267,8 +1267,11 @@ test("6. Distributor Financial Statement calculates earnings, VAT breakdown, and
   assert.equal(statementWithVat.summary.totalWithoutVat, 430);
   assert.equal(statementWithVat.summary.totalSettledPaid, 100);
   assert.equal(statementWithVat.summary.netPayableBalance, 351.60);
+  assert.equal(statementWithVat.summary.availableForSettlementBalance, 351.60);
   assert.equal(statementWithVat.summary.grossOutstandingPayableBalance, 371.60);
   assert.equal(statementWithVat.summary.pendingSettlementAmount, 20);
+  assert.equal(statementWithVat.summary.receivables, 371.60);
+  assert.equal(Object.hasOwn(statementWithVat.summary, "payables"), false);
   assert.equal(statementWithVat.vatMode, "WITH_VAT");
   assert.equal(statementWithVat.transactions.length, 10); // 3 deliveries + service earnings + hub sale net + 2 settlements
   assert.equal(statementWithVat.transactions.filter((item) => item.type === "DELIVERY").length, 3);
@@ -1301,6 +1304,8 @@ test("6. Distributor Financial Statement calculates earnings, VAT breakdown, and
   });
   assert.equal(statementWithoutVat.vatMode, "WITHOUT_VAT");
   assert.equal(statementWithoutVat.summary.netPayableBalance, 310); // 430 - 100 paid - 20 pending
+  assert.equal(statementWithoutVat.summary.availableForSettlementBalance, 310);
+  assert.equal(statementWithoutVat.summary.grossOutstandingPayableBalance, 330);
 });
 
 test("7. submitDistributorSettlementRequest creates pending request and guards against exceeding balance", async (t) => {

@@ -4,6 +4,28 @@ import QRCode from "qrcode";
 import { jsPDF } from "jspdf";
 import * as XLSX from "xlsx";
 import { AlertCircle, FileCheck, FileSpreadsheet, LayoutGrid, Printer, Tag, X, Sparkles } from "lucide-react";
+import { toast } from "react-toastify";
+import { useBranding } from "../context/BrandingContext";
+
+const loadLogoDataUrl = (src) => new Promise((resolve, reject) => {
+  const image = new Image();
+  image.crossOrigin = "anonymous";
+  image.onload = () => {
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("Logo image canvas is unavailable.");
+      context.drawImage(image, 0, 0);
+      resolve(canvas.toDataURL("image/png"));
+    } catch (error) {
+      reject(error);
+    }
+  };
+  image.onerror = () => reject(new Error("The saved company logo could not be loaded."));
+  image.src = src;
+});
 
 export const PrintSheetModal = ({
   isOpen,
@@ -15,6 +37,8 @@ export const PrintSheetModal = ({
   cardExpiresAt = null,
   cards = [],
 }) => {
+  const { storeName, logoImage } = useBranding();
+  const filenameBrand = storeName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "brand";
   const [layout, setLayout] = useState("GIFT_CARDS"); // GIFT_CARDS | STICKER_LABELS | SINGLE_PROOF
   const [inkSaver, setInkSaver] = useState(false);
   const [qrMap, setQrMap] = useState({});
@@ -86,7 +110,17 @@ export const PrintSheetModal = ({
 
   if (!isOpen) return null;
 
-  const handleDownloadPdf = () => {
+  const handleDownloadPdf = async () => {
+    let logoDataUrl = "";
+    if (logoImage) {
+      try {
+        logoDataUrl = await loadLogoDataUrl(logoImage);
+      } catch (error) {
+        console.error("Marketing card PDF could not load the saved company logo:", error);
+        toast.error("The cards will download without the saved logo.");
+      }
+    }
+
     const pdf = new jsPDF({ unit: "mm", format: "a4", orientation: "portrait" });
     const pageWidth = pdf.internal.pageSize.getWidth();
     const pageHeight = pdf.internal.pageSize.getHeight();
@@ -112,9 +146,13 @@ export const PrintSheetModal = ({
       pdf.setDrawColor(15, 23, 42);
       pdf.setLineWidth(0.35);
       pdf.roundedRect(x, y, cardWidth, cardHeight, 2, 2, "S");
+      if (logoDataUrl) pdf.addImage(logoDataUrl, "PNG", x + 3, y + 2, 8, 6);
       pdf.setFont("helvetica", "bold");
       pdf.setFontSize(layout === "STICKER_LABELS" ? 7 : 8);
-      pdf.text("AASHRIT CORNER", x + cardWidth / 2, y + 6, { align: "center" });
+      pdf.text(storeName.toUpperCase(), x + cardWidth / 2 + (logoDataUrl ? 4 : 0), y + 6, {
+        align: "center",
+        maxWidth: cardWidth - (logoDataUrl ? 14 : 6),
+      });
 
       if (qrData) {
         pdf.addImage(qrData, "PNG", x + (cardWidth - qrSize) / 2, y + 9, qrSize, qrSize);
@@ -128,7 +166,7 @@ export const PrintSheetModal = ({
       pdf.text(String(partnerName || ""), x + cardWidth / 2, y + cardHeight - 6, { align: "center", maxWidth: cardWidth - 6 });
     });
 
-    pdf.save(`Aashrit-Corner-Marketing-Cards-${batchCode}-${layout}.pdf`);
+    pdf.save(`${filenameBrand}-marketing-cards-${batchCode}-${layout}.pdf`);
   };
 
   const handleDownloadExcel = () => {
@@ -168,7 +206,7 @@ export const PrintSheetModal = ({
 
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, "Marketing Cards");
-    XLSX.writeFile(workbook, `Aashrit-Corner-Marketing-Cards-${batchCode}.xlsx`);
+    XLSX.writeFile(workbook, `${filenameBrand}-marketing-cards-${batchCode}.xlsx`);
   };
 
   return (
@@ -423,8 +461,9 @@ export const PrintSheetModal = ({
                         {/* Card Header */}
                         <div>
                           <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-                            <span className="text-[10px] font-black tracking-wider text-slate-900">
-                              AASHRIT CORNER
+                            <span className="flex min-w-0 items-center gap-1 text-[10px] font-black tracking-wider text-slate-900">
+                              {logoImage && <img src={logoImage} alt="" className="h-5 w-5 object-contain" />}
+                              <span className="truncate">{storeName.toUpperCase()}</span>
                             </span>
                             <span className="rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[9px] font-bold text-amber-800">
                               × {partnerName}
@@ -486,7 +525,10 @@ export const PrintSheetModal = ({
                         style={{ minHeight: "45mm", breakInside: "avoid" }}
                       >
                         <div className="w-full flex justify-between items-center text-[8px] font-bold text-slate-500 border-b border-slate-100 pb-1">
-                          <span>AAMA</span>
+                          <span className="flex min-w-0 items-center gap-1">
+                            {logoImage && <img src={logoImage} alt="" className="h-4 w-4 object-contain" />}
+                            <span className="truncate">{storeName}</span>
+                          </span>
                           <span className="text-amber-700 truncate max-w-[60px]">
                             {partnerName}
                           </span>
@@ -517,13 +559,16 @@ export const PrintSheetModal = ({
               {layout === "SINGLE_PROOF" && filteredCards[0] && (
                 <div className="max-w-md mx-auto rounded-2xl border-2 border-slate-900 bg-white p-6 shadow-xl space-y-4">
                   <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-                    <div>
+                    <div className="flex items-center gap-2">
+                      {logoImage && <img src={logoImage} alt="" className="h-8 w-8 object-contain" />}
+                      <div>
                       <h3 className="text-xs font-black tracking-wider text-slate-900 uppercase">
-                        Aashrit Corner Customer Reward
+                        {storeName} Customer Reward
                       </h3>
                       <p className="text-xs text-amber-700 font-bold mt-0.5">
                         Brand Partner: {partnerName}
                       </p>
+                      </div>
                     </div>
                     <span className="rounded-full bg-slate-900 px-2.5 py-1 text-[9px] font-bold text-white uppercase">
                       Official Proof

@@ -8,8 +8,8 @@ import OurPolicy from "../components/OurPolicy";
 import ProductRail from "../components/ProductRail";
 import { Link } from "react-router-dom";
 import { ShopContext } from "../context/ShopContext";
-import { getStorefrontName } from "../constants/storefrontContent";
-import { assets } from "../assets/assets";
+import { DEFAULT_STOREFRONT_CONTENT, getStorefrontName } from "../constants/storefrontContent";
+import { assets, products as bundledProducts } from "../assets/assets";
 import axios from "axios";
 import SeoHead from "../components/SeoHead";
 import { getAbsoluteSiteUrl } from "../utils/seo";
@@ -117,6 +117,36 @@ const Home = () => {
   const storeName = getStorefrontName(storefrontContent);
   const [subcategories, setSubcategories] = useState([]);
   const [featuredCollections, setFeaturedCollections] = useState([]);
+  const promoBanners = useMemo(() => {
+    const configuredSlides = Array.isArray(storefrontContent?.heroCarousel)
+      && storefrontContent.heroCarousel.length >= DEFAULT_STOREFRONT_CONTENT.heroCarousel.length
+      && storefrontContent.heroCarousel.length <= DEFAULT_STOREFRONT_CONTENT.heroCarousel.length + 4
+      ? storefrontContent.heroCarousel
+      : DEFAULT_STOREFRONT_CONTENT.heroCarousel;
+    const catalog = (products?.length ? products : bundledProducts)
+      .filter((product) => getProductCover(product));
+    const fallbacks = {
+      "new-in-store": catalog.find((product) => product.newInStore) || catalog[0],
+      "featured-product": catalog.find((product) => product.bestseller) || catalog[0],
+    };
+
+    return Object.fromEntries(
+      ["new-in-store", "featured-product"].map((id) => {
+        const slide = configuredSlides.find((item) => item.id === id);
+        const image = slide?.image || getProductCover(fallbacks[id]) || assets.hero_img;
+        return [
+          id,
+          {
+            image,
+            mobileImage: slide?.mobileImage || image,
+            href: id === "new-in-store" ? "/shop?featured=new" : "/shop?featured=bestseller",
+            bannerTitle: id === "new-in-store" ? "Explore New In" : "Explore Best Sellers",
+            bannerActionLabel: "Shop now",
+          },
+        ];
+      })
+    );
+  }, [products, storefrontContent?.heroCarousel]);
   const featuredProduct =
     products.find((product) => product.newInStore) || products[0] || null;
   const featuredImage = Array.isArray(featuredProduct?.image)
@@ -213,12 +243,6 @@ const Home = () => {
           ? womenImages
           : [womenSub?.image || assets.p_img2 || assets.p_img1],
       },
-      {
-        label: "Everyday Essentials",
-        subtitle: "All-Season Signatures & Timeless Basics",
-        query: "",
-        images: [assets.p_img8 || assets.p_img14 || assets.hero_img],
-      },
     ];
   }, [products, subcategories]);
 
@@ -233,23 +257,18 @@ const Home = () => {
       />
       <Hero />
 
-      <section className="storefront-section py-8 text-center sm:py-10">
-        <h1 className="font-display text-2xl font-bold tracking-tight text-[var(--ink)] sm:text-3xl">
-          Contemporary clothing for Nepal
-        </h1>
-        <p className="mx-auto mt-3 max-w-2xl text-sm leading-relaxed text-[var(--muted)]">
-          Explore thoughtfully selected everyday essentials and streetwear-inspired styles for men and women at {storeName}.
-        </p>
-      </section>
-
-      {/* --- ATTRACTIVE CATEGORY SHOWCASE TILES (STREETWEAR EDITORIAL) --- */}
-      <section className="storefront-section py-6 sm:py-8 lg:py-12">
-        <div className="grid grid-cols-1 gap-4 sm:gap-5 md:grid-cols-3">
+      {/* --- CATEGORY SHOWCASE TILES --- */}
+      <section className="home-category-showcase pt-1 pb-6 sm:pt-2 sm:pb-8 lg:pt-3 lg:pb-12">
+        <div
+          role="region"
+          aria-label="Shop by category"
+          className="flex snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain px-4 pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:grid md:grid-cols-2 md:gap-[3px] md:overflow-visible md:px-0 md:pb-0"
+        >
           {categoryTiles.map((tile) => (
             <Link
               key={tile.label}
               to={tile.query ? `/shop?category=${tile.query}` : "/shop"}
-              className="group relative flex h-[260px] flex-col justify-between overflow-hidden rounded-2xl p-5 shadow-md transition-all duration-300 hover:shadow-2xl sm:h-[340px] sm:p-6 md:h-[360px] lg:h-[400px]"
+              className="group relative flex aspect-[3/4] w-[88%] max-w-[420px] shrink-0 snap-center flex-col justify-between overflow-hidden p-5 transition-shadow duration-300 sm:p-7 md:w-auto md:max-w-none"
             >
               <CategoryImageCarousel images={tile.images} />
 
@@ -258,15 +277,15 @@ const Home = () => {
 
               {/* Bottom Details */}
               <div className="relative z-10 mt-auto space-y-1.5 text-white">
-                <h3 className="text-2xl sm:text-3xl font-black uppercase tracking-tight drop-shadow-sm">
+                <h3 className="text-2xl font-black uppercase tracking-tight drop-shadow-sm sm:text-3xl lg:text-4xl">
                   {tile.label}
                 </h3>
                 <p className="text-xs font-medium text-white/80 line-clamp-1">
                   {tile.subtitle}
                 </p>
                 <div className="pt-2">
-                  <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-widest text-[var(--accent)] transition-colors underline group-hover:text-white">
-                    Explore Drops →
+                  <span className="inline-flex items-center gap-1 border border-white/80 px-3 py-1.5 text-[11px] font-bold uppercase tracking-widest text-white transition-colors group-hover:bg-white group-hover:text-[var(--ink)]">
+                    Explore <span aria-hidden="true">→</span>
                   </span>
                 </div>
               </div>
@@ -323,16 +342,18 @@ const Home = () => {
         description="Fresh shapes, easy layers, and the pieces that set the tone for your next fit."
         products={arrivals.length ? arrivals : fallbackArrivals}
         actionLabel="Shop new arrivals"
+        promo={promoBanners["new-in-store"]}
       />
-      <FestiveOfferSection />
       <ProductRail
         eyebrow="The repeat rotation"
         title="Best sellers"
         description="The fits our community keeps reaching for, now in the everyday edit."
         products={bestsellers.length ? bestsellers : products}
         actionLabel="Shop best sellers"
+        promo={promoBanners["featured-product"]}
       />
       <CategoryShowcase />
+      <FestiveOfferSection />
       <OurPolicy />
     </div>
   );

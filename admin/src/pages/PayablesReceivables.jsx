@@ -10,8 +10,6 @@ import {
   addDecimalStrings,
   compareDecimalStrings,
   formatNprAmount,
-  maxZeroDecimalString,
-  minDecimalStrings,
   roundedPercentFromDecimalStrings,
   subtractDecimalStrings,
 } from "../utils/decimalDisplay";
@@ -767,9 +765,7 @@ const PayablesReceivables = ({ token }) => {
 
   const activeMfgObj = mfgList.find(m => m.id === mfgPayForm.manufacturerId) || mfgList[0] || {};
   const activeMfgCogs = String(activeMfgObj.remainingPayable ?? activeMfgObj.payable ?? "0");
-  const activeMfgDirectReceivable = String(activeMfgObj.receivable ?? "0");
-  const activeMfgNetPayable = maxZeroDecimalString(subtractDecimalStrings(activeMfgCogs, activeMfgDirectReceivable));
-  const activeMfgOffset = minDecimalStrings(activeMfgCogs, activeMfgDirectReceivable);
+  const activeMfgDirectReceivable = String(activeMfgObj.currentPosition?.receivableFromManufacturer ?? "0");
   const netPayablePressure = String(metrics.netPayablePressure || "0");
   const hasPayableShortfall = compareDecimalStrings(netPayablePressure, "0") > 0;
   const displayedNetPressure = hasPayableShortfall
@@ -793,12 +789,10 @@ const PayablesReceivables = ({ token }) => {
           {canSettlePayable&&<button onClick={()=>{
             const defaultMfg = mfgList.find(m => isPositiveDecimal(m.remainingPayable ?? m.payable ?? "0")) || mfgList[0];
             const defCogs = String(defaultMfg?.remainingPayable ?? defaultMfg?.payable ?? "0");
-            const defDirect = String(defaultMfg?.receivable ?? "0");
-            const defNet = maxZeroDecimalString(subtractDecimalStrings(defCogs, defDirect));
             setShowPayMfg(true);
             setMfgPayForm({
               manufacturerId: defaultMfg?.id || "",
-              amount: compareDecimalStrings(defNet, "0") > 0 ? defNet : defCogs,
+              amount: defCogs,
               fromAccountId: accounts[0]?.id || "",
               notes: "",
               externalPaymentReference: "",
@@ -809,7 +803,7 @@ const PayablesReceivables = ({ token }) => {
             });
           }} className="px-3 py-2 bg-slate-900 text-white text-xs font-bold rounded-lg hover:bg-slate-800 flex items-center gap-1.5 shadow-sm cursor-pointer">
             <span>💳</span>
-            Pay Manufacturer (Net)
+            Pay Manufacturer
           </button>}
           {canCreatePayable&&<button onClick={()=>setShowAddP(true)} className="px-3 py-2 bg-red-600 text-white text-xs font-semibold rounded-lg hover:bg-red-700 flex items-center gap-1.5 shadow-sm cursor-pointer">
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4v16m8-8H4"/></svg>
@@ -993,8 +987,8 @@ const PayablesReceivables = ({ token }) => {
               <p className="text-[10px] font-bold uppercase tracking-wider text-red-600">Payable to Manufacturers</p>
               <span className="text-xs">📦</span>
             </div>
-            <p className="mt-2 text-2xl font-black text-red-700">{fmt(mfgData.payable||0)}</p>
-              <p className="mt-1 text-[10px] text-red-600">Approved COGS and prior posted balances</p>
+            <p className="mt-2 text-2xl font-black text-red-700">{fmt(mfgData.currentPosition?.payableToManufacturers||0)}</p>
+              <p className="mt-1 text-[10px] text-red-600">Current posted COGS payable outstanding</p>
           </div>
 
           <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-4">
@@ -1002,21 +996,17 @@ const PayablesReceivables = ({ token }) => {
               <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-600">Direct-Sale Margin Receivable</p>
               <span className="text-xs">💰</span>
             </div>
-            <p className="mt-2 text-2xl font-black text-emerald-700">{fmt(mfgData.receivable||0)}</p>
-              <p className="mt-1 text-[10px] text-emerald-600">Direct sales less approved COGS</p>
+            <p className="mt-2 text-2xl font-black text-emerald-700">{fmt(mfgData.currentPosition?.receivableFromManufacturers||0)}</p>
+              <p className="mt-1 text-[10px] text-emerald-600">Current direct-sales margin receivable</p>
           </div>
 
-          <div className={`rounded-2xl p-4 border ${compareDecimalStrings(String(mfgData.netPayable || "0"), "0") > 0 ? "bg-amber-50/70 border-amber-200" : "bg-blue-50/70 border-blue-200"}`}>
+          <div className="rounded-2xl p-4 border bg-blue-50/70 border-blue-200">
             <div className="flex items-center justify-between">
-              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-600">Net Settlement Position</p>
-              <span className="text-xs">⚖️</span>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-600">Settlement Basis</p>
+              <span className="text-xs">↔</span>
             </div>
-            <p className={`mt-2 text-2xl font-black ${compareDecimalStrings(String(mfgData.netPayable || "0"), "0") > 0 ? "text-amber-800" : "text-blue-800"}`}>
-              {fmt(compareDecimalStrings(String(mfgData.netPayable || "0"), "0") > 0 ? mfgData.netPayable : (mfgData.netReceivable || "0"))}
-            </p>
-            <p className="mt-1 text-[10px] font-semibold text-slate-600">
-              {compareDecimalStrings(String(mfgData.netPayable || "0"), "0") > 0 ? "⚠️ Net liability owed to manufacturers" : "✅ Net asset owed by manufacturers"}
-            </p>
+            <p className="mt-2 text-sm font-bold text-blue-800">Gross balances stay separate</p>
+            <p className="mt-1 text-[10px] font-semibold text-slate-600">Pay manufacturer COGS and collect direct-sales margin independently.</p>
           </div>
 
           <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
@@ -1063,25 +1053,25 @@ const PayablesReceivables = ({ token }) => {
                 <tr>
                   <th className="px-3 py-2.5">Manufacturer</th>
                   <th className="px-3 py-2.5">Location / Phone</th>
-                  <th className="px-3 py-2.5 text-center">Orders</th>
-                  <th className="px-3 py-2.5">Direct Sales</th>
-                  <th className="px-3 py-2.5">Total COGS</th>
-                  <th className="px-3 py-2.5">Posted Payable</th>
-                  <th className="px-3 py-2.5">Receivable (Direct Margin)</th>
-                  <th className="px-3 py-2.5">Net Position</th>
+                  <th className="px-3 py-2.5 text-center">Orders (Period)</th>
+                  <th className="px-3 py-2.5">Direct Sales (Period)</th>
+                  <th className="px-3 py-2.5">COGS (Period)</th>
+                  <th className="px-3 py-2.5">Company Owes (Current)</th>
+                  <th className="px-3 py-2.5">Manufacturer Owes (Current)</th>
                   <th className="px-3 py-2.5 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {mfgList.length === 0 ? (
                   <tr>
-                    <td colSpan="9" className="px-3 py-8 text-center text-slate-400">
+                    <td colSpan="8" className="px-3 py-8 text-center text-slate-400">
                       No manufacturers registered in the database.
                     </td>
                   </tr>
                 ) : (
                   mfgList.map((m) => {
-                    const isNetPayable = compareDecimalStrings(String(m.netPayable || "0"), "0") > 0;
+                    const currentPayable = String(m.currentPosition?.payableToManufacturer ?? m.remainingPayable ?? "0");
+                    const currentReceivable = String(m.currentPosition?.receivableFromManufacturer ?? "0");
                     return (
                       <tr key={m.id} className="hover:bg-slate-50/80 transition-colors">
                         <td className="px-3 py-2.5 font-bold text-slate-900">
@@ -1102,35 +1092,20 @@ const PayablesReceivables = ({ token }) => {
                           {fmt(m.totalCogs)}
                         </td>
                         <td className="px-3 py-2.5 font-bold text-red-600 bg-red-50/40">
-                          {fmt(m.payable)}
+                          {fmt(currentPayable)}
                         </td>
                         <td className="px-3 py-2.5 font-bold text-emerald-600 bg-emerald-50/40">
-                          {fmt(m.receivable)}
-                        </td>
-                        <td className="px-3 py-2.5 font-black">
-                          {isNetPayable ? (
-                            <span className="text-red-700 bg-red-100 px-2 py-0.5 rounded-full text-[10px]">
-                              Owe {fmt(m.netPayable)}
-                            </span>
-                          ) : compareDecimalStrings(String(m.netReceivable || "0"), "0") > 0 ? (
-                            <span className="text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full text-[10px]">
-                              Due {fmt(m.netReceivable)}
-                            </span>
-                          ) : (
-                            <span className="text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full text-[10px]">
-                              Settled
-                            </span>
-                          )}
+                          {fmt(currentReceivable)}
                         </td>
                         <td className="px-3 py-2.5 text-right">
                           <div className="flex items-center justify-end gap-1.5">
-                            {(isPositiveDecimal(m.payable) || isPositiveDecimal(m.remainingPayable)) && (
+                            {isPositiveDecimal(currentPayable) && (
                               <button
                                 onClick={() => {
                                   setShowPayMfg(true);
                                   setMfgPayForm({
                                     manufacturerId: m.id,
-                                    amount: String(m.remainingPayable !== undefined ? m.remainingPayable : m.payable),
+                                    amount: currentPayable,
                                     fromAccountId: accounts[0]?.id || "",
                                     notes: `Approved COGS settlement for ${m.name}`,
                                     externalPaymentReference: "",
@@ -1924,8 +1899,8 @@ const PayablesReceivables = ({ token }) => {
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-6">
             <div className="flex items-center justify-between mb-4">
               <div>
-                <h2 className="text-base font-bold text-slate-900">Pay Manufacturer (Net Settlement)</h2>
-                <p className="text-[11px] text-slate-500 mt-0.5">Disburse net production balance (COGS less direct sales margin)</p>
+                <h2 className="text-base font-bold text-slate-900">Pay Manufacturer Payable</h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">Pay the posted COGS liability; collect direct-sales margin separately.</p>
               </div>
               <button onClick={()=>setShowPayMfg(false)} className="text-slate-400 hover:text-slate-700 text-xl leading-none">✕</button>
             </div>
@@ -1937,25 +1912,16 @@ const PayablesReceivables = ({ token }) => {
                   {activeMfgObj.city || "Hub"}
                 </span>
               </div>
-              <div className="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-slate-800 text-xs">
+              <div className="grid grid-cols-2 gap-2 mt-3 pt-3 border-t border-slate-800 text-xs">
                 <div>
                   <span className="text-[10px] text-slate-400 block">Approved COGS</span>
                   <span className="font-bold text-slate-200">{fmt(activeMfgCogs)}</span>
                 </div>
                 <div>
-                  <span className="text-[10px] text-slate-400 block">Direct Margin</span>
-                  <span className="font-bold text-red-300">- {fmt(activeMfgDirectReceivable)}</span>
-                </div>
-                <div className="text-right">
-                  <span className="text-[10px] text-emerald-300 block font-bold">Net Payout Due</span>
-                  <span className="font-black text-emerald-400 text-sm">{fmt(activeMfgNetPayable)}</span>
+                  <span className="text-[10px] text-slate-400 block">Direct Margin Receivable (separate)</span>
+                  <span className="font-bold text-emerald-300">{fmt(activeMfgDirectReceivable)}</span>
                 </div>
               </div>
-              {compareDecimalStrings(activeMfgOffset, "0") > 0 && (
-                <p className="text-[10px] text-slate-300 mt-2.5 bg-slate-800/80 p-2 rounded-lg border border-slate-700">
-                  ⚖️ <b>Bilateral Netting:</b> {fmt(activeMfgOffset)} direct margin owed to admin is automatically deducted from COGS payout.
-                </p>
-              )}
             </div>
 
             <form onSubmit={payManufacturerSubmit} className="space-y-4">
@@ -1967,23 +1933,20 @@ const PayablesReceivables = ({ token }) => {
                     const mId = e.target.value;
                     const selectedMfg = mfgList.find(m => m.id === mId) || {};
                     const cogs = String(selectedMfg.remainingPayable ?? selectedMfg.payable ?? "0");
-                    const direct = String(selectedMfg.receivable ?? "0");
-                    const net = maxZeroDecimalString(subtractDecimalStrings(cogs, direct));
                     setMfgPayForm({
                       ...mfgPayForm,
                       manufacturerId: mId,
-                      amount: compareDecimalStrings(net, "0") > 0 ? net : cogs,
+                      amount: cogs,
                     });
                   }}
                   className="w-full px-3 py-2.5 text-xs font-semibold border border-slate-300 rounded-xl focus:ring-2 focus:ring-slate-900 outline-none"
                 >
                   {mfgList.map((m) => {
                     const c = String(m.remainingPayable ?? m.payable ?? "0");
-                    const d = String(m.receivable ?? "0");
-                    const n = maxZeroDecimalString(subtractDecimalStrings(c, d));
+                    const d = String(m.currentPosition?.receivableFromManufacturer ?? "0");
                     return (
                       <option key={m.id} value={m.id}>
-                        {m.name} ({m.city || "Hub"}) — Net Due: {fmt(n)} (COGS: {fmt(c)}, Direct: {fmt(d)})
+                        {m.name} ({m.city || "Hub"}) — Payable: {fmt(c)}, Direct receivable: {fmt(d)}
                       </option>
                     );
                   })}
@@ -1995,12 +1958,12 @@ const PayablesReceivables = ({ token }) => {
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => setMfgPayForm({ ...mfgPayForm, partial: false, amount: compareDecimalStrings(activeMfgNetPayable, "0") > 0 ? activeMfgNetPayable : activeMfgCogs })}
+                    onClick={() => setMfgPayForm({ ...mfgPayForm, partial: false, amount: activeMfgCogs })}
                     className={`py-2 rounded-xl text-xs font-semibold border transition-all ${
                       !mfgPayForm.partial ? "bg-slate-900 text-white border-slate-900" : "bg-white text-slate-600 border-slate-300 hover:border-slate-500"
                     }`}
                   >
-                    💳 Full Net Settlement
+                    💳 Full Payable Amount
                   </button>
                   <button
                     type="button"
@@ -2019,7 +1982,7 @@ const PayablesReceivables = ({ token }) => {
                 <input
                   type="number"
                   min="1"
-                  max={compareDecimalStrings(activeMfgNetPayable, "0") > 0 ? activeMfgNetPayable : activeMfgCogs}
+                  max={activeMfgCogs}
                   value={mfgPayForm.amount}
                   onChange={(e) => setMfgPayForm({ ...mfgPayForm, amount: e.target.value })}
                   readOnly={!mfgPayForm.partial}
@@ -2029,7 +1992,7 @@ const PayablesReceivables = ({ token }) => {
                   placeholder="0"
                 />
                 {mfgPayForm.partial && (
-                  <p className="text-[10px] text-slate-400 mt-0.5">Maximum net outstanding: {fmt(compareDecimalStrings(activeMfgNetPayable, "0") > 0 ? activeMfgNetPayable : activeMfgCogs)}</p>
+                  <p className="text-[10px] text-slate-400 mt-0.5">Maximum payable outstanding: {fmt(activeMfgCogs)}</p>
                 )}
               </div>
 
@@ -2073,7 +2036,7 @@ const PayablesReceivables = ({ token }) => {
                   value={mfgPayForm.notes}
                   onChange={(e) => setMfgPayForm({ ...mfgPayForm, notes: e.target.value })}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl focus:ring-2 focus:ring-slate-900 outline-none"
-                  placeholder="e.g. Bank Transfer, Cheque, Batch Net Settlement"
+                  placeholder="e.g. Bank Transfer, Cheque, Batch Payment"
                 />
               </div>
 

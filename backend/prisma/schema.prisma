@@ -921,7 +921,7 @@ model PlatformFeatureConfig {
 
 model StorefrontContentConfig {
   id                    String   @id @default("default")
-  storeName             String   @default("Aashrit Corner") @db.VarChar(120)
+  storeName             String   @default("Haven") @db.VarChar(120)
   announcementPrimary   String   @default("Free shipping on orders over Rs 3,000") @db.VarChar(180)
   announcementSecondary String   @default("Made for everyday movement") @db.VarChar(180)
   logoImage             String?  @db.Text
@@ -1593,6 +1593,7 @@ model OrderExchangeRequest {
   priceDifference                  Decimal                    @default(0) @db.Decimal(20, 2)
   customerExchangeCharge           Decimal                    @default(0) @db.Decimal(20, 2)
   priceDifferenceSettlement        String                     @default("NOT_APPLICABLE") @db.VarChar(32)
+  customerSettlementAmountOverride Decimal?                   @db.Decimal(20, 2)
   priceDifferenceCodAmount         Decimal                    @default(0) @db.Decimal(20, 2)
   exchangeJournalEntryId           String?                    @db.VarChar(191)
   scrapJournalEntryId              String?                    @db.VarChar(191)

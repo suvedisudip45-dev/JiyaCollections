@@ -1,4 +1,4 @@
-# Aashrit Corner Admin Portal — UI/UX Architecture
+# Admin Portal — UI/UX Architecture
 
 ## Purpose and scope
 
@@ -36,7 +36,7 @@ Optimize for quick scanning, safe consequential actions, traceable status, and e
 ### Header
 
 - Sticky top bar, approximately 65px high.
-- Left: mobile navigation toggle, Aashrit Corner logo, brand name, and “Admin Management Console” label.
+- Left: mobile navigation toggle, backend-configured company logo/name, and “Admin Management Console” label.
 - Right: “Jump to a page” control, date in Nepal time on larger screens, notification bell, and account avatar menu.
 - The notification bell shows an unread count and a paginated dropdown; selecting an item marks it read and navigates to its in-app destination when one is provided.
 - The account menu shows administrator identity, profile image upload, and Log out. Logout revokes the session and clears local authentication.
@@ -291,4 +291,4 @@ Ask Stitch to provide:
 
 ### Copy/paste prompt
 
-> Redesign the Aashrit Corner Admin Management Console as a clear, calm and highly usable operations workspace. Use `ADMIN_UI_UX_ARCHITECTURE.md` as the source of truth for the current routes, screens, controls and workflow boundaries. This is a UI/UX-only enhancement: do not change backend APIs, business rules, fields, validation, status transitions, role/permission behavior, or remove or invent features. Regroup the existing routes using the proposed sidebar architecture, and provide a route-by-route mapping. Prioritize scannable operational tables, clear page headings and filters, grouped forms, contextual detail panels, safe confirmations, visible loading/empty/error states, readable financial data, and responsive layouts. Preserve the distinction between customer orders, returns, manufacturer production, distributor stock transfers, product stock, hub stock, inventory ledger, NCM delivery, and distributor self-delivery. Keep customer records search-first. Use the current slate/white/teal palette and accessible status labels. Deliver desktop, tablet and mobile variants plus reusable components and representative high-fidelity screens listed in Section 9. Separate any optional workflow suggestions from the requested visual redesign.
+> Redesign the Admin Management Console as a clear, calm and highly usable operations workspace. Use `ADMIN_UI_UX_ARCHITECTURE.md` as the source of truth for the current routes, screens, controls and workflow boundaries. This is a UI/UX-only enhancement: do not change backend APIs, business rules, fields, validation, status transitions, role/permission behavior, or remove or invent features. Regroup the existing routes using the proposed sidebar architecture, and provide a route-by-route mapping. Prioritize scannable operational tables, clear page headings and filters, grouped forms, contextual detail panels, safe confirmations, visible loading/empty/error states, readable financial data, and responsive layouts. Preserve the distinction between customer orders, returns, manufacturer production, distributor stock transfers, product stock, hub stock, inventory ledger, NCM delivery, and distributor self-delivery. Keep customer records search-first. Use the current slate/white/teal palette and accessible status labels. Deliver desktop, tablet and mobile variants plus reusable components and representative high-fidelity screens listed in Section 9. Separate any optional workflow suggestions from the requested visual redesign.

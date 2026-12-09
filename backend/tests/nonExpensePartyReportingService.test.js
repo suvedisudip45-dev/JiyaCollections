@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  calculateManufacturerDirectReceivableBalance,
   buildNonExpensePartyReport,
   calculateManufacturerDirectReceivableTotal,
   summarizePayablesAndReceivables,
@@ -29,7 +30,11 @@ test("direct manufacturer collection source total shares the report's Decimal ma
         orderType: "DIRECT_MANUFACTURER",
         directOrderType: "PHONE_ORDER",
         amount: "10.02",
-        items: [{ productId: "product-1", quantity: 1 }],
+        items: [{
+          productId: "product-1",
+          quantity: 1,
+          agreedUnitCogsVatInclusiveAtAcceptance: "9.50",
+        }],
       },
       {
         id: "direct-2",
@@ -42,7 +47,58 @@ test("direct manufacturer collection source total shares the report's Decimal ma
     ],
   });
 
-  assert.equal(total.toFixed(2), "18.05");
+  assert.equal(total.toFixed(2), "12.55");
+});
+
+test("direct manufacturer receivable balance uses accepted COGS and recorded collections", () => {
+  const balance = calculateManufacturerDirectReceivableBalance({
+    manufacturerId: "mfg-1",
+    products: [{ id: "product-1", costPrice: "80.00" }],
+    orders: [{
+      id: "direct-1",
+      manufacturerId: "mfg-1",
+      orderType: "DIRECT_MANUFACTURER",
+      directOrderType: "PHONE_ORDER",
+      amount: "50.00",
+      items: [{
+        productId: "product-1",
+        quantity: 1,
+        agreedUnitCogsVatInclusiveAtAcceptance: "20.00",
+      }],
+    }],
+    receivedAmount: "5.00",
+  });
+
+  assert.equal(balance.total.toFixed(2), "30.00");
+  assert.equal(balance.collected.toFixed(2), "5.00");
+  assert.equal(balance.outstanding.toFixed(2), "25.00");
+});
+
+test("direct manufacturer COGS is not synthesized as a platform payable", () => {
+  const report = buildNonExpensePartyReport({
+    manufacturers: [manufacturer()],
+    products: [{ id: "product-1", costPrice: "5.00" }],
+    orders: [
+      {
+        id: "direct-1",
+        manufacturerId: "mfg-1",
+        orderType: "DIRECT_MANUFACTURER",
+        directOrderType: "PHONE_ORDER",
+        amount: "50.00",
+        items: [{ productId: "product-1", quantity: 1 }],
+      },
+      {
+        id: "platform-1",
+        manufacturerId: "mfg-1",
+        orderType: "CUSTOMER",
+        amount: "20.00",
+        items: [{ productId: "product-1", quantity: 2 }],
+      },
+    ],
+  });
+
+  assert.equal(report.payables[0].totalAmount, "10.00");
+  assert.equal(report.receivables[0].totalAmount, "45.00");
 });
 
 test("manufacturer payable and receivable synthesis uses Decimal totals and reuses stored sources", () => {

@@ -17,6 +17,7 @@ import {
   submitApprovedExchange,
   verifyNcmExchangeReplacementItems,
 } from "../services/orderExchangeService.js";
+import { updateCustomerExchangeSettlementAmount } from "../services/returnExchangeAdminAmountService.js";
 import { processDistributorExchange } from "../services/distributorExchangeService.js";
 import {
   reviewDistributorExchangePaymentEvidence,
@@ -154,6 +155,28 @@ export const adminDecideExchangeRequest = async (req, res) => {
       replacementCodAmount: req.body.replacementCodAmount,
     });
     return res.json({ success: true, ...result });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+export const adminAdjustExchangeSettlementAmount = async (req, res) => {
+  try {
+    const request = await updateCustomerExchangeSettlementAmount({
+      requestId: req.params.id,
+      amount: req.body?.amount,
+      reason: req.body?.reason,
+      adminId: req.adminId,
+      actorContext: {
+        actorId: req.auth?.accountId,
+        actorRole: req.auth?.role,
+        portalSource: req.auth?.role || "ADMIN",
+        ipAddress: req.ip || null,
+        userAgent: req.headers["user-agent"] || null,
+        correlationId: req.correlationId || null,
+      },
+    });
+    return res.json({ success: true, request });
   } catch (error) {
     return sendError(res, error);
   }

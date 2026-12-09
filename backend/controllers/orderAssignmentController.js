@@ -697,7 +697,7 @@ export const runAllocationEngine = async (orderId, actorContext = {}) => {
         category: "ORDER_ASSIGNMENT",
         title: "New order assigned",
         message: `Order ${orderId} has been assigned to your distributor workspace.`,
-        href: `/orders/${encodeURIComponent(orderId)}`,
+        href: `/orders/${encodeURIComponent(createdAssignment.id)}`,
         entityType: "Order",
         entityId: orderId,
         dedupeKey: `ORDER_ASSIGNMENT:${orderId}:${selected.id}`,
@@ -2097,43 +2097,52 @@ const getAllAssignments = async (req, res) => {
 const getAssignmentById = async (req, res) => {
   try {
     const { id } = req.params;
-    const assignment = await prisma.orderAssignment.findUnique({
-      where: { id },
-      include: {
-        manufacturer: {
-          select: {
-            id: true,
-            name: true,
-            city: true,
-            phone: true,
-            qualityRating: true,
-            ncmPickupBranch: true,
-            pickupAddress: true,
-            pickupContactName: true,
-            pickupContactPhone: true,
-            pickupWindow: true,
-          },
+    const include = {
+      manufacturer: {
+        select: {
+          id: true,
+          name: true,
+          city: true,
+          phone: true,
+          qualityRating: true,
+          ncmPickupBranch: true,
+          pickupAddress: true,
+          pickupContactName: true,
+          pickupContactPhone: true,
+          pickupWindow: true,
         },
-        distributor: {
-          select: {
-            id: true,
-            name: true,
-            city: true,
-            province: true,
-            district: true,
-            phone: true,
-            ncmPickupBranch: true,
-            pickupAddress: true,
-            pickupContactName: true,
-            pickupContactPhone: true,
-            locations: {
-              where: { isActive: true },
-              select: { province: true, district: true },
-            },
+      },
+      distributor: {
+        select: {
+          id: true,
+          name: true,
+          city: true,
+          province: true,
+          district: true,
+          phone: true,
+          ncmPickupBranch: true,
+          pickupAddress: true,
+          pickupContactName: true,
+          pickupContactPhone: true,
+          locations: {
+            where: { isActive: true },
+            select: { province: true, district: true },
           },
         },
       },
+    };
+    let assignment = await prisma.orderAssignment.findUnique({
+      where: { id },
+      include,
     });
+
+    if (!assignment && req.distributorId) {
+      assignment = await prisma.orderAssignment.findFirst({
+        where: { orderId: id, distributorId: req.distributorId },
+        orderBy: { assignedAt: "desc" },
+        include,
+      });
+    }
 
     if (!assignment) {
       return res.status(404).json({ success: false, message: "Assignment not found" });

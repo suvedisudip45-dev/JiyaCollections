@@ -2,9 +2,11 @@ import React, { useState, useEffect, useMemo } from "react";
 import { useLocationLookups } from "../utils/locationLookups";
 import axios from "axios";
 import { backendUrl } from "../App";
+import { useBranding } from "../context/BrandingContext";
 
 const ShippingLabelModal = ({ order, orders = [], currency, onClose }) => {
   const { lookups: locationLookups, lookupError } = useLocationLookups(backendUrl);
+  const { storeName, logoImage } = useBranding();
   // Normalize order list: if orders array is provided, use it; otherwise wrap single order
   const orderList = useMemo(() => {
     if (orders && orders.length > 0) return orders;
@@ -20,7 +22,7 @@ const ShippingLabelModal = ({ order, orders = [], currency, onClose }) => {
 
   // Form state for creating/editing sender
   const [senderForm, setSenderForm] = useState({
-    name: "Aashrit Corner",
+    name: "Haven",
     phone: "",
     street: "",
     city: "Kathmandu",
@@ -29,6 +31,14 @@ const ShippingLabelModal = ({ order, orders = [], currency, onClose }) => {
     country: "Nepal",
     note: "Main Warehouse",
   });
+
+  useEffect(() => {
+    setSenderForm((previous) => (
+      !previous.name || previous.name === "Haven" || previous.name === "Aashrit Corner"
+        ? { ...previous, name: storeName }
+        : previous
+    ));
+  }, [storeName]);
 
   // Fetch customer loyalty mappings
   useEffect(() => {
@@ -223,7 +233,7 @@ const ShippingLabelModal = ({ order, orders = [], currency, onClose }) => {
           <div className="flex items-center justify-between border-b-2 border-black pb-1.5">
             <div>
               <h1 className="text-base font-black tracking-tight uppercase leading-none">
-                {activeSender?.name || "AASHRIT CORNER"}
+                {activeSender?.name === "Haven" || activeSender?.name === "Aashrit Corner" ? storeName : activeSender?.name || storeName}
               </h1>
               <p className="text-[9px] font-bold tracking-wider text-gray-700 uppercase mt-0.5">
                 Domestic Courier & Delivery Slip
@@ -271,8 +281,9 @@ const ShippingLabelModal = ({ order, orders = [], currency, onClose }) => {
                 FROM (Shipper / Warehouse):
               </p>
               <p className="font-bold text-[11px] leading-tight">
-                {activeSender?.name || "Aashrit Corner"}
+                {activeSender?.name === "Haven" || activeSender?.name === "Aashrit Corner" ? storeName : activeSender?.name || storeName}
               </p>
+              {logoImage && <img src={logoImage} alt="" className="my-1 h-7 max-w-20 object-contain object-left" />}
               <p className="leading-tight text-gray-800">{activeSender?.street}</p>
               <p className="leading-tight text-gray-800">
                 {activeSender?.city}, {activeSender?.state}
@@ -472,7 +483,7 @@ const ShippingLabelModal = ({ order, orders = [], currency, onClose }) => {
           </div>
 
           <div className="text-center text-[7px] text-gray-500 mt-1 uppercase tracking-widest">
-            Aashrit Corner • Order #{ord.orderReference} • Standard 4x6" Courier Label
+            {storeName} • Order #{ord.orderReference} • Standard 4x6" Courier Label
           </div>
         </div>
       </div>

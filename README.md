@@ -1,6 +1,6 @@
 <div align="center">
 
-# Aashrit Corner — Multi-Portal Commerce Repository
+# Haven — Multi-Portal Commerce Repository
 
 ### Customer storefront, business operations, manufacturer/distributor workspaces, and marketing portal
 
@@ -108,4 +108,4 @@ The initial Admin password must be supplied as `ADMIN_SEED_PASSWORD` through bac
 
 ## 📄 License
 
-Released under the [MIT License](./LICENSE). Built for the Aashrit Corner distributed commerce ecosystem.
+Released under the [MIT License](./LICENSE). Built for the Haven distributed commerce ecosystem.

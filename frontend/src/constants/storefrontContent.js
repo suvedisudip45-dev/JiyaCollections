@@ -1,4 +1,4 @@
-export const DEFAULT_STORE_NAME = "Aashrit Corner";
+export const DEFAULT_STORE_NAME = "Haven";
 
 export const getStorefrontName = (content) => (
   typeof content?.storeName === "string" && content.storeName.trim()

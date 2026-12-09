@@ -3,7 +3,7 @@ import { useManufacturer } from "../context/ManufacturerContext";
 import "./DistributorCourierSlip.css";
 
 const ShippingLabelModal = ({ order, orders = [], currency = "Rs.", onClose }) => {
-  const { manufacturer } = useManufacturer();
+  const { manufacturer, storefrontBranding } = useManufacturer();
 
   const orderList = useMemo(() => {
     if (orders && orders.length > 0) return orders;
@@ -14,7 +14,7 @@ const ShippingLabelModal = ({ order, orders = [], currency = "Rs.", onClose }) =
   const [previewIndex, setPreviewIndex] = useState(0);
 
   const senderInfo = {
-    name: manufacturer?.name || "Aashrit Corner Hub",
+    name: manufacturer?.name || `${storefrontBranding.storeName} Hub`,
     phone: manufacturer?.phone || "+977-9801234567",
     street: manufacturer?.address || "Hub Operations Facility",
     city: manufacturer?.city || "Kathmandu",
@@ -87,8 +87,9 @@ const ShippingLabelModal = ({ order, orders = [], currency = "Rs.", onClose }) =
           <div className="flex justify-between items-start border-b-2 border-slate-900 pb-3">
             <div>
               <span className="text-xl font-black tracking-tight text-slate-900 block">
-                AASHRIT CORNER
+                {storefrontBranding.storeName.toUpperCase()}
               </span>
+              {storefrontBranding.logoImage && <img src={storefrontBranding.logoImage} alt="" className="mb-1 h-8 max-w-24 object-contain object-left" />}
               <span className="text-[10px] font-bold tracking-wider uppercase">
                 Regional Hub: {senderInfo.city}
               </span>

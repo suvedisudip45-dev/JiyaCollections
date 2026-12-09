@@ -201,17 +201,18 @@ const getManufacturerOrderCosts = ({ manufacturers, orders, products, manufactur
       const quantity = asStoredDecimal(item.quantity || 1, "Order quantity");
       const productId = item.productId || item._id || item.id;
       const itemManufacturerId = item.manufacturerId || orderManufacturerId;
+      const acceptedCost = item.agreedUnitCogsVatInclusiveAtAcceptance ??
+        item.legacyUnitCogsVatInclusiveAtAcceptance;
       const customCost = agreedCosts.get(`${itemManufacturerId}_${productId}`);
       const fallbackCost = productCosts.get(productId) || accountingDecimal("0");
-      const unitCost = customCost && compareDecimals(customCost, "0") > 0 ? customCost : fallbackCost;
+      const unitCost = acceptedCost !== null && acceptedCost !== undefined
+        ? asStoredDecimal(acceptedCost, "Accepted manufacturer COGS")
+        : customCost && compareDecimals(customCost, "0") > 0
+          ? customCost
+          : fallbackCost;
       orderCost = addDecimals(orderCost, multiplyDecimals(quantity, unitCost));
     }
     orderCost = quantizeNprAmount(orderCost.toString());
-
-    const currentCogs = cogsByManufacturer.get(orderManufacturerId);
-    if (currentCogs !== undefined) {
-      cogsByManufacturer.set(orderManufacturerId, addDecimals(currentCogs, orderCost));
-    }
 
     const isDirect = order.orderType === "DIRECT_MANUFACTURER" &&
       ["PHONE_ORDER", "HUB_VISIT"].includes(order.directOrderType);
@@ -222,6 +223,11 @@ const getManufacturerOrderCosts = ({ manufacturers, orders, products, manufactur
         orderManufacturerId,
         addDecimals(directReceivableByManufacturer.get(orderManufacturerId), maxZero(margin)),
       );
+    } else {
+      const currentCogs = cogsByManufacturer.get(orderManufacturerId);
+      if (currentCogs !== undefined) {
+        cogsByManufacturer.set(orderManufacturerId, addDecimals(currentCogs, orderCost));
+      }
     }
   }
   return { cogsByManufacturer, directReceivableByManufacturer };
@@ -240,6 +246,27 @@ export const calculateManufacturerDirectReceivableTotal = ({
     manufacturerInventories,
   });
   return directReceivableByManufacturer.get(manufacturerId);
+};
+
+export const calculateManufacturerDirectReceivableBalance = ({
+  manufacturerId,
+  orders = [],
+  products = [],
+  manufacturerInventories = [],
+  receivedAmount = "0",
+}) => {
+  const total = calculateManufacturerDirectReceivableTotal({
+    manufacturerId,
+    orders,
+    products,
+    manufacturerInventories,
+  });
+  const collected = asStoredDecimal(receivedAmount, "Manufacturer direct margin collected amount");
+  return {
+    total,
+    collected,
+    outstanding: maxZero(subtractDecimals(total, collected)),
+  };
 };
 
 const getManufacturerPaidAmounts = ({ manufacturers, supplierCashOutflows, payables }) => {
@@ -276,47 +303,46 @@ const getManufacturerPaidAmounts = ({ manufacturers, supplierCashOutflows, payab
   return paidByManufacturer;
 };
 
-const synthesizeManufacturerPayables = ({ payables, manufacturers, cogsByManufacturer, paidByManufacturer, asOfDate }) => {
+const synthesizeManufacturerPayables = ({ payables, manufacturers, cogsByManufacturer, paidByManufacturer }) => {
   for (const manufacturer of manufacturers) {
+    const existingIndex = payables.findIndex(
+      (row) => row.referenceType === "MANUFACTURER_COGS" && row.referenceId === manufacturer.id,
+    );
+    if (existingIndex >= 0) continue;
+
     const total = cogsByManufacturer.get(manufacturer.id) || accountingDecimal("0");
     const paid = quantizeNprAmount(
       (paidByManufacturer.get(manufacturer.id) || accountingDecimal("0")).toString(),
     );
     const remaining = maxZero(quantizeNprAmount(subtractDecimals(total, paid).toString()));
-    const existingIndex = payables.findIndex(
-      (row) => row.referenceType === "MANUFACTURER_COGS" && row.referenceId === manufacturer.id,
-    );
-    const prior = existingIndex >= 0 ? payables[existingIndex] : null;
     const status = compareDecimals(remaining, "0") === 0 && compareDecimals(total, "0") > 0
       ? "SETTLED"
       : compareDecimals(paid, "0") > 0
         ? "PARTIALLY_PAID"
         : "UNPAID";
     const row = {
-      ...(prior || {}),
-      id: prior?.id || `AP-MFG-${manufacturer.id}`,
+      id: `AP-MFG-${manufacturer.id}`,
       title: `Manufacturer Payable - ${manufacturer.name}`,
-      payeeName: prior?.payeeName || manufacturer.name,
-      category: prior?.category || "SUPPLIER_INVOICE",
+      payeeName: manufacturer.name,
+      category: "SUPPLIER_INVOICE",
       referenceType: "MANUFACTURER_COGS",
       referenceId: manufacturer.id,
       totalAmount: amountString(total),
       paidAmount: amountString(paid),
-      creditAppliedAmount: amountString(prior?.creditAppliedAmount ?? "0"),
+      creditAppliedAmount: amountString("0"),
       remainingBalance: amountString(remaining),
-      dueDate: prior?.dueDate || null,
-      invoiceNumber: prior?.invoiceNumber || `COGS-${manufacturer.id.slice(0, 6).toUpperCase()}`,
+      dueDate: null,
+      invoiceNumber: `COGS-${manufacturer.id.slice(0, 6).toUpperCase()}`,
       status,
-      priority: prior?.priority || "HIGH",
+      priority: "HIGH",
       notes: "Manufacturer orders are payable at approved COGS.",
-      settlementHistory: prior?.settlementHistory || [],
-      createdAt: prior?.createdAt || new Date(),
-      updatedAt: prior?.updatedAt || new Date(),
+      settlementHistory: [],
+      createdAt: new Date(),
+      updatedAt: new Date(),
       isPartyBalance: true,
-      isOverdue: isPastDue({ dueDate: prior?.dueDate, remainingBalance: remaining, status, asOfDate }),
+      isOverdue: false,
     };
-    if (existingIndex >= 0) payables[existingIndex] = row;
-    else if (compareDecimals(total, "0") > 0 || compareDecimals(paid, "0") > 0) payables.push(row);
+    if (compareDecimals(total, "0") > 0 || compareDecimals(paid, "0") > 0) payables.push(row);
   }
 };
 
@@ -464,7 +490,6 @@ export const buildNonExpensePartyReport = ({
     manufacturers,
     cogsByManufacturer,
     paidByManufacturer,
-    asOfDate: asOf,
   });
   synthesizeManufacturerReceivables({
     receivables: reportedReceivables,

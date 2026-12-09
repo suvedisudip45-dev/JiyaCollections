@@ -263,8 +263,13 @@ not grant these permissions to manufacturer workspaces.
 Factory quantities come from current `InventoryBalance` records at platform
 factory locations. Production history displays material/GSM and batch plan,
 MOQ, approved unit COGS, overhead, actual/good quantities, and QA. Finance
-combines the existing manufacturer settlement summary with receivables linked
-to the manufacturer accounting party; transaction history uses journal lines.
+reports accounting-document receivables separately from direct-sales margin
+receivables. The manufacturer finance summary distinguishes selected-period
+activity from current posted payable/receivable balances; COGS payouts and
+direct-margin collections are settled independently, with no automatic offset.
+Direct-sale margin calculations prefer the per-item COGS snapshot accepted with
+the order over current product or inventory costs. Transaction history uses
+journal lines.
 The profile editor reuses the existing update API for business/contact,
 pickup, and contract-date fields. Email updates also synchronize the linked
 login account; contract/account status changes remain on the existing
@@ -1203,7 +1208,7 @@ story/template delivery records.
   - Stepwise status progression workflow: `Dispatched` $\rightarrow$ `On The Way` $\rightarrow$ `Delivered`.
   - Self-delivery return QA modal with restock vs. damage write-off sorting.
 - **Distributor Financial Dashboard (`manufacturer/src/pages/DistributorFinanceDashboard.jsx`)**:
-  - Minimalist KPI cards: Net Payable, Gross Earnings, Bonuses/Incentives, and Deductions; gross delivery earnings include distributor self-delivery only, never NCM carrier deliveries.
+  - Shows gross earnings still owed separately from the amount available to request after pending settlements; gross delivery earnings include distributor self-delivery only, never NCM carrier deliveries.
   - Instant inclusive/exclusive compensation display toggle; the rate-card VAT setting is not proof of verified input VAT or statutory distributor tax status.
   - Interactive **"Ask for Settlement"** modal caps the request at available net settlement balance; the backend independently validates the amount and reserves it transactionally.
 - **Admin Distributor Management (`admin/src/pages/DistributorApplications.jsx`)**:

@@ -43,6 +43,7 @@ import {
   canAutomaticallyCreateNcmExchange,
   compareNcmReplacementItems,
 } from "./ncmExchangeReplacementVerification.js";
+import { getNcmCustomerRecipient } from "./ncmExchangeRecipient.js";
 import { resolveOrderTaxPoint, resolveOutputVatRatePercent } from "./sellerTaxProfileService.js";
 import {
   confirmHeldExchangeItemsDelivered,
@@ -115,31 +116,6 @@ const resolveNcmExchangeReplacementCodAmount = async (tx, request) => {
   });
   if (legacyDistributorCollection) return 0;
   return Number(new Prisma.Decimal(String(request.priceDifferenceCodAmount ?? settlementAmount)).toFixed(2));
-};
-
-const getNcmCustomerRecipient = (order) => {
-  let address = order?.address;
-  if (typeof address === "string") {
-    try {
-      address = JSON.parse(address);
-    } catch {
-      address = null;
-    }
-  }
-  const name = String(address?.name || `${address?.firstName || ""} ${address?.lastName || ""}`).trim();
-  const phone = String(address?.phone || "").trim();
-  const recipientAddress = [
-    address?.ncmCoveredArea,
-    address?.street || address?.address,
-  ].map((part) => String(part || "").trim()).filter(Boolean).join(", ");
-  if (!name || !phone || !recipientAddress) {
-    throw fail(
-      "The original customer delivery recipient is incomplete and the NCM replacement label cannot be verified.",
-      "NCM_EXCHANGE_REPLACEMENT_RECIPIENT_INCOMPLETE",
-      502,
-    );
-  }
-  return { name, phone, address: recipientAddress };
 };
 
 const getNcmCustomerAddress = (order) => {
@@ -894,6 +870,7 @@ export const listCustomerExchangeRequests = ({ customerId, orderId }) => prisma.
     priceDifferenceSettlement: true,
     priceDifferenceCodAmount: true,
     customerExchangeCharge: true,
+    customerSettlementAmountOverride: true,
     exchangeJournalEntryId: true,
     scrapJournalEntryId: true,
     taxCreditNoteNumber: true,
@@ -2565,6 +2542,9 @@ export const verifyNcmExchangeReplacementItems = async ({
     !["NCM_CREATED", "IN_PROGRESS", "RETURN_PICKUP_COMPLETE", "RETURN_RECEIVED", "INSPECTED"].includes(request.status)
   ) {
     throw fail("Only an active NCM exchange with a replacement waybill can be verified.", "NCM_REPLACEMENT_NOT_VERIFIABLE", 409);
+  }
+  if (request.ncmReplacementVerificationStatus === "COD_UPDATE_PENDING") {
+    throw fail("An NCM replacement COD update is unresolved. Reconcile that update before verifying the replacement again.", "NCM_EXCHANGE_COD_UPDATE_IN_PROGRESS", 409);
   }
   if (request.ncmReplacementVerificationStatus === "VERIFIED") {
     return { request, duplicate: true };

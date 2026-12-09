@@ -1,6 +1,7 @@
 import { v2 as cloudinary } from "cloudinary";
 import { unlink } from "node:fs/promises";
 import { getStorefrontContent, updateStorefrontContent } from "../services/storefrontContentService.js";
+import { invalidateStorefrontRedisCache } from "../services/storefrontRedisCache.js";
 
 export const getPublicStorefrontContent = async (_req, res) => {
   try {
@@ -14,6 +15,11 @@ export const getPublicStorefrontContent = async (_req, res) => {
 export const saveStorefrontContent = async (req, res) => {
   try {
     const content = await updateStorefrontContent(req.body || {});
+    try {
+      await invalidateStorefrontRedisCache();
+    } catch (error) {
+      console.error("Storefront content was saved, but its cache could not be invalidated:", error);
+    }
     return res.json({ success: true, message: "Storefront content updated.", content });
   } catch (error) {
     console.error("Error updating storefront content:", error);
