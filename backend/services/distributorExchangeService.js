@@ -1,10 +1,14 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
-import { ensureInventoryLocation, applyInventoryMovement } from "./inventoryLedgerService.js";
-import { syncProductStock } from "./stockSyncService.js";
 import { postOrderExchangeAccounting } from "./accountingPostingEngine.js";
 import { accrueDistributorServiceCharge } from "./distributorServiceEarningService.js";
 import { releaseMarketingCardExchangeLock } from "./marketingCardRewardSuspensionService.js";
+import { getExchangeCustomerSettlementAmount } from "./exchangeCustomerSettlement.js";
+import {
+  consumeExchangeReplacementInventory,
+  receiveExchangeItemsIntoHold,
+  restockExchangeItemsFromHold,
+} from "./exchangeInventoryService.js";
 
 const parseArray = (value) => {
   if (Array.isArray(value)) return value;
@@ -77,78 +81,6 @@ const validateInspectionItems = (requestedItems, inspectedItems) => {
   return [...normalizedItems.values()];
 };
 
-const consumeReservedReplacementStock = async ({ tx, request, reservations, actorId }) => {
-  if (!Array.isArray(reservations) || reservations.length === 0) {
-    throw fail("The approved replacement stock reservation could not be found.", "EXCHANGE_RESERVATION_MISSING", 409);
-  }
-  const requested = new Map();
-  for (const item of parseArray(request.replacementItems).length ? parseArray(request.replacementItems) : parseArray(request.items)) {
-    const key = itemKey(item);
-    requested.set(key, (requested.get(key) || 0) + Number(item.quantity || 0));
-  }
-  const products = new Set();
-  const allocated = new Map();
-  for (const reservation of reservations) {
-    const sku = await tx.inventorySku.findUnique({
-      where: { id: reservation.inventorySkuId },
-      select: { productId: true, sizeKey: true, colorKey: true, isActive: true },
-    });
-    if (!sku?.isActive) throw fail("A reserved replacement SKU is no longer active.", "EXCHANGE_REPLACEMENT_SKU_MISSING", 409);
-    const key = itemKey({ productId: sku.productId, size: sku.sizeKey, color: sku.colorKey });
-    allocated.set(key, (allocated.get(key) || 0) + Number(reservation.quantity || 0));
-    products.add(sku.productId);
-  }
-  if (requested.size !== allocated.size || [...requested].some(([key, quantity]) => allocated.get(key) !== quantity)) {
-    throw fail("The recorded stock reservation does not match the approved replacement items.", "EXCHANGE_RESERVATION_MISMATCH", 409);
-  }
-
-  for (const reservation of reservations) {
-    const balance = await tx.inventoryBalance.findUnique({
-      where: {
-        locationId_inventorySkuId: {
-          locationId: reservation.locationId,
-          inventorySkuId: reservation.inventorySkuId,
-        },
-      },
-    });
-    const quantity = Number(reservation.quantity);
-    if (!balance || balance.quantityOnHand < quantity || balance.reservedQuantity < quantity) {
-      throw fail("Reserved replacement stock is no longer available at the distributor hub.", "EXCHANGE_RESERVATION_UNAVAILABLE", 409);
-    }
-    const updated = await tx.inventoryBalance.updateMany({
-      where: {
-        id: balance.id,
-        quantityOnHand: balance.quantityOnHand,
-        reservedQuantity: balance.reservedQuantity,
-      },
-      data: {
-        quantityOnHand: { decrement: quantity },
-        reservedQuantity: { decrement: quantity },
-      },
-    });
-    if (updated.count !== 1) throw fail("Replacement stock changed during dispatch. Retry the action.", "EXCHANGE_STOCK_CONFLICT", 409);
-    await tx.inventoryLedgerEntry.create({
-      data: {
-        inventorySkuId: reservation.inventorySkuId,
-        sourceLocationId: reservation.locationId,
-        destinationLocationId: null,
-        quantity,
-        movementType: "FULFILLMENT",
-        inventoryOwner: "PLATFORM",
-        referenceType: "EXCHANGE",
-        referenceId: request.id,
-        idempotencyKey: `EXCHANGE_REPLACEMENT:${request.id}:${reservation.inventorySkuId}:${reservation.locationId}`,
-        actorId,
-        actorRole: "DISTRIBUTOR",
-        reason: `Distributor exchange replacement dispatched for request ${request.id}`,
-      },
-    });
-  }
-  await Promise.all([...products].map((productId) =>
-    syncProductStock(productId, { client: tx, throwOnError: true })
-  ));
-};
-
 export const processDistributorExchange = async ({
   requestId,
   distributorId,
@@ -181,70 +113,16 @@ export const processDistributorExchange = async ({
       if (damagedItems.length && reason.length < 3) {
         throw fail("Add inspection notes when any returned item is marked damaged.", "EXCHANGE_DAMAGE_NOTES_REQUIRED");
       }
-
-      const stockLocation = await ensureInventoryLocation(tx, {
-        kind: "DISTRIBUTOR",
-        name: `Distributor ${distributorId} stock`,
+      const custody = await receiveExchangeItemsIntoHold({
+        tx,
+        requestId: request.id,
         distributorId,
+        items,
+        actorId,
+        actorRole: "DISTRIBUTOR",
+        purpose: "OLD_ITEM",
+        reason: `Distributor received and inspected the old exchange item: ${reason || "No damage noted."}`,
       });
-      const damagedLocation = damagedItems.length ? await ensureInventoryLocation(tx, {
-        kind: "DAMAGED",
-        name: `Distributor ${distributorId} damaged stock`,
-        distributorId,
-      }) : null;
-      const inventoryChanges = [];
-      const affectedProducts = new Set();
-      for (const item of items) {
-        const sizeKey = normalized(item.size);
-        const colorKey = normalized(item.color);
-        const sku = await tx.inventorySku.findUnique({
-          where: { productId_sizeKey_colorKey: { productId: item.productId, sizeKey, colorKey } },
-          select: { id: true, isActive: true },
-        });
-        if (!sku?.isActive) {
-          throw fail(`Inventory SKU is missing or inactive for returned product ${item.productId}.`, "EXCHANGE_RETURN_SKU_MISSING", 409);
-        }
-        const damaged = String(item.condition).toUpperCase() === "DAMAGED";
-        const destination = damaged ? damagedLocation : stockLocation;
-        const movementType = damaged ? "DAMAGE" : "RETURN";
-        const quantity = Number(item.quantity);
-        await applyInventoryMovement(tx, {
-          inventorySkuId: sku.id,
-          destinationLocationId: destination.id,
-          quantity,
-          movementType,
-          inventoryOwner: "PLATFORM",
-          referenceType: "EXCHANGE_RETURN",
-          referenceId: request.id,
-          idempotencyKey: `EXCHANGE_RETURN:${request.id}:${sku.id}:${destination.id}`,
-          actorId,
-          actorRole: "DISTRIBUTOR",
-          reason: damaged
-            ? `Exchange return inspection found damage: ${reason}`
-            : `Distributor received approved exchange return ${request.id}`,
-        });
-        inventoryChanges.push({ productId: item.productId, quantity, condition: damaged ? "DAMAGED" : "GOOD" });
-        affectedProducts.add(item.productId);
-        if (damaged) {
-          await tx.inventoryDiscrepancy.create({
-            data: {
-              distributorId,
-              inventoryLocationId: damagedLocation.id,
-              inventorySkuId: sku.id,
-              discrepancyType: "OTHER_DAMAGE",
-              quantity,
-              status: "OPEN",
-              reportedBy: actorId,
-              reportedByRole: "DISTRIBUTOR",
-              details: `Exchange ${request.id} return inspection: ${reason}`,
-              idempotencyKey: `EXCHANGE_RETURN_DAMAGE:${request.id}:${sku.id}`,
-            },
-          });
-        }
-      }
-      await Promise.all([...affectedProducts].map((productId) =>
-        syncProductStock(productId, { client: tx, throwOnError: true })
-      ));
       const now = new Date();
       const updated = await tx.orderExchangeRequest.update({
         where: { id: request.id },
@@ -256,6 +134,7 @@ export const processDistributorExchange = async ({
           inspectionResult: damagedItems.length ? "DAMAGED" : "RESTOCKABLE",
           inspectionNotes: String(notes || "").trim() || null,
           replacementStatus: "READY_FOR_DISPATCH",
+          returnItemHoldAt: now,
         },
       });
       await addEvent(tx, {
@@ -265,7 +144,11 @@ export const processDistributorExchange = async ({
         toStatus: updated.status,
         actorId,
         reason: reason || "Returned items received and inspected by distributor.",
-        metadata: { inspectedItems: items, inventoryChanges },
+        metadata: {
+          inspectedItems: items,
+          custodyTransferId: custody.transfer.id,
+          holdLocationId: custody.transfer.destinationLocationId,
+        },
       });
       return updated;
     }
@@ -291,7 +174,13 @@ export const processDistributorExchange = async ({
         select: { metadata: true },
       });
       const reservations = approval?.metadata?.replacementReservations;
-      await consumeReservedReplacementStock({ tx, request, reservations, actorId });
+      await consumeExchangeReplacementInventory({
+        tx,
+        request,
+        reservations,
+        actorId,
+        actorRole: "DISTRIBUTOR",
+      });
       const now = new Date();
       const updated = await tx.orderExchangeRequest.update({
         where: { id: request.id },
@@ -318,9 +207,9 @@ export const processDistributorExchange = async ({
     if (request.replacementStatus !== "DISPATCHED" || !request.replacementStockConsumedAt) {
       throw fail("Dispatch the replacement before marking it delivered.", "EXCHANGE_REPLACEMENT_NOT_DISPATCHED", 409);
     }
-    const priceDifference = new Prisma.Decimal(String(request.priceDifference || 0)).toDecimalPlaces(2);
-    if (!priceDifference.isZero()) {
-      const eventType = priceDifference.isPositive()
+    const settlementAmount = getExchangeCustomerSettlementAmount(request);
+    if (!settlementAmount.isZero()) {
+      const eventType = settlementAmount.isPositive()
         ? "EXCHANGE_UPGRADE_COLLECTION"
         : "EXCHANGE_DOWNGRADE_REFUND";
       const paymentEvidence = await tx.distributorCashEvent.findFirst({
@@ -332,9 +221,9 @@ export const processDistributorExchange = async ({
         },
         select: { amount: true },
       });
-      if (!paymentEvidence || !new Prisma.Decimal(String(paymentEvidence.amount)).equals(priceDifference.abs())) {
+      if (!paymentEvidence || !new Prisma.Decimal(String(paymentEvidence.amount)).equals(settlementAmount.abs())) {
         throw fail(
-          "Admin must verify exact-amount exchange collection or refund evidence before you can mark the replacement delivered.",
+          "Admin must verify exact-amount exchange collection or refund evidence, including the customer exchange charge, before you can mark the replacement delivered.",
           "EXCHANGE_PAYMENT_NOT_VERIFIED",
           409,
         );
@@ -350,6 +239,21 @@ export const processDistributorExchange = async ({
         completedAt: now,
       },
     });
+    if (request.returnItemHoldAt) {
+      const inspection = await tx.orderExchangeEvent.findFirst({
+        where: { exchangeRequestId: request.id, eventType: "DISTRIBUTOR_RETURN_INSPECTED" },
+        orderBy: { occurredAt: "desc" },
+        select: { metadata: true },
+      });
+      await restockExchangeItemsFromHold({
+        tx,
+        request,
+        items: inspection?.metadata?.inspectedItems || [],
+        actorId,
+        actorRole: "DISTRIBUTOR",
+        purpose: "EXCHANGE_COMPLETED",
+      });
+    }
     await releaseMarketingCardExchangeLock({
       client: tx,
       cardId: request.cardId,

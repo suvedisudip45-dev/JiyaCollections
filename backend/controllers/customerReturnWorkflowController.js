@@ -10,12 +10,17 @@ import {
   markCustomerReturnRefunded,
   reconcileCustomerReturnNcmStatus,
   retryNcmCustomerReturn,
+  resolveCustomerReturnException,
   resolveUnknownCustomerReturn,
 } from "../services/customerReturnWorkflowService.js";
 import {
+  requestDistributorRefundAdjustment,
   reviewDistributorCustomerRefund,
+  reviewDistributorRefundAdjustment,
+  submitDistributorCustomerRefund,
 } from "../services/distributorReturnRefundService.js";
 import { requestAccountingActionApproval } from "../services/accountingActionApprovalService.js";
+import { deleteEvidenceImage, uploadEvidenceImage } from "../utils/evidenceImageUpload.js";
 
 const sendError = (res, error) => res.status(error.statusCode || error.status || 400).json({
   success: false,
@@ -185,6 +190,70 @@ export const adminReviewDistributorCustomerRefund = async (req, res) => {
   }
 };
 
+export const distributorRequestRefundAdjustment = async (req, res) => {
+  try {
+    const distributorId = req.distributorId || req.auth?.distributorId;
+    if (!distributorId) {
+      return res.status(403).json({ success: false, code: "DISTRIBUTOR_PROFILE_REQUIRED", message: "An approved distributor profile is required." });
+    }
+    const result = await requestDistributorRefundAdjustment({
+      distributorId,
+      returnId: req.params.id,
+      amount: req.body?.amount,
+      reason: req.body?.reason,
+      idempotencyKey: req.body?.idempotencyKey || req.headers?.["idempotency-key"],
+      recordedByAccountId: req.auth?.accountId || req.auth?.userId || null,
+      actorContext: actorContextFromRequest(req),
+    });
+    return res.status(result.isReplay ? 200 : 201).json(result);
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+export const distributorSubmitCustomerRefund = async (req, res) => {
+  let uploadedEvidence;
+  try {
+    const distributorId = req.distributorId || req.auth?.distributorId;
+    if (!distributorId) {
+      return res.status(403).json({ success: false, code: "DISTRIBUTOR_PROFILE_REQUIRED", message: "An approved distributor profile is required." });
+    }
+    uploadedEvidence = await uploadEvidenceImage(req.file, "aama_financial_evidence/customer_refunds");
+    const result = await submitDistributorCustomerRefund({
+      distributorId,
+      returnId: req.params.id,
+      amount: req.body?.amount,
+      paymentMethod: req.body?.paymentMethod,
+      externalReference: req.body?.externalReference,
+      evidenceUrl: uploadedEvidence.secure_url,
+      idempotencyKey: req.body?.idempotencyKey || req.headers?.["idempotency-key"],
+      recordedByAccountId: req.auth?.accountId || req.auth?.userId || null,
+    });
+    if (result.isReplay && uploadedEvidence?.public_id) {
+      await deleteEvidenceImage(uploadedEvidence.public_id);
+    }
+    return res.status(result.isReplay ? 200 : 201).json(result);
+  } catch (error) {
+    if (uploadedEvidence?.public_id) await deleteEvidenceImage(uploadedEvidence.public_id);
+    return sendError(res, error);
+  }
+};
+
+export const adminReviewDistributorRefundAdjustment = async (req, res) => {
+  try {
+    const result = await reviewDistributorRefundAdjustment({
+      returnId: req.params.id,
+      decision: req.body?.decision,
+      reviewNotes: req.body?.reviewNotes,
+      reviewerAccountId: req.auth?.accountId || req.auth?.userId || null,
+      actorContext: actorContextFromRequest(req),
+    });
+    return res.status(200).json(result);
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
 export const adminSettleDistributorRefundPayable = async (req, res) => {
   try {
     const result = await requestAccountingActionApproval({
@@ -237,6 +306,22 @@ export const adminReconcileCustomerReturnNcmStatus = async (req, res) => {
       success: true,
       ...result,
     });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+export const adminResolveCustomerReturnException = async (req, res) => {
+  try {
+    const returnRecord = await resolveCustomerReturnException({
+      returnId: req.params.id,
+      adminId: req.adminId,
+      actorContext: actorContextFromRequest(req),
+      action: req.body?.action,
+      reason: req.body?.reason,
+      evidenceReference: req.body?.evidenceReference,
+    });
+    return res.json({ success: true, returnRecord });
   } catch (error) {
     return sendError(res, error);
   }

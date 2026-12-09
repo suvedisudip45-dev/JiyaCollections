@@ -13,21 +13,31 @@ export const postAdminCustomerRefundAccounting = async ({
   if (!client || !returnRecord?.id) {
     throw fail("A transaction and saved customer return are required to post its refund.", "RETURN_REFUND_CONTEXT_REQUIRED");
   }
+  if (returnRecord.refundPayer === "DISTRIBUTOR") {
+    throw fail("A distributor-funded return must not create a customer refund payable; verify the distributor payment first.", "DISTRIBUTOR_REFUND_ACCOUNTING_REQUIRED");
+  }
   const refundAmount = new Prisma.Decimal(String(
     returnRecord.approvedRefundAmount ?? returnRecord.totalRefundAmount ?? 0,
   )).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   if (!refundAmount.isFinite() || refundAmount.isNegative()) {
     throw fail("Approved customer refund must be a non-negative amount.", "RETURN_REFUND_AMOUNT_INVALID");
   }
+  const exchangeSettlement = returnRecord.refundPolicySnapshot?.exchangeSettlement || null;
+  const customerPayableAmount = new Prisma.Decimal(String(
+    exchangeSettlement?.customerPayableAmount ?? refundAmount,
+  )).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  if (!customerPayableAmount.isFinite() || customerPayableAmount.isNegative()) {
+    throw fail("Customer refund payable must be a non-negative amount.", "RETURN_REFUND_AMOUNT_INVALID");
+  }
 
   let payable = null;
   const customerName = returnRecord.customerName || "Customer";
-  if (refundAmount.greaterThan(0)) {
+  if (customerPayableAmount.greaterThan(0)) {
     payable = await client.accountPayable.findFirst({
       where: { referenceType: "CUSTOMER_REFUND", referenceId: returnRecord.id },
     });
     if (payable) {
-      if (!new Prisma.Decimal(String(payable.totalAmount)).equals(refundAmount)) {
+      if (!new Prisma.Decimal(String(payable.totalAmount)).equals(customerPayableAmount)) {
         throw fail("The existing customer refund payable does not match the approved refund amount.", "RETURN_REFUND_PAYABLE_MISMATCH");
       }
     } else {
@@ -38,12 +48,14 @@ export const postAdminCustomerRefundAccounting = async ({
           category: "OPERATING_EXPENSE",
           referenceType: "CUSTOMER_REFUND",
           referenceId: returnRecord.id,
-          totalAmount: refundAmount,
+          totalAmount: customerPayableAmount,
           paidAmount: 0,
-          remainingBalance: refundAmount,
+          remainingBalance: customerPayableAmount,
           status: "UNPAID",
           priority: "HIGH",
-          notes: "Admin-approved customer refund. Settle this payable to pay the customer.",
+          notes: exchangeSettlement
+            ? "Admin-approved exchange-to-return refund, net of verified exchange settlement. Settle this payable to pay the customer."
+            : "Admin-approved customer refund. Settle this payable to pay the customer.",
         },
       });
     }
@@ -54,7 +66,8 @@ export const postAdminCustomerRefundAccounting = async ({
     totalRefundAmount: refundAmount,
     restockedInventoryCost,
     damagedInventoryCost,
-  }, { recordAsPayable: true, client });
+    exchangeSettlement,
+  }, { recordAsPayable: true, client, exchangeSettlement });
 
   return { payable, journalEntry };
 };

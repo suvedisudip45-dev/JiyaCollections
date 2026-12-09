@@ -3,10 +3,15 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { createExchangeOrder, createOrderComment, extractNcmDeliveryCharge, getNcmErrorMessage, getNcmResponseRejection, getOrder, getOrderStatus } from "./ncmClient.js";
 import { syncProductStock } from "./stockSyncService.js";
+import { postAdminCustomerRefundAccounting } from "./customerRefundAccountingService.js";
+import { calculateCustomerReturnRefundPolicy } from "./customerReturnWorkflowService.js";
 import { getOriginalDeliveryDistributorId, resolveReturnExchangeRoute } from "./returnExchangeRouting.js";
+import { cancelUnfulfilledMarketingCardGiftForReturn } from "./giftService.js";
+import { recordSystemAudit } from "./auditService.js";
 import {
   getMarketingCardRewardSnapshot,
   releaseMarketingCardExchangeLock,
+  suspendMarketingCardRewardForReturn,
 } from "./marketingCardRewardSuspensionService.js";
 import {
   buildNcmDistributorPickupRedirectPayload,
@@ -32,14 +37,37 @@ import {
   ACTIVE_EXCHANGE_CLAIM_STATES,
   lockAndGetOrderReturnExchangeClaims,
 } from "./returnExchangeClaims.js";
+import { getExchangeCustomerSettlementAmount } from "./exchangeCustomerSettlement.js";
 import {
   canAutomaticallyCreateNcmExchange,
   compareNcmReplacementItems,
 } from "./ncmExchangeReplacementVerification.js";
+import { resolveOrderTaxPoint, resolveOutputVatRatePercent } from "./sellerTaxProfileService.js";
+import {
+  confirmHeldExchangeItemsDelivered,
+  consumeExchangeReplacementInventory,
+  dispatchHeldExchangeItemsToCustomer,
+  receiveExchangeItemsIntoHold,
+  releaseExchangeReplacementInventory,
+  reserveExchangeReplacementInventory,
+  restockExchangeItemsFromHold,
+} from "./exchangeInventoryService.js";
 
 const ACTIVE_STATUSES = ACTIVE_EXCHANGE_CLAIM_STATES;
 const REASONS = new Set(["SIZE_OR_FIT", "DEFECTIVE", "WRONG_ITEM", "DAMAGED_IN_TRANSIT", "STITCHING_DEFECT", "THREADING_ISSUE", "OTHER"]);
 const WARRANTY_REASONS = new Set(["STITCHING_DEFECT", "THREADING_ISSUE"]);
+
+const parseCustomerExchangeCharge = (value) => {
+  const raw = String(value ?? "0").trim();
+  if (!/^\d{1,18}(?:\.\d{1,2})?$/.test(raw)) {
+    throw fail("Customer exchange charge must be a non-negative amount with no more than two decimal places.", "INVALID_EXCHANGE_CUSTOMER_CHARGE");
+  }
+  const amount = new Prisma.Decimal(raw);
+  if (!amount.isFinite() || amount.isNegative()) {
+    throw fail("Customer exchange charge must be a non-negative amount.", "INVALID_EXCHANGE_CUSTOMER_CHARGE");
+  }
+  return amount.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+};
 
 const parseArray = (value) => {
   if (Array.isArray(value)) return value;
@@ -53,8 +81,8 @@ const parseArray = (value) => {
 };
 
 const resolveNcmExchangeReplacementCodAmount = async (tx, request) => {
-  const difference = new Prisma.Decimal(String(request.priceDifference || 0)).toDecimalPlaces(2);
-  if (request.deliveryRoute !== "NCM" || !difference.isPositive()) return 0;
+  const settlementAmount = getExchangeCustomerSettlementAmount(request);
+  if (request.deliveryRoute !== "NCM" || !settlementAmount.isPositive()) return 0;
   const legacyDistributorCollection = await tx.distributorCashEvent.findFirst({
     where: {
       orderExchangeRequestId: request.id,
@@ -64,7 +92,7 @@ const resolveNcmExchangeReplacementCodAmount = async (tx, request) => {
     select: { id: true },
   });
   if (legacyDistributorCollection) return 0;
-  return Number(new Prisma.Decimal(String(request.priceDifferenceCodAmount ?? difference)).toFixed(2));
+  return Number(new Prisma.Decimal(String(request.priceDifferenceCodAmount ?? settlementAmount)).toFixed(2));
 };
 
 const getNcmCustomerRecipient = (order) => {
@@ -181,6 +209,29 @@ export const normalizeNcmExchangeCodAmount = (value, maximumAmount) => {
     );
   }
   return normalizedAmount;
+};
+
+export const calculateExchangeCancellationSettlement = ({
+  approvedReturnRefund,
+  verifiedExchangeSettlement = 0,
+}) => {
+  const returnRefund = new Prisma.Decimal(String(approvedReturnRefund || 0))
+    .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  const exchangeSettlement = new Prisma.Decimal(String(verifiedExchangeSettlement || 0))
+    .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  if (!returnRefund.isFinite() || returnRefund.isNegative() || !exchangeSettlement.isFinite()) {
+    throw fail("Exchange cancellation amounts must be valid and non-negative for the return refund.", "EXCHANGE_CANCELLATION_AMOUNT_INVALID", 409);
+  }
+  const netCustomerRefund = returnRefund.plus(exchangeSettlement)
+    .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  return {
+    approvedReturnRefund: returnRefund.toFixed(2),
+    verifiedExchangeSettlement: exchangeSettlement.toFixed(2),
+    customerPayableAmount: Prisma.Decimal.max(netCustomerRefund, 0).toFixed(2),
+    customerReceivableAmount: Prisma.Decimal.max(netCustomerRefund.negated(), 0).toFixed(2),
+    distributorPayableAmount: exchangeSettlement.isNegative() ? exchangeSettlement.abs().toFixed(2) : "0.00",
+    distributorReceivableAmount: exchangeSettlement.isPositive() ? exchangeSettlement.toFixed(2) : "0.00",
+  };
 };
 
 const addEvent = (tx, {
@@ -384,56 +435,20 @@ const adjustReplacementInventory = async ({ tx, manufacturerId, items, direction
 };
 
 const reserveDistributorReplacementInventory = async ({ tx, distributorId, items }) => {
-  if (!distributorId) throw fail("The exchange has no distributor stock owner.", "EXCHANGE_DISTRIBUTOR_MISSING", 409);
-  const quantities = new Map();
-  for (const item of items) {
-    const sizeKey = normalized(item.size || "Standard").replace(/\s+/g, " ");
-    const colorKey = normalized(item.color || "Standard").replace(/\s+/g, " ");
-    const key = JSON.stringify([item.productId, sizeKey, colorKey]);
-    const existing = quantities.get(key);
-    if (existing) existing.quantity += Number(item.quantity || 0);
-    else quantities.set(key, { productId: item.productId, sizeKey, colorKey, quantity: Number(item.quantity || 0) });
-  }
+  return reserveExchangeReplacementInventory({ tx, distributorId, items });
+};
 
-  const reservations = [];
-  for (const item of quantities.values()) {
-    const sku = await tx.inventorySku.findUnique({
-      where: { productId_sizeKey_colorKey: { productId: item.productId, sizeKey: item.sizeKey, colorKey: item.colorKey } },
-      select: { id: true, isActive: true },
-    });
-    if (!sku?.isActive) {
-      throw fail(`Replacement SKU is missing or inactive for product ${item.productId}.`, "EXCHANGE_REPLACEMENT_SKU_MISSING", 409);
-    }
-    const balances = await tx.inventoryBalance.findMany({
-      where: {
-        inventorySkuId: sku.id,
-        location: { distributorId, kind: "DISTRIBUTOR", inventoryOwner: "PLATFORM", isActive: true },
-      },
-      orderBy: { locationId: "asc" },
-    });
-    let remaining = item.quantity;
-    for (const balance of balances) {
-      const available = balance.quantityOnHand - balance.reservedQuantity;
-      const reserveQuantity = Math.min(remaining, available);
-      if (reserveQuantity <= 0) continue;
-      const updated = await tx.inventoryBalance.updateMany({
-        where: {
-          id: balance.id,
-          quantityOnHand: balance.quantityOnHand,
-          reservedQuantity: balance.reservedQuantity,
-        },
-        data: { reservedQuantity: { increment: reserveQuantity } },
-      });
-      if (updated.count !== 1) throw fail("Distributor stock changed while approving the exchange. Retry the review.", "EXCHANGE_STOCK_CONFLICT", 409);
-      reservations.push({ productId: item.productId, inventorySkuId: sku.id, locationId: balance.locationId, quantity: reserveQuantity });
-      remaining -= reserveQuantity;
-      if (remaining === 0) break;
-    }
-    if (remaining > 0) {
-      throw fail(`Insufficient distributor replacement stock for product ${item.productId}.`, "EXCHANGE_REPLACEMENT_STOCK_UNAVAILABLE", 409);
-    }
+const releaseDistributorReplacementInventory = async ({ tx, request }) => {
+  const approval = await tx.orderExchangeEvent.findFirst({
+    where: { exchangeRequestId: request.id, eventType: "APPROVE" },
+    orderBy: { occurredAt: "desc" },
+    select: { metadata: true },
+  });
+  const reservations = approval?.metadata?.replacementReservations;
+  if (!Array.isArray(reservations) || !reservations.length) {
+    throw fail("The exchange replacement reservation cannot be verified for release.", "EXCHANGE_RESERVATION_MISSING", 409);
   }
-  return reservations;
+  await releaseExchangeReplacementInventory({ tx, reservations, requestId: request.id });
 };
 
 export const createCustomerExchangeRequest = async ({ customerId, orderId, requestKey, reasonCode, reasonDetails, items, replacementItems, actorRole = "CUSTOMER", actorId }) => {
@@ -546,9 +561,6 @@ export const createCustomerExchangeRequest = async ({ customerId, orderId, reque
       replacementItems,
       catalogProducts: new Map(activeProducts.map((product) => [product.id, product])),
     });
-    if (delivery.route === "NCM" && order.manufacturerId) {
-      await adjustReplacementInventory({ tx, manufacturerId: order.manufacturerId, items: requestedReplacements, direction: "validate" });
-    }
     const originalTotalValue = requestedItems.reduce(
       (total, item) => total.plus(new Prisma.Decimal(String(item.unitPrice)).mul(item.quantity)),
       new Prisma.Decimal(0),
@@ -729,6 +741,7 @@ export const listCustomerExchangeRequests = ({ customerId, orderId }) => prisma.
     replacementTotalValue: true,
     priceDifferenceSettlement: true,
     priceDifferenceCodAmount: true,
+    customerExchangeCharge: true,
     exchangeJournalEntryId: true,
     scrapJournalEntryId: true,
     taxCreditNoteNumber: true,
@@ -753,6 +766,9 @@ export const listCustomerExchangeRequests = ({ customerId, orderId }) => prisma.
     replacementStockReservedAt: true,
     replacementStockReleasedAt: true,
     replacementStockConsumedAt: true,
+    replacementStockRecoveredAt: true,
+    replacementInventorySource: true,
+    returnItemHoldAt: true,
     events: { select: { eventType: true, fromStatus: true, toStatus: true, reason: true, occurredAt: true }, orderBy: { occurredAt: "asc" } },
     ncmAttempts: { select: { operation: true, attemptNumber: true, requestJson: true, responseJson: true, httpStatus: true, result: true, errorCode: true, errorMessage: true, startedAt: true, finishedAt: true }, orderBy: { attemptNumber: "asc" } },
   },
@@ -781,7 +797,7 @@ export const listAdminExchangeRequests = async ({ status, skip = 0, take = 30, o
         events: { orderBy: { occurredAt: "asc" } },
         ncmAttempts: { orderBy: { attemptNumber: "asc" } },
         distributorCashEvents: {
-          where: { eventType: { in: ["EXCHANGE_UPGRADE_COLLECTION", "EXCHANGE_DOWNGRADE_REFUND"] } },
+          where: { eventType: { in: ["EXCHANGE_UPGRADE_COLLECTION", "EXCHANGE_DOWNGRADE_REFUND", "DISTRIBUTOR_REFUND_REIMBURSEMENT"] } },
           orderBy: { occurredAt: "desc" },
         },
       },
@@ -881,7 +897,6 @@ export const listDistributorExchangeRequests = async ({ distributorId }) => {
         {
           settlementDistributorId: distributorId,
           deliveryRoute: "NCM",
-          priceDifference: { lt: 0 },
           status: { in: ["APPROVED", "NCM_CREATED", "IN_PROGRESS", "RETURN_PICKUP_COMPLETE", "RETURN_RECEIVED", "INSPECTED", "COMPLETED"] },
         },
       ],
@@ -890,16 +905,20 @@ export const listDistributorExchangeRequests = async ({ distributorId }) => {
       order: { select: { id: true, address: true } },
       events: { orderBy: { occurredAt: "asc" } },
       distributorCashEvents: {
-        where: { eventType: { in: ["EXCHANGE_UPGRADE_COLLECTION", "EXCHANGE_DOWNGRADE_REFUND"] } },
+        where: { eventType: { in: ["EXCHANGE_UPGRADE_COLLECTION", "EXCHANGE_DOWNGRADE_REFUND", "DISTRIBUTOR_REFUND_REIMBURSEMENT"] } },
         orderBy: { occurredAt: "desc" },
       },
     },
     orderBy: { decidedAt: "asc" },
   });
-  if (!requests.length) return [];
+  const assignedRequests = requests.filter((request) => (
+    request.deliveryRoute !== "NCM" ||
+    getExchangeCustomerSettlementAmount(request).isNegative()
+  ));
+  if (!assignedRequests.length) return [];
   const assignments = await prisma.orderAssignment.findMany({
     where: {
-      orderId: { in: requests.map(({ orderId }) => orderId) },
+      orderId: { in: assignedRequests.map(({ orderId }) => orderId) },
       distributorId: { not: null },
     },
     select: {
@@ -911,7 +930,7 @@ export const listDistributorExchangeRequests = async ({ distributorId }) => {
     },
   });
   const assignmentsByOrder = new Map(assignments.map((assignment) => [assignment.orderId, assignment]));
-  return requests.map((request) => {
+  return assignedRequests.map((request) => {
     const assignment = assignmentsByOrder.get(request.orderId);
     return {
       ...request,
@@ -927,6 +946,7 @@ export const decideCustomerExchangeRequest = async ({
   adminId,
   decision,
   reason,
+  customerExchangeCharge,
   replacementCodAmount,
 }) => {
   const normalizedDecision = String(decision || "").trim().toUpperCase();
@@ -963,13 +983,23 @@ export const decideCustomerExchangeRequest = async ({
       ? originalDistributorId
       : route?.distributorId || null;
     const priceDifference = new Prisma.Decimal(String(current.priceDifference || 0)).toDecimalPlaces(2);
+    const approvedCustomerExchangeCharge = normalizedDecision === "APPROVE"
+      ? parseCustomerExchangeCharge(customerExchangeCharge ?? current.customerExchangeCharge ?? 0)
+      : new Prisma.Decimal(0);
+    const customerSettlementAmount = priceDifference.plus(approvedCustomerExchangeCharge)
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     const approvedNcmCodAmount = normalizedDecision === "APPROVE" && route?.route === "NCM"
       ? normalizeNcmExchangeCodAmount(
-        replacementCodAmount ?? current.priceDifferenceCodAmount ?? (priceDifference.isPositive() ? priceDifference : 0),
-        priceDifference.isPositive() ? priceDifference : 0,
+        replacementCodAmount ?? (customerSettlementAmount.isPositive() ? customerSettlementAmount : 0),
+        customerSettlementAmount.isPositive() ? customerSettlementAmount : 0,
       )
       : null;
-    const requiresDistributorSettlement = priceDifference.isNegative();
+    const requiresDistributorSettlement = customerSettlementAmount.isNegative();
+    const settlementType = customerSettlementAmount.isPositive()
+      ? route?.route === "NCM" ? "NCM_COD_COLLECTION" : "DISTRIBUTOR_COD"
+      : customerSettlementAmount.isNegative()
+        ? "DISTRIBUTOR_PAYABLE"
+        : "NOT_APPLICABLE";
     if (normalizedDecision === "APPROVE" && (
       !route ||
       (current.deliveryRoute && current.deliveryRoute !== route.route) ||
@@ -1006,28 +1036,24 @@ export const decideCustomerExchangeRequest = async ({
     const shippingConfig = normalizedDecision === "APPROVE" ? await tx.shippingConfig.findFirst() : null;
     const now = new Date();
     let distributorReplacementReservations = [];
-    if (normalizedDecision === "APPROVE" && route.route === "DISTRIBUTOR" && !current.replacementStockReservedAt) {
+    if (normalizedDecision === "APPROVE" && !current.replacementStockReservedAt) {
       distributorReplacementReservations = await reserveDistributorReplacementInventory({
         tx,
-        distributorId: route.distributorId,
+        distributorId: route.route === "DISTRIBUTOR" ? route.distributorId : originalDistributorId,
         items: parseArray(current.replacementItems).length ? parseArray(current.replacementItems) : parseArray(current.items),
-      });
-    }
-    if (normalizedDecision === "APPROVE" && route.route === "NCM" && current.manufacturerId && !current.replacementStockReservedAt) {
-      await adjustReplacementInventory({
-        tx,
-        manufacturerId: current.manufacturerId,
-        items: parseArray(current.replacementItems).length ? parseArray(current.replacementItems) : parseArray(current.items),
-        direction: "reserve",
       });
     }
     if (normalizedDecision === "REJECT" && current.replacementStockReservedAt && !current.replacementStockReleasedAt) {
-      await adjustReplacementInventory({
-        tx,
-        manufacturerId: current.manufacturerId,
-        items: parseArray(current.replacementItems).length ? parseArray(current.replacementItems) : parseArray(current.items),
-        direction: "release",
-      });
+      if (current.replacementInventorySource === "DISTRIBUTOR_LEDGER") {
+        await releaseDistributorReplacementInventory({ tx, request: current });
+      } else {
+        await adjustReplacementInventory({
+          tx,
+          manufacturerId: current.manufacturerId,
+          items: parseArray(current.replacementItems).length ? parseArray(current.replacementItems) : parseArray(current.items),
+          direction: "release",
+        });
+      }
     }
     const claimed = await tx.orderExchangeRequest.updateMany({
       where: { id: current.id, status: current.status },
@@ -1036,7 +1062,10 @@ export const decideCustomerExchangeRequest = async ({
         decisionActorId: adminId,
         decisionReason,
         decidedAt: now,
-        ...(normalizedDecision === "APPROVE" && ((route.route === "NCM" && current.manufacturerId) || route.route === "DISTRIBUTOR") && !current.replacementStockReservedAt ? { replacementStockReservedAt: now } : {}),
+        ...(normalizedDecision === "APPROVE" && !current.replacementStockReservedAt ? {
+          replacementStockReservedAt: now,
+          replacementInventorySource: "DISTRIBUTOR_LEDGER",
+        } : {}),
         ...(normalizedDecision === "REJECT" && current.replacementStockReservedAt && !current.replacementStockReleasedAt ? { replacementStockReleasedAt: now } : {}),
         ...(normalizedDecision === "APPROVE" && route.route === "NCM" ? { ncmChargePayer: "MERCHANT" } : {}),
         ...(normalizedDecision === "APPROVE" && route.route === "NCM" ? {
@@ -1045,7 +1074,11 @@ export const decideCustomerExchangeRequest = async ({
             ? { ncmSubmissionError: "NCM exchange-create cannot apply the selected items or replacement variant. Create the exchange manually in NCM and register both verified waybills." }
             : {}),
         } : {}),
-        ...(approvedNcmCodAmount ? { priceDifferenceCodAmount: approvedNcmCodAmount } : {}),
+        ...(normalizedDecision === "APPROVE" ? {
+          customerExchangeCharge: approvedCustomerExchangeCharge,
+          priceDifferenceSettlement: settlementType,
+          ...(route.route === "NCM" ? { priceDifferenceCodAmount: approvedNcmCodAmount } : {}),
+        } : {}),
         ...(normalizedDecision === "APPROVE" ? {
           logisticsSettlementAmount: resolveReturnExchangeSettlementRate(shippingConfig, route.route, "EXCHANGE"),
         } : {}),
@@ -1078,9 +1111,11 @@ export const decideCustomerExchangeRequest = async ({
       metadata: normalizedDecision === "APPROVE" ? {
         deliveryRoute: route.route,
         distributorId: originalDistributorId,
-        ...(approvedNcmCodAmount && priceDifference.isPositive() ? {
+        customerExchangeCharge: approvedCustomerExchangeCharge.toFixed(2),
+        customerSettlementAmount: customerSettlementAmount.toFixed(2),
+        ...(route.route === "NCM" && customerSettlementAmount.isPositive() ? {
           replacementCodAmount: approvedNcmCodAmount.toFixed(2),
-          waivedUpgradeAmount: priceDifference.minus(approvedNcmCodAmount).toFixed(2),
+          waivedCustomerAmount: customerSettlementAmount.minus(approvedNcmCodAmount).toFixed(2),
         } : {}),
         ...(requiresManualNcmExchange ? { requiresManualNcmExchange: true } : {}),
         ...(distributorReplacementReservations.length ? { replacementReservations: distributorReplacementReservations } : {}),
@@ -1120,8 +1155,8 @@ export const decideCustomerExchangeRequest = async ({
     return { request, ncmSubmission: "MANUAL_NCM_REQUIRED" };
   }
   if (request.status === "APPROVED") {
-    const priceDifference = new Prisma.Decimal(String(request.priceDifference || 0)).toDecimalPlaces(2);
-    if (request.deliveryRoute === "NCM" && priceDifference.isNegative()) {
+    const customerSettlementAmount = getExchangeCustomerSettlementAmount(request);
+    if (request.deliveryRoute === "NCM" && customerSettlementAmount.isNegative()) {
       return { request, ncmSubmission: "AWAITING_DISTRIBUTOR_SETTLEMENT" };
     }
     const submitted = await submitApprovedExchange(request.id);
@@ -1155,11 +1190,11 @@ export const submitApprovedExchange = async (requestId) => {
         );
       }
     }
-    const priceDifference = new Prisma.Decimal(String(request.priceDifference || 0)).toDecimalPlaces(2);
-    if (request.deliveryRoute === "NCM" && priceDifference.isNegative()) {
+    const customerSettlementAmount = getExchangeCustomerSettlementAmount(request);
+    if (request.deliveryRoute === "NCM" && customerSettlementAmount.isNegative()) {
       if (!request.settlementDistributorId) {
         throw fail(
-          "Assign a distributor to refund the exchange price difference before submitting it to NCM.",
+          "Assign a distributor to refund the net exchange amount before submitting it to NCM.",
           "EXCHANGE_SETTLEMENT_DISTRIBUTOR_MISSING",
           409,
         );
@@ -1171,13 +1206,13 @@ export const submitApprovedExchange = async (requestId) => {
           distributorId: request.settlementDistributorId,
           eventType,
           status: "VERIFIED",
-          amount: priceDifference.abs(),
+          amount: customerSettlementAmount.abs(),
         },
         select: { id: true },
       });
       if (!verifiedEvidence) {
         throw fail(
-          "The distributor's exact-amount exchange payment or refund must be verified before NCM submission.",
+          "The distributor's exact-amount exchange refund must be verified before NCM submission.",
           "EXCHANGE_PAYMENT_NOT_VERIFIED",
           409,
         );
@@ -1786,15 +1821,15 @@ export const registerNcmExchangeWaybills = async ({
         409,
       );
     }
-    const priceDifference = new Prisma.Decimal(String(request.priceDifference || 0)).toDecimalPlaces(2);
-    if (request.deliveryRoute === "NCM" && priceDifference.isNegative()) {
+    const customerSettlementAmount = getExchangeCustomerSettlementAmount(request);
+    if (request.deliveryRoute === "NCM" && customerSettlementAmount.isNegative()) {
       const verifiedRefund = await tx.distributorCashEvent.findFirst({
         where: {
           orderExchangeRequestId: request.id,
           distributorId: request.settlementDistributorId,
           eventType: "EXCHANGE_DOWNGRADE_REFUND",
           status: "VERIFIED",
-          amount: priceDifference.abs(),
+          amount: customerSettlementAmount.abs(),
         },
         select: { id: true },
       });
@@ -2252,7 +2287,7 @@ export const resolveUnknownExchangeSubmission = async ({ requestId, adminId, out
     }
     if (
       request.deliveryRoute === "NCM" &&
-      new Prisma.Decimal(String(request.priceDifference || 0)).isNegative()
+      getExchangeCustomerSettlementAmount(request).isNegative()
     ) {
       const verifiedRefund = await tx.distributorCashEvent.findFirst({
         where: {
@@ -2260,7 +2295,7 @@ export const resolveUnknownExchangeSubmission = async ({ requestId, adminId, out
           distributorId: request.settlementDistributorId,
           eventType: "EXCHANGE_DOWNGRADE_REFUND",
           status: "VERIFIED",
-          amount: new Prisma.Decimal(String(request.priceDifference)).abs(),
+          amount: getExchangeCustomerSettlementAmount(request).abs(),
         },
         select: { id: true },
       });
@@ -2295,11 +2330,14 @@ export const resolveUnknownExchangeSubmission = async ({ requestId, adminId, out
 
 export const mapExchangeNcmStatus = (status, event) => {
   const value = normalized(status || event).replace(/[_-]+/g, " ");
+  if (["pickup failed", "failed pickup", "pickup unsuccessful", "not picked up", "customer unavailable"].includes(value)) return "PICKUP_FAILED";
+  if (["delivery failed", "failed delivery", "delivery unsuccessful", "customer refused", "not delivered"].includes(value)) return "DELIVERY_FAILED";
+  if (["cancelled", "canceled", "order cancelled", "order canceled"].includes(value)) return "CANCELLED";
   if (["pickup complete", "pickup completed"].includes(value)) return "PICKUP_COMPLETE";
   if (["returned", "returned to vendor", "sent to vendor"].includes(value)) return "DELIVERED_TO_VENDOR";
   if (["delivered", "delivery complete", "delivery completed"].includes(value)) return "DELIVERED";
   if (["sent for pickup", "pickup order created", "drop off order created"].includes(value)) return "PICKUP_PENDING";
-  if (["sent for delivery", "dispatched", "arrived", "out for delivery"].includes(value)) return "IN_TRANSIT";
+  if (["sent for delivery", "dispatched", "arrived", "out for delivery", "in transit"].includes(value)) return "IN_TRANSIT";
   return String(status || event || "UNKNOWN").slice(0, 64);
 };
 
@@ -2375,10 +2413,19 @@ export const applyExchangeNcmStatus = async ({
       ? mappedLegStatus === "DELIVERED"
         ? (returnReceiptConfirmed ? "DELIVERED_TO_VENDOR" : currentLegStatus)
         : mappedLegStatus
-      : mappedLegStatus === "DELIVERED_TO_VENDOR"
-        ? currentLegStatus
-        : mappedLegStatus;
-    const isStaleStatus = ncmStatusRank(requestedLegStatus) >= 0 && ncmStatusRank(currentLegStatus) > ncmStatusRank(requestedLegStatus);
+      : ["returned to vendor", "returned to sender", "returned to origin"].includes(
+          normalized(status || event).replace(/[_-]+/g, " "),
+        )
+        ? "RETURNED_TO_VENDOR"
+        : mappedLegStatus === "DELIVERED_TO_VENDOR"
+          ? currentLegStatus
+        : mappedLegStatus === "PICKUP_COMPLETE"
+          ? "IN_TRANSIT"
+        : mappedLegStatus === "PICKUP_FAILED"
+          ? "DELIVERY_FAILED"
+          : mappedLegStatus;
+    const isExceptionStatus = ["PICKUP_FAILED", "DELIVERY_FAILED", "RETURNED_TO_VENDOR", "CANCELLED"].includes(requestedLegStatus);
+    const isStaleStatus = !isExceptionStatus && ncmStatusRank(requestedLegStatus) >= 0 && ncmStatusRank(currentLegStatus) > ncmStatusRank(requestedLegStatus);
     const appliedLegStatus = isStaleStatus ? currentLegStatus : requestedLegStatus;
     const patch = isReturnLeg
       ? {
@@ -2392,7 +2439,33 @@ export const applyExchangeNcmStatus = async ({
         };
 
     const replacementJustDelivered = !isReturnLeg && appliedLegStatus === "DELIVERED" && !current.replacementDeliveredAt;
-    if (replacementJustDelivered && current.replacementStockReservedAt && !current.replacementStockConsumedAt) {
+    const replacementJustHandedToCarrier = !isReturnLeg &&
+      ["IN_TRANSIT", "DELIVERED"].includes(appliedLegStatus) &&
+      !current.replacementStockConsumedAt;
+    if (
+      current.replacementInventorySource === "DISTRIBUTOR_LEDGER" &&
+      replacementJustHandedToCarrier &&
+      current.replacementStockReservedAt
+    ) {
+      const approval = await tx.orderExchangeEvent.findFirst({
+        where: { exchangeRequestId: current.id, eventType: "APPROVE" },
+        orderBy: { occurredAt: "desc" },
+        select: { metadata: true },
+      });
+      await consumeExchangeReplacementInventory({
+        tx,
+        request: current,
+        reservations: approval?.metadata?.replacementReservations,
+        actorId: source,
+        actorRole: "SYSTEM",
+      });
+      patch.replacementStockConsumedAt = happenedAt;
+    } else if (
+      current.replacementInventorySource !== "DISTRIBUTOR_LEDGER" &&
+      replacementJustDelivered &&
+      current.replacementStockReservedAt &&
+      !current.replacementStockConsumedAt
+    ) {
       const replacementItems = parseArray(current.replacementItems).length ? parseArray(current.replacementItems) : parseArray(current.items);
       await adjustReplacementInventory({ tx, manufacturerId: current.manufacturerId, items: replacementItems, direction: "consume" });
       for (const item of replacementItems) {
@@ -2443,6 +2516,28 @@ export const applyExchangeNcmStatus = async ({
     }
     if (exchangeStatus === "COMPLETED" && current.status !== "COMPLETED") {
       await postOrderExchangeAccounting({ exchangeRequest: result, client: tx });
+      if (current.returnItemHoldAt) {
+        const inspection = await tx.orderExchangeEvent.findFirst({
+          where: {
+            exchangeRequestId: current.id,
+            eventType: { in: ["DISTRIBUTOR_RETURN_INSPECTED", "MANUFACTURER_RETURN_INSPECTED"] },
+          },
+          orderBy: { occurredAt: "desc" },
+          select: { metadata: true },
+        });
+        const inspectedItems = inspection?.metadata?.inspectedItems || parseArray(current.items).map((item) => ({
+          ...item,
+          condition: String(current.inspectionResult || "").toUpperCase() === "DAMAGED" ? "DAMAGED" : "GOOD",
+        }));
+        await restockExchangeItemsFromHold({
+          tx,
+          request: current,
+          items: inspectedItems,
+          actorId: "NCM_STATUS_WEBHOOK",
+          actorRole: "SYSTEM",
+          purpose: "EXCHANGE_COMPLETED",
+        });
+      }
       const logisticsPayable = await createReturnExchangeSettlementPayable(tx, result, "EXCHANGE");
       if (logisticsPayable) {
         await postReturnExchangeSettlementAccounting({
@@ -2495,12 +2590,12 @@ export const applyExchangeNcmStatus = async ({
 export const recordExchangeInspection = async ({ requestId, adminId, result, notes }) => {
   const inspectionResult = String(result || "").trim().toUpperCase();
   const inspectionNotes = String(notes || "").trim();
-  const allowedResults = new Set(["RESTOCKABLE", "DAMAGED", "MISSING", "DISPUTED"]);
+  const allowedResults = new Set(["RESTOCKABLE", "DAMAGED"]);
   if (!requestId || !allowedResults.has(inspectionResult)) {
     throw fail("Choose a valid inspection result.", "INVALID_EXCHANGE_INSPECTION");
   }
-  if (["DAMAGED", "MISSING", "DISPUTED"].includes(inspectionResult) && inspectionNotes.length < 5) {
-    throw fail("Add inspection notes for damaged, missing, or disputed items.", "EXCHANGE_INSPECTION_NOTES_REQUIRED");
+  if (inspectionResult === "DAMAGED" && inspectionNotes.length < 5) {
+    throw fail("Add inspection notes for damaged items.", "EXCHANGE_INSPECTION_NOTES_REQUIRED");
   }
 
   const record = await prisma.$transaction(async (tx) => {
@@ -2525,59 +2620,36 @@ export const recordExchangeInspection = async ({ requestId, adminId, result, not
     });
     if (claimed.count !== 1) throw fail("Another admin is already recording the inspection.", "EXCHANGE_INSPECTION_CONFLICT", 409);
 
-    if (inspectionResult === "RESTOCKABLE") {
-      if (!request.manufacturerId) throw fail("The exchange has no manufacturer record for inventory restocking.", "EXCHANGE_MANUFACTURER_MISSING", 409);
-      for (const item of parseArray(request.items)) {
-        const inventory = await tx.manufacturerInventory.findUnique({
-          where: { manufacturerId_productId: { manufacturerId: request.manufacturerId, productId: item.productId } },
-        });
-        if (!inventory) throw fail(`Manufacturer inventory is missing for ${item.name || item.productId}.`, "EXCHANGE_INVENTORY_MISSING", 409);
-        const productBefore = await tx.product.findUnique({ where: { id: item.productId }, select: { id: true, name: true, stockQuantity: true } });
-        const variantsStock = parseArray(inventory.variantsStock);
-        const hasVariants = variantsStock.length > 0;
-        const nextVariants = hasVariants
-          ? variantsStock.map((variant) => (
-              normalized(variant.size || "Standard") === normalized(item.size || "Standard") &&
-              normalized(variant.color || "Standard") === normalized(item.color || "Standard")
-                ? { ...variant, quantity: Number(variant.quantity || 0) + Number(item.quantity || 0) }
-                : variant
-            ))
-          : variantsStock;
-        if (hasVariants && !nextVariants.some((variant) =>
-          normalized(variant.size || "Standard") === normalized(item.size || "Standard") &&
-          normalized(variant.color || "Standard") === normalized(item.color || "Standard")
-        )) {
-          throw fail(`Manufacturer inventory has no matching variant for ${item.name || item.productId}.`, "EXCHANGE_INVENTORY_VARIANT_MISSING", 409);
-        }
-        await tx.manufacturerInventory.update({
-          where: { manufacturerId_productId: { manufacturerId: request.manufacturerId, productId: item.productId } },
-          data: {
-            quantity: { increment: Number(item.quantity || 0) },
-            ...(hasVariants ? { variantsStock: nextVariants } : {}),
-          },
-        });
-        const updatedProduct = await syncProductStock(item.productId, { client: tx, throwOnError: true });
-        if (productBefore && updatedProduct) {
-          await tx.stockLog.create({
-            data: {
-              productId: item.productId,
-              productName: productBefore.name,
-              variantLabel: item.size && item.color ? `${item.size} / ${item.color}` : "",
-              previousQty: productBefore.stockQuantity,
-              newQty: updatedProduct.stockQuantity,
-              changeQty: Number(item.quantity || 0),
-              reason: `Exchange return restocked (${request.id.slice(0, 8)})`,
-              note: inspectionNotes || "Returned item passed manufacturer inspection.",
-              source: "exchange_return",
-              orderId: request.orderId,
-            },
-          });
-        }
-      }
-    }
+    const inspectedItems = parseArray(request.items).map((item) => ({
+      ...item,
+      condition: inspectionResult === "DAMAGED" ? "DAMAGED" : "GOOD",
+      conditionNotes: inspectionNotes || null,
+    }));
+    const custody = await receiveExchangeItemsIntoHold({
+      tx,
+      requestId: request.id,
+      distributorId: request.distributorId || request.settlementDistributorId,
+      items: inspectedItems,
+      actorId: adminId,
+      actorRole: "ADMIN",
+      purpose: "OLD_ITEM",
+      reason: `Admin inspected and received the exchange item: ${inspectionNotes || inspectionResult}.`,
+    });
+    await tx.orderExchangeRequest.update({
+      where: { id: request.id },
+      data: { returnItemHoldAt: inspectedAt },
+    });
 
     const updated = await tx.orderExchangeRequest.findUnique({ where: { id: request.id } });
     if (nextStatus === "COMPLETED") {
+      await restockExchangeItemsFromHold({
+        tx,
+        request,
+        items: inspectedItems,
+        actorId: adminId,
+        actorRole: "ADMIN",
+        purpose: "EXCHANGE_COMPLETED",
+      });
       await postOrderExchangeAccounting({ exchangeRequest: updated, client: tx });
       const logisticsPayable = await createReturnExchangeSettlementPayable(tx, updated, "EXCHANGE");
       if (logisticsPayable) {
@@ -2597,7 +2669,12 @@ export const recordExchangeInspection = async ({ requestId, adminId, result, not
       actorId: adminId,
       actorRole: "ADMIN",
       reason: inspectionNotes || inspectionResult,
-      metadata: { inspectionResult, items: request.items },
+      metadata: {
+        inspectionResult,
+        inspectedItems,
+        custodyTransferId: custody.transfer.id,
+        holdLocationId: custody.transfer.destinationLocationId,
+      },
       idempotencyKey: `EXCHANGE:${request.id}:INSPECTED`,
     });
     if (request.customerId) {
@@ -2615,6 +2692,892 @@ export const recordExchangeInspection = async ({ requestId, adminId, result, not
     return updated;
   }, { isolationLevel: "Serializable" });
   return record;
+};
+
+export const resolveCustomerExchangeException = async ({
+  requestId,
+  adminId,
+  actorContext,
+  action,
+  reason,
+  evidenceReference = null,
+}) => {
+  const normalizedAction = String(action || "").trim().toUpperCase();
+  const resolutionReason = String(reason || "").trim();
+  const evidence = String(evidenceReference || "").trim();
+  if (!requestId || !adminId || !["RETRY", "CLOSE_UNFULFILLED", "CONVERT_TO_RETURN"].includes(normalizedAction) || resolutionReason.length < 5) {
+    throw fail("Choose a valid exchange exception action and provide an Admin note of at least five characters.", "INVALID_EXCHANGE_EXCEPTION_RESOLUTION");
+  }
+  if (evidence.length > 1000) throw fail("Evidence reference must be 1000 characters or fewer.", "INVALID_EXCHANGE_EXCEPTION_EVIDENCE");
+
+  return prisma.$transaction(async (tx) => {
+    const current = await tx.orderExchangeRequest.findUnique({
+      where: { id: requestId },
+      include: { order: { include: { deliveryOrder: true } } },
+    });
+    if (!current) throw fail("Exchange request not found.", "EXCHANGE_NOT_FOUND", 404);
+    if (current.status === "CONVERTED_TO_RETURN") {
+      const convertedReturn = await tx.customerReturn.findUnique({
+        where: { sourceExchangeRequestId: current.id },
+      });
+      if (convertedReturn) return { request: current, returnRecord: convertedReturn, replayed: true };
+    }
+    if (![
+      "APPROVED",
+      "APPROVED_FOR_DISTRIBUTOR",
+      "NCM_REJECTED",
+      "NCM_MANUAL_REQUIRED",
+      "NCM_CREATED",
+      "IN_PROGRESS",
+      "RETURN_PICKUP_COMPLETE",
+      "RETURN_RECEIVED",
+      "INSPECTED",
+    ].includes(current.status)) {
+      throw fail("Only an approved exchange awaiting fulfillment or Admin resolution can use these actions.", "EXCHANGE_EXCEPTION_NOT_ACTIONABLE", 409);
+    }
+    if (["CLOSED_UNFULFILLED", "RETURNED_TO_CUSTOMER", "COMPLETED"].includes(current.status)) {
+      throw fail("This exchange is already resolved and cannot be changed.", "EXCHANGE_EXCEPTION_ALREADY_RESOLVED", 409);
+    }
+    if (current.exchangeJournalEntryId) {
+      throw fail("Exchange accounting is already posted. Use a reviewed accounting correction instead of this exception action.", "EXCHANGE_EXCEPTION_ACCOUNTING_ALREADY_POSTED", 409);
+    }
+    const now = new Date();
+    const cashEvents = await tx.distributorCashEvent.findMany({
+      where: {
+        orderExchangeRequestId: current.id,
+        eventType: { in: ["EXCHANGE_UPGRADE_COLLECTION", "EXCHANGE_DOWNGRADE_REFUND"] },
+        status: { in: ["PENDING_VERIFICATION", "VERIFIED", "POSTED"] },
+      },
+      orderBy: { occurredAt: "desc" },
+    });
+    if (cashEvents.some((event) => event.status === "PENDING_VERIFICATION")) {
+      throw fail("Resolve pending distributor payment evidence before closing or converting the exchange.", "EXCHANGE_EXCEPTION_PAYMENT_REVIEW_REQUIRED", 409);
+    }
+    const verifiedEvents = cashEvents.filter((event) => ["VERIFIED", "POSTED"].includes(event.status));
+    if (verifiedEvents.length > 1) {
+      throw fail("Multiple verified exchange cash events require finance reconciliation before this exchange can be resolved.", "EXCHANGE_EXCEPTION_PAYMENT_RECONCILIATION_REQUIRED", 409);
+    }
+    const verifiedCashEvent = verifiedEvents[0] || null;
+    if (verifiedCashEvent && (verifiedCashEvent.status === "POSTED" || verifiedCashEvent.journalEntryId)) {
+      throw fail("Exchange cash has already been posted. Reconcile the existing settlement before resolving this case.", "EXCHANGE_EXCEPTION_PAYMENT_ALREADY_POSTED", 409);
+    }
+
+    if (normalizedAction === "RETRY") {
+      const eventType = "ADMIN_EXCHANGE_RETRY_REQUESTED";
+      await addEvent(tx, {
+        exchangeRequestId: current.id,
+        eventType,
+        fromStatus: current.status,
+        toStatus: current.status,
+        actorId: adminId,
+        actorRole: "ADMIN",
+        reason: resolutionReason,
+        metadata: {
+          evidenceReference: evidence || null,
+          returnPickupStatus: current.returnPickupStatus || null,
+          replacementStatus: current.replacementStatus || null,
+          externalRetryRequired: true,
+        },
+        idempotencyKey: `EXCHANGE:${current.id}:${eventType}:${randomUUID()}`,
+      });
+      await recordSystemAudit(actorContext, {
+        action: "CUSTOMER_EXCHANGE_RETRY_REQUESTED",
+        entityType: "OrderExchangeRequest",
+        entityId: current.id,
+        beforeState: { status: current.status, returnPickupStatus: current.returnPickupStatus, replacementStatus: current.replacementStatus },
+        afterState: { status: current.status, retryRequested: true },
+      }, { client: tx });
+      return {
+        request: await tx.orderExchangeRequest.findUnique({
+          where: { id: current.id },
+          include: { events: { orderBy: { occurredAt: "asc" } } },
+        }),
+        replayed: false,
+      };
+    }
+
+    const hasPhysicalReturn = Boolean(current.manufacturerReceivedAt || current.inspectedAt);
+    const hasReplacementDelivered = Boolean(current.replacementDeliveredAt || current.replacementStatus === "DELIVERED");
+    const replacementItems = parseArray(current.replacementItems).length
+      ? parseArray(current.replacementItems)
+      : parseArray(current.items);
+    const hasReplacementReservation = Boolean(
+      current.replacementStockReservedAt &&
+      !current.replacementStockReleasedAt &&
+      !current.replacementStockConsumedAt
+    );
+    const releaseUnconsumedReservation = async () => {
+      if (!hasReplacementReservation || current.replacementStockConsumedAt) return;
+      if (current.replacementInventorySource === "DISTRIBUTOR_LEDGER") {
+        await releaseDistributorReplacementInventory({ tx, request: current });
+      } else if (current.manufacturerId) {
+        await adjustReplacementInventory({
+          tx,
+          manufacturerId: current.manufacturerId,
+          items: replacementItems,
+          direction: "release",
+        });
+      }
+    };
+
+    if (normalizedAction === "CLOSE_UNFULFILLED") {
+      if (hasPhysicalReturn || hasReplacementDelivered ||
+        (current.replacementStockConsumedAt && !current.replacementStockRecoveredAt)) {
+        throw fail("A physically received return or dispatched/delivered replacement cannot be closed as unfulfilled.", "EXCHANGE_EXCEPTION_PHYSICAL_HANDOFF_RECORDED", 409);
+      }
+      if (["SUBMITTING", "NCM_SUBMISSION_UNKNOWN", "NCM_WAYBILLS_VERIFYING"].includes(current.status)) {
+        throw fail("Reconcile the uncertain NCM handoff before closing this exchange.", "EXCHANGE_EXCEPTION_NCM_RECONCILIATION_REQUIRED", 409);
+      }
+      if (current.deliveryRoute === "NCM" && (current.ncmReturnOrderId || current.ncmReplacementOrderId)) {
+        const returnFailed = ["PICKUP_FAILED", "CANCELLED"].includes(String(current.returnPickupStatus || "").toUpperCase());
+        const replacementStopped = ["DELIVERY_FAILED", "RETURNED_TO_VENDOR", "CANCELLED"].includes(String(current.replacementStatus || "").toUpperCase());
+        if (!returnFailed || !replacementStopped) {
+          throw fail("Confirm NCM has stopped both exchange legs before closing the request as unfulfilled.", "EXCHANGE_NCM_CANCELLATION_NOT_CONFIRMED", 409);
+        }
+      }
+      await releaseUnconsumedReservation();
+      const claimed = await tx.orderExchangeRequest.updateMany({
+        where: {
+          id: current.id,
+          status: current.status,
+          ...(
+            current.replacementStockConsumedAt && current.replacementStockRecoveredAt
+              ? {}
+              : { replacementStockConsumedAt: null }
+          ),
+        },
+        data: {
+          status: "CLOSED_UNFULFILLED",
+          decisionActorId: adminId,
+          decisionReason: resolutionReason,
+          ...(hasReplacementReservation ? { replacementStockReleasedAt: now } : {}),
+        },
+      });
+      if (claimed.count !== 1) throw fail("Exchange changed while Admin was closing it. Refresh and retry.", "EXCHANGE_EXCEPTION_CONFLICT", 409);
+      await releaseMarketingCardExchangeLock({
+        client: tx,
+        cardId: current.cardId,
+        exchangeRequestId: current.id,
+        reason: "EXCHANGE_CLOSED_UNFULFILLED",
+      });
+      await addEvent(tx, {
+        exchangeRequestId: current.id,
+        eventType: "CLOSED_UNFULFILLED",
+        fromStatus: current.status,
+        toStatus: "CLOSED_UNFULFILLED",
+        actorId: adminId,
+        actorRole: "ADMIN",
+        reason: resolutionReason,
+        metadata: {
+          evidenceReference: evidence || null,
+          noReturnHandoverConfirmed: true,
+          noReplacementDeliveryConfirmed: true,
+          accountingEffect: "NONE",
+        },
+        idempotencyKey: `EXCHANGE:${current.id}:CLOSED_UNFULFILLED`,
+      });
+      await recordSystemAudit(actorContext, {
+        action: "CUSTOMER_EXCHANGE_CLOSED_UNFULFILLED",
+        entityType: "OrderExchangeRequest",
+        entityId: current.id,
+        beforeState: { status: current.status },
+        afterState: { status: "CLOSED_UNFULFILLED", accountingEffect: "NONE" },
+      }, { client: tx });
+      return {
+        request: await tx.orderExchangeRequest.findUnique({
+          where: { id: current.id },
+          include: { events: { orderBy: { occurredAt: "asc" } } },
+        }),
+        replayed: false,
+      };
+    }
+
+    if (!hasPhysicalReturn || !current.inspectedAt || !["RESTOCKABLE", "DAMAGED"].includes(String(current.inspectionResult || "").toUpperCase())) {
+      throw fail("Only an exchange with a physically received and inspected original item can be converted to a return.", "EXCHANGE_CONVERSION_INSPECTION_REQUIRED", 409);
+    }
+    if (
+      hasReplacementDelivered ||
+      (current.replacementStockConsumedAt && !current.replacementStockRecoveredAt) ||
+      (current.replacementStatus === "DISPATCHED" && !current.replacementStockRecoveredAt)
+    ) {
+      throw fail("The replacement is delivered or has left inventory. Reconcile its recovery before converting this exchange to a return.", "EXCHANGE_CONVERSION_REPLACEMENT_RECOVERY_REQUIRED", 409);
+    }
+    if (
+      current.deliveryRoute === "NCM" &&
+      current.ncmReplacementOrderId &&
+      !current.replacementStockRecoveredAt &&
+      !["DELIVERY_FAILED", "RETURNED_TO_VENDOR", "CANCELLED"].includes(String(current.replacementStatus || "").toUpperCase())
+    ) {
+      throw fail("Wait for NCM to confirm the replacement was not delivered or was returned before converting this exchange.", "EXCHANGE_CONVERSION_NCM_STATUS_REQUIRED", 409);
+    }
+
+    const orderPricing = await tx.order.findUnique({
+      where: { id: current.orderId },
+      select: { id: true, deliveryFee: true, date: true },
+    });
+    if (!orderPricing) throw fail("Original order not found for exchange conversion.", "ORDER_NOT_FOUND", 404);
+    const items = parseArray(current.items);
+    if (!items.length) throw fail("The exchange has no original item snapshot to convert.", "EXCHANGE_CONVERSION_ITEMS_MISSING", 409);
+    const itemValue = items.reduce((total, item) => {
+      const unitPrice = new Prisma.Decimal(String(item.unitPrice ?? item.purchasedUnitPrice ?? 0));
+      const quantity = new Prisma.Decimal(String(item.quantity || 0));
+      if (!unitPrice.isFinite() || unitPrice.isNegative() || !quantity.isInteger() || quantity.lessThanOrEqualTo(0)) {
+        throw fail("The original exchange item price snapshot is invalid.", "EXCHANGE_CONVERSION_ITEM_VALUE_INVALID", 409);
+      }
+      return total.plus(unitPrice.mul(quantity));
+    }, new Prisma.Decimal(0)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const recordedValue = new Prisma.Decimal(String(current.originalTotalValue || 0))
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    if (!itemValue.equals(recordedValue)) {
+      throw fail("The exchange item value snapshot does not match the items being converted.", "EXCHANGE_CONVERSION_ITEM_VALUE_MISMATCH", 409);
+    }
+    const taxPoint = await resolveOrderTaxPoint(orderPricing, { client: tx });
+    const vatRate = await resolveOutputVatRatePercent(taxPoint, { client: tx });
+    const shippingConfig = await tx.shippingConfig.findFirst();
+    const refundPolicy = calculateCustomerReturnRefundPolicy({
+      productValue: itemValue,
+      chargeRatePercent: shippingConfig?.customerReturnChargeRate ?? 0,
+      originalDeliveryFee: orderPricing.deliveryFee ?? 0,
+      vatRatePercent: vatRate,
+    });
+
+    let signedVerifiedSettlement = new Prisma.Decimal(0);
+    if (verifiedCashEvent) {
+      const expectedSettlement = getExchangeCustomerSettlementAmount(current);
+      const eventAmount = new Prisma.Decimal(String(verifiedCashEvent.amount))
+        .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      const expectedEventType = expectedSettlement.isPositive()
+        ? "EXCHANGE_UPGRADE_COLLECTION"
+        : "EXCHANGE_DOWNGRADE_REFUND";
+      if (
+        expectedSettlement.isZero() ||
+        verifiedCashEvent.eventType !== expectedEventType ||
+        !eventAmount.equals(expectedSettlement.abs())
+      ) {
+        throw fail("Verified exchange cash does not match the approved exchange settlement; reconcile it before conversion.", "EXCHANGE_CONVERSION_PAYMENT_MISMATCH", 409);
+      }
+      signedVerifiedSettlement = expectedSettlement.isNegative() ? eventAmount.negated() : eventAmount;
+    }
+    const settlementAmounts = calculateExchangeCancellationSettlement({
+      approvedReturnRefund: refundPolicy.approvedRefundAmount.toFixed(2),
+      verifiedExchangeSettlement: signedVerifiedSettlement.toFixed(2),
+    });
+    const settlementSnapshot = {
+      exchangeRequestId: current.id,
+      verifiedExchangeSettlement: settlementAmounts.verifiedExchangeSettlement,
+      customerPayableAmount: settlementAmounts.customerPayableAmount,
+      customerReceivableAmount: settlementAmounts.customerReceivableAmount,
+      distributorPayableAmount: settlementAmounts.distributorPayableAmount,
+      distributorReceivableAmount: settlementAmounts.distributorReceivableAmount,
+      distributorId: verifiedCashEvent?.distributorId || current.distributorId || current.settlementDistributorId || null,
+      cashEventId: verifiedCashEvent?.id || null,
+      evidenceReference: evidence || verifiedCashEvent?.externalReference || null,
+    };
+    const distributorInspection = await tx.orderExchangeEvent.findFirst({
+      where: {
+        exchangeRequestId: current.id,
+        eventType: { in: ["DISTRIBUTOR_RETURN_INSPECTED", "MANUFACTURER_RETURN_INSPECTED"] },
+      },
+      orderBy: { occurredAt: "desc" },
+      select: { metadata: true },
+    });
+    const inspectionRowsByItem = new Map();
+    for (const item of distributorInspection?.metadata?.inspectedItems || []) {
+      const key = itemKey(item);
+      const rows = inspectionRowsByItem.get(key) || [];
+      rows.push(item);
+      inspectionRowsByItem.set(key, rows);
+    }
+    const returnItems = items.flatMap((item) => {
+      const inspectedRows = inspectionRowsByItem.get(itemKey(item));
+      const expectedQuantity = Number(item.quantity || 0);
+      if (current.deliveryRoute === "DISTRIBUTOR" && (
+        !inspectedRows ||
+        inspectedRows.reduce((total, row) => total + Number(row.quantity || 0), 0) !== expectedQuantity
+      )) {
+        throw fail("Distributor inspection quantities do not reconcile to the original exchange items.", "EXCHANGE_CONVERSION_INSPECTION_MISMATCH", 409);
+      }
+      const conditions = inspectedRows?.length
+        ? inspectedRows.map((row) => ({
+            quantity: Number(row.quantity),
+            condition: String(row.condition || "").toUpperCase() === "GOOD" ? "RESTOCKABLE" : String(row.condition || "").toUpperCase(),
+          }))
+        : [{
+            quantity: expectedQuantity,
+            condition: String(current.inspectionResult).toUpperCase() === "RESTOCKABLE" ? "RESTOCKABLE" : "DAMAGED",
+          }];
+      return conditions.map((condition) => ({
+        ...item,
+        quantity: condition.quantity,
+        refundAmount: Number(new Prisma.Decimal(String(item.unitPrice ?? 0)).mul(condition.quantity).toFixed(2)),
+        condition: condition.condition,
+      }));
+    });
+    if (current.returnItemHoldAt) {
+      const inspectedCustodyItems = distributorInspection?.metadata?.inspectedItems || items.map((item) => ({
+        ...item,
+        condition: String(current.inspectionResult).toUpperCase() === "RESTOCKABLE" ? "GOOD" : "DAMAGED",
+        conditionNotes: current.inspectionNotes || resolutionReason,
+      }));
+      await restockExchangeItemsFromHold({
+        tx,
+        request: current,
+        items: inspectedCustodyItems,
+        actorId: adminId,
+        actorRole: "ADMIN",
+        purpose: "EXCHANGE_CONVERTED_TO_RETURN",
+      });
+    }
+    let restockedInventoryCost = new Prisma.Decimal(0);
+    let damagedInventoryCost = new Prisma.Decimal(0);
+    for (const item of returnItems) {
+      if (item.condition === "MISSING" || item.condition === "DISPUTED") {
+        throw fail("Resolve missing or disputed item quantities before converting the exchange to a refund.", "EXCHANGE_CONVERSION_INSPECTION_DISPUTED", 409);
+      }
+      const unitCost = new Prisma.Decimal(String(item.unitCostPrice ?? ""));
+      if (!unitCost.isFinite() || unitCost.isNegative()) {
+        throw fail("A verified original item cost is required for return accounting.", "EXCHANGE_CONVERSION_COST_MISSING", 409);
+      }
+      const itemCost = unitCost.mul(Number(item.quantity || 0));
+      if (item.condition === "DAMAGED") damagedInventoryCost = damagedInventoryCost.plus(itemCost);
+      else restockedInventoryCost = restockedInventoryCost.plus(itemCost);
+    }
+
+    const claimed = await tx.orderExchangeRequest.updateMany({
+      where: { id: current.id, status: current.status, exchangeJournalEntryId: null },
+      data: {
+        status: "CONVERTED_TO_RETURN",
+        decisionActorId: adminId,
+        decisionReason: resolutionReason,
+        ...(hasReplacementReservation ? { replacementStockReleasedAt: now } : {}),
+      },
+    });
+    if (claimed.count !== 1) throw fail("Exchange changed while Admin was converting it. Refresh and retry.", "EXCHANGE_EXCEPTION_CONFLICT", 409);
+    if (hasReplacementReservation && !current.replacementStockConsumedAt) {
+      if (current.replacementInventorySource === "DISTRIBUTOR_LEDGER") {
+        await releaseDistributorReplacementInventory({ tx, request: current });
+      }
+      else if (current.manufacturerId) {
+        await adjustReplacementInventory({
+          tx,
+          manufacturerId: current.manufacturerId,
+          items: replacementItems,
+          direction: "release",
+        });
+      }
+    }
+
+    const customer = await tx.user.findUnique({
+      where: { id: current.customerId },
+      select: { id: true, name: true, phone: true },
+    });
+    if (!customer) throw fail("Exchange customer not found for return conversion.", "EXCHANGE_CONVERSION_CUSTOMER_MISSING", 409);
+    const returnRequestKey = `EXCHANGE-TO-RETURN:${current.id}`;
+    const returnRecord = await tx.customerReturn.create({
+      data: {
+        sourceExchangeRequestId: current.id,
+        requestKey: returnRequestKey,
+        requestHash: createHash("sha256").update(`${current.id}:${resolutionReason}`).digest("hex"),
+        orderId: current.orderId,
+        userId: customer.id,
+        manufacturerId: current.manufacturerId,
+        distributorId: current.deliveryRoute === "NCM" ? current.settlementDistributorId : current.distributorId,
+        deliveryRoute: current.deliveryRoute,
+        customerName: customer.name || current.customerName || "Customer",
+        customerPhone: customer.phone || current.customerPhone || "",
+        items: returnItems,
+        totalRefundAmount: itemValue.toNumber(),
+        approvedRefundAmount: refundPolicy.approvedRefundAmount,
+        vatRefunded: refundPolicy.vatRefunded.toNumber(),
+        refundMethod: "PAYABLE",
+        refundPayer: "ADMIN",
+        refundStatus: "PENDING",
+        inventoryAction: returnItems.every((item) => item.condition !== "DAMAGED")
+          ? "RESTOCKED"
+          : returnItems.some((item) => item.condition !== "DAMAGED") ? "PARTIAL" : "WRITTEN_OFF_DAMAGED",
+        reason: `Exchange ${current.id} converted to a customer return.`,
+        notes: resolutionReason,
+        lifecycleStatus: "REFUND_PENDING",
+        adminReviewerId: adminId,
+        adminNotes: resolutionReason,
+        approvedAt: now,
+        inspectedAt: current.inspectedAt,
+        inspectionResult: returnItems.every((item) => item.condition !== "DAMAGED") ? "RESTOCKABLE" : "DAMAGED",
+        refundPolicySnapshot: {
+          ...refundPolicy.snapshot,
+          sourceExchangeRequestId: current.id,
+          exchangeSettlement: settlementSnapshot,
+        },
+      },
+    });
+    const rewardSnapshot = await suspendMarketingCardRewardForReturn({
+      client: tx,
+      orderId: current.orderId,
+      customerId: customer.id,
+      returnId: returnRecord.id,
+    });
+    await cancelUnfulfilledMarketingCardGiftForReturn(tx, {
+      orderId: current.orderId,
+      returnId: returnRecord.id,
+    });
+    const refundAccounting = await postAdminCustomerRefundAccounting({
+      client: tx,
+      returnRecord: { ...returnRecord, userId: customer.id },
+      restockedInventoryCost: restockedInventoryCost.toNumber(),
+      damagedInventoryCost: damagedInventoryCost.toNumber(),
+    });
+    if (refundAccounting.journalEntry) {
+      await tx.customerReturn.update({
+        where: { id: returnRecord.id },
+        data: {
+          accountingJournalEntryId: refundAccounting.journalEntry.id,
+          ...(refundPolicy.approvedRefundAmount.greaterThan(0)
+            ? { taxCreditNoteNumber: `CN-${refundAccounting.journalEntry.journalNumber}` }
+            : {}),
+        },
+      });
+    }
+    await tx.customerReturnEvent.create({
+      data: {
+        customerReturnId: returnRecord.id,
+        eventType: "CONVERTED_FROM_EXCHANGE",
+        fromStatus: null,
+        toStatus: "REFUND_PENDING",
+        actorId: adminId,
+        actorRole: "ADMIN",
+        reason: resolutionReason,
+        metadata: {
+          sourceExchangeRequestId: current.id,
+          approvedReturnRefund: settlementAmounts.approvedReturnRefund,
+          exchangeSettlement: settlementSnapshot,
+          marketingCardReward: rewardSnapshot,
+        },
+        idempotencyKey: `RETURN:${returnRecord.id}:CONVERTED_FROM_EXCHANGE`,
+      },
+    });
+    await releaseMarketingCardExchangeLock({
+      client: tx,
+      cardId: current.cardId,
+      exchangeRequestId: current.id,
+      reason: "EXCHANGE_CONVERTED_TO_RETURN",
+    });
+    await addEvent(tx, {
+      exchangeRequestId: current.id,
+      eventType: "CONVERTED_TO_RETURN",
+      fromStatus: current.status,
+      toStatus: "CONVERTED_TO_RETURN",
+      actorId: adminId,
+      actorRole: "ADMIN",
+      reason: resolutionReason,
+      metadata: {
+        customerReturnId: returnRecord.id,
+        evidenceReference: evidence || null,
+        approvedReturnRefund: settlementAmounts.approvedReturnRefund,
+        exchangeSettlement: settlementSnapshot,
+        customerPayableAmount: settlementAmounts.customerPayableAmount,
+        customerReceivableAmount: settlementAmounts.customerReceivableAmount,
+      },
+      idempotencyKey: `EXCHANGE:${current.id}:CONVERTED_TO_RETURN`,
+    });
+    await recordSystemAudit(actorContext, {
+      action: "CUSTOMER_EXCHANGE_CONVERTED_TO_RETURN",
+      entityType: "OrderExchangeRequest",
+      entityId: current.id,
+      beforeState: { status: current.status, replacementStatus: current.replacementStatus },
+      afterState: {
+        status: "CONVERTED_TO_RETURN",
+        customerReturnId: returnRecord.id,
+        approvedReturnRefund: settlementAmounts.approvedReturnRefund,
+        customerPayableAmount: settlementAmounts.customerPayableAmount,
+        customerReceivableAmount: settlementAmounts.customerReceivableAmount,
+      },
+    }, { client: tx });
+    return {
+      request: await tx.orderExchangeRequest.findUnique({ where: { id: current.id } }),
+      returnRecord: await tx.customerReturn.findUnique({ where: { id: returnRecord.id } }),
+      journalEntry: refundAccounting.journalEntry,
+      payable: refundAccounting.payable,
+      replayed: false,
+    };
+  }, { isolationLevel: "Serializable" });
+};
+
+const validateCustodyItemQuantities = (expectedItems, receivedItems, { requireCondition = false } = {}) => {
+  if (!Array.isArray(receivedItems) || !receivedItems.length) {
+    throw fail("Record the exact exchange items physically received.", "EXCHANGE_CUSTODY_ITEMS_REQUIRED", 409);
+  }
+  const expected = new Map();
+  for (const item of parseArray(expectedItems)) {
+    const quantity = Number(item.quantity);
+    if (!Number.isSafeInteger(quantity) || quantity <= 0) {
+      throw fail("The approved exchange item quantities are invalid.", "EXCHANGE_CUSTODY_ITEMS_INVALID", 409);
+    }
+    const key = itemKey(item);
+    expected.set(key, (expected.get(key) || 0) + quantity);
+  }
+  const actual = new Map();
+  const items = [];
+  for (const item of receivedItems) {
+    const quantity = Number(item.quantity);
+    const condition = String(item.condition || "GOOD").trim().toUpperCase();
+    if (
+      !Number.isSafeInteger(quantity) ||
+      quantity <= 0 ||
+      (requireCondition && !["GOOD", "DAMAGED"].includes(condition))
+    ) {
+      throw fail("Each received item needs a positive whole quantity and a Good or Damaged condition.", "EXCHANGE_CUSTODY_ITEMS_INVALID", 409);
+    }
+    const key = itemKey(item);
+    actual.set(key, (actual.get(key) || 0) + quantity);
+    items.push({ ...item, condition });
+  }
+  if (expected.size !== actual.size || [...expected].some(([key, quantity]) => actual.get(key) !== quantity)) {
+    throw fail("Received quantities must exactly match the approved exchange items.", "EXCHANGE_CUSTODY_QUANTITY_MISMATCH", 409);
+  }
+  return items;
+};
+
+const assertExchangeReplacementStopped = (request) => {
+  if (
+    request.replacementDeliveredAt ||
+    request.replacementStatus === "DELIVERED" ||
+    request.status === "COMPLETED" ||
+    request.exchangeJournalEntryId
+  ) {
+    throw fail("A delivered or accounted-for replacement must be handled through the standard customer-return workflow.", "EXCHANGE_REPLACEMENT_ALREADY_COMPLETED", 409);
+  }
+  if (request.replacementStockConsumedAt && !request.replacementStockRecoveredAt) {
+    throw fail("Admin must record the physical recovery of the dispatched replacement before returning the original item.", "EXCHANGE_REPLACEMENT_RECOVERY_REQUIRED", 409);
+  }
+  if (
+    request.deliveryRoute === "NCM" &&
+    request.ncmReplacementOrderId &&
+    !request.replacementStockRecoveredAt &&
+    !["DELIVERY_FAILED", "RETURNED_TO_VENDOR", "CANCELLED"].includes(String(request.replacementStatus || "").toUpperCase())
+  ) {
+    throw fail("Confirm NCM has stopped or returned the replacement before sending the original item back to the customer.", "EXCHANGE_NCM_REPLACEMENT_NOT_STOPPED", 409);
+  }
+};
+
+export const recordExchangeReplacementRecovery = async ({
+  requestId,
+  adminId,
+  items: receivedItems,
+  reason,
+  evidenceReference,
+  actorContext,
+}) => {
+  const recoveryReason = String(reason || "").trim();
+  const evidence = String(evidenceReference || "").trim();
+  if (!requestId || !adminId || recoveryReason.length < 5 || evidence.length < 3 || evidence.length > 1000) {
+    throw fail("Provide an Admin note of at least five characters and a verifiable recovery evidence reference.", "INVALID_EXCHANGE_RECOVERY", 400);
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const request = await tx.orderExchangeRequest.findUnique({ where: { id: requestId } });
+    if (!request) throw fail("Exchange request not found.", "EXCHANGE_NOT_FOUND", 404);
+    if (request.replacementStockRecoveredAt) return { request, replayed: true };
+    if (
+      !request.replacementStockConsumedAt ||
+      request.replacementDeliveredAt ||
+      request.replacementStatus === "DELIVERED"
+    ) {
+      throw fail("Only a dispatched but undelivered replacement can be recorded as recovered.", "EXCHANGE_REPLACEMENT_NOT_RECOVERABLE", 409);
+    }
+    if (request.status === "COMPLETED" || request.exchangeJournalEntryId) {
+      throw fail("A completed or accounted-for exchange must be handled through the standard customer-return workflow.", "EXCHANGE_REPLACEMENT_ALREADY_COMPLETED", 409);
+    }
+    const replacementItems = parseArray(request.replacementItems).length
+      ? parseArray(request.replacementItems)
+      : parseArray(request.items);
+    const inspectedItems = validateCustodyItemQuantities(replacementItems, receivedItems, { requireCondition: true })
+      .map((item) => ({
+        ...item,
+        conditionNotes: String(item.conditionNotes || recoveryReason).trim(),
+      }));
+    if (inspectedItems.some((item) => item.condition === "DAMAGED") && recoveryReason.length < 5) {
+      throw fail("Add inspection notes when a recovered replacement is damaged.", "EXCHANGE_DAMAGE_NOTES_REQUIRED", 400);
+    }
+    const custody = await receiveExchangeItemsIntoHold({
+      tx,
+      requestId: request.id,
+      distributorId: request.distributorId || request.settlementDistributorId,
+      items: inspectedItems,
+      actorId: adminId,
+      actorRole: "ADMIN",
+      purpose: "REPLACEMENT_RECOVERY",
+      reason: `Admin received the undelivered replacement with evidence ${evidence}: ${recoveryReason}`,
+    });
+    await restockExchangeItemsFromHold({
+      tx,
+      request,
+      items: inspectedItems,
+      actorId: adminId,
+      actorRole: "ADMIN",
+      purpose: "REPLACEMENT_RECOVERY_INSPECTED",
+    });
+    const recoveredAt = new Date();
+    const updated = await tx.orderExchangeRequest.update({
+      where: { id: request.id },
+      data: {
+        replacementStockRecoveredAt: recoveredAt,
+        replacementStatus: "RECOVERED_TO_DISTRIBUTOR",
+      },
+    });
+    await addEvent(tx, {
+      exchangeRequestId: request.id,
+      eventType: "ADMIN_REPLACEMENT_RECOVERED",
+      fromStatus: request.status,
+      toStatus: updated.status,
+      actorId: adminId,
+      actorRole: "ADMIN",
+      reason: recoveryReason,
+      metadata: {
+        evidenceReference: evidence,
+        inspectedItems,
+        custodyTransferId: custody.transfer.id,
+        holdLocationId: custody.transfer.destinationLocationId,
+      },
+      idempotencyKey: `EXCHANGE:${request.id}:ADMIN_REPLACEMENT_RECOVERED`,
+    });
+    await recordSystemAudit(actorContext, {
+      action: "CUSTOMER_EXCHANGE_REPLACEMENT_RECOVERED",
+      entityType: "OrderExchangeRequest",
+      entityId: request.id,
+      beforeState: { replacementStatus: request.replacementStatus, replacementStockRecoveredAt: null },
+      afterState: { replacementStatus: updated.replacementStatus, replacementStockRecoveredAt: recoveredAt, evidenceReference: evidence },
+    }, { client: tx });
+    return { request: updated, replayed: false };
+  }, { isolationLevel: "Serializable" });
+};
+
+export const dispatchExchangeOriginalItemToCustomer = async ({
+  requestId,
+  adminId,
+  deliveryMode,
+  trackingReference,
+  reason,
+  actorContext,
+}) => {
+  const dispatchReason = String(reason || "").trim();
+  const evidence = String(trackingReference || "").trim();
+  if (!requestId || !adminId || dispatchReason.length < 5 || evidence.length < 3) {
+    throw fail("Provide delivery tracking/evidence and an Admin note before returning the original item.", "INVALID_EXCHANGE_RETURN_DISPATCH", 400);
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const request = await tx.orderExchangeRequest.findUnique({ where: { id: requestId } });
+    if (!request) throw fail("Exchange request not found.", "EXCHANGE_NOT_FOUND", 404);
+    if (!request.returnItemHoldAt) {
+      throw fail("The original item must be physically received and inspected before it can be returned to the customer.", "EXCHANGE_RETURN_ITEM_NOT_HELD", 409);
+    }
+    if (["CLOSED_UNFULFILLED", "CONVERTED_TO_RETURN", "RETURNED_TO_CUSTOMER", "COMPLETED"].includes(request.status)) {
+      throw fail("This exchange is already resolved and cannot dispatch its original item.", "EXCHANGE_EXCEPTION_ALREADY_RESOLVED", 409);
+    }
+    assertExchangeReplacementStopped(request);
+    const dispatched = await dispatchHeldExchangeItemsToCustomer({
+      tx,
+      request,
+      deliveryMode,
+      trackingReference: evidence,
+      adminId,
+    });
+    if (dispatched.replayed) {
+      return { request, transfer: dispatched.transfer, shipment: dispatched.shipment, replayed: true };
+    }
+    await addEvent(tx, {
+      exchangeRequestId: request.id,
+      eventType: "ADMIN_ORIGINAL_ITEM_RETURN_DISPATCHED",
+      fromStatus: request.status,
+      toStatus: request.status,
+      actorId: adminId,
+      actorRole: "ADMIN",
+      reason: dispatchReason,
+      metadata: {
+        transferId: dispatched.transfer.id,
+        shipmentId: dispatched.shipment.id,
+        deliveryMode,
+        trackingReference: evidence,
+      },
+      idempotencyKey: `EXCHANGE:${request.id}:ADMIN_ORIGINAL_ITEM_RETURN_DISPATCHED`,
+    });
+    await recordSystemAudit(actorContext, {
+      action: "CUSTOMER_EXCHANGE_ORIGINAL_ITEM_RETURN_DISPATCHED",
+      entityType: "OrderExchangeRequest",
+      entityId: request.id,
+      beforeState: { status: request.status, returnItemHoldAt: request.returnItemHoldAt },
+      afterState: { status: request.status, transferId: dispatched.transfer.id, trackingReference: evidence },
+    }, { client: tx });
+    return { request, transfer: dispatched.transfer, shipment: dispatched.shipment, replayed: false };
+  }, { isolationLevel: "Serializable" });
+};
+
+export const confirmExchangeOriginalItemDelivered = async ({
+  requestId,
+  adminId,
+  evidenceReference,
+  reason,
+  actorContext,
+}) => {
+  const evidence = String(evidenceReference || "").trim();
+  const confirmationReason = String(reason || "").trim();
+  if (!requestId || !adminId || evidence.length < 3 || evidence.length > 1000 || confirmationReason.length < 5) {
+    throw fail("Provide delivery evidence and an Admin confirmation note.", "INVALID_EXCHANGE_RETURN_DELIVERY_CONFIRMATION", 400);
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const request = await tx.orderExchangeRequest.findUnique({ where: { id: requestId } });
+    if (!request) throw fail("Exchange request not found.", "EXCHANGE_NOT_FOUND", 404);
+    if (request.status === "RETURNED_TO_CUSTOMER") return { request, replayed: true, journalEntry: null };
+    if (!request.returnItemHoldAt) {
+      throw fail("The original item was not recorded in exchange custody.", "EXCHANGE_RETURN_ITEM_NOT_HELD", 409);
+    }
+    if (request.exchangeJournalEntryId || request.status === "COMPLETED") {
+      throw fail("A completed exchange must be handled through the standard customer-return workflow.", "EXCHANGE_EXCEPTION_ACCOUNTING_ALREADY_POSTED", 409);
+    }
+    assertExchangeReplacementStopped(request);
+    const transfer = await tx.stockTransfer.findFirst({
+      where: { exchangeRequestId: request.id, transferKind: "CUSTOMER_EXCHANGE_RETURN" },
+      include: { shipments: true },
+      orderBy: { createdAt: "desc" },
+    });
+    if (!transfer) throw fail("No old-item shipment exists for this exchange.", "EXCHANGE_RETURN_SHIPMENT_MISSING", 409);
+    const shipment = transfer.shipments?.[0];
+    if (shipment?.status === "DELIVERED") {
+      if (request.status === "RETURNED_TO_CUSTOMER") return { request, replayed: true, journalEntry: null };
+      throw fail("The shipment is delivered but the exchange resolution is incomplete; reconcile before retrying.", "EXCHANGE_RETURN_DELIVERY_RECONCILIATION_REQUIRED", 409);
+    }
+    const cashEvents = await tx.distributorCashEvent.findMany({
+      where: {
+        orderExchangeRequestId: request.id,
+        eventType: { in: ["EXCHANGE_UPGRADE_COLLECTION", "EXCHANGE_DOWNGRADE_REFUND"] },
+        status: { in: ["PENDING_VERIFICATION", "VERIFIED", "POSTED"] },
+      },
+      orderBy: { occurredAt: "desc" },
+    });
+    if (cashEvents.some((event) => event.status === "PENDING_VERIFICATION")) {
+      throw fail("Review pending exchange payment evidence before confirming the exchange cancellation.", "EXCHANGE_EXCEPTION_PAYMENT_REVIEW_REQUIRED", 409);
+    }
+    const verifiedEvents = cashEvents.filter((event) => ["VERIFIED", "POSTED"].includes(event.status));
+    if (verifiedEvents.some((event) => event.status === "POSTED") || verifiedEvents.length > 1) {
+      throw fail("Posted or conflicting exchange payments require Finance reconciliation before cancellation.", "EXCHANGE_EXCEPTION_PAYMENT_RECONCILIATION_REQUIRED", 409);
+    }
+    const verifiedCashEvent = verifiedEvents[0] || null;
+    const expectedSettlement = getExchangeCustomerSettlementAmount(request);
+    if (verifiedCashEvent) {
+      const expectedEventType = expectedSettlement.isPositive()
+        ? "EXCHANGE_UPGRADE_COLLECTION"
+        : "EXCHANGE_DOWNGRADE_REFUND";
+      if (
+        expectedSettlement.isZero() ||
+        verifiedCashEvent.eventType !== expectedEventType ||
+        !new Prisma.Decimal(String(verifiedCashEvent.amount)).equals(expectedSettlement.abs())
+      ) {
+        throw fail("Verified exchange cash does not match the approved settlement; reconcile it before confirming cancellation.", "EXCHANGE_CONVERSION_PAYMENT_MISMATCH", 409);
+      }
+    }
+    const now = new Date();
+    const delivered = await confirmHeldExchangeItemsDelivered({
+      tx,
+      request,
+      transfer,
+      adminId,
+      evidenceReference: evidence,
+    });
+    const settlementAmounts = calculateExchangeCancellationSettlement({
+      approvedReturnRefund: "0.00",
+      verifiedExchangeSettlement: verifiedCashEvent
+        ? expectedSettlement.toFixed(2)
+        : "0.00",
+    });
+    let journalEntry = null;
+    let customerPayable = null;
+    if (verifiedCashEvent) {
+      const accountingSettlement = {
+        exchangeRequestId: request.id,
+        customerPayableAmount: settlementAmounts.customerPayableAmount,
+        customerReceivableAmount: settlementAmounts.customerReceivableAmount,
+        distributorPayableAmount: settlementAmounts.distributorPayableAmount,
+        distributorReceivableAmount: settlementAmounts.distributorReceivableAmount,
+        distributorId: verifiedCashEvent.distributorId,
+        cashEventId: verifiedCashEvent.id,
+      };
+      const accounting = await postAdminCustomerRefundAccounting({
+        client: tx,
+        returnRecord: {
+          id: `EXCHANGE-CANCEL-${request.id}`,
+          orderId: request.orderId,
+          userId: request.customerId,
+          customerName: request.customerName || "Customer",
+          totalRefundAmount: 0,
+          approvedRefundAmount: 0,
+          vatRefunded: 0,
+          refundPayer: "ADMIN",
+          refundMethod: "PAYABLE",
+          completedAt: now,
+          refundPolicySnapshot: { exchangeSettlement: accountingSettlement },
+        },
+      });
+      journalEntry = accounting.journalEntry;
+      customerPayable = accounting.payable;
+    }
+    const hasReplacementReservation = Boolean(request.replacementStockReservedAt && !request.replacementStockReleasedAt);
+    if (hasReplacementReservation && !request.replacementStockConsumedAt) {
+      await releaseDistributorReplacementInventory({ tx, request });
+    }
+    const updated = await tx.orderExchangeRequest.update({
+      where: { id: request.id },
+      data: {
+        status: "RETURNED_TO_CUSTOMER",
+        decisionActorId: adminId,
+        decisionReason: confirmationReason,
+        ...(hasReplacementReservation && !request.replacementStockConsumedAt
+          ? { replacementStockReleasedAt: now }
+          : {}),
+      },
+    });
+    await releaseMarketingCardExchangeLock({
+      client: tx,
+      cardId: request.cardId,
+      exchangeRequestId: request.id,
+      reason: "EXCHANGE_CANCELLED_ORIGINAL_ITEM_RETURNED",
+    });
+    await addEvent(tx, {
+      exchangeRequestId: request.id,
+      eventType: "ADMIN_ORIGINAL_ITEM_RETURN_DELIVERED",
+      fromStatus: request.status,
+      toStatus: updated.status,
+      actorId: adminId,
+      actorRole: "ADMIN",
+      reason: confirmationReason,
+      metadata: {
+        shipmentId: delivered.shipment.id,
+        evidenceReference: evidence,
+        verifiedExchangeSettlement: settlementAmounts.verifiedExchangeSettlement,
+        customerPayableAmount: settlementAmounts.customerPayableAmount,
+        customerReceivableAmount: settlementAmounts.customerReceivableAmount,
+        distributorPayableAmount: settlementAmounts.distributorPayableAmount,
+        distributorReceivableAmount: settlementAmounts.distributorReceivableAmount,
+        journalEntryId: journalEntry?.id || null,
+        customerPayableId: customerPayable?.id || null,
+      },
+      idempotencyKey: `EXCHANGE:${request.id}:ADMIN_ORIGINAL_ITEM_RETURN_DELIVERED`,
+    });
+    await recordSystemAudit(actorContext, {
+      action: "CUSTOMER_EXCHANGE_ORIGINAL_ITEM_RETURN_DELIVERED",
+      entityType: "OrderExchangeRequest",
+      entityId: request.id,
+      beforeState: { status: request.status },
+      afterState: {
+        status: updated.status,
+        customerPayableAmount: settlementAmounts.customerPayableAmount,
+        customerReceivableAmount: settlementAmounts.customerReceivableAmount,
+        journalEntryId: journalEntry?.id || null,
+        customerPayableId: customerPayable?.id || null,
+      },
+    }, { client: tx });
+    return { request: updated, replayed: false, journalEntry, customerPayable };
+  }, { isolationLevel: "Serializable" });
 };
 
 export const reconcileCustomerExchange = async (requestId) => {

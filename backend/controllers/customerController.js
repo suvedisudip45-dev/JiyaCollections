@@ -1076,6 +1076,7 @@ export const getCustomerDetails = async (req, res) => {
           items: true,
           replacementItems: true,
           priceDifference: true,
+          customerExchangeCharge: true,
           status: true,
           decisionActorId: true,
           decisionReason: true,

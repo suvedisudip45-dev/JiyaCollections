@@ -36,6 +36,11 @@ const formatDate = (value) => {
 const getCustomerName = (address = {}) =>
   String(address.name || `${address.firstName || ""} ${address.lastName || ""}`).trim() || "Customer";
 
+const getExchangeSettlementAmount = (request) => (
+  Math.round(Number(request.priceDifference || 0) * 100) +
+  Math.round(Number(request.customerExchangeCharge || 0) * 100)
+) / 100;
+
 const DistributorSelfDelivery = () => {
   const { token, manufacturer: distributor } = useManufacturer();
   const [orders, setOrders] = useState([]);
@@ -65,11 +70,24 @@ const DistributorSelfDelivery = () => {
   const [returnOrder, setReturnOrder] = useState(null);
   const [returnRequestId, setReturnRequestId] = useState("");
   const [returnReason, setReturnReason] = useState("");
+  const [refundPayer, setRefundPayer] = useState("");
   const [returnItems, setReturnItems] = useState([]);
   const [returnEvidenceFile, setReturnEvidenceFile] = useState(null);
   const [damageType, setDamageType] = useState("DELIVERY_DAMAGE");
   const [damageNotes, setDamageNotes] = useState("");
   const [submittingReturn, setSubmittingReturn] = useState(false);
+  const [refundAdjustmentId, setRefundAdjustmentId] = useState(null);
+  const [refundAdjustmentForm, setRefundAdjustmentForm] = useState({ amount: "", reason: "" });
+  const [submittingRefundAdjustment, setSubmittingRefundAdjustment] = useState(false);
+  const [refundPaymentToSubmit, setRefundPaymentToSubmit] = useState(null);
+  const [refundPaymentForm, setRefundPaymentForm] = useState({
+    amount: "",
+    paymentMethod: "CASH",
+    externalReference: "",
+    evidenceFile: null,
+    idempotencyKey: "",
+  });
+  const [submittingRefundPayment, setSubmittingRefundPayment] = useState(false);
   const [exchangeToInspect, setExchangeToInspect] = useState(null);
   const [exchangeInspectionItems, setExchangeInspectionItems] = useState([]);
   const [exchangeInspectionNotes, setExchangeInspectionNotes] = useState("");
@@ -273,6 +291,7 @@ const DistributorSelfDelivery = () => {
     setReturnEvidenceFile(null);
     setReturnRequestId(approvedReturn?.id || "");
     setReturnReason(approvedReturn?.reason || "Customer Return Request");
+    setRefundPayer("");
     setDamageType("DELIVERY_DAMAGE");
     setDamageNotes("");
     const items = (approvedReturn?.items || orderRef.order?.items || []).map((item) => ({
@@ -303,6 +322,7 @@ const DistributorSelfDelivery = () => {
     try {
       const formData = new FormData();
       formData.append("returnRequestId", returnRequestId);
+      formData.append("refundPayer", refundPayer);
       formData.append("reason", returnReason);
       formData.append("damageType", damageType);
       if (damageNotes) formData.append("damageNotes", damageNotes);
@@ -322,12 +342,83 @@ const DistributorSelfDelivery = () => {
       toast.success(response.data.message || "Customer return and QA recorded successfully.");
       setReturnOrder(null);
       setReturnRequestId("");
+      setRefundPayer("");
       setReturnEvidenceFile(null);
       await loadOrders();
     } catch (error) {
       toast.error(error.response?.data?.message || "Failed to process customer return.");
     } finally {
       setSubmittingReturn(false);
+    }
+  };
+
+  const openRefundAdjustment = (request) => {
+    setRefundAdjustmentId(request.id);
+    setRefundAdjustmentForm({ amount: String(request.approvedRefundAmount || ""), reason: "" });
+  };
+
+  const submitRefundAdjustment = async (event) => {
+    event.preventDefault();
+    if (!refundAdjustmentId || submittingRefundAdjustment) return;
+    setSubmittingRefundAdjustment(true);
+    try {
+      const response = await axios.post(
+        `${backendUrl}/api/returns/customer/distributor/${refundAdjustmentId}/refund-adjustment`,
+        {
+          amount: refundAdjustmentForm.amount,
+          reason: refundAdjustmentForm.reason,
+          idempotencyKey: window.crypto.randomUUID(),
+        },
+        { headers: { token } },
+      );
+      toast.success(response.data.message || "Refund adjustment submitted for Admin review.");
+      setRefundAdjustmentId(null);
+      await loadOrders();
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Could not request the refund adjustment.");
+    } finally {
+      setSubmittingRefundAdjustment(false);
+    }
+  };
+
+  const openRefundPayment = (request) => {
+    setRefundPaymentToSubmit(request);
+    setRefundPaymentForm({
+      amount: Number(request.approvedRefundAmount || 0).toFixed(2),
+      paymentMethod: "CASH",
+      externalReference: "",
+      evidenceFile: null,
+      idempotencyKey: window.crypto.randomUUID(),
+    });
+  };
+
+  const submitRefundPayment = async (event) => {
+    event.preventDefault();
+    if (!refundPaymentToSubmit || submittingRefundPayment) return;
+    if (!refundPaymentForm.evidenceFile) {
+      toast.error("Upload a JPG or PNG screenshot or receipt for the customer refund.");
+      return;
+    }
+    setSubmittingRefundPayment(true);
+    try {
+      const formData = new FormData();
+      formData.append("amount", refundPaymentForm.amount);
+      formData.append("paymentMethod", refundPaymentForm.paymentMethod);
+      formData.append("externalReference", refundPaymentForm.externalReference);
+      formData.append("idempotencyKey", refundPaymentForm.idempotencyKey);
+      formData.append("evidence", refundPaymentForm.evidenceFile);
+      const response = await axios.post(
+        `${backendUrl}/api/returns/customer/distributor/${refundPaymentToSubmit.id}/refund-payment`,
+        formData,
+        { headers: { token } },
+      );
+      toast.success(response.data.message || "Customer refund payment submitted for Admin verification.");
+      setRefundPaymentToSubmit(null);
+      await loadOrders();
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Could not submit the customer refund payment.");
+    } finally {
+      setSubmittingRefundPayment(false);
     }
   };
 
@@ -385,7 +476,7 @@ const DistributorSelfDelivery = () => {
   const openExchangePaymentEvidence = (request) => {
     setExchangePaymentToSubmit(request);
     setExchangePaymentForm({
-      amount: Math.abs(Number(request.priceDifference || 0)).toFixed(2),
+      amount: Math.abs(getExchangeSettlementAmount(request)).toFixed(2),
       paymentMethod: "MOBILE_WALLET",
       externalReference: "",
       evidenceFile: null,
@@ -539,32 +630,140 @@ const DistributorSelfDelivery = () => {
                   <span className="shrink-0 rounded-full bg-white px-2 py-1 text-[10px] font-bold text-rose-800">{request.lifecycleStatus}</span>
                 </div>
                 {request.lifecycleStatus === "DISTRIBUTOR_RETURN_PENDING" && (
-                  <button type="button" onClick={() => openApprovedReturn(request)} className="mt-3 rounded-lg bg-rose-700 px-3 py-2 text-[10px] font-bold text-white hover:bg-rose-800">
-                    Receive & inspect
-                  </button>
+                  <>
+                    <p className="mt-2 text-[11px] font-semibold text-indigo-900">
+                      Admin-approved customer refund: {currency}{Number(request.approvedRefundAmount || 0).toFixed(2)}. Choose who pays during inspection.
+                    </p>
+                    <button type="button" onClick={() => openApprovedReturn(request)} className="mt-3 rounded-lg bg-rose-700 px-3 py-2 text-[10px] font-bold text-white hover:bg-rose-800">
+                      Receive & inspect
+                    </button>
+                  </>
                 )}
                 {request.lifecycleStatus === "REFUND_PENDING" && (
                   <div className="mt-3">
-                    <span className="text-[11px] font-semibold text-[#171717]">
-                      Admin-approved refund: {currency}{Number(request.approvedRefundAmount || 0).toFixed(2)} · Admin will pay the customer.
-                    </span>
+                    {request.refundPayer === "DISTRIBUTOR" ? (
+                      <>
+                        <p className="text-[11px] font-semibold text-[#171717]">
+                          Admin-approved amount to return: {currency}{Number(request.approvedRefundAmount || 0).toFixed(2)} · Distributor pays customer; reimbursement is posted to distributor settlement after Admin verifies evidence.
+                        </p>
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          <button type="button" onClick={() => openRefundAdjustment(request)} className="rounded-lg border border-amber-300 bg-white px-3 py-2 text-[10px] font-bold text-amber-900">
+                            Request amount adjustment
+                          </button>
+                          <button type="button" onClick={() => openRefundPayment(request)} className="rounded-lg bg-emerald-700 px-3 py-2 text-[10px] font-bold text-white">
+                            Pay customer & submit evidence
+                          </button>
+                        </div>
+                        {refundAdjustmentId === request.id && (
+                          <form onSubmit={submitRefundAdjustment} className="mt-3 grid gap-2 rounded-lg border border-amber-200 bg-white p-3">
+                            <label className="text-[10px] font-bold text-slate-700">
+                              Proposed customer refund amount
+                              <input
+                                type="number"
+                                min="0.01"
+                                step="0.01"
+                                max={Number(request.totalRefundAmount || 0)}
+                                required
+                                value={refundAdjustmentForm.amount}
+                                onChange={(event) => setRefundAdjustmentForm((current) => ({ ...current, amount: event.target.value }))}
+                                className="mt-1 w-full rounded border border-slate-300 p-2 text-xs"
+                              />
+                            </label>
+                            <label className="text-[10px] font-bold text-slate-700">
+                              Reason (required)
+                              <textarea
+                                required
+                                minLength={5}
+                                value={refundAdjustmentForm.reason}
+                                onChange={(event) => setRefundAdjustmentForm((current) => ({ ...current, reason: event.target.value }))}
+                                className="mt-1 w-full rounded border border-slate-300 p-2 text-xs"
+                              />
+                            </label>
+                            <p className="text-[10px] text-amber-900">Do not pay a different amount until Admin approves this request.</p>
+                            <div className="flex justify-end gap-2">
+                              <button type="button" onClick={() => setRefundAdjustmentId(null)} className="rounded border border-slate-300 px-3 py-1.5 text-[10px]">Cancel</button>
+                              <button type="submit" disabled={submittingRefundAdjustment} className="rounded bg-amber-700 px-3 py-1.5 text-[10px] font-bold text-white disabled:opacity-50">
+                                {submittingRefundAdjustment ? "Submitting…" : "Submit for Admin review"}
+                              </button>
+                            </div>
+                          </form>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-[11px] font-semibold text-[#171717]">
+                        Admin-approved refund: {currency}{Number(request.approvedRefundAmount || 0).toFixed(2)} · Admin pays the customer.
+                      </span>
+                    )}
                   </div>
                 )}
+                {request.lifecycleStatus === "DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW" && (() => {
+                  const adjustment = [...(request.events || [])].reverse().find((event) => event.eventType === "DISTRIBUTOR_REFUND_ADJUSTMENT_REQUESTED");
+                  return (
+                    <p className="mt-3 text-[11px] font-semibold text-amber-800">
+                      Adjustment pending Admin review: {currency}{Number(adjustment?.metadata?.proposedAmount || 0).toFixed(2)} requested (currently approved {currency}{Number(request.approvedRefundAmount || 0).toFixed(2)}). Do not pay until reviewed.
+                    </p>
+                  );
+                })()}
                 {request.lifecycleStatus === "DISTRIBUTOR_REFUND_REVIEW" && (
                   <p className="mt-3 text-[11px] font-semibold text-amber-800">Refund evidence submitted · awaiting Admin verification.</p>
                 )}
                 {request.lifecycleStatus === "REFUNDED" && (
                   <p className="mt-3 text-[11px] font-semibold text-emerald-800">Customer refund verified and completed.</p>
                 )}
+
+                {refundPaymentToSubmit && (
+                  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+                    <form onSubmit={submitRefundPayment} className="w-full max-w-md space-y-3 rounded-2xl border border-[#dedbd3] bg-white p-5 shadow-xl">
+                      <h3 className="text-sm font-bold text-[#171717]">Record customer refund payment</h3>
+                      <p className="text-xs text-slate-600">
+                        Pay exactly {currency}{Number(refundPaymentToSubmit.approvedRefundAmount || 0).toFixed(2)}. Any different amount requires Admin approval first.
+                      </p>
+                      <label className="block text-xs font-semibold">
+                        Amount paid
+                        <input value={refundPaymentForm.amount} readOnly className="mt-1 w-full rounded border border-slate-300 bg-slate-100 p-2" />
+                      </label>
+                      <label className="block text-xs font-semibold">
+                        Payment method
+                        <select value={refundPaymentForm.paymentMethod} onChange={(event) => setRefundPaymentForm((current) => ({ ...current, paymentMethod: event.target.value }))} className="mt-1 w-full rounded border border-slate-300 p-2">
+                          <option value="CASH">Cash</option>
+                          <option value="BANK_TRANSFER">Bank transfer</option>
+                          <option value="MOBILE_WALLET">Mobile wallet</option>
+                          <option value="CARD">Card</option>
+                        </select>
+                      </label>
+                      <label className="block text-xs font-semibold">
+                        Transaction reference {refundPaymentForm.paymentMethod !== "CASH" && "(required)"}
+                        <input
+                          required={refundPaymentForm.paymentMethod !== "CASH"}
+                          value={refundPaymentForm.externalReference}
+                          onChange={(event) => setRefundPaymentForm((current) => ({ ...current, externalReference: event.target.value }))}
+                          className="mt-1 w-full rounded border border-slate-300 p-2"
+                        />
+                      </label>
+                      <label className="block text-xs font-semibold">
+                        Payment receipt / screenshot (JPG/PNG, max 8 MB)
+                        <input type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" required onChange={(event) => setRefundPaymentForm((current) => ({ ...current, evidenceFile: event.target.files?.[0] || null }))} className="mt-1 w-full rounded border border-slate-300 p-2" />
+                      </label>
+                      <div className="flex justify-end gap-2 pt-2">
+                        <button type="button" onClick={() => setRefundPaymentToSubmit(null)} className="rounded border border-slate-300 px-3 py-2 text-xs">Cancel</button>
+                        <button type="submit" disabled={submittingRefundPayment} className="rounded bg-emerald-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
+                          {submittingRefundPayment ? "Submitting…" : "Submit payment evidence"}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                )}
               </article>
             ))}
             {exchangeRequests.map((request) => {
               const difference = Number(request.priceDifference || 0);
+              const exchangeCharge = Number(request.customerExchangeCharge || 0);
+              const settlementAmount = getExchangeSettlementAmount(request);
               const paymentEvidence = request.distributorCashEvents?.[0];
-              const hasPriceDifference = difference !== 0;
-              const isNcmSettlement = request.deliveryRoute === "NCM" && difference !== 0;
-              const isNcmUpgradeCod = request.deliveryRoute === "NCM" && difference > 0;
-              const isNcmDowngradeRefund = request.deliveryRoute === "NCM" && difference < 0;
+              const hasSettlementAmount = settlementAmount !== 0;
+              const isNcmSettlement = request.deliveryRoute === "NCM" && settlementAmount !== 0;
+              const isNcmUpgradeCod = request.deliveryRoute === "NCM" && settlementAmount > 0;
+              const isNcmDowngradeRefund = request.deliveryRoute === "NCM" && settlementAmount < 0;
               return (
               <article key={request.id} className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3">
                 <p className="text-xs font-bold text-[#171717]">Exchange · Order #{String(request.orderId || "").slice(0, 8).toUpperCase()}</p>
@@ -578,20 +777,23 @@ const DistributorSelfDelivery = () => {
                 <p className="mt-2 text-[11px] text-[#575757]">
                   Replacement: {(Array.isArray(request.replacementItems) ? request.replacementItems : []).map((item) => `${item.name || "Product"} ${item.size || "One size"}/${item.color || "Default"} ×${item.quantity}`).join(", ")}
                 </p>
+                <p className="mt-2 text-[11px] text-[#575757]">
+                  Item price difference: NPR {difference.toFixed(2)} · Customer exchange charge: NPR {exchangeCharge.toFixed(2)} · Net {settlementAmount > 0 ? `due NPR ${settlementAmount.toFixed(2)}` : settlementAmount < 0 ? `refund NPR ${Math.abs(settlementAmount).toFixed(2)}` : "NPR 0.00; nothing to collect or refund"}
+                </p>
                 {request.originalPaperBillRequested && (
                   <p className="mt-2 text-[11px] text-[#575757]">
                     Original {request.originalPaperBillDocumentType === "VAT_TAX_INVOICE" ? "VAT invoice" : "PAN bill"}: {request.originalPaperBillNumber || "number not recorded"}. The original bill remains the only bill for this exchange.
                     {request.replacementPaperBillNumber ? ` Legacy replacement-bill record: ${request.replacementPaperBillNumber}.` : ""}
                   </p>
                 )}
-                {hasPriceDifference && (
+                {hasSettlementAmount && (
                   <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
                     <p className="text-[11px] font-semibold text-amber-900">
                       {isNcmUpgradeCod
-                        ? `NCM collects the NPR ${difference.toFixed(2)} upgrade difference as COD when delivering the replacement; no distributor payment evidence is needed.`
-                        : difference > 0
-                        ? `Collect the NPR ${Math.abs(difference).toFixed(2)} upgrade payment from the customer.`
-                        : `Pay the customer NPR ${Math.abs(difference).toFixed(2)} for the downgrade.`}
+                        ? `NCM collects the approved NPR ${settlementAmount.toFixed(2)} net exchange amount as COD when delivering the replacement; no distributor payment evidence is needed.`
+                        : settlementAmount > 0
+                        ? `Collect the NPR ${settlementAmount.toFixed(2)} net exchange amount from the customer.`
+                        : `Pay the customer NPR ${Math.abs(settlementAmount).toFixed(2)} net for the exchange.`}
                       {" "}{isNcmDowngradeRefund
                         ? "For this downgrade, NCM handles transport; upload refund evidence for Admin verification."
                         : isNcmUpgradeCod
@@ -1091,9 +1293,9 @@ const DistributorSelfDelivery = () => {
                 {exchangePaymentToSubmit.deliveryRoute === "NCM" ? "Record NCM exchange payment" : "Record self-delivery exchange payment"}
               </h2>
               <p className="mt-1 text-xs text-[#575757]">
-                {Number(exchangePaymentToSubmit.priceDifference || 0) > 0
-                  ? "Record the upgrade payment received from the customer."
-                  : "Record the downgrade refund paid to the customer."}
+                {getExchangeSettlementAmount(exchangePaymentToSubmit) > 0
+                  ? "Record the net exchange amount received from the customer, including the exchange charge."
+                  : "Record the net exchange refund paid to the customer after applying the exchange charge."}
                 {" "}The screenshot is stored securely for Admin verification.
               </p>
             </div>
@@ -1156,6 +1358,26 @@ const DistributorSelfDelivery = () => {
                   className="w-full p-2 border border-[#dedbd3] rounded-lg focus:outline-none focus:border-[#171717]"
                   required
                 />
+              </div>
+
+              <div className="rounded-lg border border-indigo-200 bg-indigo-50 p-3">
+                <p className="font-bold text-indigo-950">
+                  Admin-approved customer refund: {currency}{Number(customerReturnRequests.find((request) => request.id === returnRequestId)?.approvedRefundAmount || 0).toFixed(2)}
+                </p>
+                <label className="mt-2 block font-bold text-indigo-950">Who will pay the customer?</label>
+                <select
+                  value={refundPayer}
+                  onChange={(event) => setRefundPayer(event.target.value)}
+                  required
+                  className="mt-1 w-full rounded-lg border border-indigo-200 bg-white p-2"
+                >
+                  <option value="">Choose one payer</option>
+                  <option value="ADMIN">Admin pays the customer</option>
+                  <option value="DISTRIBUTOR">I pay the customer; Admin reimburses me after verification</option>
+                </select>
+                <p className="mt-1 text-[10px] text-indigo-800">
+                  The payer is locked when you submit. A refund amount change must be requested and approved by Admin before you pay.
+                </p>
               </div>
 
               <div>

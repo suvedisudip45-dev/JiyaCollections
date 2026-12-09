@@ -216,6 +216,10 @@ const PayablesReceivables = ({ token }) => {
   const [initiatedPayouts, setInitiatedPayouts] = useState([]);
   const [payoutEvidence, setPayoutEvidence] = useState({});
   const [payoutFailureReasons, setPayoutFailureReasons] = useState({});
+  const [payoutActualAmounts, setPayoutActualAmounts] = useState({});
+  const [payoutAdjustmentTypes, setPayoutAdjustmentTypes] = useState({});
+  const [payoutAdjustmentAmounts, setPayoutAdjustmentAmounts] = useState({});
+  const [payoutConfirmationNotes, setPayoutConfirmationNotes] = useState({});
   const [mfgSummary, setMfgSummary] = useState(null);
   const [distributorPositions, setDistributorPositions] = useState([]);
   const [distributorPositionTotals, setDistributorPositionTotals] = useState(null);
@@ -297,17 +301,49 @@ const PayablesReceivables = ({ token }) => {
     const failureReason = String(payoutFailureReasons[payout.id] || "").trim();
     if (action === "CONFIRM" && !bankEvidenceReference) return toast.warn("Payment evidence reference is required.");
     if (action === "FAIL" && !failureReason) return toast.warn("A reason is required to mark the payout failed.");
+    const supportsActualSettlement = ["ACCOUNT_PAYABLE", "MANUFACTURER_PAYABLE"].includes(payout.targetType);
+    const actualAmount = String(payoutActualAmounts[payout.id] ?? payout.amount);
+    const adjustmentType = String(payoutAdjustmentTypes[payout.id] ?? payout.adjustmentType ?? "NONE");
+    const adjustmentAmount = adjustmentType === "NONE"
+      ? "0"
+      : String(payoutAdjustmentAmounts[payout.id] ?? payout.adjustmentAmount ?? "0");
+    const confirmationNotes = String(payoutConfirmationNotes[payout.id] || "").trim();
+    if (action === "CONFIRM" && supportsActualSettlement) {
+      if (!isPositiveDecimal(actualAmount)) return toast.warn("Enter the actual positive cash amount paid.");
+      if ((adjustmentType === "NONE" && isPositiveDecimal(adjustmentAmount)) ||
+          (adjustmentType !== "NONE" && !isPositiveDecimal(adjustmentAmount))) {
+        return toast.warn("Enter a positive adjustment amount or choose no adjustment.");
+      }
+      let detailsChanged = true;
+      try {
+        detailsChanged = compareDecimalStrings(actualAmount, String(payout.amount)) !== 0 ||
+          adjustmentType !== String(payout.adjustmentType || "NONE") ||
+          compareDecimalStrings(adjustmentAmount, String(payout.adjustmentAmount || "0")) !== 0;
+      } catch {
+        return toast.warn("Enter valid decimal amounts for the confirmed settlement.");
+      }
+      if (detailsChanged && confirmationNotes.length < 3) {
+        return toast.warn("Explain the actual payout or adjustment difference before confirming.");
+      }
+    }
     try {
       const response = await axios.post(`${backendUrl}/api/finance/settle-payable`, {
         action,
         payoutId: payout.id,
         bankEvidenceReference: action === "CONFIRM" ? bankEvidenceReference : undefined,
         failureReason: action === "FAIL" ? failureReason : undefined,
+        ...(action === "CONFIRM" && supportsActualSettlement ? {
+          actualAmount,
+          adjustmentType,
+          adjustmentAmount,
+          settlementNotes: confirmationNotes || undefined,
+        } : {}),
       }, { headers: { token } });
       if (!response.data?.success) throw new Error(response.data?.message || "Payout update failed.");
       toast.success(action === "CONFIRM" ? "Payout settled with bank evidence recorded." : "Payout marked failed and reservation released.");
       setPayoutEvidence((current) => ({ ...current, [payout.id]: "" }));
       setPayoutFailureReasons((current) => ({ ...current, [payout.id]: "" }));
+      setPayoutConfirmationNotes((current) => ({ ...current, [payout.id]: "" }));
       await fetchData();
     } catch (error) {
       toast.error(error.response?.data?.message || error.message || "Unable to update payout.");
@@ -800,14 +836,52 @@ const PayablesReceivables = ({ token }) => {
                   <p className="mt-1 text-slate-600">Transfer: {payout.externalPaymentReference || "No reference"} · Account: {payout.financialAccount?.accountName || payout.financialAccountId}</p>
                   <p className="mt-1 font-semibold text-slate-800">Cash {fmt(payout.amount)} · Payable reduction {fmt(payout.settlementAmount)}</p>
                   <p className="mt-1 text-slate-500">Initiated {formatDate(payout.initiatedAt)}</p>
+                  {["ACCOUNT_PAYABLE", "MANUFACTURER_PAYABLE"].includes(payout.targetType) && (
+                    <p className="mt-1 text-[10px] text-amber-800">A different actual amount or adjustment is recorded by the independent checker when confirming evidence.</p>
+                  )}
                 </div>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  <label className="text-[11px] font-semibold text-slate-700">Payment evidence reference
-                    <input maxLength={191} value={payoutEvidence[payout.id] || ""} onChange={(event) => setPayoutEvidence((current) => ({ ...current, [payout.id]: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2" placeholder="Statement line / evidence ID"/>
-                  </label>
-                  <label className="text-[11px] font-semibold text-slate-700">Failure reason
-                    <input maxLength={2000} value={payoutFailureReasons[payout.id] || ""} onChange={(event) => setPayoutFailureReasons((current) => ({ ...current, [payout.id]: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2" placeholder="Only if transfer failed"/>
-                  </label>
+                <div className="space-y-2">
+                  {["ACCOUNT_PAYABLE", "MANUFACTURER_PAYABLE"].includes(payout.targetType) && (
+                    <>
+                      <div className="grid gap-2 sm:grid-cols-3">
+                        <label className="text-[11px] font-semibold text-slate-700">Actual cash paid (Rs)
+                          <input type="text" inputMode="decimal" value={payoutActualAmounts[payout.id] ?? String(payout.amount)} onChange={(event) => setPayoutActualAmounts((current) => ({ ...current, [payout.id]: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2"/>
+                        </label>
+                        <label className="text-[11px] font-semibold text-slate-700">Adjustment
+                          <select value={payoutAdjustmentTypes[payout.id] ?? payout.adjustmentType ?? "NONE"} onChange={(event) => setPayoutAdjustmentTypes((current) => ({ ...current, [payout.id]: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2">
+                            <option value="NONE">No adjustment</option>
+                            <option value="DISCOUNT">Discount received</option>
+                            <option value="FINE">Fine paid</option>
+                          </select>
+                        </label>
+                        {(payoutAdjustmentTypes[payout.id] ?? payout.adjustmentType ?? "NONE") !== "NONE" && (
+                          <label className="text-[11px] font-semibold text-slate-700">Adjustment amount (Rs)
+                            <input type="text" inputMode="decimal" value={payoutAdjustmentAmounts[payout.id] ?? String(payout.adjustmentAmount || "0")} onChange={(event) => setPayoutAdjustmentAmounts((current) => ({ ...current, [payout.id]: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2"/>
+                          </label>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-slate-500">
+                        Net payable reduction at confirmation: {settlementPreview(
+                          payoutActualAmounts[payout.id] ?? String(payout.amount),
+                          payoutAdjustmentTypes[payout.id] ?? payout.adjustmentType ?? "NONE",
+                          (payoutAdjustmentTypes[payout.id] ?? payout.adjustmentType ?? "NONE") === "NONE"
+                            ? "0"
+                            : payoutAdjustmentAmounts[payout.id] ?? String(payout.adjustmentAmount || "0"),
+                        )}
+                      </p>
+                      <label className="block text-[11px] font-semibold text-slate-700">Confirmation reason (required when amount or adjustment changes)
+                        <input maxLength={2000} value={payoutConfirmationNotes[payout.id] || ""} onChange={(event) => setPayoutConfirmationNotes((current) => ({ ...current, [payout.id]: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2" placeholder="Explain the verified difference"/>
+                      </label>
+                    </>
+                  )}
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <label className="text-[11px] font-semibold text-slate-700">Payment evidence reference
+                      <input maxLength={191} value={payoutEvidence[payout.id] || ""} onChange={(event) => setPayoutEvidence((current) => ({ ...current, [payout.id]: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2" placeholder="Statement line / evidence ID"/>
+                    </label>
+                    <label className="text-[11px] font-semibold text-slate-700">Failure reason
+                      <input maxLength={2000} value={payoutFailureReasons[payout.id] || ""} onChange={(event) => setPayoutFailureReasons((current) => ({ ...current, [payout.id]: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2" placeholder="Only if transfer failed"/>
+                    </label>
+                  </div>
                 </div>
                 <div className="flex gap-2">
                   <button type="button" onClick={() => processInitiatedPayout(payout, "FAIL")} disabled={!String(payoutFailureReasons[payout.id] || "").trim()} className="rounded-lg border border-rose-300 px-3 py-2 text-[11px] font-bold text-rose-700 disabled:opacity-40">Mark failed</button>

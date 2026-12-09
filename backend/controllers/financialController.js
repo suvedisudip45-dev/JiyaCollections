@@ -3614,20 +3614,26 @@ export const payManufacturer = async (req, res) => {
       }
     }
     const manufacturerId = payoutRecord?.targetId || req.body.manufacturerId;
-    const amount = payoutRecord?.amount?.toString() || req.body.amount;
+    const amount = payoutRecord
+      ? payoutAction === "CONFIRM" && req.body.actualAmount !== undefined
+        ? req.body.actualAmount
+        : payoutRecord.amount.toString()
+      : req.body.amount;
     const fromAccountId = payoutRecord?.financialAccountId || req.body.fromAccountId;
     const notes = payoutRecord?.notes || req.body.notes;
     const externalPaymentReference = payoutRecord
       ? requireExternalPaymentReference(payoutRecord.externalPaymentReference)
       : requireExternalPaymentReference(req.body.externalPaymentReference);
     let payAmount;
-    const adjustmentType = String(payoutRecord?.adjustmentType || req.body.adjustmentType || "NONE").toUpperCase();
+    const adjustmentType = String(
+      payoutRecord && !(payoutAction === "CONFIRM" && req.body.adjustmentType !== undefined)
+        ? payoutRecord.adjustmentType || "NONE"
+        : req.body.adjustmentType || "NONE",
+    ).toUpperCase();
     let adjustmentAmount;
     try {
-      const requestAmount = payoutRecord
-        ? serializeAccountingDecimal(payoutRecord.amount)
-        : amount === undefined || amount === null || amount === "" ? "0" : amount;
-      const requestAdjustment = payoutRecord
+      const requestAmount = amount === undefined || amount === null || amount === "" ? "0" : amount;
+      const requestAdjustment = payoutRecord && !(payoutAction === "CONFIRM" && req.body.adjustmentAmount !== undefined)
         ? serializeAccountingDecimal(payoutRecord.adjustmentAmount || "0")
         : req.body.adjustmentAmount === undefined || req.body.adjustmentAmount === null || req.body.adjustmentAmount === ""
           ? "0"
@@ -3791,12 +3797,57 @@ export const payManufacturer = async (req, res) => {
       return res.status(400).json({ success: false, message: "The cash payment and adjustment must settle a positive amount of the manufacturer payable." });
     }
 
-    if (compareDecimals(settlementAmount, postedOutstanding) > 0) {
+    let availablePostedOutstanding = postedOutstanding;
+    if (payoutRecord) {
+      const pendingPayouts = await prisma.financialPayout.aggregate({
+        where: {
+          targetType: "MANUFACTURER_PAYABLE",
+          targetId: manufacturerId,
+          status: "INITIATED",
+          id: { not: payoutRecord.id },
+        },
+        _sum: { settlementAmount: true },
+      });
+      availablePostedOutstanding = subtractDecimals(
+        postedOutstanding,
+        pendingPayouts._sum.settlementAmount || "0",
+      );
+      if (compareDecimals(availablePostedOutstanding, "0") < 0) {
+        availablePostedOutstanding = accountingDecimal("0");
+      }
+    }
+    if (compareDecimals(settlementAmount, availablePostedOutstanding) > 0) {
       return res.status(400).json({
         success: false,
-        message: `Net settlement exceeds posted manufacturer payable. Posted outstanding: Rs ${postedOutstanding.toFixed(2)}; net settlement: Rs ${settlementAmount.toFixed(2)}. Complete delivery/accounting posting first or record the excess as an approved manufacturer advance.`,
+        code: payoutRecord ? "PAYOUT_EXCEEDS_PAYABLE" : undefined,
+        message: `Net settlement exceeds the verified posted manufacturer payable. Available outstanding: Rs ${availablePostedOutstanding.toFixed(2)}; net settlement: Rs ${settlementAmount.toFixed(2)}. Complete delivery/accounting posting first or record the excess as an approved manufacturer advance.`,
         postedPayable,
       });
+    }
+
+    let payoutConfirmationReason = "";
+    if (payoutRecord) {
+      if (req.body.settlementNotes !== undefined &&
+          (typeof req.body.settlementNotes !== "string" || req.body.settlementNotes.trim().length > 2000)) {
+        return res.status(400).json({
+          success: false,
+          code: "INVALID_PAYOUT_CONFIRMATION_REASON",
+          message: "Confirmation reason must be text with no more than 2,000 characters.",
+        });
+      }
+      const detailsChanged =
+        compareDecimals(payAmount, payoutRecord.amount) !== 0 ||
+        compareDecimals(settlementAmount, payoutRecord.settlementAmount) !== 0 ||
+        adjustmentType !== String(payoutRecord.adjustmentType || "NONE").toUpperCase() ||
+        compareDecimals(adjustmentAmount, payoutRecord.adjustmentAmount || "0") !== 0;
+      payoutConfirmationReason = String(req.body.settlementNotes || "").trim();
+      if (detailsChanged && payoutConfirmationReason.length < 3) {
+        return res.status(400).json({
+          success: false,
+          code: "PAYOUT_ADJUSTMENT_REASON_REQUIRED",
+          message: "Explain the confirmed payout amount or adjustment difference.",
+        });
+      }
     }
 
     if (compareDecimals(settlementAmount, "0") <= 0 && compareDecimals(remainingPayable, "0") === 0) {
@@ -3894,6 +3945,10 @@ export const payManufacturer = async (req, res) => {
     }
 
     const offsetApplied = accountingDecimal("0");
+    const payoutNotes = [
+      notes,
+      payoutConfirmationReason ? `Confirmation adjustment: ${payoutConfirmationReason}` : "",
+    ].filter(Boolean).join("\n");
 
     // Find or create AccountPayable record
     let payable = await prisma.accountPayable.findFirst({
@@ -3923,7 +3978,7 @@ export const payManufacturer = async (req, res) => {
       fromAccountId,
       accountName: fromAccount.accountName,
       externalPaymentReference,
-      notes: notes || `Net settlement payout to ${manufacturer.name}`,
+      notes: payoutNotes || `Net settlement payout to ${manufacturer.name}`,
     };
     history.push(settlementEntry);
 
@@ -3934,9 +3989,22 @@ export const payManufacturer = async (req, res) => {
       : accountingDecimal("0");
     const newStatus = compareDecimals(finalRemainingPayable, "0") === 0 ? "SETTLED" : "PARTIALLY_PAID";
 
-    const description = `Net Settlement to ${manufacturer.name}: Approved COGS Rs ${remainingPayable.toFixed(2)} less Direct Margin Rs ${remainingReceivable.toFixed(2)} = Net Paid Rs ${payAmount.toFixed(2)}${notes ? ` (${notes})` : ""}`;
+    const description = `Net Settlement to ${manufacturer.name}: Approved COGS Rs ${remainingPayable.toFixed(2)} less Direct Margin Rs ${remainingReceivable.toFixed(2)} = Net Paid Rs ${payAmount.toFixed(2)}${payoutNotes ? ` (${payoutNotes})` : ""}`;
 
     const { updatedAccount, documentAllocation } = await prisma.$transaction(async (tx) => {
+      if (payoutRecord) {
+        const freshAccount = await tx.financialAccount.findUnique({ where: { id: fromAccountId } });
+        const availableWithoutThisPayout = freshAccount
+          ? new Prisma.Decimal(String(freshAccount.currentBalance))
+            .minus(new Prisma.Decimal(String(freshAccount.reservedBalance || 0)).minus(payoutRecord.amount))
+          : new Prisma.Decimal(0);
+        if (!freshAccount || availableWithoutThisPayout.lessThan(payAmount)) {
+          throw Object.assign(new Error("Unreserved Treasury balance is insufficient for the confirmed manufacturer payout amount."), {
+            statusCode: 409,
+            code: "INSUFFICIENT_AVAILABLE_FUNDS",
+          });
+        }
+      }
       const debitedAccount = await tx.financialAccount.updateMany({
         where: {
           id: fromAccountId,
@@ -4027,6 +4095,11 @@ export const payManufacturer = async (req, res) => {
         const payoutUpdate = await tx.financialPayout.updateMany({
           where: { id: payoutRecord.id, status: "INITIATED" },
           data: {
+            amount: payAmount,
+            settlementAmount,
+            adjustmentType,
+            adjustmentAmount,
+            ...(payoutNotes ? { notes: payoutNotes } : {}),
             status: "SETTLED",
             bankEvidenceReference: String(req.body.bankEvidenceReference).trim(),
             confirmedByAccountId: reviewerAccountId,
@@ -4042,8 +4115,21 @@ export const payManufacturer = async (req, res) => {
             action: "FINANCIAL_PAYOUT_SETTLED",
             entityType: "FinancialPayout",
             entityId: payoutRecord.id,
-            beforeState: { status: "INITIATED" },
-            afterState: { status: "SETTLED", bankEvidenceReference: String(req.body.bankEvidenceReference).trim() },
+            beforeState: {
+              status: "INITIATED",
+              amount: serializeAccountingDecimal(payoutRecord.amount),
+              settlementAmount: serializeAccountingDecimal(payoutRecord.settlementAmount),
+              adjustmentType: payoutRecord.adjustmentType,
+              adjustmentAmount: serializeAccountingDecimal(payoutRecord.adjustmentAmount || "0"),
+            },
+            afterState: {
+              status: "SETTLED",
+              bankEvidenceReference: String(req.body.bankEvidenceReference).trim(),
+              amount: payAmount.toFixed(2),
+              settlementAmount: settlementAmount.toFixed(2),
+              adjustmentType,
+              adjustmentAmount: adjustmentAmount.toFixed(2),
+            },
           },
           { client: tx },
         );
@@ -4249,6 +4335,37 @@ export const settlePayable = async (req, res) => {
               payoutId: payout.id,
               bankEvidenceReference: req.body.bankEvidenceReference,
               confirmedByAccountId: adminAccountId,
+              actualAmount: req.body.actualAmount,
+              adjustmentType: req.body.adjustmentType,
+              adjustmentAmount: req.body.adjustmentAmount,
+              settlementNotes: req.body.settlementNotes,
+              validateSettlement: async (tx, confirmed) => {
+                const freshPayable = await tx.accountPayable.findUnique({
+                  where: { id: confirmed.payout.targetId },
+                });
+                if (!freshPayable || !["UNPAID", "PARTIALLY_PAID"].includes(freshPayable.status)) {
+                  throw Object.assign(new Error("Payable is no longer open for settlement."), {
+                    statusCode: 409,
+                    code: "PAYABLE_NOT_OPEN",
+                  });
+                }
+                const pending = await tx.financialPayout.aggregate({
+                  where: {
+                    targetType: "ACCOUNT_PAYABLE",
+                    targetId: freshPayable.id,
+                    status: "INITIATED",
+                    id: { not: confirmed.payout.id },
+                  },
+                  _sum: { settlementAmount: true },
+                });
+                return {
+                  availableAmount: Prisma.Decimal.max(
+                    new Prisma.Decimal(String(freshPayable.remainingBalance))
+                      .minus(new Prisma.Decimal(String(pending._sum.settlementAmount || 0))),
+                    0,
+                  ),
+                };
+              },
               finalizePayout: (tx, currentPayout) => finalizeAccountPayablePayout(tx, currentPayout, adminAccountId),
             })
           : await failFinancialPayout({

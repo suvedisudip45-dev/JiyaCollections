@@ -1,0 +1,2 @@
+ALTER TABLE `CustomerReturn`
+  ADD COLUMN `refundPayer` VARCHAR(16) NOT NULL DEFAULT 'ADMIN';

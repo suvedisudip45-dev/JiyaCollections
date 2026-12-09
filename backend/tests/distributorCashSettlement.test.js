@@ -482,6 +482,8 @@ test("distributor remittance requires payment evidence over HTTPS", async () => 
     assert.equal(state.cashTransactions[0].type, "OUTFLOW");
     assert.equal(state.cashTransactions[0].category, "REFUND");
     assert.equal(state.events[0].status, "POSTED");
+    assert.equal(state.events[0].customerReturnId, "return-1");
+    assert.equal(state.events[0].orderExchangeRequestId, undefined);
     assert.equal(state.events[0].journalEntryId, "journal-payout-1");
     assert.equal(state.auditEntries.length, 1);
 
@@ -496,6 +498,34 @@ test("distributor remittance requires payment evidence over HTTPS", async () => 
     });
     assert.equal(replay.isReplay, true);
     assert.equal(state.cashTransactions.length, 1);
+
+    state.document = {
+      ...state.document,
+      id: "refund-doc-exchange",
+      documentNumber: "DREF-exchange-1",
+      sourceId: "EXCHANGE-exchange-1",
+      status: "OPEN",
+      originalAmount: new Prisma.Decimal("875.50"),
+      allocatedAmount: new Prisma.Decimal("0.00"),
+      remainingAmount: new Prisma.Decimal("875.50"),
+    };
+    state.treasuryBalance = 2000;
+    const exchangePayout = await settleDistributorRefundPayable({
+      distributorId: "dist-1",
+      accountingDocumentId: "refund-doc-exchange",
+      financialAccountId: "treasury-1",
+      amount: "875.50",
+      idempotencyKey: "refund-payout-exchange-1",
+      reviewerAccountId: "admin-1",
+      client,
+      paymentAccountingPoster,
+    });
+
+    assert.equal(exchangePayout.isReplay, false);
+    assert.equal(state.events[1].customerReturnId, undefined);
+    assert.equal(state.events[1].orderExchangeRequestId, "exchange-1");
+    assert.equal(state.events[1].accountingDocumentId, "refund-doc-exchange");
+    assert.equal(state.document.status, "PAID");
 });
 
 const createReviewHarness = () => {

@@ -949,6 +949,7 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
       { productId: "prod-2", size: "L", color: "Blue", quantity: 2, condition: "DAMAGED" },
     ],
     reason: "Size mismatch & stitching flaw",
+    refundPayer: "ADMIN",
     damageType: "STITCH_DAMAGE",
     damageNotes: "Torn collar seam on arrival",
     inspectionEvidenceUrl: "https://res.cloudinary.com/demo/return-photo.png",
@@ -1006,6 +1007,30 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
   assert.equal(serviceCharges[0].vatRate, 13);
   assert.equal(assignmentUpdates[0].status, "returned");
   assert.equal(orderUpdates[0].fulfillmentStatus, "returned");
+
+  delete updatedCustomerReturn.accountingJournalEntryId;
+  delete updatedCustomerReturn.taxCreditNoteNumber;
+  const distributorFundedReturn = await processSelfDeliveryReturn({
+    distributorId: "dist-1",
+    assignmentIdOrOrderId: "assign-1",
+    returnRequestId: "return-1",
+    items: [
+      { productId: "prod-1", size: "M", color: "Black", quantity: 1, condition: "GOOD" },
+      { productId: "prod-2", size: "L", color: "Blue", quantity: 2, condition: "DAMAGED" },
+    ],
+    reason: "Size mismatch & stitching flaw",
+    refundPayer: "DISTRIBUTOR",
+    damageType: "STITCH_DAMAGE",
+    damageNotes: "Torn collar seam on arrival",
+    inspectionEvidenceUrl: "https://res.cloudinary.com/demo/return-photo.png",
+    accrueServiceCharge: async () => {},
+    postReturnInventoryAccounting: async () => ({ id: "return-inventory-journal-2" }),
+    postAdminCustomerRefund: async () => assert.fail("Distributor-funded returns must not create an Admin customer refund payable."),
+    createLogisticsPayable: async () => null,
+  });
+  assert.equal(distributorFundedReturn.customerReturn.refundPayer, "DISTRIBUTOR");
+  assert.equal(distributorFundedReturn.customerReturn.refundMethod, "PENDING");
+  assert.equal(distributorFundedReturn.customerReturn.accountingJournalEntryId, undefined);
 });
 
 test("self-delivery return QA requires an admin-approved return request", async (t) => {

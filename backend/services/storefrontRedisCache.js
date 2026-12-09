@@ -233,19 +233,22 @@ export const createStorefrontRedisCache = ({ client, config, log = logger } = {}
     if (!enabled || !hasEnabledCaches) return false;
     if (ready()) return true;
     if (!client || client.isOpen || typeof client.connect !== "function") return false;
-    if (connectionPromise) return connectionPromise;
+    if (connectionPromise) return false;
     if (Date.now() < nextConnectionAttemptAt) return false;
 
     nextConnectionAttemptAt = Date.now() + reconnectIntervalMs;
-    connectionPromise = client.connect().then(() => ready()).catch((error) => {
-      logCacheError("Unable to connect to storefront Redis; continuing with MySQL.", error);
-      return false;
-    });
-    try {
-      return await connectionPromise;
-    } finally {
-      connectionPromise = null;
-    }
+    const attempt = Promise.resolve()
+      .then(() => client.connect())
+      .then(() => ready())
+      .catch((error) => {
+        logCacheError("Unable to connect to storefront Redis; continuing with MySQL.", error);
+        return false;
+      })
+      .finally(() => {
+        if (connectionPromise === attempt) connectionPromise = null;
+      });
+    connectionPromise = attempt;
+    return false;
   };
 
   const getGeneration = async () => (await command(client.get(GENERATION_KEY))) || "0";

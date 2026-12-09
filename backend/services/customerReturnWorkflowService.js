@@ -580,7 +580,7 @@ export const listManufacturerCustomerReturns = ({ manufacturerId, distributorId 
   const where = {
     requestKey: { not: null },
     lifecycleStatus: { in: distributorId
-      ? ["DISTRIBUTOR_RETURN_PENDING", "REFUND_PENDING", "DISTRIBUTOR_REFUND_REVIEW", "REFUNDED"]
+      ? ["DISTRIBUTOR_RETURN_PENDING", "REFUND_PENDING", "DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW", "DISTRIBUTOR_REFUND_REVIEW", "REFUNDED"]
       : ["NCM_RETURN_INITIATED", "RETURN_IN_TRANSIT", "RECEIVED_AT_WAREHOUSE", "REFUND_PENDING", "REFUNDED"] },
   };
   if (distributorId) {
@@ -1435,6 +1435,8 @@ export const nextCustomerReturnNcmState = ({ currentStatus, currentPickupStatus,
       returnPickupStatus = "DELIVERED_TO_DISTRIBUTOR";
       lifecycleStatus = "RECEIVED_AT_WAREHOUSE";
     }
+  } else if (["pickup failed", "failed pickup", "pickup unsuccessful", "not picked up", "customer unavailable", "customer refused", "cancelled", "canceled"].includes(statusText)) {
+    returnPickupStatus = ["cancelled", "canceled"].includes(statusText) ? "CANCELLED" : "PICKUP_FAILED";
   } else if (["delivered", "delivery complete", "delivery completed"].includes(statusText)) {
     const pickupHasStarted = currentStatus === "RETURN_IN_TRANSIT" || [
       "PICKUP_COMPLETE",
@@ -1633,6 +1635,127 @@ export const reconcileCustomerReturnNcmStatus = async ({ returnId, adminId = nul
   };
 };
 
+export const resolveCustomerReturnException = async ({
+  returnId,
+  adminId,
+  actorContext,
+  action,
+  reason,
+  evidenceReference = null,
+}) => {
+  const normalizedAction = String(action || "").trim().toUpperCase();
+  const resolutionReason = String(reason || "").trim();
+  const evidence = String(evidenceReference || "").trim();
+  if (!returnId || !adminId || !["RETRY", "CLOSE_UNFULFILLED"].includes(normalizedAction) || resolutionReason.length < 5) {
+    throw fail("Choose a valid exception action and provide an Admin note of at least five characters.", "INVALID_RETURN_EXCEPTION_RESOLUTION");
+  }
+  if (evidence.length > 1000) {
+    throw fail("Evidence reference must be 1000 characters or fewer.", "INVALID_RETURN_EXCEPTION_EVIDENCE");
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const current = await tx.customerReturn.findUnique({ where: { id: returnId } });
+    if (!current) throw fail("Return request not found.", "RETURN_NOT_FOUND", 404);
+    if (!["APPROVED_BY_ADMIN", "DISTRIBUTOR_RETURN_PENDING", "DISTRIBUTOR_RETURN_PROCESSING", "NCM_RETURN_INITIATED", "RETURN_IN_TRANSIT"].includes(current.lifecycleStatus)) {
+      throw fail("Only an approved return awaiting physical pickup or receipt can be resolved here.", "RETURN_EXCEPTION_NOT_ACTIONABLE", 409);
+    }
+    if (current.manufacturerReceivedAt || current.distributorReceivedAt || current.returnPickupCompletedAt) {
+      throw fail("This return has physical handover or transit evidence. Use the receipt and inspection workflow instead of closing it as unfulfilled.", "RETURN_EXCEPTION_HANDOVER_RECORDED", 409);
+    }
+    const transfer = await tx.stockTransfer.findUnique({
+      where: { customerReturnId: returnId },
+      include: { shipments: true },
+    });
+    if (transfer?.dispatchedAt || transfer?.shipments?.some((shipment) =>
+      ["DISPATCHED", "PARTIALLY_RECEIVED", "DELIVERED", "DISCREPANCY", "LOST"].includes(shipment.status)
+    )) {
+      throw fail("The linked return shipment has dispatched. Reconcile its custody before resolving the return.", "RETURN_EXCEPTION_SHIPMENT_IN_TRANSIT", 409);
+    }
+
+    if (normalizedAction === "RETRY") {
+      const eventType = "ADMIN_RETURN_PICKUP_RETRY_REQUESTED";
+      await addReturnEvent(tx, {
+        returnId,
+        eventType,
+        fromStatus: current.lifecycleStatus,
+        toStatus: current.lifecycleStatus,
+        actorId: adminId,
+        actorRole: "ADMIN",
+        reason: resolutionReason,
+        metadata: { evidenceReference: evidence || null, carrierStatus: current.returnPickupStatus || null },
+        idempotencyKey: `RETURN:${returnId}:${eventType}:${randomUUID()}`,
+      });
+      await recordSystemAudit(actorContext, {
+        action: "CUSTOMER_RETURN_PICKUP_RETRY_REQUESTED",
+        entityType: "CustomerReturn",
+        entityId: returnId,
+        beforeState: { lifecycleStatus: current.lifecycleStatus, returnPickupStatus: current.returnPickupStatus },
+        afterState: { lifecycleStatus: current.lifecycleStatus, retryRequested: true },
+      }, { client: tx });
+      return tx.customerReturn.findUnique({ where: { id: returnId }, include: { events: { orderBy: { occurredAt: "asc" } } } });
+    }
+
+    if (current.deliveryRoute === "NCM" && !["PICKUP_FAILED", "CANCELLED"].includes(String(current.returnPickupStatus || "").toUpperCase())) {
+      throw fail("Confirm NCM pickup failure or cancellation before closing this return; an active carrier request must not be closed as unfulfilled.", "RETURN_PICKUP_NOT_CONFIRMED_FAILED", 409);
+    }
+    const updated = await tx.customerReturn.updateMany({
+      where: { id: returnId, lifecycleStatus: current.lifecycleStatus },
+      data: {
+        lifecycleStatus: "CLOSED_UNFULFILLED",
+        refundStatus: "REJECTED",
+        adminReviewerId: adminId,
+        adminNotes: resolutionReason,
+      },
+    });
+    if (updated.count !== 1) throw fail("The return changed while Admin was resolving it. Refresh and retry.", "RETURN_EXCEPTION_CONFLICT", 409);
+
+    if (transfer) {
+      await tx.stockTransferShipment.updateMany({
+        where: { stockTransferId: transfer.id, status: { in: ["BOOKED", "BOOKING_FAILED", "CANCELLED"] } },
+        data: { status: "CANCELLED" },
+      });
+      await tx.stockTransfer.updateMany({
+        where: { id: transfer.id, status: { in: ["APPROVED", "CANCELLED"] } },
+        data: { status: "CANCELLED", completedAt: new Date(), adminNote: `${transfer.adminNote || ""}\nClosed unfulfilled by Admin: ${resolutionReason}`.trim() },
+      });
+    }
+    const requestEvent = await tx.customerReturnEvent.findFirst({
+      where: { customerReturnId: returnId, eventType: { in: ["REQUESTED", "AUTO_APPROVED_BY_POLICY"] } },
+      orderBy: { occurredAt: "asc" },
+      select: { metadata: true },
+    });
+    await restoreMarketingCardRewardAfterReturnRejection({
+      client: tx,
+      rewardSnapshot: requestEvent?.metadata?.marketingCardReward,
+      returnId,
+    });
+    await addReturnEvent(tx, {
+      returnId,
+      eventType: "CLOSED_UNFULFILLED",
+      fromStatus: current.lifecycleStatus,
+      toStatus: "CLOSED_UNFULFILLED",
+      actorId: adminId,
+      actorRole: "ADMIN",
+      reason: resolutionReason,
+      metadata: {
+        evidenceReference: evidence || null,
+        returnPickupStatus: current.returnPickupStatus || null,
+        noHandoverConfirmed: true,
+        accountingEffect: "NONE",
+      },
+      idempotencyKey: `RETURN:${returnId}:CLOSED_UNFULFILLED`,
+    });
+    await recordSystemAudit(actorContext, {
+      action: "CUSTOMER_RETURN_CLOSED_UNFULFILLED",
+      entityType: "CustomerReturn",
+      entityId: returnId,
+      beforeState: { lifecycleStatus: current.lifecycleStatus, refundStatus: current.refundStatus },
+      afterState: { lifecycleStatus: "CLOSED_UNFULFILLED", refundStatus: "REJECTED", accountingEffect: "NONE" },
+    }, { client: tx });
+    return tx.customerReturn.findUnique({ where: { id: returnId }, include: { events: { orderBy: { occurredAt: "asc" } } } });
+  }, { isolationLevel: "Serializable" });
+};
+
 export const recordLegacyReturn = async () => {
   throw fail("Directly completing customer returns is disabled. Create an RMA request, approve it, and complete inspection before refund or inventory changes.", "RETURN_WORKFLOW_REQUIRED", 409);
 };
@@ -1641,13 +1764,29 @@ export const markCustomerReturnRefunded = async ({ returnId, adminId, actorConte
   const updated = await prisma.$transaction(async (tx) => {
     const current = await tx.customerReturn.findUnique({ where: { id: returnId } });
     if (!current || current.lifecycleStatus !== "REFUND_PENDING") throw fail("Only an inspected return awaiting refund can be marked refunded.", "RETURN_REFUND_NOT_READY", 409);
-    const refundAmount = new Prisma.Decimal(String(current.approvedRefundAmount ?? current.totalRefundAmount ?? 0));
+    if (current.refundPayer === "DISTRIBUTOR") {
+      throw fail("A distributor-funded refund can only be completed after Admin verifies the distributor's payment evidence.", "DISTRIBUTOR_REFUND_VERIFICATION_REQUIRED", 409);
+    }
+    const exchangeSettlement = parseObject(current.refundPolicySnapshot).exchangeSettlement;
+    const refundAmount = new Prisma.Decimal(String(
+      exchangeSettlement?.customerPayableAmount ?? current.approvedRefundAmount ?? current.totalRefundAmount ?? 0,
+    ));
     if (refundAmount.greaterThan(0)) {
       const payable = await tx.accountPayable.findFirst({
         where: { referenceType: "CUSTOMER_REFUND", referenceId: returnId },
         orderBy: { createdAt: "desc" },
       });
       if (!payable || payable.status !== "SETTLED") throw fail("Settle the customer refund payable before completing the return.", "RETURN_REFUND_UNSETTLED", 409);
+    }
+    if (new Prisma.Decimal(String(exchangeSettlement?.customerReceivableAmount || 0)).greaterThan(0)) {
+      const exchangeSourceId = `EXCHANGE-${exchangeSettlement.exchangeRequestId}`;
+      const receivable = await tx.accountingDocument.findUnique({
+        where: { idempotencyKey: `CUSTOMER_EXCHANGE_EXCEPTION_RECEIVABLE:${exchangeSourceId}` },
+        select: { remainingAmount: true, status: true },
+      });
+      if (!receivable || new Prisma.Decimal(String(receivable.remainingAmount)).greaterThan(0)) {
+        throw fail("The Admin-reviewed customer exchange balance must be collected before completing the converted return.", "RETURN_CUSTOMER_RECEIVABLE_UNSETTLED", 409);
+      }
     }
     const result = await tx.customerReturn.updateMany({
       where: { id: returnId, lifecycleStatus: "REFUND_PENDING", refundStatus: "PENDING" },

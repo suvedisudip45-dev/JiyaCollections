@@ -40,6 +40,21 @@ const validatePaymentMethod = (value) => {
   return method;
 };
 
+const calculateRefundVat = (returnRecord, refundAmount) => {
+  const recordedVatRate = returnRecord.refundPolicySnapshot?.vatRatePercent;
+  if (recordedVatRate === undefined || recordedVatRate === null || recordedVatRate === "") {
+    throw fail("The original return tax-rate snapshot is missing; VAT refund cannot be inferred.", 409, "RETURN_REFUND_TAX_SNAPSHOT_REQUIRED");
+  }
+  const vatRate = new Prisma.Decimal(String(recordedVatRate));
+  if (!vatRate.isFinite() || vatRate.isNegative() || vatRate.greaterThan(100)) {
+    throw fail("The approved return has an invalid VAT rate.", 409, "RETURN_REFUND_POLICY_INVALID");
+  }
+  return refundAmount.minus(
+    refundAmount.div(new Prisma.Decimal(1).plus(vatRate.div(100)))
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
+  ).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+};
+
 const addReturnEvent = (tx, { returnId, eventType, fromStatus, toStatus, actorId, actorRole, reason, metadata, idempotencyKey }) =>
   tx.customerReturnEvent.create({
     data: {
@@ -54,6 +69,222 @@ const addReturnEvent = (tx, { returnId, eventType, fromStatus, toStatus, actorId
       idempotencyKey,
     },
   });
+
+export const requestDistributorRefundAdjustment = async ({
+  distributorId,
+  returnId,
+  amount,
+  reason,
+  idempotencyKey,
+  recordedByAccountId = null,
+  actorContext = {},
+  client = prisma,
+} = {}) => {
+  if (!distributorId || !returnId) throw fail("Distributor and return IDs are required.");
+  const proposedAmount = parseAmount(amount);
+  const adjustmentReason = text(reason, "Refund adjustment reason", 2000, true);
+  if (adjustmentReason.length < 5) {
+    throw fail("Refund adjustment reason must be at least five characters.", 400, "REFUND_ADJUSTMENT_REASON_REQUIRED");
+  }
+  const key = text(idempotencyKey, "Idempotency key", 100, true);
+  const eventKey = `RETURN:${returnId}:DISTRIBUTOR_REFUND_ADJUSTMENT:${key}`;
+
+  return client.$transaction(async (tx) => {
+    const replay = await tx.customerReturnEvent.findUnique({ where: { idempotencyKey: eventKey } });
+    if (replay) {
+      const metadata = replay.metadata || {};
+      if (
+        replay.customerReturnId !== returnId ||
+        metadata.distributorId !== distributorId ||
+        !new Prisma.Decimal(String(metadata.proposedAmount)).equals(proposedAmount) ||
+        metadata.adjustmentReason !== adjustmentReason
+      ) {
+        throw fail("This idempotency key was already used for different refund adjustment details.", 409, "IDEMPOTENCY_KEY_REUSED");
+      }
+      return { success: true, request: replay, isReplay: true };
+    }
+
+    const returnRecord = await tx.customerReturn.findFirst({
+      where: {
+        id: returnId,
+        distributorId,
+        deliveryRoute: "DISTRIBUTOR",
+        refundPayer: "DISTRIBUTOR",
+        lifecycleStatus: "REFUND_PENDING",
+        refundStatus: "PENDING",
+      },
+    });
+    if (!returnRecord?.approvedAt || !returnRecord?.inspectedAt || !returnRecord?.refundPolicySnapshot) {
+      throw fail("Only an approved and inspected distributor-funded return can request an adjustment.", 409, "RETURN_REFUND_NOT_READY");
+    }
+    const approvedAmount = new Prisma.Decimal(String(returnRecord.approvedRefundAmount || 0)).toDecimalPlaces(2);
+    const returnValue = new Prisma.Decimal(String(returnRecord.totalRefundAmount || 0)).toDecimalPlaces(2);
+    if (proposedAmount.greaterThan(returnValue)) {
+      throw fail(`Refund cannot exceed the returned product value of NPR ${returnValue.toFixed(2)}.`, 400, "REFUND_AMOUNT_EXCEEDS_RETURN_VALUE");
+    }
+    if (proposedAmount.equals(approvedAmount)) {
+      throw fail("The proposed refund matches the already approved amount; no adjustment is needed.", 400, "REFUND_ADJUSTMENT_NOT_REQUIRED");
+    }
+
+    const claimed = await tx.customerReturn.updateMany({
+      where: {
+        id: returnId,
+        distributorId,
+        refundPayer: "DISTRIBUTOR",
+        lifecycleStatus: "REFUND_PENDING",
+        refundStatus: "PENDING",
+      },
+      data: { lifecycleStatus: "DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW" },
+    });
+    if (claimed.count !== 1) throw fail("This return changed while the adjustment was being requested.", 409, "RETURN_REFUND_CONFLICT");
+
+    const request = await addReturnEvent(tx, {
+      returnId,
+      eventType: "DISTRIBUTOR_REFUND_ADJUSTMENT_REQUESTED",
+      fromStatus: "REFUND_PENDING",
+      toStatus: "DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW",
+      actorId: recordedByAccountId,
+      actorRole: "DISTRIBUTOR",
+      reason: adjustmentReason,
+      metadata: {
+        distributorId,
+        previousApprovedAmount: approvedAmount.toFixed(2),
+        proposedAmount: proposedAmount.toFixed(2),
+        adjustmentReason,
+      },
+      idempotencyKey: eventKey,
+    });
+    await recordSystemAudit({
+      ...actorContext,
+      actorId: recordedByAccountId,
+      actorRole: "DISTRIBUTOR",
+      portalSource: "DISTRIBUTOR",
+    }, {
+      action: "DISTRIBUTOR_CUSTOMER_REFUND_ADJUSTMENT_REQUESTED",
+      entityType: "CustomerReturn",
+      entityId: returnId,
+      beforeState: { lifecycleStatus: "REFUND_PENDING", approvedRefundAmount: approvedAmount.toFixed(2) },
+      afterState: {
+        lifecycleStatus: "DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW",
+        proposedRefundAmount: proposedAmount.toFixed(2),
+        adjustmentReason,
+      },
+    }, { client: tx });
+    return { success: true, request, isReplay: false };
+  }, { isolationLevel: "Serializable" });
+};
+
+export const reviewDistributorRefundAdjustment = async ({
+  returnId,
+  decision,
+  reviewNotes,
+  reviewerAccountId = null,
+  actorContext = {},
+  client = prisma,
+  now = new Date(),
+} = {}) => {
+  if (!returnId) throw fail("Return ID is required.");
+  const normalizedDecision = String(decision || "").trim().toUpperCase();
+  if (!["APPROVE", "REJECT"].includes(normalizedDecision)) {
+    throw fail("Decision must be APPROVE or REJECT.", 400, "INVALID_REFUND_ADJUSTMENT_DECISION");
+  }
+  const notes = text(reviewNotes, "Admin review notes", 2000, true);
+  if (notes.length < 3) throw fail("Admin review notes must be at least three characters.", 400, "REFUND_ADJUSTMENT_REVIEW_NOTES_REQUIRED");
+
+  return client.$transaction(async (tx) => {
+    const returnRecord = await tx.customerReturn.findFirst({
+      where: {
+        id: returnId,
+        deliveryRoute: "DISTRIBUTOR",
+        refundPayer: "DISTRIBUTOR",
+        lifecycleStatus: "DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW",
+        refundStatus: "PENDING",
+      },
+    });
+    if (!returnRecord) throw fail("This distributor refund adjustment is not awaiting Admin review.", 409, "REFUND_ADJUSTMENT_NOT_PENDING");
+    const request = await tx.customerReturnEvent.findFirst({
+      where: { customerReturnId: returnId, eventType: "DISTRIBUTOR_REFUND_ADJUSTMENT_REQUESTED" },
+      orderBy: { occurredAt: "desc" },
+    });
+    if (!request) throw fail("The distributor refund adjustment request was not found.", 404, "REFUND_ADJUSTMENT_NOT_FOUND");
+    const proposedAmount = new Prisma.Decimal(String(request.metadata?.proposedAmount || 0)).toDecimalPlaces(2);
+    const previousApprovedAmount = new Prisma.Decimal(String(request.metadata?.previousApprovedAmount || 0)).toDecimalPlaces(2);
+    const currentApprovedAmount = new Prisma.Decimal(String(returnRecord.approvedRefundAmount || 0)).toDecimalPlaces(2);
+    if (
+      !proposedAmount.isFinite() || !proposedAmount.greaterThan(0) ||
+      !previousApprovedAmount.equals(currentApprovedAmount) ||
+      proposedAmount.greaterThan(new Prisma.Decimal(String(returnRecord.totalRefundAmount || 0)))
+    ) {
+      throw fail("The requested adjustment no longer matches the verified return amount. Refresh and review again.", 409, "REFUND_ADJUSTMENT_STALE");
+    }
+
+    const refundVat = normalizedDecision === "APPROVE"
+      ? calculateRefundVat(returnRecord, proposedAmount)
+      : null;
+    const updated = await tx.customerReturn.updateMany({
+      where: {
+        id: returnId,
+        refundPayer: "DISTRIBUTOR",
+        lifecycleStatus: "DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW",
+        refundStatus: "PENDING",
+      },
+      data: {
+        lifecycleStatus: "REFUND_PENDING",
+        ...(normalizedDecision === "APPROVE"
+          ? { approvedRefundAmount: proposedAmount, vatRefunded: refundVat.toNumber() }
+          : {}),
+      },
+    });
+    if (updated.count !== 1) throw fail("Refund adjustment review changed concurrently.", 409, "RETURN_REFUND_CONFLICT");
+
+    const eventType = normalizedDecision === "APPROVE"
+      ? "DISTRIBUTOR_REFUND_ADJUSTMENT_APPROVED"
+      : "DISTRIBUTOR_REFUND_ADJUSTMENT_REJECTED";
+    await addReturnEvent(tx, {
+      returnId,
+      eventType,
+      fromStatus: "DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW",
+      toStatus: "REFUND_PENDING",
+      actorId: reviewerAccountId,
+      actorRole: "ADMIN",
+      reason: notes,
+      metadata: {
+        adjustmentRequestEventId: request.id,
+        previousApprovedAmount: currentApprovedAmount.toFixed(2),
+        proposedAmount: proposedAmount.toFixed(2),
+        approvedAmount: normalizedDecision === "APPROVE" ? proposedAmount.toFixed(2) : currentApprovedAmount.toFixed(2),
+      },
+      idempotencyKey: `RETURN:${returnId}:REFUND_ADJUSTMENT_REVIEW:${request.id}`,
+    });
+    const auditDecision = normalizedDecision === "APPROVE" ? "APPROVED" : "REJECTED";
+    await recordSystemAudit({
+      ...actorContext,
+      actorId: reviewerAccountId,
+      actorRole: "ADMIN",
+      portalSource: "ADMIN",
+    }, {
+      action: `DISTRIBUTOR_CUSTOMER_REFUND_ADJUSTMENT_${auditDecision}`,
+      entityType: "CustomerReturn",
+      entityId: returnId,
+      beforeState: {
+        lifecycleStatus: returnRecord.lifecycleStatus,
+        approvedRefundAmount: currentApprovedAmount.toFixed(2),
+      },
+      afterState: {
+        lifecycleStatus: "REFUND_PENDING",
+        decision: auditDecision,
+        approvedRefundAmount: normalizedDecision === "APPROVE" ? proposedAmount.toFixed(2) : currentApprovedAmount.toFixed(2),
+        reviewNotes: notes,
+      },
+    }, { client: tx });
+    return {
+      success: true,
+      decision: normalizedDecision === "APPROVE" ? "APPROVED" : "REJECTED",
+      approvedRefundAmount: normalizedDecision === "APPROVE" ? proposedAmount.toFixed(2) : currentApprovedAmount.toFixed(2),
+      isReplay: false,
+    };
+  }, { isolationLevel: "Serializable" });
+};
 
 export const submitDistributorCustomerRefund = async ({
   distributorId,
@@ -115,6 +346,7 @@ export const submitDistributorCustomerRefund = async ({
           id: returnId,
           distributorId,
           deliveryRoute: "DISTRIBUTOR",
+          refundPayer: "DISTRIBUTOR",
           lifecycleStatus: "REFUND_PENDING",
           refundStatus: "PENDING",
         },
@@ -130,8 +362,12 @@ export const submitDistributorCustomerRefund = async ({
       if (decAmount.greaterThan(returnValue)) {
         throw fail(`Refund cannot exceed the returned product value of NPR ${returnValue.toFixed(2)}.`, 400, "REFUND_AMOUNT_EXCEEDS_RETURN_VALUE");
       }
-      if (!decAmount.equals(approvedAmount) && !reason) {
-        throw fail("A reason is required when the refund amount differs from the Admin-approved amount.", 400, "REFUND_ADJUSTMENT_REASON_REQUIRED");
+      if (!decAmount.equals(approvedAmount) || reason) {
+        throw fail(
+          "Payment must equal the Admin-approved refund amount. Request and receive approval for an adjustment before paying the customer.",
+          409,
+          "REFUND_AMOUNT_REQUIRES_ADMIN_APPROVAL",
+        );
       }
 
       const claimed = await tx.customerReturn.updateMany({
@@ -246,6 +482,9 @@ export const reviewDistributorCustomerRefund = async ({
         },
       });
       if (!returnRecord) throw fail("This distributor return was not found.", 404, "RETURN_NOT_FOUND");
+      if (returnRecord.refundPayer !== "DISTRIBUTOR") {
+        throw fail("This return is Admin-funded; distributor refund evidence is not permitted.", 409, "REFUND_PAYER_MISMATCH");
+      }
       if (normalizedDecision === "VERIFY" && returnRecord.lifecycleStatus === "REFUNDED" && returnRecord.refundStatus === "COMPLETED") {
         const verifiedEvent = await tx.distributorCashEvent.findFirst({
           where: {
@@ -336,18 +575,14 @@ export const reviewDistributorCustomerRefund = async ({
         return { success: true, decision: "REJECTED", isReplay: false };
       }
 
-      const recordedVatRate = returnRecord.refundPolicySnapshot?.vatRatePercent;
-      if (recordedVatRate === undefined || recordedVatRate === null || recordedVatRate === "") {
-        throw fail("The original return tax-rate snapshot is missing; VAT refund cannot be inferred.", 409, "RETURN_REFUND_TAX_SNAPSHOT_REQUIRED");
+      if (!refundAmount.equals(approvedAmount)) {
+        throw fail(
+          "Distributor payment evidence must match the refund amount approved before payment.",
+          409,
+          "REFUND_AMOUNT_REQUIRES_ADMIN_APPROVAL",
+        );
       }
-      const vatRate = new Prisma.Decimal(String(recordedVatRate));
-      if (!vatRate.isFinite() || vatRate.isNegative() || vatRate.greaterThan(100)) {
-        throw fail("The approved return has an invalid VAT rate.", 409, "RETURN_REFUND_POLICY_INVALID");
-      }
-      const refundVat = refundAmount.minus(
-        refundAmount.div(new Prisma.Decimal(1).plus(vatRate.div(100)))
-          .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
-      ).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      const refundVat = calculateRefundVat(returnRecord, refundAmount);
       const verifiedReturnRecord = {
         ...returnRecord,
         approvedRefundAmount: refundAmount,
@@ -394,6 +629,7 @@ export const reviewDistributorCustomerRefund = async ({
           completedAt: now,
           approvedRefundAmount: refundAmount,
           vatRefunded: refundVat.toNumber(),
+          refundMethod: event.paymentMethod,
           accountingJournalEntryId: journal.id,
           taxCreditNoteNumber: `CN-${journal.journalNumber}`,
         },

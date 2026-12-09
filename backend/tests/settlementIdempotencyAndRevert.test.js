@@ -161,9 +161,7 @@ test("Settlement Idempotency, 409 Conflict & Admin Reversion Flow", {
   req = {
     body: {
       payableId: discountedPayable.id,
-      amount: 1800,
-      adjustmentType: "DISCOUNT",
-      adjustmentAmount: 200,
+      amount: 2000,
       fromAccountId: testAccount.id,
       idempotencyKey: `PAY-DISCOUNT-${timestamp}`,
     },
@@ -179,6 +177,10 @@ test("Settlement Idempotency, 409 Conflict & Admin Reversion Flow", {
     action: "CONFIRM",
     payoutId: discountPayoutId,
     bankEvidenceReference: `BANK-EVIDENCE-DISCOUNT-${timestamp}`,
+    actualAmount: "1800",
+    adjustmentType: "DISCOUNT",
+    adjustmentAmount: "200",
+    settlementNotes: "Supplier accepted a 200 rupee discount.",
   };
   await financialController.settlePayable(req, res);
   assert.equal(resJson.success, true, "Discounted payable payout should settle after confirmation");
@@ -213,9 +215,7 @@ test("Settlement Idempotency, 409 Conflict & Admin Reversion Flow", {
   req = {
     body: {
       payableId: finedPayable.id,
-      amount: 2100,
-      adjustmentType: "FINE",
-      adjustmentAmount: 100,
+      amount: 2000,
       fromAccountId: testAccount.id,
       idempotencyKey: `PAY-FINE-${timestamp}`,
     },
@@ -231,6 +231,10 @@ test("Settlement Idempotency, 409 Conflict & Admin Reversion Flow", {
     action: "CONFIRM",
     payoutId: finePayoutId,
     bankEvidenceReference: `BANK-EVIDENCE-FINE-${timestamp}`,
+    actualAmount: "2100",
+    adjustmentType: "FINE",
+    adjustmentAmount: "100",
+    settlementNotes: "Late-payment fine paid separately.",
   };
   await financialController.settlePayable(req, res);
   assert.equal(resJson.success, true, "Fined payable payout should settle after confirmation");

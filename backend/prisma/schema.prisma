@@ -1506,6 +1506,7 @@ model InvestorLiability {
 
 model CustomerReturn {
   id                                String                     @id @default(uuid())
+  sourceExchangeRequestId           String?                    @unique @db.VarChar(191)
   requestKey                        String?                    @unique @db.VarChar(128)
   requestHash                       String?                    @db.Char(64)
   orderId                           String?
@@ -1520,6 +1521,7 @@ model CustomerReturn {
   totalRefundAmount                 Float                      @default(0)
   vatRefunded                       Float                      @default(0) // 13% VAT portion reversed
   refundMethod                      String                     @default("CASH") // CASH, BANK_TRANSFER, WALLET, STORE_CREDIT
+  refundPayer                       String                     @default("ADMIN") @db.VarChar(16) // ADMIN | DISTRIBUTOR
   refundStatus                      String                     @default("COMPLETED") // PENDING, PROCESSING, COMPLETED, REJECTED
   inventoryAction                   String                     @default("RESTOCKED") // RESTOCKED, WRITTEN_OFF_DAMAGED, PARTIAL
   reason                            String                     @db.Text
@@ -1555,6 +1557,7 @@ model CustomerReturn {
   distributorCashEvents             DistributorCashEvent[]
   refundPolicySnapshot              Json?
   approvedRefundAmount              Decimal?                   @db.Decimal(20, 2)
+  sourceExchangeRequest             OrderExchangeRequest?      @relation("ExchangeConvertedReturn", fields: [sourceExchangeRequestId], references: [id], onDelete: Restrict)
 
   @@index([lifecycleStatus, createdAt])
   @@index([orderId, lifecycleStatus])
@@ -1587,6 +1590,7 @@ model OrderExchangeRequest {
   originalTotalValue               Decimal                    @default(0) @db.Decimal(20, 2)
   replacementTotalValue            Decimal                    @default(0) @db.Decimal(20, 2)
   priceDifference                  Decimal                    @default(0) @db.Decimal(20, 2)
+  customerExchangeCharge           Decimal                    @default(0) @db.Decimal(20, 2)
   priceDifferenceSettlement        String                     @default("NOT_APPLICABLE") @db.VarChar(32)
   priceDifferenceCodAmount         Decimal                    @default(0) @db.Decimal(20, 2)
   exchangeJournalEntryId           String?                    @db.VarChar(191)
@@ -1611,6 +1615,9 @@ model OrderExchangeRequest {
   replacementStockReservedAt       DateTime?
   replacementStockReleasedAt       DateTime?
   replacementStockConsumedAt       DateTime?
+  replacementStockRecoveredAt      DateTime?
+  replacementInventorySource       String?                    @db.VarChar(32)
+  returnItemHoldAt                 DateTime?
   ncmSubmissionAttemptedAt         DateTime?
   ncmSubmissionError               String?                    @db.Text
   ncmReplacementVerificationStatus String?                     @db.VarChar(32)
@@ -1633,6 +1640,8 @@ model OrderExchangeRequest {
   ncmAttempts                      ReturnExchangeNcmAttempt[]
   distributorCashEvents            DistributorCashEvent[]
   ncmSettlementBatchItems          NcmSettlementBatchItem[]
+  convertedReturn                  CustomerReturn?             @relation("ExchangeConvertedReturn")
+  stockTransfers                   StockTransfer[]
 
   @@index([customerId, createdAt])
   @@index([orderId, status])
@@ -3374,6 +3383,7 @@ model InventoryLedgerEntry {
 model StockTransfer {
   id                    String                          @id @default(uuid())
   customerReturnId      String?                         @unique
+  exchangeRequestId      String?
   manufacturerId        String?
   distributorId         String
   transferKind          String                          @default("FACTORY_TO_DISTRIBUTOR") // FACTORY_TO_DISTRIBUTOR | PEER_DISTRIBUTOR
@@ -3399,6 +3409,7 @@ model StockTransfer {
   updatedAt             DateTime                        @updatedAt
   manufacturer          Manufacturer?                   @relation(fields: [manufacturerId], references: [id], onDelete: Restrict)
   customerReturn        CustomerReturn?                  @relation(fields: [customerReturnId], references: [id], onDelete: Restrict)
+  exchangeRequest       OrderExchangeRequest?            @relation(fields: [exchangeRequestId], references: [id], onDelete: Restrict)
   distributor           Distributor                     @relation("TransferDestinationDistributor", fields: [distributorId], references: [id], onDelete: Restrict)
   sourceDistributor     Distributor?                    @relation("TransferSourceDistributor", fields: [sourceDistributorId], references: [id], onDelete: Restrict)
   sourceLocation        InventoryLocation               @relation("TransferSourceLocation", fields: [sourceLocationId], references: [id], onDelete: Restrict)
@@ -3411,6 +3422,7 @@ model StockTransfer {
   @@index([manufacturerId, status, requestedAt])
   @@index([distributorId, status, requestedAt])
   @@index([status, requestedAt])
+  @@index([exchangeRequestId, transferKind])
 }
 
 model PeerStockTransferCustodyEvent {

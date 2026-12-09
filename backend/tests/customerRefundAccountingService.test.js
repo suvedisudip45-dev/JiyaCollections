@@ -59,6 +59,20 @@ test("Admin customer refund refuses a payable that differs from the approved amo
   );
 });
 
+test("Admin refund accounting refuses a distributor-funded return", async () => {
+  await assert.rejects(
+    () => postAdminCustomerRefundAccounting({
+      client: {},
+      returnRecord: {
+        id: "return-distributor-funded",
+        refundPayer: "DISTRIBUTOR",
+        approvedRefundAmount: "125.50",
+      },
+    }),
+    (error) => error.code === "DISTRIBUTOR_REFUND_ACCOUNTING_REQUIRED",
+  );
+});
+
 test("zero-value return does not create a customer refund payable", async () => {
   let payableLookupCount = 0;
   const result = await postAdminCustomerRefundAccounting({

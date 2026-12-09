@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Prisma } from "@prisma/client";
 import {
+  requestDistributorRefundAdjustment,
   reviewDistributorCustomerRefund,
+  reviewDistributorRefundAdjustment,
   submitDistributorCustomerRefund,
 } from "../services/distributorReturnRefundService.js";
 
@@ -12,6 +14,7 @@ const createHarness = () => {
       id: "return-1",
       distributorId: "dist-1",
       deliveryRoute: "DISTRIBUTOR",
+      refundPayer: "DISTRIBUTOR",
       lifecycleStatus: "REFUND_PENDING",
       refundStatus: "PENDING",
       approvedAt: new Date("2026-10-01T10:00:00.000Z"),
@@ -58,6 +61,10 @@ const createHarness = () => {
       },
     },
     customerReturnEvent: {
+      findUnique: async ({ where }) => state.returnEvents.find((event) => event.idempotencyKey === where.idempotencyKey) || null,
+      findFirst: async ({ where }) => state.returnEvents.find((event) =>
+        Object.entries(where).every(([key, value]) => event[key] === value)
+      ) || null,
       create: async ({ data }) => {
         const event = { id: `return-event-${state.returnEvents.length + 1}`, ...data };
         state.returnEvents.push(event);
@@ -110,25 +117,50 @@ test("distributor refund submission accepts the approved amount and is idempoten
   );
 });
 
-test("distributor refund amount changes require a reason and are bounded by returned product value", async () => {
+test("distributor refund amount changes require Admin approval before payment", async () => {
   const { state, client } = createHarness();
   await assert.rejects(
     () => submission(client, { amount: "800.00", idempotencyKey: "refund-adjustment-1" }),
-    (error) => error.code === "REFUND_ADJUSTMENT_REASON_REQUIRED" && error.statusCode === 400,
+    (error) => error.code === "REFUND_AMOUNT_REQUIRES_ADMIN_APPROVAL" && error.statusCode === 409,
   );
   await assert.rejects(
-    () => submission(client, { amount: "1000.01", adjustmentReason: "Goodwill adjustment", idempotencyKey: "refund-adjustment-2" }),
+    () => requestDistributorRefundAdjustment({
+      distributorId: "dist-1",
+      returnId: "return-1",
+      amount: "1000.01",
+      reason: "Goodwill adjustment",
+      idempotencyKey: "refund-adjustment-2",
+      client,
+    }),
     (error) => error.code === "REFUND_AMOUNT_EXCEEDS_RETURN_VALUE" && error.statusCode === 400,
   );
 
-  const result = await submission(client, {
+  const requested = await requestDistributorRefundAdjustment({
+    distributorId: "dist-1",
+    returnId: "return-1",
     amount: "800.00",
-    adjustmentReason: "Customer returned one sealed item only.",
+    reason: "Customer returned only one sealed item.",
     idempotencyKey: "refund-adjustment-3",
+    recordedByAccountId: "account-1",
+    client,
   });
-  assert.equal(result.cashEvent.amount.toFixed(2), "800.00");
-  assert.equal(result.cashEvent.notes, "Customer returned one sealed item only.");
-  assert.equal(state.returnRecord.approvedRefundAmount.toFixed(2), "875.50");
+  assert.equal(state.returnRecord.lifecycleStatus, "DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW");
+  await assert.rejects(
+    () => submission(client, { amount: "875.50", idempotencyKey: "pay-before-adjustment-review" }),
+    (error) => error.code === "RETURN_REFUND_NOT_READY",
+  );
+  const reviewed = await reviewDistributorRefundAdjustment({
+    returnId: "return-1",
+    decision: "APPROVE",
+    reviewNotes: "Verified returned quantity.",
+    reviewerAccountId: "admin-1",
+    client,
+  });
+  assert.equal(reviewed.approvedRefundAmount, "800.00");
+  assert.equal(state.returnRecord.approvedRefundAmount.toFixed(2), "800.00");
+  const payment = await submission(client, { amount: "800.00", idempotencyKey: "refund-adjustment-3-payment" });
+  assert.equal(payment.cashEvent.amount.toFixed(2), "800.00");
+  assert.equal(payment.cashEvent.notes, null);
 });
 
 test("Admin rejection releases the return for a corrected distributor refund submission", async () => {
@@ -153,12 +185,26 @@ test("Admin rejection releases the return for a corrected distributor refund sub
   assert.equal(state.cashEvents.length, 2);
 });
 
-test("Admin verification accounts for the submitted amount and preserves the adjustment reason", async () => {
+test("Admin verification accounts for the previously approved adjusted amount", async () => {
   const { state, client: baseClient } = createHarness();
+  await requestDistributorRefundAdjustment({
+    distributorId: "dist-1",
+    returnId: "return-1",
+    amount: "800.00",
+    reason: "Customer returned only one sealed item.",
+    idempotencyKey: "refund-adjustment-verify",
+    client: baseClient,
+  });
+  await reviewDistributorRefundAdjustment({
+    returnId: "return-1",
+    decision: "APPROVE",
+    reviewNotes: "Inspection supports adjustment.",
+    reviewerAccountId: "admin-1",
+    client: baseClient,
+  });
   await submission(baseClient, {
     amount: "800.00",
-    adjustmentReason: "Customer returned one sealed item only.",
-    idempotencyKey: "refund-adjustment-verify",
+    idempotencyKey: "refund-adjustment-verify-payment",
   });
   let postedReturn;
   const client = {
@@ -186,7 +232,8 @@ test("Admin verification accounts for the submitted amount and preserves the adj
   assert.equal(postedReturn.vatRefunded, 92.04);
   assert.equal(state.returnRecord.approvedRefundAmount.toFixed(2), "800.00");
   assert.equal(state.returnRecord.vatRefunded, 92.04);
-  assert.match(state.cashEvents[0].notes, /Distributor adjustment reason: Customer returned one sealed item only\./);
+  assert.equal(state.returnRecord.refundMethod, "CASH");
+  assert.ok(state.returnEvents.some((event) => event.eventType === "DISTRIBUTOR_REFUND_ADJUSTMENT_APPROVED"));
 });
 
 test("verification retry after a committed distributor refund returns its existing accounting references", async () => {

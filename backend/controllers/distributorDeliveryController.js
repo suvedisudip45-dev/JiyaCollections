@@ -289,7 +289,7 @@ export const processDistributorOrderReturn = async (req, res) => {
     }
 
     const id = req.params.id || req.body.id || req.body.orderId || req.body.assignmentId;
-    const { items, reason, notes, damageType, damageNotes, returnRequestId } = req.body;
+    const { items, reason, notes, damageType, damageNotes, returnRequestId, refundPayer } = req.body;
     uploadedEvidence = await uploadEvidenceImage(req.file, "aama_return_evidence/goods");
     let parsedItems = items;
     if (typeof parsedItems === "string") {
@@ -320,6 +320,7 @@ export const processDistributorOrderReturn = async (req, res) => {
       damageType,
       damageNotes,
       returnRequestId,
+      refundPayer,
       inspectionEvidenceUrl: uploadedEvidence.secure_url,
       actorContext,
     });

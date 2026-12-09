@@ -48,7 +48,11 @@ const createHarness = ({ synchronizeInitialPayoutLookups = false } = {}) => {
         }
         if (!account.currentBalance.equals(where.currentBalance) ||
             !account.reservedBalance.equals(where.reservedBalance)) return { count: 0 };
-        account.reservedBalance = account.reservedBalance.plus(data.reservedBalance.increment);
+        if (data.reservedBalance.increment) {
+          account.reservedBalance = account.reservedBalance.plus(data.reservedBalance.increment);
+        } else if (data.reservedBalance.decrement) {
+          account.reservedBalance = account.reservedBalance.minus(data.reservedBalance.decrement);
+        }
         return { count: 1 };
       },
     },
@@ -332,6 +336,142 @@ test("a payable fine can make cash exceed the payable while the settled amount s
   assert.equal(payout.amount.toFixed(2), "95.00");
   assert.equal(payout.settlementAmount.toFixed(2), "90.00");
   assert.equal(account.reservedBalance.toFixed(2), "95.00");
+});
+
+test("the independent payout checker can confirm actual cash and a payable fine atomically", async () => {
+  const { account, client, audit, payouts } = createHarness();
+  account.currentBalance = new Prisma.Decimal("200.00");
+  const { payout } = await initiateFinancialPayout({
+    targetType: "ACCOUNT_PAYABLE",
+    targetId: "ap-actual-fine",
+    amount: "90.00",
+    financialAccountId: "treasury-1",
+    idempotencyKey: "payout-actual-fine",
+    initiatedByAccountId: "admin-maker",
+    validateTarget: async () => ({ availableAmount: "100.00" }),
+    client,
+    writeAudit: audit,
+  });
+  let finalizerInput;
+  const result = await confirmFinancialPayout({
+    payoutId: payout.id,
+    bankEvidenceReference: "BANK-ACTUAL-FINE",
+    confirmedByAccountId: "admin-checker",
+    actualAmount: "110.00",
+    adjustmentType: "FINE",
+    adjustmentAmount: "10.00",
+    settlementNotes: "Bank statement confirms fine paid separately.",
+    validateSettlement: async (_tx, details) => {
+      assert.equal(details.amount.toFixed(2), "110.00");
+      assert.equal(details.settlementAmount.toFixed(2), "100.00");
+      return { availableAmount: "100.00" };
+    },
+    finalizePayout: async (_tx, confirmedPayout) => {
+      finalizerInput = confirmedPayout;
+      return { journalEntryId: "journal-actual-fine" };
+    },
+    client,
+    writeAudit: audit,
+  });
+
+  assert.equal(result.payout.status, "SETTLED");
+  assert.equal(result.payout.amount.toFixed(2), "110.00");
+  assert.equal(result.payout.settlementAmount.toFixed(2), "100.00");
+  assert.equal(finalizerInput.adjustmentType, "FINE");
+  assert.equal(finalizerInput.adjustmentAmount.toFixed(2), "10.00");
+  assert.match(finalizerInput.notes, /Bank statement confirms fine paid separately/);
+  assert.equal(payouts.get(payout.id).amount.toFixed(2), "110.00");
+  assert.equal(account.reservedBalance.toFixed(2), "0.00");
+});
+
+test("confirmation discount permits actual cash below the full payable and reduces the reservation", async () => {
+  const { account, client, audit } = createHarness();
+  const { payout } = await initiateFinancialPayout({
+    targetType: "ACCOUNT_PAYABLE",
+    targetId: "ap-actual-discount",
+    amount: "100.00",
+    financialAccountId: "treasury-1",
+    idempotencyKey: "payout-actual-discount",
+    initiatedByAccountId: "admin-maker",
+    validateTarget: async () => ({ availableAmount: "100.00" }),
+    client,
+    writeAudit: audit,
+  });
+  const result = await confirmFinancialPayout({
+    payoutId: payout.id,
+    bankEvidenceReference: "BANK-ACTUAL-DISCOUNT",
+    confirmedByAccountId: "admin-checker",
+    actualAmount: "90.00",
+    adjustmentType: "DISCOUNT",
+    adjustmentAmount: "10.00",
+    settlementNotes: "Supplier accepted a 10 rupee discount.",
+    validateSettlement: async () => ({ availableAmount: "100.00" }),
+    finalizePayout: async (_tx, confirmedPayout) => {
+      assert.equal(confirmedPayout.amount.toFixed(2), "90.00");
+      assert.equal(confirmedPayout.settlementAmount.toFixed(2), "100.00");
+      return { journalEntryId: "journal-actual-discount" };
+    },
+    client,
+    writeAudit: audit,
+  });
+
+  assert.equal(result.payout.amount.toFixed(2), "90.00");
+  assert.equal(result.payout.adjustmentType, "DISCOUNT");
+  assert.equal(account.reservedBalance.toFixed(2), "0.00");
+});
+
+test("confirmation rejects a revised payable reduction above the verified balance before mutation", async () => {
+  const { account, client, audit, payouts } = createHarness();
+  const { payout } = await initiateFinancialPayout({
+    targetType: "ACCOUNT_PAYABLE",
+    targetId: "ap-confirm-over",
+    amount: "20.00",
+    financialAccountId: "treasury-1",
+    idempotencyKey: "payout-confirm-over",
+    initiatedByAccountId: "admin-maker",
+    validateTarget: async () => ({ availableAmount: "50.00" }),
+    client,
+    writeAudit: audit,
+  });
+
+  await assert.rejects(confirmFinancialPayout({
+    payoutId: payout.id,
+    bankEvidenceReference: "BANK-CONFIRM-OVER",
+    confirmedByAccountId: "admin-checker",
+    actualAmount: "60.00",
+    adjustmentType: "DISCOUNT",
+    adjustmentAmount: "1.00",
+    settlementNotes: "Verified actual amount.",
+    validateSettlement: async () => ({ availableAmount: "50.00" }),
+    finalizePayout: async () => { throw new Error("Finalizer must not run."); },
+    client,
+    writeAudit: audit,
+  }), { code: "PAYOUT_EXCEEDS_PAYABLE" });
+
+  assert.equal(account.reservedBalance.toFixed(2), "20.00");
+  assert.equal(payouts.get(payout.id).amount.toFixed(2), "20.00");
+  assert.equal(payouts.get(payout.id).status, "INITIATED");
+});
+
+test("payout errors report the net settlement and remaining verified payable after reservations", async () => {
+  const { client, audit } = createHarness();
+  await assert.rejects(initiateFinancialPayout({
+    targetType: "ACCOUNT_PAYABLE",
+    targetId: "ap-over-available",
+    amount: "1160.00",
+    settlementAmount: "1146.65",
+    adjustmentType: "FINE",
+    adjustmentAmount: "13.35",
+    financialAccountId: "treasury-1",
+    idempotencyKey: "payout-over-available",
+    initiatedByAccountId: "admin-maker",
+    validateTarget: async () => ({ availableAmount: "1140.00" }),
+    client,
+    writeAudit: audit,
+  }), {
+    code: "PAYOUT_EXCEEDS_PAYABLE",
+    message: "Net settlement of Rs 1146.65 exceeds the verified outstanding payable of Rs 1140.00 after other initiated payouts.",
+  });
 });
 
 test("concurrent same-key payout initiation returns the winning payout as an idempotent replay", async () => {

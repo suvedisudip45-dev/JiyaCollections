@@ -25,6 +25,75 @@ test("customer return GL credit uses the selected treasury GL account", () => {
   assert.equal("accountCode" in lines[2], false);
 });
 
+test("exchange-to-return GL lines balance across customer and distributor settlement parties", () => {
+  const scenarios = [
+    {
+      customerRefundPayableAmount: 150,
+      distributorCollectionReceivableAmount: 50,
+    },
+    {
+      customerRefundPayableAmount: 60,
+      distributorRefundPayableAmount: 40,
+    },
+    {
+      customerRefundPayableAmount: 0,
+      customerReceivableAmount: 50,
+      distributorRefundPayableAmount: 150,
+    },
+  ];
+
+  for (const settlement of scenarios) {
+    const lines = buildCustomerReturnAccountingLines({
+      ...baseReturn,
+      totalRefund: 100,
+      vat: 0,
+      isPayable: true,
+      customerId: "customer-1",
+      distributorPartyId: "distributor-party-1",
+      distributorName: "Distributor",
+      ...settlement,
+    });
+    const totalDebit = lines.reduce((total, line) => total + Number(line.debit || 0), 0);
+    const totalCredit = lines.reduce((total, line) => total + Number(line.credit || 0), 0);
+
+    assert.equal(totalDebit, totalCredit);
+    if (settlement.customerReceivableAmount) {
+      assert.equal(lines.find((line) => line.accountCode === "1130")?.customerId, "customer-1");
+    }
+    if (settlement.distributorCollectionReceivableAmount) {
+      assert.equal(lines.find((line) => line.accountCode === "1190")?.accountingPartyId, "distributor-party-1");
+    }
+    if (settlement.distributorRefundPayableAmount) {
+      assert.equal(lines.find((line) => line.accountCode === "2190")?.accountingPartyId, "distributor-party-1");
+    }
+  }
+});
+
+test("exchange cancellation reversals balance with no product refund", () => {
+  const scenarios = [
+    { customerRefundPayableAmount: 100, distributorCollectionReceivableAmount: 100 },
+    { customerReceivableAmount: 100, distributorRefundPayableAmount: 100 },
+  ];
+
+  for (const settlement of scenarios) {
+    const lines = buildCustomerReturnAccountingLines({
+      ...baseReturn,
+      totalRefund: 0,
+      vat: 0,
+      isPayable: true,
+      customerId: "customer-1",
+      distributorPartyId: "distributor-party-1",
+      distributorName: "Distributor",
+      ...settlement,
+    });
+    const totalDebit = lines.reduce((total, line) => total + Number(line.debit || 0), 0);
+    const totalCredit = lines.reduce((total, line) => total + Number(line.credit || 0), 0);
+
+    assert.equal(totalDebit, totalCredit);
+    assert.ok(lines.length >= 2);
+  }
+});
+
 test("customer return resolves the selected treasury record to its linked GL account", async () => {
   let queriedId;
   const treasuryGlAccountId = await resolveCustomerReturnTreasuryGlAccountId({
