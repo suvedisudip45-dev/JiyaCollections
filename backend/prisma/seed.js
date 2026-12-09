@@ -179,18 +179,21 @@ async function main() {
     create: {
       id: "default",
       footerDescription: "",
-      contactPhone: "9846008536",
-      contactEmail: "support.sudeepcollections@gmail.com",
+      contactPhone: String(process.env.STOREFRONT_CONTACT_PHONE || "").trim(),
+      contactEmail: String(process.env.STOREFRONT_CONTACT_EMAIL || "").trim(),
       benefits: [],
     },
   });
 
-  const adminPhone = (process.env.ADMIN_SEED_PHONE || "9846008536").trim();
-  const rawPassword = process.env.ADMIN_SEED_PASSWORD || "Admin@1234";
+  const adminPhone = String(process.env.ADMIN_SEED_PHONE || "").trim();
+  const rawPassword = String(process.env.ADMIN_SEED_PASSWORD || "");
 
-  if (!rawPassword || rawPassword.length < 8) {
+  if (!adminPhone) {
+    throw new Error("ADMIN_SEED_PHONE is required to seed the designated owner Admin account.");
+  }
+  if (rawPassword.length < 8) {
     throw new Error(
-      "ADMIN_SEED_PASSWORD in .env must be at least 8 characters."
+      "ADMIN_SEED_PASSWORD must be configured and at least 8 characters."
     );
   }
 

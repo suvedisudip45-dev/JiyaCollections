@@ -1179,7 +1179,7 @@ model Admin {
   lastName    String?      @db.VarChar(80)
   email       String       @unique
   password    String?      @default("") // bcrypt-hashed
-  phone       String?      @default("9846008536")
+  phone       String?
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
 }

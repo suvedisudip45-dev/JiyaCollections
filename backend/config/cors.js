@@ -1,10 +1,3 @@
-const DEFAULT_ALLOWED_ORIGINS = [
-  "http://localhost:5173",
-  "http://localhost:5174",
-  "http://localhost:5175",
-  "http://localhost:5176",
-];
-
 export const ALLOWED_CORS_HEADERS = [
   "Content-Type",
   "Authorization",
@@ -15,9 +8,6 @@ export const ALLOWED_CORS_HEADERS = [
   "x-requested-with",
   "x-correlation-id",
   "idempotency-key",
-  "Request-Signature",
-  "request-signature",
-  "x-request-signature",
 ];
 
 const normalizeOrigin = (value) => {
@@ -32,22 +22,12 @@ const parseOrigins = (value) =>
     .filter(Boolean);
 
 export const getAllowedOrigins = () => {
-  const origins = [
-    ...DEFAULT_ALLOWED_ORIGINS,
-    ...parseOrigins(process.env.CORS_ALLOWED_ORIGINS),
-  ];
-
-  return [...new Set(origins.filter(Boolean))];
+  return [...new Set(parseOrigins(process.env.CORS_ALLOWED_ORIGINS))];
 };
-
-const LOCALHOST_ORIGIN_REGEX = /^https?:\/\/(localhost|127\.0\.0\.1)(:[0-9]+)?$/i;
 
 export const isOriginAllowed = (origin) => {
   if (!origin) return true;
   const normalizedOrigin = normalizeOrigin(origin);
-  if (LOCALHOST_ORIGIN_REGEX.test(normalizedOrigin)) {
-    return true;
-  }
   return getAllowedOrigins().includes(normalizedOrigin);
 };
 

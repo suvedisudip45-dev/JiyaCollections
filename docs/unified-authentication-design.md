@@ -9,14 +9,16 @@
 
 ## 2. Authentication Protocol
 
-### 2.1 Password Flow (AES-256-CBC Supported)
-1. Client sends email/phone, an AES-encrypted password (`encryptedPassword`), and an AES-encrypted `targetPortal` over HTTPS. The shared AES key and IV come from frontend/backend environment configuration; the login request does not carry an IV.
-2. Server decrypts (if encrypted), normalizes identifier (lowercase email or normalized 10-digit Nepal mobile number).
+### 2.1 Password Flow
+1. Client sends the account identifier, selected portal, and a purpose-bound password envelope over HTTPS. The client fetches the backend's public RSA key and uses a fresh AES-GCM key to encrypt the password; RSA-OAEP-256 wraps that AES key. The server-side private key is configured through backend-only secret storage. No password-encryption key or IV is bundled into the browser.
+2. Server opens the envelope for the expected purpose, then normalizes the identifier (lowercase email or normalized 10-digit Nepal mobile number).
 3. Server looks up `Account` by identifier.
 4. Server checks account lockout (`accountLockedUntil`). If locked, returns standardized error and logs `ACCOUNT_LOCKED`.
 5. Server compares password hash using `bcrypt` (cost 10).
 6. On failure: increments `failedLoginAttempts`, locks account if attempts >= 5, logs `LOGIN_FAILED`, and returns generic error `"Invalid email or password"`.
 7. On success: resets `failedLoginAttempts`, updates `lastLoginAt`, records `LOGIN_SUCCESS` in `AuthAuditLog`, and generates a standardized signed JWT token.
+
+Some legacy server endpoints may retain AES decryption for compatibility; any such key remains backend-only and must not be configured as a `VITE_` variable. Continue migrating clients to the purpose-bound public-key envelope.
 
 ### 2.2 Standardized JWT Payload
 ```json

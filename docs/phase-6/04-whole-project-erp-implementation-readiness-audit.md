@@ -383,9 +383,9 @@ unknown cost, incomplete evidence, and unresolved policy visible as exceptions.
 - Secure upload middleware checks allowed image MIME types, magic bytes, and
   size limits. Cloudinary and local evidence upload paths are external/storage
   boundaries, not proof of retained evidence availability.
-- NCM webhook routes are excluded from the general request-signature
-  middleware and use the NCM webhook secret path. Event history and duplicate
-  handling exist for supported webhook flows.
+- NCM webhook routes use their dedicated verification path rather than portal
+  request signing. Event history and duplicate handling exist for supported
+  webhook flows.
 
 ### Material gaps and required validation
 
@@ -399,9 +399,10 @@ unknown cost, incomplete evidence, and unresolved policy visible as exceptions.
    inspection confirmed customer identity is populated by auth middleware on
    the order-history path; dynamic cross-profile authorization tests were not
    run.
-3. **Request-signature secret:** `VITE_HMAC_SECRET` is embedded in browser
-   bundles and is not confidential. Treat request signing as compatibility
-   integrity only; JWT/session/RBAC and webhook verification remain required.
+3. **Browser configuration:** all `VITE_` values are public build-time
+   configuration. Browser-shared HMAC request signing has been removed; portal
+   access relies on backend JWT/session authentication and RBAC, while webhook
+   verification remains separately configured.
 4. **Webhook configuration:** the delivery webhook accepts the configured
    secret through multiple request locations. Code permits an absent secret
    outside exact `NODE_ENV=production`; staging or unspecified environments

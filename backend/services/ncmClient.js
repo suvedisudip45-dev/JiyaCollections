@@ -45,13 +45,35 @@ export const validateCodTransferBankDetails = ({ bankName, bankAccountName, bank
   return normalized;
 };
 
-const DEFAULT_BASE_URL = "https://demo.nepalcanmove.com";
 const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
 
-const getConfig = () => ({
-  baseUrl: (process.env.NCM_API_BASE_URL || DEFAULT_BASE_URL).replace(/\/$/, ""),
-  token: process.env.NCM_API_TOKEN || "",
-});
+const getConfig = () => {
+  const rawBaseUrl = String(process.env.NCM_API_BASE_URL || "").trim();
+  if (!rawBaseUrl) {
+    throw Object.assign(new Error("NCM_API_BASE_URL is not configured."), {
+      code: "NCM_API_BASE_URL_MISSING",
+    });
+  }
+
+  let baseUrl;
+  try {
+    baseUrl = new URL(rawBaseUrl);
+  } catch {
+    throw Object.assign(new Error("NCM_API_BASE_URL must be an absolute HTTPS URL."), {
+      code: "NCM_API_BASE_URL_INVALID",
+    });
+  }
+  if (baseUrl.protocol !== "https:" || baseUrl.username || baseUrl.password) {
+    throw Object.assign(new Error("NCM_API_BASE_URL must be an HTTPS URL without embedded credentials."), {
+      code: "NCM_API_BASE_URL_INVALID",
+    });
+  }
+
+  return {
+    baseUrl: baseUrl.toString().replace(/\/$/, ""),
+    token: process.env.NCM_API_TOKEN || "",
+  };
+};
 
 const sanitizeUrl = (url) => url.replace(/([?&]token=)[^&]+/i, "$1[REDACTED]");
 

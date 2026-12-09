@@ -18,7 +18,7 @@ You are tasked with redesigning and implementing an end-to-end Automated Deliver
 ---
 
 ## 2. Target NCM API Specs (V1 & V2)
-- **Base URL**: `https://demo.nepalcanmove.com/` (Configurable via `process.env.NCM_BASE_URL`)
+- **Base URL**: Set the credential-free HTTPS endpoint in `NCM_API_BASE_URL`; no provider URL is hardcoded in application code.
 - **Authentication**: Header `Authorization: Token <NCM_TOKEN>`
 - **Endpoints to integrate**:
   - `POST /api/v1/order/create` (Delivery creation)

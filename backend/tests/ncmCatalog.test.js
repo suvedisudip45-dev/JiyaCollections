@@ -1,9 +1,24 @@
-import test from "node:test";
 import assert from "node:assert/strict";
-import { getNcmBranchName, getNcmBranchRows, getNcmCoveredAreas } from "../services/ncmClient.js";
+import test from "node:test";
+import { getBranches, getNcmBranchName, getNcmBranchRows, getNcmCoveredAreas } from "../services/ncmClient.js";
 import { buildDeliveryInput } from "../services/deliveryService.js";
 import { prisma } from "../config/db.js";
 import { postNcmAdminCompareStatuses, postNcmAdminRedirectOrder } from "../controllers/ncmAdminController.js";
+
+test("NCM requests require an explicitly configured credential-free HTTPS base URL", async () => {
+  const previousBaseUrl = process.env.NCM_API_BASE_URL;
+  const previousToken = process.env.NCM_API_TOKEN;
+  delete process.env.NCM_API_BASE_URL;
+  process.env.NCM_API_TOKEN = "test-token";
+  try {
+    await assert.rejects(getBranches(), { code: "NCM_API_BASE_URL_MISSING" });
+  } finally {
+    if (previousBaseUrl === undefined) delete process.env.NCM_API_BASE_URL;
+    else process.env.NCM_API_BASE_URL = previousBaseUrl;
+    if (previousToken === undefined) delete process.env.NCM_API_TOKEN;
+    else process.env.NCM_API_TOKEN = previousToken;
+  }
+});
 
 test("normalizes documented NCM branch response shapes", () => {
   const rows = getNcmBranchRows({

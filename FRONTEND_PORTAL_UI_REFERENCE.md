@@ -5,9 +5,9 @@ This document describes the customer-facing React app in `frontend/` for UI rede
 ## 1. Application overview
 
 - **App:** `frontend/`, a standalone React 18 + Vite customer storefront. It is not a root workspace and must be developed/built from the `frontend/` package directory.
-- **Libraries:** React Router 6, Axios, Tailwind CSS, Lucide React, React Toastify, Leaflet, CryptoJS, and Canvas Confetti.
+- **Libraries:** React Router 6, Axios, Tailwind CSS, Lucide React, React Toastify, Leaflet, and Canvas Confetti.
 - **Local dev URL:** Vite port `5173`.
-- **API origin:** `VITE_BACKEND_URL` (the auth interceptor falls back to `http://localhost:4000`).
+- **API origin:** required public build-time setting `VITE_BACKEND_URL`; there is no source-code backend URL fallback.
 - **Currency:** `Rs `.
 - **Global structure:** `BrowserRouter` → `ShopContextProvider` → app shell. The shell renders announcement strip, responsive storefront navigation, contextual search, route content, footer, and Toastify container.
 - **Authentication:** guest browsing/cart supported; checkout, profile, orders, and marketing cards require a customer session. Protected pages redirect to `/login` and commonly preserve an intended route.
@@ -169,7 +169,7 @@ Values are from `frontend/src/index.css`; page components can contain extra Tail
 - Login screen toggles “Log In”/“Sign Up”; signup gathers identity, email, Nepal mobile, gender, password and required terms acceptance.
 - Social-customer recovery step validates mobile + secret code, shows matched profile identity, then collects email/password and activates linked account.
 - Checkout redirect state returns user to checkout after auth.
-- Credentials are encrypted in client using `VITE_AES_KEY` and `VITE_AES_IV` before login; access/refresh token management is in `frontend/src/auth/tokenStorage.js`.
+- Login passwords use a purpose-bound envelope encrypted to the backend's published RSA public key; the private key is backend-only. Access/refresh token management is in `frontend/src/auth/tokenStorage.js`.
 
 ### Feature-gated Marketing Cards
 

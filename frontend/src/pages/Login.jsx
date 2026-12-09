@@ -4,23 +4,11 @@ import { ShopContext } from "../context/ShopContext";
 import axios from "axios";
 import { toast } from "react-toastify";
 import TermsAndConditionsModal from "../components/TermsAndConditionsModal";
-import CryptoJS from "crypto-js";
 
 import { sanitizeInput } from "../utils/sanitize";
 import { storeAuthTokens } from "../auth/tokenStorage";
 import PasswordResetFlow from "../components/PasswordResetFlow";
-
-const encryptValue = (plaintext) => {
-  const keyHex = import.meta.env.VITE_AES_KEY;
-  const key = CryptoJS.enc.Hex.parse(keyHex);
-  const iv = CryptoJS.enc.Hex.parse(import.meta.env.VITE_AES_IV);
-  const encrypted = CryptoJS.AES.encrypt(plaintext, key, {
-    iv,
-    mode: CryptoJS.mode.CBC,
-    padding: CryptoJS.pad.Pkcs7,
-  });
-  return encrypted.ciphertext.toString(CryptoJS.enc.Base64);
-};
+import { encryptPassword } from "../utils/passwordEncryption";
 
 const isValidEmail = (val = "") => {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(val).trim());
@@ -219,12 +207,11 @@ const Login = () => {
           toast.error(response.data.message);
         }
       } else {
-        // AES-encrypt password before sending over the wire
-        const encryptedPassword = encryptValue(password);
+        const passwordEnvelope = await encryptPassword(password, "AUTH_LOGIN", backendUrl);
         const response = await axios.post(backendUrl + "/api/auth/login", {
           email: email.trim().toLowerCase(),
-          targetPortal: encryptValue("CUSTOMER"),
-          encryptedPassword,
+          portal: "CUSTOMER",
+          passwordEnvelope,
         });
         if (response.data.success) {
           setToken(storeAuthTokens(response.data));

@@ -1,12 +1,8 @@
 # Frontend and UI Reference
 
-## Request signing and portal security
+## Runtime configuration and portal security
 
-The storefront, admin, manufacturer, and marketing portals sign `/api` requests, including login, refresh, and registration requests. The backend verifies each signature before route handling, and returns an explicit error for missing/mismatched signatures. NCM webhook receivers are excluded.
-
-The request-signing value is configured through `.env.example` values such as `VITE_HMAC_SECRET`, with a matching backend `HMAC_SECRET`. Vite exposes `VITE_` variables in the browser bundle, so this client-side compatibility signature is not a way to keep a secret from users; JWT authentication and backend authorization remain mandatory.
-
-Portal auth interceptors do not treat backend `HMAC_*` errors as expired-token responses, so a signature failure is surfaced directly rather than causing refresh-and-retry loops.
+Each portal requires `VITE_BACKEND_URL` at Vite startup/build; production builds require HTTPS. This is public client configuration. Backend browser origins are configured as an exact allowlist in `CORS_ALLOWED_ORIGINS`; CORS is not authorization. Portal APIs rely on session-aware JWTs and backend RBAC, not browser-shipped shared secrets. Passwords use the backend's purpose-bound public-key envelope. Never put credentials or private keys in `VITE_` variables.
 
 Portals proactively rotate the HttpOnly refresh cookie shortly before the access JWT expires, then retry a failed authenticated request once with the new access token. Configure `VITE_BACKEND_URL` as the backend origin and include each deployed portal origin in the backend's `CORS_ALLOWED_ORIGINS`; cross-origin refresh requests send credentials.
 
