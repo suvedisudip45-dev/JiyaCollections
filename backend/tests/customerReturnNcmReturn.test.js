@@ -11,6 +11,7 @@ import {
   resolveUnknownCustomerReturn,
   submitApprovedNcmCustomerReturn,
 } from "../services/customerReturnWorkflowService.js";
+import { createNcmVendorReference } from "../services/ncmClient.js";
 
 const replaceMethods = (replacements) => {
   const originals = replacements.map(([target, key]) => [target, key, target[key]]);
@@ -244,11 +245,15 @@ test("NCM customer return creates a new waybill to the original distributor", as
       fbranch: "KATHMANDU",
       branch: "POKHARA",
       package: "Customer return RMA return-1: 1 x Jacket",
-      vref_id: "RMA-return-123",
-      instruction: "Collect from customer Barsha Gurung, 9814178011, Customer Street, KATHMANDU. No COD collection.",
+      package_type: "Box",
+      handling: "Non-Fragile",
+      vref_id: createNcmVendorReference("R", "return-123"),
+      instruction: "Pickup Barsha Gurung 9814178011 at Customer Street, KATHMANDU (No COD)",
       delivery_type: "Door2Door",
       weight: "1",
     });
+    assert.ok(JSON.parse(fetchCalls[1].options.body).vref_id.length <= 13);
+    assert.ok(JSON.parse(fetchCalls[1].options.body).instruction.length <= 100);
     assert.equal(state.attempt.requestUrl, "/api/v1/order/create");
     assert.equal(state.attempt.result, "SUCCESS");
     assert.equal(state.shipments[0].ncmOrderId, "789");
@@ -285,7 +290,9 @@ test("return shipment payload supports customer drop-off at an NCM branch", () =
   assert.equal(payload.delivery_type, "Branch2Door");
   assert.equal(payload.fbranch, "KATHMANDU");
   assert.equal(payload.branch, "POKHARA");
-  assert.match(payload.instruction, /drop the parcel at NCM branch KATHMANDU/);
+  assert.match(payload.instruction, /Drop at NCM branch KATHMANDU/);
+  assert.ok(payload.instruction.length <= 100);
+  assert.ok(payload.vref_id.length <= 13);
 });
 
 test("Admin reconciliation links the confirmed new NCM waybill, not the original delivery ID", async (t) => {

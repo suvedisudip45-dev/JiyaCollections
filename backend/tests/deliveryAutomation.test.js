@@ -537,6 +537,18 @@ test("NCM errors preserve partner response detail and carrier charges normalize"
     getNcmErrorMessage({ message: "NCM request failed with HTTP 400", response: { detail: "Invalid vendor order" } }),
     "NCM request failed with HTTP 400: Invalid vendor order",
   );
+  const validationError = getNcmErrorMessage({
+    message: "NCM request failed with HTTP 400",
+    response: {
+      Message: {},
+      Error: {
+        vref_id: "Vendor Reference ID Too Long",
+        instruction: "Instruction Too Long. 100 characters maximum.",
+      },
+    },
+  });
+  assert.match(validationError, /Vendor Reference ID Too Long/);
+  assert.match(validationError, /Instruction Too Long/);
   assert.equal(extractNcmCharge({ data: { delivery_charge: "145.50" } }), 145.5);
   assert.equal(extractNcmCharge({ data: { delivery_charge: "unknown" } }), null);
   assert.deepEqual(extractNcmDeliveryPricing({
