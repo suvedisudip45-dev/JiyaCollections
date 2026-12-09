@@ -32,6 +32,25 @@ The planned first release is basic website and manually entered social-media cus
 | UI libraries | `react-toastify`, `lucide-react`, `qrcode`, `jspdf`, `xlsx`, `leaflet` |
 | Security tooling | `cors`, `express.json`, custom sanitization middleware, JWT validation, auth rate limits |
 
+### Runtime reliability and deployment evidence
+
+The API handles CORS preflights before JSON parsing and authentication, returns
+correlated 403 responses for unconfigured origins, and logs correlated request
+failures without exposing exception details to clients. A once-per-minute
+process snapshot records uptime/start ID, memory, CPU, event-loop delay,
+in-flight requests, and Prisma pool gauges where available. SIGTERM/SIGINT
+triggers bounded connection draining and database/cache shutdown. Portal API
+clients coalesce duplicate GETs and only retry bounded transient GET failures;
+state-changing requests are not automatically retried.
+
+`backend/railway.json` defines a Railway health check and restart policy, while
+`backend/app.cjs` is a cPanel Passenger compatibility entry. These files do not
+prove which provider currently handles production traffic. The reported cPanel
+NPROC limit, production restart count, pool saturation, and resource quotas
+must be confirmed from the host's runtime and incident logs; repository-only
+checks cannot certify production capacity or substitute for production load
+testing.
+
 ## 3. Current Development Status
 
 ### Fully implemented / active

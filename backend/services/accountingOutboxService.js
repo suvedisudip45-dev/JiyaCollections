@@ -511,18 +511,18 @@ export const getDeliveryAccountingOutboxStatus = async (
 };
 
 let workerTimer = null;
-let workerRunning = false;
+let workerCyclePromise = null;
 
-const runWorkerCycle = async () => {
-  if (workerRunning) return;
-  workerRunning = true;
-  try {
-    await processDeliveryAccountingOutbox();
-  } catch (error) {
-    logger.error("Delivered-sale accounting outbox polling failed.", { error: error.message || error });
-  } finally {
-    workerRunning = false;
-  }
+const runWorkerCycle = () => {
+  if (workerCyclePromise) return workerCyclePromise;
+  workerCyclePromise = processDeliveryAccountingOutbox()
+    .catch((error) => {
+      logger.error("Delivered-sale accounting outbox polling failed.", { error: error.message || error });
+    })
+    .finally(() => {
+      workerCyclePromise = null;
+    });
+  return workerCyclePromise;
 };
 
 export const startDeliveryAccountingOutboxWorker = (intervalMs = 1000) => {
@@ -536,4 +536,5 @@ export const stopDeliveryAccountingOutboxWorker = () => {
   if (!workerTimer) return;
   clearInterval(workerTimer);
   workerTimer = null;
+  return workerCyclePromise || Promise.resolve();
 };

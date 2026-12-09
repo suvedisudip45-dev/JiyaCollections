@@ -175,12 +175,11 @@ const processOutboxEntry = async (id) => {
 };
 
 let workerTimer = null;
-let workerRunning = false;
+let workerCyclePromise = null;
 
-const runOutboxCycle = async () => {
-  if (workerRunning) return;
-  workerRunning = true;
-  try {
+const runOutboxCycle = () => {
+  if (workerCyclePromise) return workerCyclePromise;
+  workerCyclePromise = (async () => {
     const staleBefore = new Date(Date.now() - CLAIM_TIMEOUT_MS);
     await prisma.systemAuditOutbox.updateMany({
       where: { status: "PROCESSING", claimedAt: { lt: staleBefore } },
@@ -193,11 +192,14 @@ const runOutboxCycle = async () => {
       select: { id: true },
     });
     for (const entry of pending) await processOutboxEntry(entry.id);
-  } catch (error) {
-    logger.error("System audit outbox polling failed.", { error: error.message || error });
-  } finally {
-    workerRunning = false;
-  }
+  })()
+    .catch((error) => {
+      logger.error("System audit outbox polling failed.", { error: error.message || error });
+    })
+    .finally(() => {
+      workerCyclePromise = null;
+    });
+  return workerCyclePromise;
 };
 
 export const startSystemAuditOutboxWorker = (intervalMs = 1000) => {
@@ -211,4 +213,5 @@ export const stopSystemAuditOutboxWorker = () => {
   if (!workerTimer) return;
   clearInterval(workerTimer);
   workerTimer = null;
+  return workerCyclePromise || Promise.resolve();
 };

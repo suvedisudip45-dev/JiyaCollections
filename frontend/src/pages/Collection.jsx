@@ -29,6 +29,7 @@ const Collection = () => {
   const [isLoadingMore, setIsLoadingMore] = useState(false);
 
   const loadMoreRef = useRef(null);
+  const isLoadingMoreRef = useRef(false);
 
   // Sync search params from URL
   useEffect(() => {
@@ -64,6 +65,8 @@ const Collection = () => {
 
   // Fetch first chunk of products whenever filters change
   useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
     const fetchFirstChunk = async () => {
       setIsLoading(true);
       try {
@@ -74,35 +77,52 @@ const Collection = () => {
         params.set("page", "1");
         params.set("limit", "12");
 
-        const response = await axios.get(`${backendUrl}/api/product/list?${params.toString()}`);
+        const response = await axios.get(`${backendUrl}/api/product/list?${params.toString()}`, {
+          signal: controller.signal,
+        });
         if (response.data.success) {
           const prods = response.data.products || [];
-          setProductsList(prods);
-          setPage(1);
-          setHasNextPage(Boolean(response.data.pagination?.hasNextPage));
+          if (active) {
+            setProductsList(prods);
+            setPage(1);
+            setHasNextPage(Boolean(response.data.pagination?.hasNextPage));
+          }
         } else {
+          if (active) {
+            setProductsList([]);
+            setHasNextPage(false);
+          }
+        }
+      } catch (error) {
+        if (active && !axios.isCancel(error)) {
+          console.error("Error fetching collection products:", error);
           setProductsList([]);
           setHasNextPage(false);
         }
-      } catch (error) {
-        console.error("Error fetching collection products:", error);
-        setProductsList([]);
-        setHasNextPage(false);
       } finally {
-        setIsLoading(false);
+        if (active) setIsLoading(false);
       }
     };
 
-    fetchFirstChunk();
+    void fetchFirstChunk();
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, [backendUrl, category, subCategory, featuredFilter, searchParams]);
 
   // Infinite Scroll IntersectionObserver to fetch next chunk dynamically
   useEffect(() => {
-    if (!hasNextPage || isLoading || isLoadingMore || !loadMoreRef.current) return undefined;
+    if (!hasNextPage || isLoading || !loadMoreRef.current) return undefined;
 
+    const controller = new AbortController();
+    let active = true;
+    isLoadingMoreRef.current = false;
+    setIsLoadingMore(false);
     const observer = new IntersectionObserver(
       async ([entry]) => {
-        if (!entry.isIntersecting) return;
+        if (!entry.isIntersecting || isLoadingMoreRef.current) return;
+        isLoadingMoreRef.current = true;
         setIsLoadingMore(true);
         try {
           const nextPage = page + 1;
@@ -113,25 +133,39 @@ const Collection = () => {
           params.set("page", String(nextPage));
           params.set("limit", "12");
 
-          const response = await axios.get(`${backendUrl}/api/product/list?${params.toString()}`);
+          const response = await axios.get(`${backendUrl}/api/product/list?${params.toString()}`, {
+            signal: controller.signal,
+          });
           if (response.data.success) {
             const newItems = response.data.products || [];
-            setProductsList((prev) => [...prev, ...newItems]);
-            setPage(nextPage);
-            setHasNextPage(Boolean(response.data.pagination?.hasNextPage));
+            if (active) {
+              setProductsList((prev) => [...prev, ...newItems]);
+              setPage(nextPage);
+              setHasNextPage(Boolean(response.data.pagination?.hasNextPage));
+            }
           }
         } catch (error) {
-          console.error("Error fetching next chunk of products:", error);
+          if (active && !axios.isCancel(error)) {
+            console.error("Error fetching next chunk of products:", error);
+          }
         } finally {
-          setIsLoadingMore(false);
+          if (active) {
+            isLoadingMoreRef.current = false;
+            setIsLoadingMore(false);
+          }
         }
       },
       { rootMargin: "350px" }
     );
 
     observer.observe(loadMoreRef.current);
-    return () => observer.disconnect();
-  }, [backendUrl, category, subCategory, featuredFilter, hasNextPage, isLoading, isLoadingMore, page]);
+    return () => {
+      active = false;
+      controller.abort();
+      isLoadingMoreRef.current = false;
+      observer.disconnect();
+    };
+  }, [backendUrl, category, subCategory, featuredFilter, hasNextPage, isLoading, page]);
 
   // Apply in-memory search and client-side sorting
   const getProcessedProducts = () => {

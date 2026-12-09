@@ -10,6 +10,16 @@ Portal auth interceptors do not treat backend `HMAC_*` errors as expired-token r
 
 Portals proactively rotate the HttpOnly refresh cookie shortly before the access JWT expires, then retry a failed authenticated request once with the new access token. Configure `VITE_BACKEND_URL` as the backend origin and include each deployed portal origin in the backend's `CORS_ALLOWED_ORIGINS`; cross-origin refresh requests send credentials.
 
+Each portal coalesces concurrent identical JSON GETs and uses a bounded,
+two-attempt exponential-backoff-with-jitter retry for network errors, 408, 429,
+502, 503, and 504 responses. `Retry-After` is honored up to the configured
+client delay cap. Non-GET operations—including financial, order, and inventory
+writes—are never automatically retried. Cache/session invalidation prevents a
+delayed retry from crossing a mutation or token change. The storefront keeps
+backend-Redis-backed catalog responses out of its completed browser cache, but
+still coalesces concurrent duplicate catalog GETs. Storefront catalog effects
+abort obsolete requests when filters change or components unmount.
+
 Admins can create multiple festival/special-offer campaigns; every campaign whose schedule is active appears as its own storefront banner with only its selected, published products. Each campaign uses two admin-selected six-digit hex colors with a fade between them and contrasting text for readability. Campaign banners remain visible even if no selected products are currently published. The storefront refreshes active campaigns every 60 seconds and when it regains focus, so campaign edits appear without requiring a full page reload.
 
 ## 1. UI Architecture

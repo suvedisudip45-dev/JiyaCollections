@@ -33,10 +33,24 @@ Customer storefront (frontend/)        Admin portal (admin/)       Manufacturer 
 The API exposes `/health/live` for process liveness and `/health/ready` for
 startup/database readiness. The readiness response also reports the derived
 stock projection state: product-list reads do not trigger a catalog-wide
-synchronization, startup reconciliation runs in bounded pages in the background,
-and the distributor inventory ledger remains authoritative for checkout. A
-failed projection sync is logged and reported as degraded without falsely
-marking the database unavailable.
+synchronization, startup reconciliation runs in bounded pages after the listener
+starts, and the distributor inventory ledger remains authoritative for checkout.
+A failed projection sync is logged and reported as degraded without falsely
+marking the database unavailable. Health responses expose only coarse readiness,
+not resource or dependency diagnostics.
+
+The API emits a lightweight resource snapshot to its configured logs once per
+minute: process-start ID, PID, Node version, uptime, RSS/heap, CPU, event-loop
+delay, active requests, and Prisma pool open/busy/idle gauges when available.
+This is diagnostic telemetry, not a public metrics endpoint; use the hosting
+provider's metrics and logs for restart history, NPROC/thread limits, CPU
+quotas, file-descriptor limits, and traffic/proxy errors. The source includes a
+Railway health-check/restart configuration and a CommonJS entry wrapper for
+cPanel Passenger, but repository files alone do not identify which environment
+currently serves production. Confirm the configured startup file and inspect
+provider logs before attributing intermittent 503 responses to either host.
+SIGTERM/SIGINT stops new HTTP connections, lets in-flight requests and outbox
+cycles finish, then closes Prisma and Redis within a bounded shutdown window.
 
 The separate notification worker is monitored with
 `npm run notifications:health` from `backend/`. This check reports enabled queue
@@ -676,13 +690,24 @@ The legacy `POST /api/finance/record-operating-expense` accepts decimal-string m
 
 The backend uses a deterministic middleware pipeline:
 
-1. `express.json({ limit: "10mb" })` parses JSON payloads.
-2. `sanitizeMiddleware` runs before route handling.
-3. A timing logger attaches `res.json` overrides to log request duration.
-4. CORS is applied using allowed origins from environment variables.
-5. Route-authentication middleware executes using `authenticate` + `authorize`.
-6. Controllers call services and Prisma.
-7. Responses are normalized via `success`/`message` fields in the codebase.
+1. Correlation IDs and API security headers are attached before request parsing.
+2. Request logging and active-request tracking include preflights and parser errors.
+3. CORS runs before JSON parsing, request-signature checks, and route auth; valid
+   `OPTIONS` preflights terminate here without reaching authentication.
+4. `express.json({ limit: "1mb" })` parses JSON payloads and preserves raw bytes
+   for request-signature verification.
+5. Cache invalidation, HMAC verification, and sanitization run before route
+   handling.
+6. Route authentication and authorization execute before controllers call
+   services and Prisma.
+7. Request-body failures return explicit 400/413 responses; a final error
+   handler logs correlation and error identifiers, returns 403 for denied CORS
+   origins, and avoids exposing internal exception details in 5xx responses.
+
+`CORS_ALLOWED_ORIGINS` must contain the exact deployed portal origins.
+Unconfigured origins are logged and receive 403 rather than being surfaced as
+an Express-default 500. Keep this allowlist explicit; do not enable wildcard
+origins or bypass it to fix a preflight failure.
 
 ## 5. Security and Authentication
 
@@ -749,6 +774,7 @@ Each challenge uses a cryptographically random eight-digit OTP (`crypto.randomIn
 ### Security features currently active
 
 - CORS whitelist via `CORS_ALLOWED_ORIGINS` (comma-separated deployed portal origins) and built-in localhost allowances
+- API `nosniff`, frame-denial, referrer-policy, and CSP headers; production responses also set HSTS
 - JSON-body limits and sanitization middleware
 - Auth rate limiting for login and public registration flows
 - Session revocation and invalid-token checks

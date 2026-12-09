@@ -22,8 +22,13 @@ const restoreCorsEnv = () => {
 };
 
 const loadCorsConfig = async () => {
-  const { ALLOWED_CORS_HEADERS, getAllowedOrigins, isOriginAllowed } = await import("../config/cors.js");
-  return { ALLOWED_CORS_HEADERS, getAllowedOrigins, isOriginAllowed };
+  const {
+    ALLOWED_CORS_HEADERS,
+    createCorsOptions,
+    getAllowedOrigins,
+    isOriginAllowed,
+  } = await import("../config/cors.js");
+  return { ALLOWED_CORS_HEADERS, createCorsOptions, getAllowedOrigins, isOriginAllowed };
 };
 
 test("CORS permits idempotency keys used by state-changing API requests", async () => {
@@ -61,6 +66,30 @@ test("CORS accepts the unified origin list and ignores legacy origin variables",
     assert.ok(!isOriginAllowed("https://manufacturer.example.com"));
     assert.ok(!isOriginAllowed("https://marketing.example.com"));
     assert.ok(!isOriginAllowed("https://blocked.example.com"));
+  } finally {
+    restoreCorsEnv();
+  }
+});
+
+test("CORS options allow configured origins and mark other origins as forbidden", async () => {
+  process.env.CORS_ALLOWED_ORIGINS = "https://shop.example.com";
+
+  try {
+    const { createCorsOptions } = await loadCorsConfig();
+    const originCallback = createCorsOptions().origin;
+    let allowed;
+    let rejected;
+
+    originCallback("https://shop.example.com", (error, value) => {
+      allowed = { error, value };
+    });
+    originCallback("https://blocked.example.com", (error) => {
+      rejected = error;
+    });
+
+    assert.deepEqual(allowed, { error: null, value: true });
+    assert.equal(rejected.code, "CORS_ORIGIN_DENIED");
+    assert.equal(rejected.statusCode, 403);
   } finally {
     restoreCorsEnv();
   }
