@@ -24,6 +24,9 @@ const STATUS_STYLES = {
   RETURN_RECEIVED: "bg-indigo-50 text-indigo-800 border-indigo-200",
   INSPECTED: "bg-violet-50 text-violet-800 border-violet-200",
   COMPLETED: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  RETURNED_TO_CUSTOMER: "bg-slate-100 text-slate-800 border-slate-300",
+  CLOSED_UNFULFILLED: "bg-slate-100 text-slate-700 border-slate-300",
+  CONVERTED_TO_RETURN: "bg-emerald-50 text-emerald-800 border-emerald-200",
   REJECTED: "bg-rose-50 text-rose-800 border-rose-200",
   NCM_REJECTED: "bg-rose-50 text-rose-800 border-rose-200",
 };
@@ -41,11 +44,16 @@ const ExchangeRequestsPanel = ({ token }) => {
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState("");
   const [decisionReasons, setDecisionReasons] = useState({});
+  const [customerExchangeCharges, setCustomerExchangeCharges] = useState({});
   const [replacementCodAmounts, setReplacementCodAmounts] = useState({});
   const [inspectionForms, setInspectionForms] = useState({});
   const [ncmResolutionForms, setNcmResolutionForms] = useState({});
   const [manualWaybillForms, setManualWaybillForms] = useState({});
   const [replacementVerificationForms, setReplacementVerificationForms] = useState({});
+  const [exceptionForms, setExceptionForms] = useState({});
+  const [recoveryForms, setRecoveryForms] = useState({});
+  const [originalReturnForms, setOriginalReturnForms] = useState({});
+  const [originalDeliveryForms, setOriginalDeliveryForms] = useState({});
   const [createForm, setCreateForm] = useState({ orderId: "", productId: "", size: "", color: "", quantity: 1, reasonCode: "DEFECTIVE", reasonDetails: "" });
   const [showCreateForm, setShowCreateForm] = useState(false);
 
@@ -165,11 +173,21 @@ const ExchangeRequestsPanel = ({ token }) => {
       {requests.map((request) => {
         const items = Array.isArray(request.items) ? request.items : [];
         const decisionReason = decisionReasons[request.id] || "";
+        const customerExchangeCharge = customerExchangeCharges[request.id] ??
+          String(request.customerExchangeCharge ?? "0.00");
+        const settlementAmountCents =
+          Math.round(Number(request.priceDifference || 0) * 100) +
+          Math.round(Number(customerExchangeCharge || 0) * 100);
+        const settlementAmount = settlementAmountCents / 100;
+        const customerExchangeChargeIsValid = /^\d{1,18}(?:\.\d{1,2})?$/.test(String(customerExchangeCharge).trim());
         const replacementCodAmount = replacementCodAmounts[request.id] ??
-          String(request.priceDifferenceCodAmount ?? Math.max(0, Number(request.priceDifference || 0)));
-        const waivedUpgradeAmount = Math.max(
+          Math.max(0, settlementAmount).toFixed(2);
+        const replacementCodAmountIsValid =
+          /^\d{1,18}(?:\.\d{1,2})?$/.test(String(replacementCodAmount).trim()) &&
+          Number(replacementCodAmount) <= settlementAmount;
+        const waivedCustomerAmount = Math.max(
           0,
-          Number(request.priceDifference || 0) - Number(request.priceDifferenceCodAmount || 0),
+          settlementAmount - Number(request.priceDifferenceCodAmount || 0),
         );
         const inspection = inspectionForms[request.id] || { result: "RESTOCKABLE", notes: "" };
         const ncmResolution = ncmResolutionForms[request.id] || {
@@ -190,14 +208,77 @@ const ExchangeRequestsPanel = ({ token }) => {
           reason: "",
           verifiedInNcmPortal: false,
         };
+        const exceptionForm = exceptionForms[request.id] || { reason: "", evidenceReference: "" };
+        const replacementItems = Array.isArray(request.replacementItems) && request.replacementItems.length
+          ? request.replacementItems
+          : items;
+        const recoveryForm = recoveryForms[request.id] || {
+          items: replacementItems.map((item) => ({
+            productId: item.productId,
+            size: item.size,
+            color: item.color,
+            quantity: Number(item.quantity),
+            condition: "GOOD",
+          })),
+          reason: "",
+          evidenceReference: "",
+        };
+        const originalReturnForm = originalReturnForms[request.id] || {
+          deliveryMode: "NCM",
+          trackingReference: "",
+          reason: "",
+        };
+        const originalDeliveryForm = originalDeliveryForms[request.id] || { evidenceReference: "", reason: "" };
         const isNcmRoute = request.deliveryRoute === "NCM";
         const isDistributorRoute = request.deliveryRoute === "DISTRIBUTOR";
+        const hasPhysicalReturn = Boolean(request.manufacturerReceivedAt || request.inspectedAt || request.returnPickupCompletedAt);
+        const hasReplacementDelivery = Boolean(request.replacementDeliveredAt || request.replacementStatus === "DELIVERED");
+        const replacementStopped = Boolean(request.replacementStockRecoveredAt) ||
+          ["DELIVERY_FAILED", "RETURNED_TO_VENDOR", "CANCELLED"].includes(String(request.replacementStatus || "").toUpperCase());
+        const originalReturnDispatched = request.events?.some((event) => event.eventType === "ADMIN_ORIGINAL_ITEM_RETURN_DISPATCHED");
+        const canRecordRecovery = Boolean(request.replacementStockConsumedAt) &&
+          !request.replacementStockRecoveredAt &&
+          !hasReplacementDelivery &&
+          request.status !== "COMPLETED";
+        const canDispatchOriginalItem = Boolean(request.returnItemHoldAt) &&
+          !["CLOSED_UNFULFILLED", "CONVERTED_TO_RETURN", "RETURNED_TO_CUSTOMER", "COMPLETED"].includes(request.status) &&
+          (!request.replacementStockConsumedAt || request.replacementStockRecoveredAt) &&
+          (!isNcmRoute || !request.ncmReplacementOrderId || replacementStopped) &&
+          !originalReturnDispatched;
+        const canConfirmOriginalItemDelivery = Boolean(originalReturnDispatched) && request.status !== "RETURNED_TO_CUSTOMER";
+        const canResolveException = [
+          "APPROVED",
+          "APPROVED_FOR_DISTRIBUTOR",
+          "NCM_REJECTED",
+          "NCM_MANUAL_REQUIRED",
+          "NCM_CREATED",
+          "IN_PROGRESS",
+          "RETURN_PICKUP_COMPLETE",
+          "RETURN_RECEIVED",
+          "INSPECTED",
+        ].includes(request.status) && !request.exchangeJournalEntryId;
+        const canCloseUnfulfilled = canResolveException &&
+          !hasPhysicalReturn &&
+          !hasReplacementDelivery &&
+          (!request.replacementStockConsumedAt || request.replacementStockRecoveredAt) &&
+          (!isNcmRoute || (
+            !(request.ncmReturnOrderId || request.ncmReplacementOrderId) ||
+            (["PICKUP_FAILED", "CANCELLED"].includes(String(request.returnPickupStatus || "").toUpperCase()) &&
+              ["DELIVERY_FAILED", "RETURNED_TO_VENDOR", "CANCELLED"].includes(String(request.replacementStatus || "").toUpperCase()))
+          ));
+        const canConvertToReturn = canResolveException &&
+          Boolean(request.inspectedAt) &&
+          !hasReplacementDelivery &&
+          (!request.replacementStockConsumedAt || request.replacementStockRecoveredAt) &&
+          request.replacementStatus !== "DISPATCHED" &&
+          (!isNcmRoute || request.replacementStockRecoveredAt || !request.ncmReplacementOrderId ||
+            ["DELIVERY_FAILED", "RETURNED_TO_VENDOR", "CANCELLED"].includes(String(request.replacementStatus || "").toUpperCase()));
         const awaitingDistributorSettlement = isNcmRoute &&
-          Number(request.priceDifference || 0) < 0 &&
+          settlementAmount < 0 &&
           !request.distributorCashEvents?.some((event) =>
             event.eventType === "EXCHANGE_DOWNGRADE_REFUND" &&
             event.status === "VERIFIED" &&
-            Number(event.amount) === Math.abs(Number(request.priceDifference)),
+            Number(event.amount) === Math.abs(settlementAmount),
           );
         const hasNcmCreateAttempt = request.ncmAttempts?.some((attempt) => attempt.operation === "CREATE_EXCHANGE");
         const canSubmitApprovedNcm = isNcmRoute &&
@@ -266,7 +347,7 @@ const ExchangeRequestsPanel = ({ token }) => {
               )}
               <p className="mt-1">
                 {isNcmRoute
-                  ? "NCM creates separate return and replacement waybills. The return leg uses zero COD; any approved upgrade difference is collected by NCM as COD on the replacement leg. NCM carrier fees remain merchant costs."
+                  ? "NCM creates separate return and replacement waybills. The return leg uses zero COD; any approved net customer amount is collected by NCM as COD on the replacement leg. NCM carrier fees remain merchant costs."
                   : isDistributorRoute
                     ? `Approval assigns this request to distributor ${request.distributorId || "(profile unavailable)"}. The distributor receives and inspects the return, then dispatches and delivers the reserved replacement.`
                     : "Verify the original delivery method. The backend will resolve the current order route during approval."}
@@ -311,27 +392,33 @@ const ExchangeRequestsPanel = ({ token }) => {
 
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
               <p className="text-[10px] font-bold uppercase text-slate-500">Financial &amp; accounting summary</p>
-              <div className="mt-2 grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-4">
+              <div className="mt-2 grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-6">
                 <p><span className="text-slate-400">Original invoice</span><br /><span className="font-semibold text-slate-800">{formatMoney(request.order?.amount)} · {formatOrderDate(request.order?.date)}</span></p>
                 <p><span className="text-slate-400">Replacement value</span><br /><span className="font-semibold text-slate-800">{formatMoney(request.replacementTotalValue)}</span></p>
                 <p><span className="text-slate-400">Requested item value</span><br /><span className="font-semibold text-slate-800">{formatMoney(request.originalTotalValue)} · Difference {formatMoney(request.priceDifference)}</span></p>
+                <p><span className="text-slate-400">Customer exchange charge</span><br /><span className="font-semibold text-slate-800">{formatMoney(request.customerExchangeCharge)}</span></p>
+                <p><span className="text-slate-400">Net customer balance</span><br /><span className="font-semibold text-slate-800">{settlementAmount > 0 ? `Due ${formatMoney(settlementAmount)}` : settlementAmount < 0 ? `Refund ${formatMoney(Math.abs(settlementAmount))}` : "No collection/refund"}</span></p>
                 <p><span className="text-slate-400">Route / logistics</span><br /><span className="font-semibold text-slate-800">{isNcmRoute ? "NCM Courier" : isDistributorRoute ? "Distributor Self-Delivery" : "Unconfirmed"} · {formatMoney(request.ncmTotalCharge ?? request.logisticsSettlementAmount)}</span><br /><span className="text-slate-500">Payer: {isNcmRoute ? request.ncmChargePayer || "MERCHANT" : isDistributorRoute ? "MERCHANT" : "Unconfirmed"}</span></p>
               </div>
-              {isNcmRoute && Number(request.priceDifference || 0) > 0 && (
+              {isNcmRoute && settlementAmount > 0 && request.status !== "REQUESTED" && (
                 <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
-                  Customer upgrade COD: {formatMoney(request.priceDifferenceCodAmount)} on replacement waybill #{request.ncmReplacementOrderId || "created after approval"}. NCM collects this amount from the customer at delivery; waived upgrade difference: {formatMoney(waivedUpgradeAmount)}. The return waybill remains zero COD; reconcile NCM&apos;s actual remittance separately from the original order.
+                  Customer exchange COD: {formatMoney(request.priceDifferenceCodAmount)} on replacement waybill #{request.ncmReplacementOrderId || "created after approval"}. NCM collects this amount at delivery; approved amount waived: {formatMoney(waivedCustomerAmount)}. The return waybill remains zero COD; reconcile NCM&apos;s actual remittance separately from the original order.
                 </p>
               )}
-              {isNcmRoute && Number(request.priceDifference || 0) < 0 && (
+              {isNcmRoute && settlementAmount < 0 && (
                 <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
-                  Customer refund: {formatMoney(Math.abs(Number(request.priceDifference)))}. The assigned distributor pays the customer and submits screenshot evidence for Admin verification; the resulting amount is payable to the distributor.
+                  Customer net refund: {formatMoney(Math.abs(settlementAmount))}. The assigned distributor pays the customer and submits screenshot evidence for Admin verification; the resulting amount is payable to the distributor.
                 </p>
               )}
               {request.distributorCashEvents?.map((payment) => (
                 <div key={payment.id} className="mt-2 rounded-md border border-slate-200 bg-white p-2 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-semibold text-slate-800">
-                      {payment.eventType === "EXCHANGE_UPGRADE_COLLECTION" ? "Upgrade collected" : "Downgrade refunded"} · {formatMoney(payment.amount)} · {readable(payment.status)}
+                      {payment.eventType === "EXCHANGE_UPGRADE_COLLECTION"
+                        ? "Upgrade collected"
+                        : payment.eventType === "DISTRIBUTOR_REFUND_REIMBURSEMENT"
+                          ? "Admin payout to distributor"
+                          : "Downgrade refunded"} · {formatMoney(payment.amount)} · {readable(payment.status)}
                     </span>
                     {payment.evidenceUrl && <a href={payment.evidenceUrl} target="_blank" rel="noreferrer" className="font-semibold text-blue-700 underline">View payment screenshot</a>}
                   </div>
@@ -374,8 +461,9 @@ const ExchangeRequestsPanel = ({ token }) => {
                 {(Array.isArray(request.replacementItems) && request.replacementItems.length ? request.replacementItems : items).map((item, index) => (
                   <p key={`${item.productId}-${index}`}>{item.name || "Product"} · {item.size || "One size"}{item.color ? ` · ${item.color}` : ""} · Qty {item.quantity}</p>
                 ))}
-                <p className="font-semibold">Estimated price adjustment: {formatMoney(request.priceDifference || 0)}</p>
-                {request.replacementStockReservedAt && <p className="text-emerald-700">Replacement stock reserved {formatDate(request.replacementStockReservedAt)}{request.replacementStockConsumedAt ? ` · consumed ${formatDate(request.replacementStockConsumedAt)}` : request.replacementStockReleasedAt ? ` · released ${formatDate(request.replacementStockReleasedAt)}` : ""}</p>}
+                <p className="font-semibold">Item price difference: {formatMoney(request.priceDifference || 0)}</p>
+                {request.replacementStockReservedAt && <p className="text-emerald-700">Replacement stock reserved {formatDate(request.replacementStockReservedAt)}{request.replacementStockConsumedAt ? ` · consumed ${formatDate(request.replacementStockConsumedAt)}` : request.replacementStockReleasedAt ? ` · released ${formatDate(request.replacementStockReleasedAt)}` : ""}{request.replacementStockRecoveredAt ? ` · recovered ${formatDate(request.replacementStockRecoveredAt)}` : ""}</p>}
+                {request.returnItemHoldAt && <p className="text-amber-800">Original exchange item received into non-sellable return hold {formatDate(request.returnItemHoldAt)}.</p>}
                 {isNcmRoute && <p className="text-amber-800">NCM exchange-create accepts the original order ID only. Verify the NCM replacement waybill matches this reserved variant before fulfillment.</p>}
                 {isDistributorRoute && <p className="text-violet-800">The distributor portal provides the receive/inspect, dispatch, and delivered steps. Reserved replacement stock is consumed at dispatch.</p>}
               </div>
@@ -397,16 +485,16 @@ const ExchangeRequestsPanel = ({ token }) => {
                 )}
               </div>
             )}
-            {isNcmRoute && request.status === "REQUESTED" && Number(request.priceDifference || 0) > 0 && (
+            {isNcmRoute && request.status === "REQUESTED" && settlementAmount > 0 && (
               <label className="block rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
-                Replacement-waybill COD (maximum {formatMoney(request.priceDifference)})
+                Replacement-waybill COD (maximum {formatMoney(settlementAmount)})
                 <span className="mt-1 block text-[11px] font-normal">
-                  Enter the amount NCM should collect. Any uncollected upgrade difference is waived and reflected in the exchange accounting.
+                  Enter the total amount NCM should collect, including the customer exchange charge. Any waived amount is reflected in the exchange accounting.
                 </span>
                 <input
                   type="number"
                   min="0"
-                  max={Number(request.priceDifference)}
+                  max={settlementAmount}
                   step="0.01"
                   value={replacementCodAmount}
                   onChange={(event) => setReplacementCodAmounts({
@@ -506,6 +594,23 @@ const ExchangeRequestsPanel = ({ token }) => {
 
             {request.status === "REQUESTED" && (
               <div className="flex flex-col gap-2 border-t border-slate-100 pt-3">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Customer exchange charge (0 allowed)
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={customerExchangeCharge}
+                    onChange={(event) => setCustomerExchangeCharges({
+                      ...customerExchangeCharges,
+                      [request.id]: event.target.value,
+                    })}
+                    className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2"
+                  />
+                  <span className="mt-1 block font-normal">
+                    Item difference {formatMoney(request.priceDifference)} + charge {formatMoney(customerExchangeCharge)} = {settlementAmount > 0 ? `customer due ${formatMoney(settlementAmount)}` : settlementAmount < 0 ? `customer refund ${formatMoney(Math.abs(settlementAmount))}` : "no customer collection/refund"}.
+                  </span>
+                </label>
                 <div className="flex flex-col gap-2 sm:flex-row">
                 <input
                   value={decisionReason}
@@ -513,7 +618,16 @@ const ExchangeRequestsPanel = ({ token }) => {
                   className="min-w-0 flex-1 border border-slate-300 rounded-md px-3 py-2 text-xs"
                   placeholder="Decision note (required)"
                 />
-                <button disabled={busyId === request.id || decisionReason.trim().length < 3} onClick={() => postAction(request.id, "decision", { decision: "APPROVE", reason: decisionReason, ...(isNcmRoute && Number(request.priceDifference || 0) > 0 ? { replacementCodAmount: Number(replacementCodAmount) } : {}) }, isDistributorRoute ? "Exchange approved and assigned to distributor" : "Exchange approved and submitted to NCM")} className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-bold disabled:opacity-50">Approve</button>
+                <button
+                  disabled={busyId === request.id || decisionReason.trim().length < 3 || !customerExchangeChargeIsValid || !Number.isFinite(settlementAmount) || (isNcmRoute && settlementAmount > 0 && !replacementCodAmountIsValid)}
+                  onClick={() => postAction(request.id, "decision", {
+                    decision: "APPROVE",
+                    reason: decisionReason,
+                    customerExchangeCharge: String(customerExchangeCharge).trim(),
+                    ...(isNcmRoute && settlementAmount > 0 ? { replacementCodAmount: String(replacementCodAmount) } : {}),
+                  }, isDistributorRoute ? "Exchange approved and assigned to distributor" : "Exchange approved and submitted to NCM")}
+                  className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-bold disabled:opacity-50"
+                >Approve</button>
                 <button disabled={busyId === request.id || decisionReason.trim().length < 3} onClick={() => postAction(request.id, "decision", { decision: "REJECT", reason: decisionReason }, "Exchange request rejected")} className="px-3 py-2 rounded-md bg-rose-700 text-white text-xs font-bold disabled:opacity-50">Reject</button>
                 </div>
               </div>
@@ -580,8 +694,6 @@ const ExchangeRequestsPanel = ({ token }) => {
                 <select value={inspection.result} onChange={(event) => setInspectionForms({ ...inspectionForms, [request.id]: { ...inspection, result: event.target.value } })} className="border border-slate-300 rounded-md px-3 py-2 text-xs">
                   <option value="RESTOCKABLE">Restockable</option>
                   <option value="DAMAGED">Damaged</option>
-                  <option value="MISSING">Missing</option>
-                  <option value="DISPUTED">Disputed</option>
                 </select>
                 <input value={inspection.notes} onChange={(event) => setInspectionForms({ ...inspectionForms, [request.id]: { ...inspection, notes: event.target.value } })} className="border border-slate-300 rounded-md px-3 py-2 text-xs" placeholder="Inspection notes" />
                 <button disabled={busyId === request.id || (inspection.result !== "RESTOCKABLE" && inspection.notes.trim().length < 5)} onClick={() => inspect(request)} className="px-3 py-2 rounded-md bg-slate-900 text-white text-xs font-bold disabled:opacity-50">Record inspection</button>
@@ -590,6 +702,177 @@ const ExchangeRequestsPanel = ({ token }) => {
 
             {request.inspectedAt && <p className="text-[11px] text-slate-500">Inspected {formatDate(request.inspectedAt)} · {request.inspectionResult}: {request.inspectionNotes || "No notes"}</p>}
             {request.decisionReason && <p className="text-[11px] text-slate-500">Admin decision: {request.decisionReason}</p>}
+            {canRecordRecovery && (
+              <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3">
+                <p className="text-xs font-semibold text-amber-950">
+                  Record physical receipt and inspection of every undelivered replacement unit. Good units return to distributor stock; damaged units are quarantined and recorded as discrepancies.
+                </p>
+                <div className="space-y-2">
+                  {recoveryForm.items.map((item, index) => (
+                    <div key={`${item.productId}-${index}`} className="grid gap-2 text-xs sm:grid-cols-[1fr_auto_auto] sm:items-center">
+                      <span>{item.productId} · {item.size || "One size"}{item.color ? ` · ${item.color}` : ""} · Qty {item.quantity}</span>
+                      <select
+                        value={item.condition}
+                        onChange={(event) => setRecoveryForms({
+                          ...recoveryForms,
+                          [request.id]: {
+                            ...recoveryForm,
+                            items: recoveryForm.items.map((line, lineIndex) => lineIndex === index
+                              ? { ...line, condition: event.target.value }
+                              : line),
+                          },
+                        })}
+                        className="rounded-md border border-amber-300 px-2 py-2"
+                        aria-label={`Recovered item ${index + 1} condition`}
+                      >
+                        <option value="GOOD">Good</option>
+                        <option value="DAMAGED">Damaged</option>
+                      </select>
+                    </div>
+                  ))}
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <input
+                    value={recoveryForm.evidenceReference}
+                    onChange={(event) => setRecoveryForms({ ...recoveryForms, [request.id]: { ...recoveryForm, evidenceReference: event.target.value } })}
+                    className="rounded-md border border-amber-300 px-3 py-2 text-xs"
+                    placeholder="Physical receipt evidence/reference"
+                  />
+                  <input
+                    value={recoveryForm.reason}
+                    onChange={(event) => setRecoveryForms({ ...recoveryForms, [request.id]: { ...recoveryForm, reason: event.target.value } })}
+                    className="rounded-md border border-amber-300 px-3 py-2 text-xs"
+                    placeholder="Admin recovery and inspection notes"
+                  />
+                </div>
+                <button
+                  disabled={busyId === request.id || recoveryForm.reason.trim().length < 5 || recoveryForm.evidenceReference.trim().length < 3}
+                  onClick={() => postAction(request.id, "replacement-recovery", recoveryForm, "Replacement recovery and inspection recorded")}
+                  className="rounded-md bg-amber-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+                >
+                  Record recovered replacement
+                </button>
+              </div>
+            )}
+            {canDispatchOriginalItem && (
+              <div className="space-y-2 rounded-md border border-blue-200 bg-blue-50 p-3">
+                <p className="text-xs font-semibold text-blue-950">
+                  The inspected original item is in non-sellable return hold. Record its tracked dispatch back to the customer; delivery confirmation is a separate Admin action.
+                </p>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  <select
+                    value={originalReturnForm.deliveryMode}
+                    onChange={(event) => setOriginalReturnForms({ ...originalReturnForms, [request.id]: { ...originalReturnForm, deliveryMode: event.target.value } })}
+                    className="rounded-md border border-blue-300 px-3 py-2 text-xs"
+                  >
+                    <option value="NCM">NCM</option>
+                    <option value="SELF_DELIVERY">Self delivery</option>
+                  </select>
+                  <input
+                    value={originalReturnForm.trackingReference}
+                    onChange={(event) => setOriginalReturnForms({ ...originalReturnForms, [request.id]: { ...originalReturnForm, trackingReference: event.target.value } })}
+                    className="rounded-md border border-blue-300 px-3 py-2 text-xs"
+                    placeholder="Tracking or dispatch evidence"
+                  />
+                  <input
+                    value={originalReturnForm.reason}
+                    onChange={(event) => setOriginalReturnForms({ ...originalReturnForms, [request.id]: { ...originalReturnForm, reason: event.target.value } })}
+                    className="rounded-md border border-blue-300 px-3 py-2 text-xs"
+                    placeholder="Admin dispatch note"
+                  />
+                </div>
+                <button
+                  disabled={busyId === request.id || originalReturnForm.trackingReference.trim().length < 3 || originalReturnForm.reason.trim().length < 5}
+                  onClick={() => postAction(request.id, "original-item/dispatch", originalReturnForm, "Original item dispatch recorded")}
+                  className="rounded-md bg-blue-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+                >
+                  Dispatch original item to customer
+                </button>
+              </div>
+            )}
+            {canConfirmOriginalItemDelivery && (
+              <div className="space-y-2 rounded-md border border-emerald-200 bg-emerald-50 p-3">
+                <p className="text-xs font-semibold text-emerald-950">
+                  Confirm customer receipt only after reviewing delivery evidence. Any verified exchange collection/refund reversal will be posted to the GL and subledgers in this transaction.
+                </p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <input
+                    value={originalDeliveryForm.evidenceReference}
+                    onChange={(event) => setOriginalDeliveryForms({ ...originalDeliveryForms, [request.id]: { ...originalDeliveryForm, evidenceReference: event.target.value } })}
+                    className="rounded-md border border-emerald-300 px-3 py-2 text-xs"
+                    placeholder="Customer receipt evidence"
+                  />
+                  <input
+                    value={originalDeliveryForm.reason}
+                    onChange={(event) => setOriginalDeliveryForms({ ...originalDeliveryForms, [request.id]: { ...originalDeliveryForm, reason: event.target.value } })}
+                    className="rounded-md border border-emerald-300 px-3 py-2 text-xs"
+                    placeholder="Admin confirmation note"
+                  />
+                </div>
+                <button
+                  disabled={busyId === request.id || originalDeliveryForm.evidenceReference.trim().length < 3 || originalDeliveryForm.reason.trim().length < 5}
+                  onClick={() => postAction(request.id, "original-item/delivered", originalDeliveryForm, "Original item return confirmed and exchange settlement reversed")}
+                  className="rounded-md bg-emerald-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+                >
+                  Confirm delivered to customer
+                </button>
+              </div>
+            )}
+            {canResolveException && (
+              <div className="space-y-2 rounded-md border border-orange-200 bg-orange-50 p-3">
+                <p className="text-xs font-semibold text-orange-950">
+                  Exception resolution. Retry records a manual follow-up and keeps the case open. Closing requires no physical handover; conversion requires the original item received and inspected, and the replacement not delivered.
+                </p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <input
+                    value={exceptionForm.reason}
+                    onChange={(event) => setExceptionForms({
+                      ...exceptionForms,
+                      [request.id]: { ...exceptionForm, reason: event.target.value },
+                    })}
+                    className="border border-orange-300 rounded-md px-3 py-2 text-xs sm:col-span-2"
+                    placeholder="Admin decision and evidence note (required)"
+                  />
+                  <input
+                    value={exceptionForm.evidenceReference}
+                    onChange={(event) => setExceptionForms({
+                      ...exceptionForms,
+                      [request.id]: { ...exceptionForm, evidenceReference: event.target.value },
+                    })}
+                    className="border border-orange-300 rounded-md px-3 py-2 text-xs sm:col-span-2"
+                    placeholder="Optional carrier/distributor evidence reference"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    disabled={busyId === request.id || exceptionForm.reason.trim().length < 5}
+                    onClick={() => postAction(request.id, "exception-resolution", { action: "RETRY", ...exceptionForm }, "Retry recorded; exchange remains open")}
+                    className="px-3 py-2 rounded-md bg-blue-800 text-white text-xs font-bold disabled:opacity-50"
+                  >
+                    Record retry
+                  </button>
+                  {canCloseUnfulfilled && (
+                    <button
+                      disabled={busyId === request.id || exceptionForm.reason.trim().length < 5}
+                      onClick={() => postAction(request.id, "exception-resolution", { action: "CLOSE_UNFULFILLED", ...exceptionForm }, "Exchange closed unfulfilled; no exchange or refund accounting was posted")}
+                      className="px-3 py-2 rounded-md border border-rose-300 text-rose-800 text-xs font-bold disabled:opacity-50"
+                    >
+                      Close unfulfilled
+                    </button>
+                  )}
+                  {canConvertToReturn && (
+                    <button
+                      disabled={busyId === request.id || exceptionForm.reason.trim().length < 5}
+                      onClick={() => postAction(request.id, "exception-resolution", { action: "CONVERT_TO_RETURN", ...exceptionForm }, "Exchange converted to a standard return and refund payable")}
+                      className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-bold disabled:opacity-50"
+                    >
+                      Convert to return/refund
+                    </button>
+                  )}
+                </div>
+                {request.status === "CLOSED_UNFULFILLED" && <p className="text-xs text-slate-700">This case was closed without inventory or GL posting.</p>}
+              </div>
+            )}
           </article>
         );
       })}

@@ -3,13 +3,17 @@ import {
   createAdminExchangeRequest,
   createCustomerExchangeRequest,
   decideCustomerExchangeRequest,
+  confirmExchangeOriginalItemDelivered,
+  dispatchExchangeOriginalItemToCustomer,
   listAdminExchangeRequests,
   listDistributorExchangeRequests,
   listCustomerExchangeRequests,
   recordExchangeInspection,
   registerNcmExchangeWaybills,
   reconcileCustomerExchange,
+  recordExchangeReplacementRecovery,
   resolveUnknownExchangeSubmission,
+  resolveCustomerExchangeException,
   submitApprovedExchange,
   verifyNcmExchangeReplacementItems,
 } from "../services/orderExchangeService.js";
@@ -146,6 +150,7 @@ export const adminDecideExchangeRequest = async (req, res) => {
       adminId: req.adminId,
       decision: req.body.decision,
       reason: req.body.reason,
+      customerExchangeCharge: req.body.customerExchangeCharge,
       replacementCodAmount: req.body.replacementCodAmount,
     });
     return res.json({ success: true, ...result });
@@ -181,6 +186,85 @@ export const adminRecordExchangeInspection = async (req, res) => {
       notes: req.body.notes,
     });
     return res.json({ success: true, request });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+export const adminResolveExchangeException = async (req, res) => {
+  try {
+    const result = await resolveCustomerExchangeException({
+      requestId: req.params.id,
+      adminId: req.adminId,
+      actorContext: {
+        actorId: req.auth?.accountId,
+        actorRole: req.auth?.role,
+        portalSource: req.auth?.role || "ADMIN",
+        ipAddress: req.ip || null,
+        userAgent: req.headers["user-agent"] || null,
+        correlationId: req.correlationId || null,
+      },
+      action: req.body?.action,
+      reason: req.body?.reason,
+      evidenceReference: req.body?.evidenceReference,
+    });
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+const exchangeActorContext = (req) => ({
+  actorId: req.auth?.accountId,
+  actorRole: req.auth?.role,
+  portalSource: req.auth?.role || "ADMIN",
+  ipAddress: req.ip || null,
+  userAgent: req.headers["user-agent"] || null,
+  correlationId: req.correlationId || null,
+});
+
+export const adminRecordExchangeReplacementRecovery = async (req, res) => {
+  try {
+    const result = await recordExchangeReplacementRecovery({
+      requestId: req.params.id,
+      adminId: req.adminId,
+      items: req.body?.items,
+      reason: req.body?.reason,
+      evidenceReference: req.body?.evidenceReference,
+      actorContext: exchangeActorContext(req),
+    });
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+export const adminDispatchExchangeOriginalItem = async (req, res) => {
+  try {
+    const result = await dispatchExchangeOriginalItemToCustomer({
+      requestId: req.params.id,
+      adminId: req.adminId,
+      deliveryMode: req.body?.deliveryMode,
+      trackingReference: req.body?.trackingReference,
+      reason: req.body?.reason,
+      actorContext: exchangeActorContext(req),
+    });
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+export const adminConfirmExchangeOriginalItemDelivered = async (req, res) => {
+  try {
+    const result = await confirmExchangeOriginalItemDelivered({
+      requestId: req.params.id,
+      adminId: req.adminId,
+      evidenceReference: req.body?.evidenceReference,
+      reason: req.body?.reason,
+      actorContext: exchangeActorContext(req),
+    });
+    return res.json({ success: true, ...result });
   } catch (error) {
     return sendError(res, error);
   }

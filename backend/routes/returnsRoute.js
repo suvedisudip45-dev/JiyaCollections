@@ -24,10 +24,14 @@ import {
   adminReconcileCustomerReturnNcmStatus,
   adminRetryCustomerReturnNcm,
   adminResolveUnknownReturn,
+  adminResolveCustomerReturnException,
+  adminReviewDistributorRefundAdjustment,
   adminReviewDistributorCustomerRefund,
   adminSettleDistributorRefundPayable,
   customerCreateReturnRequest,
   customerListReturnRequests,
+  distributorRequestRefundAdjustment,
+  distributorSubmitCustomerRefund,
   manufacturerListReturnRequests,
 } from "../controllers/customerReturnWorkflowController.js";
 import {
@@ -36,6 +40,10 @@ import {
   adminListExchangeRequests,
   adminRecordExchangeInspection,
   adminResolveUnknownExchange,
+  adminResolveExchangeException,
+  adminRecordExchangeReplacementRecovery,
+  adminDispatchExchangeOriginalItem,
+  adminConfirmExchangeOriginalItemDelivered,
   adminRegisterExchangeNcmWaybills,
   adminReconcileExchange,
   adminRetryExchangeSubmission,
@@ -70,6 +78,10 @@ returnsRouter.get("/exchange/admin/order/:orderId", authenticate, authorizeAny("
 returnsRouter.get("/exchange/admin", authenticate, authorize("exchange:admin_read"), adminListExchangeRequests);
 returnsRouter.post("/exchange/admin", authenticate, authorize("exchange:admin_create"), adminCreateExchangeRequest);
 returnsRouter.post("/exchange/admin/:id/decision", authenticate, authorize("exchange:admin_review"), adminDecideExchangeRequest);
+returnsRouter.post("/exchange/admin/:id/exception-resolution", authenticate, authorize("exchange:admin_review"), adminResolveExchangeException);
+returnsRouter.post("/exchange/admin/:id/replacement-recovery", authenticate, authorize("exchange:admin_review"), adminRecordExchangeReplacementRecovery);
+returnsRouter.post("/exchange/admin/:id/original-item/dispatch", authenticate, authorize("exchange:admin_review"), adminDispatchExchangeOriginalItem);
+returnsRouter.post("/exchange/admin/:id/original-item/delivered", authenticate, authorize("exchange:admin_review"), adminConfirmExchangeOriginalItemDelivered);
 returnsRouter.post("/exchange/admin/:id/retry-ncm", authenticate, authorize("exchange:admin_review"), adminRetryExchangeSubmission);
 returnsRouter.post("/exchange/admin/:id/reconcile", authenticate, authorize("exchange:admin_reconcile"), adminReconcileExchange);
 returnsRouter.post("/exchange/admin/:id/inspection", authenticate, authorize("exchange:admin_review"), adminRecordExchangeInspection);
@@ -82,6 +94,8 @@ returnsRouter.post("/exchange/admin/:id/payment-review", authenticate, authorize
 returnsRouter.post("/customer/request", authenticate, authorize("returns:customer_create"), customerCreateReturnRequest);
 returnsRouter.get("/customer/requests", authenticate, authorize("returns:customer_read"), customerListReturnRequests);
 returnsRouter.get("/customer/manufacturer", authenticate, authorizeAny("distributor:delivery_return", "manufacturer:delivery_return", "returns:customer_read", "returns:admin_read"), setFulfillmentContext, manufacturerListReturnRequests);
+returnsRouter.post("/customer/distributor/:id/refund-adjustment", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorRequestRefundAdjustment);
+returnsRouter.post("/customer/distributor/:id/refund-payment", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, ...secureEvidenceUpload("evidence"), distributorSubmitCustomerRefund);
 returnsRouter.get("/customer/list", authenticate, authorize("returns:admin_read"), getCustomerReturns);
 returnsRouter.get("/customer/admin/order/:orderIdentifier", authenticate, authorize("returns:admin_create"), adminGetCustomerReturnOrderDetails);
 returnsRouter.post("/customer/create", authenticate, authorize("returns:admin_create"), adminCreateReturnRequest);
@@ -91,9 +105,11 @@ returnsRouter.post("/customer/admin/:id/decision", authenticate, authorize("retu
 returnsRouter.post("/customer/admin/:id/reconcile-ncm", authenticate, authorize("returns:admin_review"), adminReconcileCustomerReturnNcmStatus);
 returnsRouter.post("/customer/admin/:id/retry-ncm", authenticate, authorize("returns:admin_review"), adminRetryCustomerReturnNcm);
 returnsRouter.post("/customer/admin/:id/resolve-ncm", authenticate, authorize("returns:admin_review"), adminResolveUnknownReturn);
+returnsRouter.post("/customer/admin/:id/exception-resolution", authenticate, authorize("returns:admin_review"), adminResolveCustomerReturnException);
 returnsRouter.post("/customer/admin/:id/inspection", authenticate, authorize("returns:admin_inspect"), adminInspectReturn);
 returnsRouter.post("/customer/admin/:id/refunded", authenticate, authorize("returns:admin_refund"), adminCompleteReturnRefund);
 returnsRouter.post("/customer/admin/:id/distributor-refund-review", authenticate, authorize("returns:admin_refund"), adminReviewDistributorCustomerRefund);
+returnsRouter.post("/customer/admin/:id/distributor-refund-adjustment-review", authenticate, authorize("returns:admin_refund"), adminReviewDistributorRefundAdjustment);
 returnsRouter.post("/customer/admin/distributor-refunds/:documentId/settle", authenticate, authorize("returns:admin_refund"), adminSettleDistributorRefundPayable);
 
 // Supplier Returns (Debit Notes)

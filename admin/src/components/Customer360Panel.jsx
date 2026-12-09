@@ -245,14 +245,17 @@ const Customer360Panel = ({ data, token, onStatusChange, hideProfile = false, hi
                 {(request.events || []).map((event) => <p key={event.id} className="text-[11px] text-slate-500">{dateText(event.occurredAt)} · {event.eventType} · {event.toStatus || event.status || ""}</p>)}
               </div>
             ))}
-            {exchanges.map((request) => (
-              <div key={`exchange-${request.id}`} className="rounded-lg border border-slate-200 p-3 text-xs">
-                <p className="font-bold">Exchange · {request.status} · {dateText(request.createdAt)}</p>
-                <p>Order {request.orderId} · Route {request.deliveryRoute || "—"} · Difference {amountText(request.priceDifference)}</p>
-                <p className="mt-1 whitespace-pre-wrap">{request.reasonDetails || request.reasonCode}</p>
-                {(request.events || []).map((event) => <p key={event.id} className="text-[11px] text-slate-500">{dateText(event.occurredAt)} · {event.eventType} · {event.fromStatus || "—"} → {event.toStatus || "—"}{event.reason ? ` · ${event.reason}` : ""}</p>)}
-              </div>
-            ))}
+            {exchanges.map((request) => {
+              const settlementAmount = Number(request.priceDifference || 0) + Number(request.customerExchangeCharge || 0);
+              return (
+                <div key={`exchange-${request.id}`} className="rounded-lg border border-slate-200 p-3 text-xs">
+                  <p className="font-bold">Exchange · {request.status} · {dateText(request.createdAt)}</p>
+                  <p>Order {request.orderId} · Route {request.deliveryRoute || "—"} · Item difference {amountText(request.priceDifference)} · Charge {amountText(request.customerExchangeCharge)} · {settlementAmount > 0 ? `Customer due ${amountText(settlementAmount)}` : settlementAmount < 0 ? `Customer refund ${amountText(Math.abs(settlementAmount))}` : "No customer collection/refund"}</p>
+                  <p className="mt-1 whitespace-pre-wrap">{request.reasonDetails || request.reasonCode}</p>
+                  {(request.events || []).map((event) => <p key={event.id} className="text-[11px] text-slate-500">{dateText(event.occurredAt)} · {event.eventType} · {event.fromStatus || "—"} → {event.toStatus || "—"}{event.reason ? ` · ${event.reason}` : ""}</p>)}
+                </div>
+              );
+            })}
           </div>
         )}
       </Section>

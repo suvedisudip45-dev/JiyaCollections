@@ -11,6 +11,81 @@ const stubMethod = (t, target, name, implementation) => {
   });
 };
 
+const createCustodyInventoryMocks = () => {
+  const locations = new Map();
+  const balances = new Map();
+  const ledgerEntries = new Map();
+  const stockSyncLocationKinds = [];
+  let nextLocationId = 0;
+  const balanceKey = (locationId, inventorySkuId) => `${locationId}:${inventorySkuId}`;
+  const tx = {
+    inventoryLocation: {
+      findUnique: async ({ where }) => locations.get(where.locationKey) || null,
+      create: async ({ data }) => {
+        const location = { id: `location-${++nextLocationId}`, isActive: true, ...data };
+        locations.set(data.locationKey, location);
+        return location;
+      },
+      findMany: async ({ where }) => [...locations.values()]
+        .filter((location) => where.id.in.includes(location.id) && location.isActive && location.inventoryOwner === "PLATFORM")
+        .map(({ id }) => ({ id })),
+    },
+    inventorySku: {
+      upsert: async () => ({ id: "sku-1", productId: "product-1", size: "S", color: "Red", sizeKey: "s", colorKey: "red", isActive: true }),
+      findUnique: async () => ({ id: "sku-1", productId: "product-1", size: "S", color: "Red", sizeKey: "s", colorKey: "red", isActive: true }),
+    },
+    inventoryBalance: {
+      upsert: async ({ where }) => {
+        const { locationId, inventorySkuId } = where.locationId_inventorySkuId;
+        const key = balanceKey(locationId, inventorySkuId);
+        if (!balances.has(key)) balances.set(key, { id: key, locationId, inventorySkuId, quantityOnHand: 0, reservedQuantity: 0 });
+        return balances.get(key);
+      },
+      findUnique: async ({ where }) => {
+        const { locationId, inventorySkuId } = where.locationId_inventorySkuId;
+        return balances.get(balanceKey(locationId, inventorySkuId)) || null;
+      },
+      updateMany: async ({ where, data }) => {
+        const key = where.id || balanceKey(where.locationId, where.inventorySkuId);
+        const balance = balances.get(key);
+        if (!balance) return { count: 0 };
+        for (const [field, change] of Object.entries(data)) {
+          if (change.increment !== undefined) balance[field] += change.increment;
+          else if (change.decrement !== undefined) balance[field] -= change.decrement;
+          else balance[field] = change;
+        }
+        return { count: 1 };
+      },
+      findMany: async ({ where }) => {
+        stockSyncLocationKinds.push(where.location.kind);
+        return [];
+      },
+    },
+    inventoryLedgerEntry: {
+      findUnique: async ({ where }) => ledgerEntries.get(where.idempotencyKey) || null,
+      create: async ({ data }) => {
+        const entry = { id: `entry-${ledgerEntries.size + 1}`, ...data };
+        ledgerEntries.set(data.idempotencyKey, entry);
+        return entry;
+      },
+    },
+    inventoryDiscrepancy: { upsert: async () => ({}) },
+    product: {
+      findUnique: async () => ({ id: "product-1", stockQuantity: 2, variants: [] }),
+      update: async ({ data }) => ({ id: "product-1", ...data }),
+    },
+    stockTransfer: {
+      findFirst: async () => null,
+      create: async ({ data }) => ({
+        id: data.id,
+        ...data,
+        lines: data.lines.create.map((line, index) => ({ id: `transfer-line-${index}`, ...line })),
+      }),
+    },
+  };
+  return { tx, balances, ledgerEntries, stockSyncLocationKinds };
+};
+
 test("distributor cannot process an exchange owned by another hub", async (t) => {
   stubMethod(t, prisma, "$transaction", (callback) => callback({
     orderExchangeRequest: { findFirst: async () => null },
@@ -55,7 +130,24 @@ test("replacement cannot be dispatched before the distributor receives and inspe
 
 test("distributor receives and records a good exchange return before replacement dispatch", async (t) => {
   let updatedRequest;
+  const inventory = createCustodyInventoryMocks();
+  const inventoryTx = inventory.tx;
+  const { stockSyncLocationKinds } = inventory;
   const ledgerEntries = [];
+  let transferData;
+  inventoryTx.stockTransfer.create = async ({ data }) => {
+    transferData = data;
+    return {
+      id: data.id,
+      ...data,
+      lines: data.lines.create.map((line, index) => ({ id: `transfer-line-${index}`, ...line })),
+    };
+  };
+  const baseInventoryEntryCreate = inventoryTx.inventoryLedgerEntry.create;
+  inventoryTx.inventoryLedgerEntry.create = async ({ data }) => {
+    ledgerEntries.push(data);
+    return baseInventoryEntryCreate({ data });
+  };
   const tx = {
     taxRegistrationVersion: {
       findFirst: async () => ({ taxStatus: "VAT_REGISTERED", vatNumber: "123456789" }),
@@ -77,33 +169,8 @@ test("distributor receives and records a good exchange return before replacement
         return { id: "exchange-1", ...data };
       },
     },
-    inventoryLocation: {
-      findUnique: async () => null,
-      findMany: async () => [{ id: "location-1" }],
-      create: async ({ data }) => ({ id: "location-1", ...data }),
-    },
-    inventoryLedgerEntry: {
-      findUnique: async () => null,
-      create: async ({ data }) => {
-        ledgerEntries.push(data);
-        return data;
-      },
-    },
-    inventorySku: {
-      findUnique: async () => ({ id: "sku-1", productId: "product-1", isActive: true }),
-    },
-    inventoryBalance: {
-      upsert: async () => ({}),
-      findUnique: async () => ({ quantityOnHand: 2, reservedQuantity: 0 }),
-      updateMany: async () => ({ count: 1 }),
-      findMany: async () => [],
-    },
-    inventoryDiscrepancy: { create: async () => ({}) },
-    product: {
-      findUnique: async () => ({ id: "product-1", stockQuantity: 2, variants: [] }),
-      update: async ({ data }) => data,
-    },
     orderExchangeEvent: { create: async () => ({}) },
+    ...inventoryTx,
   };
   stubMethod(t, prisma, "$transaction", (callback) => callback(tx));
 
@@ -122,8 +189,13 @@ test("distributor receives and records a good exchange return before replacement
   assert.equal(updatedRequest.returnPickupStatus, "PICKUP_COMPLETE");
   assert.ok(updatedRequest.inspectedAt instanceof Date);
   assert.equal(updatedRequest.inspectionResult, "RESTOCKABLE");
-  assert.equal(ledgerEntries.length, 1);
+  assert.equal(ledgerEntries.length, 2);
+  assert.deepEqual(ledgerEntries.map((entry) => entry.movementType), ["RETURN", "TRANSFER_RECEIPT"]);
   assert.equal(ledgerEntries[0].quantity, 2);
+  assert.equal(transferData.transferKind, "EXCHANGE_RETURN_INBOUND");
+  assert.equal(transferData.destinationLocationId, "location-2");
+  assert.ok(updatedRequest.returnItemHoldAt instanceof Date);
+  assert.deepEqual(stockSyncLocationKinds, ["DISTRIBUTOR"]);
 });
 
 test("dispatch consumes reserved stock without issuing another bill", async (t) => {
@@ -218,6 +290,7 @@ test("completed distributor exchange accrues its configured settlement into dist
     deliveryRoute: "DISTRIBUTOR",
     logisticsSettlementAmount: 50,
     priceDifference: 25,
+    customerExchangeCharge: 5,
     status: "IN_PROGRESS",
     replacementStatus: "DISPATCHED",
     replacementStockConsumedAt: new Date(),
@@ -233,7 +306,7 @@ test("completed distributor exchange accrues its configured settlement into dist
     },
     distributorCashEvent: {
       findFirst: async ({ where }) => where.eventType === "EXCHANGE_UPGRADE_COLLECTION"
-        ? { amount: 25, status: "VERIFIED" }
+        ? { amount: 30, status: "VERIFIED" }
         : null,
     },
     distributor: {

@@ -168,16 +168,20 @@ and audit event atomically.
 
 Admin return approval snapshots the configured customer return charge
 percentage against returned product value; the original delivery fee is not
-refunded. A distributor receives and inspects a self-delivery return and
-uploads a JPG/PNG photo of the returned goods; the distributor does not pay or
-submit evidence of a customer refund. Inspection creates a `CUSTOMER_REFUND`
-payable for the exact Admin-approved amount and posts the matching sales/VAT
-accounting entry in the same transaction. Admin pays the customer by settling
-that payable from Accounts Payable using an active NPR treasury account, then
-confirms completion in the Admin Returns panel. The panel links directly to the
-matching payable, and the backend prevents completion until it is settled.
-Zero-value returns require no payable. Historical distributor-submitted refund
-cases remain in the Admin legacy review/reimbursement workflow so previously
+refunded. A distributor receives and inspects a self-delivery return, uploads
+a JPG/PNG photo of the returned goods, and explicitly chooses whether Admin or
+the distributor will pay the customer. The selected payer is locked for that
+return. In the Admin-funded lane, inspection creates the customer
+`CUSTOMER_REFUND` payable and matching sales/VAT journal; Admin settles it
+through Accounts Payable before confirming completion. In the distributor-funded
+lane, no customer payable is created at inspection. The distributor sees the
+approved amount and submits any proposed adjustment for Admin review before
+paying. Admin approval updates the approved amount and VAT snapshot; rejection
+leaves the original amount active. The distributor then pays exactly the
+approved amount and submits JPG/PNG evidence for Admin verification. Verification
+creates a distributor payable under control 2190, which is settled or offset
+through the existing distributor settlement workflow rather than paying the
+customer again. A refund cannot be posted to both payer sides.
 refunded customers are not paid twice. Admins can also post a unified
 distributor settlement from the distributor Finance detail on any day. It
 offsets the lower gross balance first (FIFO against open documents),
@@ -208,6 +212,24 @@ chronological order and ignores statuses older than the return request. This
 refresh does not infer a refund, restock, or accounting entry. `Sent to Vendor`
 is currently treated as a receipt milestone for enabling inspection, but its
 exact meaning and webhook availability must be confirmed with NCM.
+
+Returns Management and Exchange Requests also provide Admin exception controls:
+retry records manual follow-up and leaves the case open; closing an unfulfilled
+return/exchange is allowed only when the corresponding physical handoff has not
+occurred (and NCM confirms both exchange legs are stopped). An inspected
+exchange whose replacement was not delivered or consumed can be converted to
+the standard return/refund workflow. Only verified, unposted exchange cash is
+included in the conversion calculation; customer and distributor balances are
+posted together. New NCM and distributor exchanges receive inspected originals
+into non-sellable `RETURN_HOLD`; replacement recovery requires exact SKU
+quantities, inspection condition, and Admin evidence, then returns good units
+to distributor stock or quarantines damaged units with an open discrepancy.
+Admin can also create a tracked shipment to return a held original item to the
+customer and confirm receipt only with evidence. That final confirmation
+reverses verified, unposted exchange cash through balanced GL and subledger
+entries. Do not close or convert cases with uncertain carrier custody. Legacy
+NCM exchanges without the ledger-source marker remain on the prior inventory
+path and require explicit reconciliation.
 
 The Logistics sidebar also exposes `/ncm-deliveries` and
 `/self-deliveries` as separate admin monitoring views. The first lists local
@@ -780,9 +802,11 @@ transfer flow:
      - Customer return requests remain pending until admin approval. For NCM-delivered returns, approval calls NCM's vendor-return API with the original order ID and customer reason; NCM's `vendor_return` confirmation is recorded against that same ID, with no new waybill created. NCM carrier statuses are reconciled on the original order; return quantities are recorded through the return-linked `StockTransfer` receipt after the return reaches the receiving hub, with good, damaged, and missing quantities reflected in the inventory ledger/discrepancies. Known NCM rejections can be retried; unknown outcomes require Admin confirmation in NCM before resolution. Approved self-delivery returns are routed to the original distributor hub for receipt and QA. The distributor endpoint rejects returns without the matching approved request. Partial returns leave the original order and assignment in their delivered state; they are marked `Returned` only after cumulative completed returns cover every purchased variant quantity.
      - Exchanges follow the same delivery-route rule. NCM handles NCM-delivered return and replacement legs; the original distributor handles approved self-delivery exchanges by receiving/inspecting the return and dispatching/delivering the reserved replacement.
      - Admin-approved self-delivery exchanges are listed for the original distributor hub and reserve replacement stock from its platform-owned inventory ledger. The distributor must receive and inspect the returned items before dispatching the replacement; dispatched stock is consumed from its reservation and the exchange is closed only after the distributor confirms delivery.
-     - `POST /api/distributor/orders/:id/return`: Conducts customer return QA. Restockable items increment good stock with `RETURN` ledger entries; damaged items move to the distributor's `DAMAGED` location with `DAMAGE` ledger entries and open `InventoryDiscrepancy` records. Inspection posts the cost journal immediately and idempotently: restockable cost debits inventory (1140), while defective cost debits damaged/scrap loss (5500); both credit sold COGS (5100). Inspection is blocked if the original unit cost is absent or invalid. The journal ID is recorded separately from the Admin-funded refund/credit-note journal. Historical distributor refund evidence remains reviewable by Admin, but new returns do not require distributor-paid refund evidence.
+     - `POST /api/distributor/orders/:id/return`: Conducts customer return QA and requires `refundPayer` (`ADMIN` or `DISTRIBUTOR`). Restockable items increment good stock with `RETURN` ledger entries; damaged items move to the distributor's `DAMAGED` location with `DAMAGE` ledger entries and open `InventoryDiscrepancy` records. Inspection posts the cost journal immediately and idempotently: restockable cost debits inventory (1140), while defective cost debits damaged/scrap loss (5500); both credit sold COGS (5100). Inspection is blocked if the original unit cost is absent or invalid. The journal ID is recorded separately from the refund journal. Admin-funded returns create a customer payable; distributor-funded returns do not.
+     - `POST /api/returns/customer/distributor/:id/refund-adjustment`: Requests an amount change for a distributor-funded return. Payment stays blocked until Admin reviews the request at `POST /api/returns/customer/admin/:id/distributor-refund-adjustment-review`.
+     - `POST /api/returns/customer/distributor/:id/refund-payment`: Submits evidence that the distributor paid exactly the final Admin-approved amount. Admin verifies or rejects evidence at `POST /api/returns/customer/admin/:id/distributor-refund-review`; verification creates the distributor payable for later settlement/reimbursement.
      - Admin Shipping Rate Settings include separate company-paid settlement rates for NCM and distributor returns and exchanges. The selected rate is fixed on admin approval. On completion, distributor logistics charges are recorded as source-linked bills in the distributor accounting balance; NCM charges remain in Accounts Payable and use a reported carrier charge when available, otherwise the configured rate estimate. NCM return charges assigned to the customer do not accrue as company payables. These amounts do not affect customer shipping charges.
-     - Return accounting uses the current period rather than backdating to the original sale. NCM return inspection posts sales/VAT and cost adjustments together after the return-linked stock-transfer receipt records inventory/discrepancy movements; distributor return inspection posts its inventory/COGS or damaged-loss/COGS journal immediately, and creates the Admin-funded customer refund payable and matching sales/VAT journal. Return journal references and any applicable credit-note reference are retained on the return. Exchanges retain the original bill as the only bill and create no invoice adjustment. Distributor-paid exchange downgrades remain distributor payables for settlement; distributor exchange upgrades remain COD receivables. For both NCM and self-delivery exchanges, the responsible distributor submits exact-amount customer collection/refund evidence and a JPG/PNG screenshot in Self-Delivery Management; Admin verifies or rejects it in the Exchange Requests panel. Self-delivery replacement dispatch may proceed, but delivery/completion is blocked until Admin verifies the evidence. Rejected evidence can be corrected and resubmitted. Verification records the evidence status but does not itself clear the distributor receivable/payable. The NCM exchange-create request accepts `pk` only and does not transmit a COD amount.
+     - Return accounting uses the current period rather than backdating to the original sale. NCM return inspection posts sales/VAT and cost adjustments together after the return-linked stock-transfer receipt records inventory/discrepancy movements. Distributor return inspection posts its inventory/COGS or damaged-loss/COGS journal immediately. Admin-funded refunds create the customer payable and matching sales/VAT journal at inspection; distributor-funded refunds create no customer payable, and Admin verification of exact-amount evidence posts the sales/VAT journal with a distributor payable credit to 2190. Return journal references and any applicable credit-note reference are retained on the return. Exchanges retain the original bill as the only bill and create no invoice adjustment. For each exchange, Admin sets the customer exchange charge (zero is allowed); the amount collected/refunded is the signed net of the item price difference and this charge. The charge posts to delivery revenue and output VAT, while the net collection/refund posts to the distributor or NCM/customer settlement controls. Distributor-paid net downgrades remain distributor payables for settlement; positive distributor collections remain COD receivables. For both NCM and self-delivery exchanges, the responsible distributor submits exact-amount evidence for the net customer collection/refund and a JPG/PNG screenshot in Self-Delivery Management; Admin verifies or rejects it in the Exchange Requests panel. Self-delivery replacement dispatch may proceed, but delivery/completion is blocked until Admin verifies the evidence. Rejected evidence can be corrected and resubmitted. Verification records the evidence status but does not itself clear the distributor receivable/payable. NCM replacement COD is capped at the positive net amount and the NCM exchange-create request accepts `pk` only, not a COD amount.
    - Admins can enter the same package details used by the fulfillment workflow
      from Order Assignments and request NCM booking for a distributor-assigned
      order. The confirmed NCM order and carrier webhook events are stored in

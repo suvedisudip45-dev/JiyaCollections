@@ -183,7 +183,11 @@ export const initiateFinancialPayout = async ({
     });
     const targetAvailable = new Prisma.Decimal(String(target?.availableAmount ?? 0));
     if (payableReduction.greaterThan(targetAvailable)) {
-      throw fail("Payout exceeds the verified outstanding payable.", 409, "PAYOUT_EXCEEDS_PAYABLE");
+      throw fail(
+        `Net settlement of Rs ${payableReduction.toFixed(2)} exceeds the verified outstanding payable of Rs ${Prisma.Decimal.max(targetAvailable, 0).toFixed(2)} after other initiated payouts.`,
+        409,
+        "PAYOUT_EXCEEDS_PAYABLE",
+      );
     }
 
     const account = await tx.financialAccount.findUnique({ where: { id: normalizedAccountId } });
@@ -268,6 +272,11 @@ export const confirmFinancialPayout = async ({
   payoutId,
   bankEvidenceReference,
   confirmedByAccountId = null,
+  actualAmount,
+  adjustmentType,
+  adjustmentAmount,
+  settlementNotes,
+  validateSettlement,
   finalizePayout,
   client = prisma,
   writeAudit = recordSystemAudit,
@@ -283,7 +292,7 @@ export const confirmFinancialPayout = async ({
     throw fail("Payout settlement handler is required.", 500, "PAYOUT_FINALIZER_REQUIRED");
   }
   const execute = async (tx) => {
-    const payout = await tx.financialPayout.findUnique({ where: { id } });
+    let payout = await tx.financialPayout.findUnique({ where: { id } });
     if (!payout) throw fail("Payout was not found.", 404, "PAYOUT_NOT_FOUND");
     if (payout.status !== "INITIATED") {
       throw fail("Only an initiated payout can be confirmed as settled.", 409, "PAYOUT_NOT_INITIATED");
@@ -292,6 +301,138 @@ export const confirmFinancialPayout = async ({
       initiatedByAccountId: payout.initiatedByAccountId,
       reviewerAccountId: checkerAccountId,
     });
+    const hasConfirmedAmounts = actualAmount !== undefined ||
+      adjustmentType !== undefined ||
+      adjustmentAmount !== undefined;
+    let previousSettlementDetails = null;
+    if (hasConfirmedAmounts) {
+      if (!["ACCOUNT_PAYABLE", "MANUFACTURER_PAYABLE"].includes(payout.targetType)) {
+        throw fail("Confirmed amounts and adjustments are not supported for this payout type.", 400, "PAYOUT_ADJUSTMENT_UNSUPPORTED");
+      }
+      previousSettlementDetails = {
+        amount: String(payout.amount),
+        settlementAmount: String(payout.settlementAmount),
+        adjustmentType: payout.adjustmentType,
+        adjustmentAmount: String(payout.adjustmentAmount || 0),
+      };
+
+      const confirmedAmount = actualAmount === undefined
+        ? new Prisma.Decimal(String(payout.amount))
+        : money(actualAmount, "Actual payout amount");
+      const confirmedAdjustmentType = adjustmentType === undefined
+        ? String(payout.adjustmentType || "NONE").toUpperCase()
+        : String(adjustmentType || "NONE").trim().toUpperCase();
+      const adjustmentRaw = adjustmentAmount === undefined
+        ? String(payout.adjustmentAmount || "0")
+        : String(adjustmentAmount ?? "").trim() || "0";
+      if (!/^\d{1,18}(?:\.\d{1,2})?$/.test(adjustmentRaw)) {
+        throw fail("Adjustment amount must be a valid currency value with no more than two decimal places.", 400, "INVALID_AMOUNT");
+      }
+      let confirmedAdjustment;
+      try {
+        confirmedAdjustment = new Prisma.Decimal(adjustmentRaw);
+      } catch {
+        throw fail("Adjustment amount must be a valid decimal amount.", 400, "INVALID_AMOUNT");
+      }
+      if (!confirmedAdjustment.isFinite() || confirmedAdjustment.isNegative() ||
+          !["NONE", "DISCOUNT", "FINE"].includes(confirmedAdjustmentType) ||
+          (confirmedAdjustmentType === "NONE" && !confirmedAdjustment.isZero()) ||
+          (confirmedAdjustmentType !== "NONE" && confirmedAdjustment.isZero())) {
+        throw fail("Choose a valid discount or fine amount, or select no adjustment.", 400, "INVALID_PAYOUT_ADJUSTMENT");
+      }
+      const confirmedSettlementAmount = confirmedAdjustmentType === "DISCOUNT"
+        ? confirmedAmount.plus(confirmedAdjustment)
+        : confirmedAdjustmentType === "FINE"
+          ? confirmedAmount.minus(confirmedAdjustment)
+          : confirmedAmount;
+      if (!confirmedSettlementAmount.isFinite() || !confirmedSettlementAmount.isPositive()) {
+        throw fail("The actual payout and adjustment must settle a positive payable amount.", 400, "INVALID_PAYOUT_ADJUSTMENT");
+      }
+      const detailsChanged =
+        !confirmedAmount.equals(payout.amount) ||
+        !confirmedSettlementAmount.equals(payout.settlementAmount) ||
+        confirmedAdjustmentType !== String(payout.adjustmentType || "NONE").toUpperCase() ||
+        !confirmedAdjustment.equals(payout.adjustmentAmount || 0);
+      if (settlementNotes !== undefined && settlementNotes !== null &&
+          (typeof settlementNotes !== "string" || settlementNotes.trim().length > 2000)) {
+        throw fail("Confirmation reason must be text with no more than 2,000 characters.", 400, "INVALID_PAYOUT_CONFIRMATION_REASON");
+      }
+      const confirmationReason = settlementNotes == null ? "" : String(settlementNotes).trim();
+      if (detailsChanged && confirmationReason.length < 3) {
+        throw fail("Explain the confirmed payout amount or adjustment difference.", 400, "PAYOUT_ADJUSTMENT_REASON_REQUIRED");
+      }
+      if (typeof validateSettlement !== "function") {
+        throw fail("Confirmed payable balance validation is required.", 500, "PAYOUT_VALIDATOR_REQUIRED");
+      }
+      const target = await validateSettlement(tx, {
+        payout,
+        amount: confirmedAmount,
+        settlementAmount: confirmedSettlementAmount,
+        adjustmentType: confirmedAdjustmentType,
+        adjustmentAmount: confirmedAdjustment,
+      });
+      const availableAmount = new Prisma.Decimal(String(target?.availableAmount ?? 0));
+      if (confirmedSettlementAmount.greaterThan(availableAmount)) {
+        throw fail(
+          `Net settlement of Rs ${confirmedSettlementAmount.toFixed(2)} exceeds the verified outstanding payable of Rs ${availableAmount.toFixed(2)} after other initiated payouts.`,
+          409,
+          "PAYOUT_EXCEEDS_PAYABLE",
+        );
+      }
+
+      const treasury = await tx.financialAccount.findUnique({ where: { id: payout.financialAccountId } });
+      if (!treasury || treasury.status !== "ACTIVE") {
+        throw fail("The payout Treasury account is no longer active.", 409, "INVALID_TREASURY_ACCOUNT");
+      }
+      const currentBalance = new Prisma.Decimal(String(treasury.currentBalance));
+      const reservedBalance = new Prisma.Decimal(String(treasury.reservedBalance || 0));
+      const availableBeforeThisPayout = currentBalance.minus(reservedBalance.minus(payout.amount));
+      if (availableBeforeThisPayout.lessThan(confirmedAmount)) {
+        throw fail("Unreserved Treasury balance is insufficient for the confirmed payout amount.", 409, "INSUFFICIENT_AVAILABLE_FUNDS");
+      }
+
+      const reservationDelta = confirmedAmount.minus(payout.amount);
+      if (!reservationDelta.isZero()) {
+        const reservationUpdate = await tx.financialAccount.updateMany({
+          where: {
+            id: treasury.id,
+            status: "ACTIVE",
+            currentBalance: treasury.currentBalance,
+            reservedBalance: treasury.reservedBalance || new Prisma.Decimal(0),
+          },
+          data: reservationDelta.isPositive()
+            ? { reservedBalance: { increment: reservationDelta } }
+            : { reservedBalance: { decrement: reservationDelta.abs() } },
+        });
+        if (reservationUpdate.count !== 1) {
+          throw fail("Treasury reservation changed before payout confirmation. Refresh and retry.", 409, "PAYOUT_RESERVATION_CONFLICT");
+        }
+      }
+
+      const confirmationData = {
+        amount: confirmedAmount,
+        settlementAmount: confirmedSettlementAmount,
+        adjustmentType: confirmedAdjustmentType,
+        adjustmentAmount: confirmedAdjustment,
+        ...(confirmationReason ? {
+          notes: [payout.notes, `Confirmation adjustment: ${confirmationReason}`].filter(Boolean).join("\n"),
+        } : {}),
+      };
+      const payoutUpdate = await tx.financialPayout.updateMany({
+        where: {
+          id: payout.id,
+          status: "INITIATED",
+          amount: payout.amount,
+          settlementAmount: payout.settlementAmount,
+        },
+        data: confirmationData,
+      });
+      if (payoutUpdate.count !== 1) {
+        throw fail("Payout changed while confirming its actual amount.", 409, "PAYOUT_STATE_CONFLICT");
+      }
+      payout = { ...payout, ...confirmationData };
+    }
+
     const reservation = await tx.financialAccount.updateMany({
       where: { id: payout.financialAccountId, reservedBalance: { gte: payout.amount } },
       data: { reservedBalance: { decrement: payout.amount } },
@@ -319,8 +460,18 @@ export const confirmFinancialPayout = async ({
         action: "FINANCIAL_PAYOUT_SETTLED",
         entityType: "FinancialPayout",
         entityId: payout.id,
-        beforeState: { status: payout.status },
-        afterState: { status: "SETTLED", bankEvidenceReference: evidenceReference },
+        beforeState: {
+          status: payout.status,
+          ...(previousSettlementDetails || {}),
+        },
+        afterState: {
+          status: "SETTLED",
+          bankEvidenceReference: evidenceReference,
+          amount: String(payout.amount),
+          settlementAmount: String(payout.settlementAmount),
+          adjustmentType: payout.adjustmentType,
+          adjustmentAmount: String(payout.adjustmentAmount || 0),
+        },
       },
       { client: tx },
     );

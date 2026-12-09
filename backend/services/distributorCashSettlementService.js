@@ -588,6 +588,14 @@ export const settleDistributorRefundPayable = async ({
         },
       });
       if (!document) throw fail("Open verified distributor refund payable was not found.", 404, "REFUND_PAYABLE_NOT_FOUND");
+      const exchangeSourcePrefix = "EXCHANGE-";
+      const isExchangeRefund = document.sourceId.startsWith(exchangeSourcePrefix);
+      const exchangeRequestId = isExchangeRefund
+        ? document.sourceId.slice(exchangeSourcePrefix.length)
+        : null;
+      if (isExchangeRefund && !exchangeRequestId) {
+        throw fail("The exchange refund payable has an invalid source.", 409, "INVALID_REFUND_SOURCE");
+      }
       if (payoutAmount.greaterThan(new Prisma.Decimal(String(document.remainingAmount)))) {
         throw fail("Payout exceeds the remaining distributor refund payable.", 409, "PAYOUT_EXCEEDS_PAYABLE");
       }
@@ -666,7 +674,9 @@ export const settleDistributorRefundPayable = async ({
       const cashEvent = await tx.distributorCashEvent.create({
         data: {
           distributorId,
-          customerReturnId: document.sourceId,
+          ...(isExchangeRefund
+            ? { orderExchangeRequestId: exchangeRequestId }
+            : { customerReturnId: document.sourceId }),
           accountingDocumentId: document.id,
           eventType: "DISTRIBUTOR_REFUND_REIMBURSEMENT",
           amount: payoutAmount,

@@ -750,6 +750,7 @@ test("verified distributor-paid customer refund creates balanced GL and distribu
     returnRecord: {
       id: "return-dist-001",
       distributorId: "dist-001",
+      refundPayer: "DISTRIBUTOR",
       approvedRefundAmount: "900.00",
       vatRefunded: 103.54,
       completedAt: new Date("2026-10-01T10:00:00.000Z"),
@@ -824,8 +825,10 @@ test("verified distributor-paid customer refund creates balanced GL and distribu
       id: "exchange-cod-delivered-001",
       orderId: "order-exchange-cod-001",
       deliveryRoute: "NCM",
+      priceDifference: new Prisma.Decimal("200.00"),
       priceDifferenceSettlement: "NCM_COD_COLLECTION",
-      priceDifferenceCodAmount: new Prisma.Decimal("200.00"),
+      priceDifferenceCodAmount: new Prisma.Decimal("225.00"),
+      customerExchangeCharge: new Prisma.Decimal("25.00"),
       replacementStatus: "DELIVERED",
       replacementDeliveredAt: new Date("2026-10-02T10:00:00.000Z"),
       ncmReplacementOrderId: 98765,
@@ -858,12 +861,14 @@ test("verified distributor-paid customer refund creates balanced GL and distribu
 
     assert.equal(codJournal.id, replay.id);
     assert.equal(state.entries.length, 2);
-    assert.equal(codJournal.lines.find((line) => line.account.accountCode === "1170").debit.toFixed(2), "200.00");
-    assert.equal(codJournal.lines.find((line) => line.account.accountCode === "2186").credit.toFixed(2), "200.00");
-    assert.equal(exchangeJournal.lines.find((line) => line.account.accountCode === "2186").debit.toFixed(2), "200.00");
+    assert.equal(codJournal.lines.find((line) => line.account.accountCode === "1170").debit.toFixed(2), "225.00");
+    assert.equal(codJournal.lines.find((line) => line.account.accountCode === "2186").credit.toFixed(2), "225.00");
+    assert.equal(exchangeJournal.lines.find((line) => line.account.accountCode === "2186").debit.toFixed(2), "225.00");
     assert.equal(exchangeJournal.lines.some((line) => line.account.accountCode === "1170" && line.debit.greaterThan(0)), false);
+    assert.equal(exchangeJournal.lines.find((line) => line.account.accountCode === "4200").credit.toFixed(2), "22.12");
+    assert.equal(exchangeJournal.lines.find((line) => line.account.accountCode === "2120").credit.toFixed(2), "25.89");
     assert.equal(state.documents.length, 1);
-    assert.equal(state.documents[0].originalAmount.toFixed(2), "200.00");
+    assert.equal(state.documents[0].originalAmount.toFixed(2), "225.00");
     assert.equal(state.documents[0].sourceId, "EXCHANGE-exchange-cod-delivered-001");
   });
 

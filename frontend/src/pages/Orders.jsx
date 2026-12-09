@@ -283,6 +283,10 @@ const Orders = () => {
   const [returnReason, setReturnReason] = useState("");
   const [returnQuantities, setReturnQuantities] = useState({});
   const [returnRequestKey, setReturnRequestKey] = useState("");
+  const exchangeViewSettlementAmount = exchangeViewRequest
+    ? (Math.round(Number(exchangeViewRequest.priceDifference || 0) * 100) +
+      Math.round(Number(exchangeViewRequest.customerExchangeCharge || 0) * 100)) / 100
+    : 0;
   const [actionLoading, setActionLoading] = useState(false);
 
   const loadOrderData = async (isManualRefresh = false) => {
@@ -1233,6 +1237,7 @@ const Orders = () => {
                 <p>Replacement value<br /><span className="font-semibold text-slate-900">{exchangePriceSummary.complete ? `${currency}${exchangePriceSummary.replacement.toLocaleString("en-NP")}` : "Select replacement product(s)"}</span></p>
               </div>
               {exchangePriceSummary.complete && <p className="mt-2 font-semibold text-slate-900">{exchangePriceDifference > 0 ? `${exchangeRouteLabel === "NCM courier" ? "Estimated NCM COD due at replacement delivery" : "Estimated amount due at delivery"}: ${currency}${exchangePriceDifference.toLocaleString("en-NP")}` : exchangePriceDifference < 0 ? `${exchangeRouteLabel === "NCM courier" ? "Estimated refund from distributor" : "Estimated refund/credit"}: ${currency}${Math.abs(exchangePriceDifference).toLocaleString("en-NP")}` : "No price difference"}</p>}
+              <p className="mt-1 text-[10px] text-slate-500">This is the item-price difference only. Admin sets a separate customer exchange charge during review; it may be NPR 0. The final amount due or refund is shown after review.</p>
               <p className="mt-1 text-[10px] text-slate-500">Route: {exchangeRouteLabel}. Any carrier charge is confirmed during Admin review and is not included in this estimate.</p>
               {exchangeRouteLabel === "NCM courier" && exchangePriceDifference > 0 && <p className="mt-1 text-[10px] text-slate-500">After Admin approval, NCM collects this upgrade difference as COD when delivering the replacement. The return pickup has no COD.</p>}
               {exchangeRouteLabel === "NCM courier" && exchangePriceDifference < 0 && <p className="mt-1 text-[10px] text-slate-500">For a downgrade, the assigned distributor refunds the difference and submits payment proof for Admin verification.</p>}
@@ -1582,9 +1587,27 @@ const Orders = () => {
                   {exchangeViewRequest.reasonDetails && <p className="mt-1 text-slate-600">{exchangeViewRequest.reasonDetails}</p>}
                 </div>
                 <div className="rounded-xl border border-slate-200 p-3">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Price difference</p>
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Item price difference</p>
                   <p className="mt-1 font-semibold text-slate-800">{currency}{Number(exchangeViewRequest.priceDifference || 0).toLocaleString()}</p>
                 </div>
+                {exchangeViewRequest.status !== "REQUESTED" && (
+                  <>
+                    <div className="rounded-xl border border-slate-200 p-3">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Exchange charge</p>
+                      <p className="mt-1 font-semibold text-slate-800">{currency}{Number(exchangeViewRequest.customerExchangeCharge || 0).toLocaleString()}</p>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 p-3">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Net amount</p>
+                      <p className="mt-1 font-semibold text-slate-800">
+                        {exchangeViewSettlementAmount > 0
+                          ? `Due ${currency}${exchangeViewSettlementAmount.toLocaleString()}`
+                          : exchangeViewSettlementAmount < 0
+                            ? `Refund ${currency}${Math.abs(exchangeViewSettlementAmount).toLocaleString()}`
+                            : "No collection/refund"}
+                      </p>
+                    </div>
+                  </>
+                )}
               </div>
               {exchangeViewRequest.deliveryRoute === "NCM" && exchangeViewRequest.ncmReplacementVerificationStatus !== "VERIFIED" && (
                 <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-900">

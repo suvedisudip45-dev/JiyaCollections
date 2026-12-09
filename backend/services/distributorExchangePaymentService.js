@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { recordSystemAudit } from "./auditService.js";
 import { submitApprovedExchange } from "./orderExchangeService.js";
+import { getExchangeCustomerSettlementAmount } from "./exchangeCustomerSettlement.js";
 
 const fail = (message, statusCode = 400, code = "DISTRIBUTOR_EXCHANGE_PAYMENT_ERROR") => {
   const error = new Error(message);
@@ -83,13 +84,13 @@ export const submitDistributorExchangePaymentEvidence = async ({
       },
     });
     if (!request) throw fail("This exchange is not assigned to the distributor for price settlement.", 404, "EXCHANGE_PAYMENT_NOT_FOUND");
-    const difference = new Prisma.Decimal(String(request.priceDifference || 0)).toDecimalPlaces(2);
-    if (difference.isZero()) throw fail("This exchange has no price difference to settle.", 409, "EXCHANGE_PAYMENT_NOT_REQUIRED");
-    if (request.deliveryRoute === "NCM" && difference.isPositive()) {
-      throw fail("NCM collects the approved exchange upgrade amount as COD on the replacement waybill.", 409, "EXCHANGE_UPGRADE_COLLECTED_BY_NCM");
+    const settlementAmount = getExchangeCustomerSettlementAmount(request);
+    if (settlementAmount.isZero()) throw fail("This exchange has no customer settlement amount.", 409, "EXCHANGE_PAYMENT_NOT_REQUIRED");
+    if (request.deliveryRoute === "NCM" && settlementAmount.isPositive()) {
+      throw fail("NCM collects the approved exchange amount as COD on the replacement waybill.", 409, "EXCHANGE_UPGRADE_COLLECTED_BY_NCM");
     }
-    const eventType = eventTypeFor(difference);
-    const expectedAmount = difference.abs();
+    const eventType = eventTypeFor(settlementAmount);
+    const expectedAmount = settlementAmount.abs();
     if (!decAmount.equals(expectedAmount)) {
       throw fail(`Payment must equal the recorded exchange difference of NPR ${expectedAmount.toFixed(2)}.`, 409, "EXCHANGE_PAYMENT_AMOUNT_MISMATCH");
     }
@@ -196,7 +197,7 @@ export const reviewDistributorExchangePaymentEvidence = async ({
       : request.settlementDistributorId;
     if (
       request.deliveryRoute === "NCM" &&
-      new Prisma.Decimal(String(request.priceDifference || 0)).isPositive() &&
+      getExchangeCustomerSettlementAmount(request).isPositive() &&
       normalizedDecision === "VERIFY"
     ) {
       throw fail("NCM collects the approved exchange upgrade amount as COD on the replacement waybill.", 409, "EXCHANGE_UPGRADE_COLLECTED_BY_NCM");
@@ -211,11 +212,11 @@ export const reviewDistributorExchangePaymentEvidence = async ({
       },
     });
     if (!event) throw fail("Exchange payment evidence not found.", 404, "EXCHANGE_PAYMENT_EVIDENCE_NOT_FOUND");
-    const difference = new Prisma.Decimal(String(request.priceDifference || 0)).toDecimalPlaces(2);
+    const settlementAmount = getExchangeCustomerSettlementAmount(request);
     if (
-      difference.isZero() ||
-      event.eventType !== eventTypeFor(difference) ||
-      !new Prisma.Decimal(String(event.amount)).equals(difference.abs())
+      settlementAmount.isZero() ||
+      event.eventType !== eventTypeFor(settlementAmount) ||
+      !new Prisma.Decimal(String(event.amount)).equals(settlementAmount.abs())
     ) {
       throw fail("Exchange payment evidence does not match the recorded price difference.", 409, "EXCHANGE_PAYMENT_AMOUNT_MISMATCH");
     }

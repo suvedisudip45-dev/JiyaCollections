@@ -31,6 +31,7 @@ import {
   resolveOutputVatRatePercent,
   resolveSellerTaxTreatment,
 } from "./sellerTaxProfileService.js";
+import { getExchangeCustomerSettlementAmount } from "./exchangeCustomerSettlement.js";
 
 const parseAccountingItems = (items, sourceLabel) => {
   if (items == null || items === "") return [];
@@ -2352,6 +2353,13 @@ export const buildCustomerReturnAccountingLines = ({
   treasuryGlAccountId,
   restockedInventoryCost,
   damagedInventoryCost,
+  customerRefundPayableAmount = totalRefund,
+  customerReceivableAmount = 0,
+  distributorRefundPayableAmount = 0,
+  distributorCollectionReceivableAmount = 0,
+  customerId = null,
+  distributorPartyId = null,
+  distributorName = "",
 }) => {
   const netReturn = Number((totalRefund - vat).toFixed(2));
   const creditAccount = isPayable ? "2110" : refundMethod === "BANK_TRANSFER" ? "1120" : refundMethod === "CASH" ? "1110" : "2140";
@@ -2369,13 +2377,36 @@ export const buildCustomerReturnAccountingLines = ({
       credit: 0,
       description: `Output VAT adjustment for RMA #${returnId ? returnId.slice(-6) : ""}`,
     },
-    {
+    ...(Number(customerRefundPayableAmount) > 0 ? [{
       ...(treasuryGlAccountId ? { accountId: treasuryGlAccountId } : { accountCode: creditAccount }),
       debit: 0,
-      credit: totalRefund,
+      credit: customerRefundPayableAmount,
       description: `Refund payout/credit to ${customerName}`,
+      customerId,
       customerName,
-    },
+    }] : []),
+    ...(Number(customerReceivableAmount) > 0 ? [{
+      accountCode: "1130",
+      debit: customerReceivableAmount,
+      credit: 0,
+      description: `Exchange cancellation balance receivable from ${customerName}`,
+      customerId,
+      customerName,
+    }] : []),
+    ...(Number(distributorRefundPayableAmount) > 0 ? [{
+      accountCode: "2190",
+      debit: 0,
+      credit: distributorRefundPayableAmount,
+      description: `Exchange cancellation refund reimbursement payable to ${distributorName}`,
+      accountingPartyId: distributorPartyId,
+    }] : []),
+    ...(Number(distributorCollectionReceivableAmount) > 0 ? [{
+      accountCode: "1190",
+      debit: distributorCollectionReceivableAmount,
+      credit: 0,
+      description: `Exchange cancellation collection receivable from ${distributorName}`,
+      accountingPartyId: distributorPartyId,
+    }] : []),
   ];
 
   const restockCost = Number(restockedInventoryCost);
@@ -2584,6 +2615,7 @@ export const postCustomerReturnAccounting = async (returnOrParams, opts = {}) =>
     const returnId = returnOrParams.returnId || returnOrParams.id;
     const customerName = returnOrParams.customerName || "Customer";
     const totalRefund = Number(returnOrParams.totalRefundAmount || returnOrParams.refundAmount || 0);
+    const exchangeSettlement = opts.exchangeSettlement || returnOrParams.exchangeSettlement || null;
     if (!Number.isFinite(totalRefund) || totalRefund < 0) {
       throw new Error("Customer return refund amount must be a non-negative finite amount.");
     }
@@ -2616,6 +2648,51 @@ export const postCustomerReturnAccounting = async (returnOrParams, opts = {}) =>
     if (!isPayable && selectedTreasuryAccountId) {
       treasuryGlAccountId = await resolveCustomerReturnTreasuryGlAccountId(client, selectedTreasuryAccountId);
     }
+    let settlementParties = { distributorPartyId: null, distributorName: "" };
+    if (exchangeSettlement?.distributorId) {
+      const distributor = await client.distributor.findUnique({
+        where: { id: exchangeSettlement.distributorId },
+        select: { id: true, name: true },
+      });
+      if (!distributor) throw new Error("The exchange settlement distributor could not be found.");
+      const party = await ensureAccountingParty({
+        partyType: "DISTRIBUTOR",
+        sourceEntityId: distributor.id,
+        displayName: distributor.name || `Distributor (${distributor.id.slice(-6)})`,
+      }, { client });
+      settlementParties = { distributorPartyId: party.id, distributorName: distributor.name || "Distributor" };
+    }
+    const settlementAmounts = exchangeSettlement
+      ? {
+          customerRefundPayableAmount: Number(exchangeSettlement.customerPayableAmount || 0),
+          customerReceivableAmount: Number(exchangeSettlement.customerReceivableAmount || 0),
+          distributorRefundPayableAmount: Number(exchangeSettlement.distributorPayableAmount || 0),
+          distributorCollectionReceivableAmount: Number(exchangeSettlement.distributorReceivableAmount || 0),
+        }
+      : { customerRefundPayableAmount: totalRefund };
+    if (exchangeSettlement && [
+      settlementAmounts.customerRefundPayableAmount,
+      settlementAmounts.customerReceivableAmount,
+      settlementAmounts.distributorRefundPayableAmount,
+      settlementAmounts.distributorCollectionReceivableAmount,
+    ].some((amount) => !Number.isFinite(amount) || amount < 0)) {
+      throw new Error("Exchange cancellation settlement amounts must be finite and non-negative.");
+    }
+    if (
+      exchangeSettlement &&
+      (settlementAmounts.distributorRefundPayableAmount > 0 || settlementAmounts.distributorCollectionReceivableAmount > 0) &&
+      !exchangeSettlement.distributorId
+    ) {
+      throw new Error("A distributor is required to settle verified exchange cash.");
+    }
+    const settlementDebits = new Prisma.Decimal(String(totalRefund))
+      .plus(settlementAmounts.customerReceivableAmount || 0)
+      .plus(settlementAmounts.distributorCollectionReceivableAmount || 0);
+    const settlementCredits = new Prisma.Decimal(String(settlementAmounts.customerRefundPayableAmount || 0))
+      .plus(settlementAmounts.distributorRefundPayableAmount || 0);
+    if (exchangeSettlement && !settlementDebits.equals(settlementCredits)) {
+      throw new Error("Exchange cancellation refund and collection adjustments do not balance.");
+    }
     const lines = buildCustomerReturnAccountingLines({
       returnId,
       customerName,
@@ -2626,10 +2703,14 @@ export const postCustomerReturnAccounting = async (returnOrParams, opts = {}) =>
       treasuryGlAccountId,
       restockedInventoryCost: returnOrParams.restockedInventoryCost,
       damagedInventoryCost: returnOrParams.damagedInventoryCost,
+      ...settlementAmounts,
+      ...settlementParties,
+      customerId: returnOrParams.userId || null,
     });
     const hasInventoryAdjustment = Number(returnOrParams.restockedInventoryCost) > 0
       || Number(returnOrParams.damagedInventoryCost) > 0;
-    if (totalRefund === 0 && !hasInventoryAdjustment) return null;
+    const hasExchangeSettlement = Boolean(exchangeSettlement?.exchangeRequestId);
+    if (totalRefund === 0 && !hasInventoryAdjustment && !hasExchangeSettlement) return null;
 
     return await postJournalEntry({
       transactionDate: new Date(returnOrParams.inspectedAt || returnOrParams.completedAt || new Date()),
@@ -2641,16 +2722,79 @@ export const postCustomerReturnAccounting = async (returnOrParams, opts = {}) =>
       lines,
       client,
       afterPost: async (tx, postedEntry) => {
-        if (totalRefund <= 0) return;
-        await recordSalesInvoiceReturnAdjustment({
-          client: tx,
-          orderId: returnOrParams.orderId,
-          returnId,
-          totalRefund,
-          vat,
-          journalNumber: postedEntry.journalNumber,
-          occurredAt: new Date(returnOrParams.inspectedAt || returnOrParams.completedAt || new Date()),
-        });
+        if (totalRefund > 0) {
+          await recordSalesInvoiceReturnAdjustment({
+            client: tx,
+            orderId: returnOrParams.orderId,
+            returnId,
+            totalRefund,
+            vat,
+            journalNumber: postedEntry.journalNumber,
+            occurredAt: new Date(returnOrParams.inspectedAt || returnOrParams.completedAt || new Date()),
+          });
+        }
+        if (!exchangeSettlement?.exchangeRequestId) return;
+        const sourceId = `EXCHANGE-${exchangeSettlement.exchangeRequestId}`;
+        if (settlementAmounts.distributorCollectionReceivableAmount > 0) {
+          const document = await createAccountingDocument({
+            documentType: "INVOICE",
+            documentNumber: `DEX-CANCEL-${crypto.createHash("sha256").update(sourceId).digest("hex").slice(0, 20).toUpperCase()}`,
+            partyId: settlementParties.distributorPartyId,
+            side: "RECEIVABLE",
+            sourceType: "DISTRIBUTOR_COD_SALE",
+            sourceId,
+            amount: settlementAmounts.distributorCollectionReceivableAmount,
+            issueDate: new Date(returnOrParams.inspectedAt || new Date()),
+            idempotencyKey: `DISTRIBUTOR_COD_SALE:${sourceId}`,
+            notes: `Verified exchange collection retained by distributor after exchange ${exchangeSettlement.exchangeRequestId} was converted to a return.`,
+          }, { client: tx });
+          await tx.distributorCashEvent.updateMany({
+            where: { id: exchangeSettlement.cashEventId, orderExchangeRequestId: exchangeSettlement.exchangeRequestId },
+            data: { status: "POSTED", accountingDocumentId: document.id, journalEntryId: postedEntry.id },
+          });
+        }
+        if (settlementAmounts.distributorRefundPayableAmount > 0) {
+          const document = await createAccountingDocument({
+            documentType: "BILL",
+            documentNumber: `DREF-CANCEL-${crypto.createHash("sha256").update(sourceId).digest("hex").slice(0, 20).toUpperCase()}`,
+            partyId: settlementParties.distributorPartyId,
+            side: "PAYABLE",
+            sourceType: "DISTRIBUTOR_CUSTOMER_REFUND",
+            sourceId,
+            amount: settlementAmounts.distributorRefundPayableAmount,
+            issueDate: new Date(returnOrParams.inspectedAt || new Date()),
+            idempotencyKey: `DISTRIBUTOR_CUSTOMER_REFUND:${sourceId}`,
+            notes: `Verified distributor-paid exchange refund retained after exchange ${exchangeSettlement.exchangeRequestId} was converted to a return.`,
+          }, { client: tx });
+          await tx.distributorCashEvent.updateMany({
+            where: { id: exchangeSettlement.cashEventId, orderExchangeRequestId: exchangeSettlement.exchangeRequestId },
+            data: { status: "POSTED", accountingDocumentId: document.id, journalEntryId: postedEntry.id },
+          });
+        }
+        if (settlementAmounts.customerReceivableAmount > 0) {
+          const customer = await tx.user.findUnique({
+            where: { id: returnOrParams.userId },
+            select: { id: true, name: true },
+          });
+          if (!customer) throw new Error("The customer for the exchange cancellation receivable could not be found.");
+          const party = await ensureAccountingParty({
+            partyType: "CUSTOMER",
+            sourceEntityId: customer.id,
+            displayName: customer.name || "Customer",
+          }, { client: tx });
+          await createAccountingDocument({
+            documentType: "INVOICE",
+            documentNumber: `CEX-AR-${crypto.createHash("sha256").update(sourceId).digest("hex").slice(0, 20).toUpperCase()}`,
+            partyId: party.id,
+            side: "RECEIVABLE",
+            sourceType: "CUSTOMER_EXCHANGE_EXCEPTION_RECEIVABLE",
+            sourceId,
+            amount: settlementAmounts.customerReceivableAmount,
+            issueDate: new Date(returnOrParams.inspectedAt || new Date()),
+            idempotencyKey: `CUSTOMER_EXCHANGE_EXCEPTION_RECEIVABLE:${sourceId}`,
+            notes: `Admin-reviewed excess exchange refund over the approved return amount for exchange ${exchangeSettlement.exchangeRequestId}.`,
+          }, { client: tx });
+        }
       },
     });
   } catch (error) {
@@ -2665,6 +2809,9 @@ export const postDistributorCustomerRefundAccounting = async ({
 } = {}) => {
   if (!returnRecord?.id || !returnRecord.distributorId) {
     throw new Error("Distributor refund accounting requires a return and distributor.");
+  }
+  if (returnRecord.refundPayer !== "DISTRIBUTOR") {
+    throw new Error("Only a distributor-funded return can create a distributor refund payable.");
   }
   const totalRefund = new Prisma.Decimal(String(
     returnRecord.approvedRefundAmount ?? returnRecord.totalRefundAmount ?? 0,
@@ -2771,10 +2918,9 @@ export const postNcmExchangeCodReceivable = async ({
     throw new Error("NCM exchange COD must be a valid non-negative amount.");
   }
   if (codAmount.isZero()) return null;
-  const approvedDifference = new Prisma.Decimal(String(exchangeRequest.priceDifference ?? codAmount))
-    .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-  if (approvedDifference.isNegative() || codAmount.greaterThan(approvedDifference)) {
-    throw new Error("NCM exchange COD cannot exceed the approved exchange upgrade difference.");
+  const approvedSettlementAmount = getExchangeCustomerSettlementAmount(exchangeRequest);
+  if (!approvedSettlementAmount.isPositive() || codAmount.greaterThan(approvedSettlementAmount)) {
+    throw new Error("NCM exchange COD cannot exceed the approved net customer exchange amount.");
   }
 
   const ncmParty = await ensureAccountingParty({
@@ -2790,14 +2936,14 @@ export const postNcmExchangeCodReceivable = async ({
     sourceId,
     idempotencyKey: `NCM_EXCHANGE_COD_RECEIVABLE:${exchangeRequest.id}`,
     referenceNumber: `NCM-${exchangeRequest.ncmReplacementOrderId}`,
-    description: `NCM exchange upgrade COD receivable for replacement waybill ${exchangeRequest.ncmReplacementOrderId}.`,
+    description: `NCM exchange COD receivable for replacement waybill ${exchangeRequest.ncmReplacementOrderId}.`,
     createdBy: "SYSTEM",
     lines: [
       {
         mappingKey: "NCM_COD_RECEIVABLE",
         debit: codAmount,
         credit: 0,
-        description: `NCM exchange upgrade COD for Order #${exchangeRequest.orderId.slice(-6)}`,
+        description: `NCM exchange collection for Order #${exchangeRequest.orderId.slice(-6)}`,
         accountingPartyId: ncmParty.id,
       },
       {
@@ -2820,7 +2966,7 @@ export const postNcmExchangeCodReceivable = async ({
         amount: codAmount,
         issueDate: transactionDate,
         idempotencyKey: `NCM_COD_SALE:${sourceId}`,
-        notes: `NCM exchange upgrade COD for delivered replacement waybill ${exchangeRequest.ncmReplacementOrderId}.`,
+        notes: `NCM exchange collection for delivered replacement waybill ${exchangeRequest.ncmReplacementOrderId}.`,
       }, { client: tx });
     },
   });
@@ -2847,6 +2993,15 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
   ).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   const originalGross = totalOf(returnedItems);
   const replacementGross = totalOf(replacementItems);
+  const itemPriceDifference = replacementGross.minus(originalGross)
+    .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  const customerExchangeCharge = new Prisma.Decimal(String(exchangeRequest.customerExchangeCharge || 0))
+    .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  if (!customerExchangeCharge.isFinite() || customerExchangeCharge.isNegative()) {
+    throw new Error("Customer exchange charge must be a non-negative amount.");
+  }
+  const expectedSettlementAmount = itemPriceDifference.plus(customerExchangeCharge)
+    .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   const recordedOriginal = new Prisma.Decimal(String(exchangeRequest.originalTotalValue || 0)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   const recordedReplacement = new Prisma.Decimal(String(exchangeRequest.replacementTotalValue || 0)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   if (
@@ -2870,7 +3025,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
   };
   const originalAmounts = vatForGross(originalGross, originalVatRate);
   const legacyNcmUpgradeCollection = exchangeRequest.deliveryRoute === "NCM" &&
-    (replacementGross.minus(originalGross)).isPositive() &&
+    itemPriceDifference.isPositive() &&
     await client.distributorCashEvent?.findFirst?.({
       where: {
         orderExchangeRequestId: exchangeRequest.id,
@@ -2880,26 +3035,35 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
       select: { id: true },
     });
   const recordedCodAmount = new Prisma.Decimal(String(
-    exchangeRequest.priceDifferenceCodAmount ?? replacementGross.minus(originalGross),
+    exchangeRequest.priceDifferenceCodAmount ?? expectedSettlementAmount,
   )).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   const ncmUpgradeWaived = exchangeRequest.deliveryRoute === "NCM" &&
-    replacementGross.greaterThan(originalGross) &&
+    expectedSettlementAmount.isPositive() &&
     !legacyNcmUpgradeCollection;
   if (
     ncmUpgradeWaived &&
-    (recordedCodAmount.isNegative() || recordedCodAmount.greaterThan(replacementGross.minus(originalGross)))
+    (recordedCodAmount.isNegative() || recordedCodAmount.greaterThan(expectedSettlementAmount))
   ) {
-    throw new Error("Recorded NCM exchange COD must be between zero and the approved upgrade difference.");
+    throw new Error("Recorded NCM exchange COD must be between zero and the approved net customer exchange amount.");
   }
-  const accountingReplacementGross = ncmUpgradeWaived
-    ? originalGross.plus(recordedCodAmount)
-    : replacementGross;
+  const accountingProductDifference = ncmUpgradeWaived && itemPriceDifference.isPositive()
+    ? Prisma.Decimal.min(itemPriceDifference, recordedCodAmount)
+    : itemPriceDifference;
+  const accountingExchangeCharge = ncmUpgradeWaived
+    ? recordedCodAmount.minus(accountingProductDifference)
+    : customerExchangeCharge;
+  if (accountingExchangeCharge.isNegative() || accountingExchangeCharge.greaterThan(customerExchangeCharge)) {
+    throw new Error("Recorded NCM exchange COD produces an invalid exchange charge allocation.");
+  }
+  const accountingReplacementGross = originalGross.plus(accountingProductDifference);
   const replacementAmounts = vatForGross(accountingReplacementGross, replacementVatRate);
+  const exchangeChargeAmounts = vatForGross(accountingExchangeCharge, replacementVatRate);
   const revenueChange = replacementAmounts.net.minus(originalAmounts.net)
     .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-  const vatChange = replacementAmounts.vat.minus(originalAmounts.vat)
+  const exchangeChargeRevenue = exchangeChargeAmounts.net;
+  const vatChange = replacementAmounts.vat.minus(originalAmounts.vat).plus(exchangeChargeAmounts.vat)
     .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-  const grossChange = accountingReplacementGross.minus(originalGross)
+  const grossChange = accountingProductDifference.plus(accountingExchangeCharge)
     .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   const hasGrossIncrease = grossChange.greaterThan(0);
   const hasGrossDecrease = grossChange.lessThan(0);
@@ -2943,6 +3107,16 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
       debit: revenueChange.abs(),
       credit: 0,
       description: `Exchange price reduction for Order #${order.id.slice(-6)}`,
+      customerId: order.userId,
+      customerName,
+    });
+  }
+  if (exchangeChargeRevenue.isPositive()) {
+    lines.push({
+      mappingKey: "DELIVERY_REVENUE",
+      debit: 0,
+      credit: exchangeChargeRevenue,
+      description: `Customer exchange charge revenue for Order #${order.id.slice(-6)}`,
       customerId: order.userId,
       customerName,
     });
@@ -3005,7 +3179,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
       mappingKey: "DISTRIBUTOR_COD_RECEIVABLE",
       debit: grossChange,
       credit: 0,
-      description: `Distributor-collected exchange upgrade amount for Order #${order.id.slice(-6)}`,
+      description: `Distributor-collected exchange amount for Order #${order.id.slice(-6)}`,
       accountingPartyId: distributorParty?.id || null,
       customerId: order.userId,
       customerName,
@@ -3025,7 +3199,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
       mappingKey: "NCM_COD_RECEIVABLE",
       debit: grossChange,
       credit: 0,
-      description: `Exchange price upgrade COD receivable for Order #${order.id.slice(-6)}`,
+      description: `Exchange COD receivable for Order #${order.id.slice(-6)}`,
       customerId: order.userId,
       customerName,
     });
@@ -3034,7 +3208,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
       mappingKey: "DISTRIBUTOR_PAYABLE",
       debit: 0,
       credit: grossChange.abs(),
-      description: `Distributor-funded exchange downgrade refund for ${customerName}`,
+      description: `Distributor-funded exchange net refund for ${customerName}`,
       accountingPartyId: distributorParty.id,
       customerId: order.userId,
       customerName,
@@ -3174,7 +3348,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
           amount: grossChange,
           issueDate: transactionDate,
           idempotencyKey: `DISTRIBUTOR_COD_SALE:${sourceId}`,
-          notes: `Distributor-collected exchange upgrade amount for Order ${order.id}.`,
+          notes: `Distributor-collected exchange amount for Order ${order.id}.`,
         }, { client: tx });
         await tx.distributorCashEvent.updateMany({
           where: {
@@ -3200,7 +3374,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
           amount: grossChange,
           issueDate: transactionDate,
           idempotencyKey: `NCM_COD_SALE:${sourceId}`,
-          notes: `NCM exchange upgrade COD for replacement waybill ${exchangeRequest.ncmReplacementOrderId || "pending"}.`,
+          notes: `NCM exchange collection for replacement waybill ${exchangeRequest.ncmReplacementOrderId || "pending"}.`,
         }, { client: tx });
       }
       if (hasGrossDecrease && distributorParty) {
@@ -3214,7 +3388,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
           amount: refundAmount,
           issueDate: transactionDate,
           idempotencyKey: `DISTRIBUTOR_CUSTOMER_REFUND:${sourceId}`,
-          notes: `Distributor-paid customer exchange downgrade refund for Order ${order.id}.`,
+          notes: `Distributor-paid customer exchange net refund for Order ${order.id}.`,
         }, { client: tx });
         await tx.distributorCashEvent.updateMany({
           where: {

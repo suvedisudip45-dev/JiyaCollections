@@ -878,6 +878,7 @@ export const processSelfDeliveryReturn = async ({
   damageType = null,
   damageNotes = null,
   returnRequestId = null,
+  refundPayer: requestedRefundPayer,
   inspectionEvidenceUrl,
   actorContext = {},
   client = prisma,
@@ -920,6 +921,10 @@ export const processSelfDeliveryReturn = async ({
   });
   if (!approvedReturn) {
     throw fail("This return request is not approved for this distributor or has already been processed.", 409, "RETURN_NOT_APPROVED_FOR_DISTRIBUTOR");
+  }
+  const refundPayer = String(requestedRefundPayer || "").trim().toUpperCase();
+  if (!["ADMIN", "DISTRIBUTOR"].includes(refundPayer)) {
+    throw fail("Choose whether Admin or the distributor will pay the customer refund.", 400, "RETURN_REFUND_PAYER_REQUIRED");
   }
   if (typeof inspectionEvidenceUrl !== "string" || !/^https:\/\//i.test(inspectionEvidenceUrl)) {
     throw fail("A JPG or PNG return-goods evidence image is required.", 400, "RETURN_EVIDENCE_REQUIRED");
@@ -1178,7 +1183,8 @@ export const processSelfDeliveryReturn = async ({
         items: processedItems,
         totalRefundAmount,
         vatRefunded: Number(approvedReturn.vatRefunded || 0),
-        refundMethod: "PAYABLE",
+        refundPayer,
+        refundMethod: refundPayer === "ADMIN" ? "PAYABLE" : "PENDING",
         refundStatus: "PENDING",
         inventoryAction: hasDamagedItems ? "DAMAGED_WRITE_OFF" : "RESTOCKED",
         inspectionEvidenceUrl,
@@ -1202,20 +1208,22 @@ export const processSelfDeliveryReturn = async ({
         data: { inventoryAccountingJournalEntryId: inventoryAccountingJournalEntry.id },
       });
     }
-    const refundAccounting = await postAdminCustomerRefund({
-      client: tx,
-      returnRecord: customerReturn,
-    });
-    if (refundAccounting.journalEntry) {
-      customerReturn = await tx.customerReturn.update({
-        where: { id: customerReturn.id },
-        data: {
-          accountingJournalEntryId: refundAccounting.journalEntry.id,
-          ...(Number(approvedReturn.approvedRefundAmount ?? approvedReturn.totalRefundAmount ?? 0) > 0
-            ? { taxCreditNoteNumber: `CN-${refundAccounting.journalEntry.journalNumber}` }
-            : {}),
-        },
+    if (refundPayer === "ADMIN") {
+      const refundAccounting = await postAdminCustomerRefund({
+        client: tx,
+        returnRecord: customerReturn,
       });
+      if (refundAccounting.journalEntry) {
+        customerReturn = await tx.customerReturn.update({
+          where: { id: customerReturn.id },
+          data: {
+            accountingJournalEntryId: refundAccounting.journalEntry.id,
+            ...(Number(approvedReturn.approvedRefundAmount ?? approvedReturn.totalRefundAmount ?? 0) > 0
+              ? { taxCreditNoteNumber: `CN-${refundAccounting.journalEntry.journalNumber}` }
+              : {}),
+          },
+        });
+      }
     }
     const distributorProfile = await tx.distributor.findUnique({
       where: { id: distributorId },
@@ -1266,6 +1274,8 @@ export const processSelfDeliveryReturn = async ({
           items: processedItems,
           damageType,
           damageNotes,
+          refundPayer,
+          approvedRefundAmount: approvedReturn.approvedRefundAmount.toString(),
           inventoryAccountingJournalEntryId: inventoryAccountingJournalEntry?.id || null,
         },
         idempotencyKey: `RETURN:${customerReturn.id}:DISTRIBUTOR_RECEIVED`,
@@ -1309,6 +1319,7 @@ export const processSelfDeliveryReturn = async ({
           isFullyReturned,
           totalRefundAmount,
           approvedRefundAmount: approvedReturn.approvedRefundAmount.toString(),
+          refundPayer,
           hasDamagedItems,
           inventoryAction: customerReturn.inventoryAction,
           inventoryAccountingJournalEntryId: inventoryAccountingJournalEntry?.id || null,

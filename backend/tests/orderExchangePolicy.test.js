@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { isBeforeNcmHandoff } from "../services/orderCancellationService.js";
 import { calculateCustomerReturnRefundPolicy, decideCustomerReturnRequest, nextCustomerReturnNcmState, resolveCustomerReturnNcmState, returnItemsFromOrder, validateNcmReturnResponse } from "../services/customerReturnWorkflowService.js";
-import { applyExchangeNcmStatus, buildExchangeNcmReturnComment, decideCustomerExchangeRequest, isExchangeReturnReceiptConfirmed, listAdminExchangeRequests, mapExchangeNcmStatus, normalizeNcmExchangeCodAmount, reconcileCustomerExchange, registerNcmExchangeWaybills, requestHashFor, snapshotReplacementItems, snapshotRequestedItems, submitApprovedExchange, toAdminExchangeRequestDto } from "../services/orderExchangeService.js";
+import { applyExchangeNcmStatus, buildExchangeNcmReturnComment, calculateExchangeCancellationSettlement, decideCustomerExchangeRequest, dispatchExchangeOriginalItemToCustomer, isExchangeReturnReceiptConfirmed, listAdminExchangeRequests, mapExchangeNcmStatus, normalizeNcmExchangeCodAmount, reconcileCustomerExchange, recordExchangeReplacementRecovery, registerNcmExchangeWaybills, requestHashFor, resolveCustomerExchangeException, snapshotReplacementItems, snapshotRequestedItems, submitApprovedExchange, toAdminExchangeRequestDto } from "../services/orderExchangeService.js";
 import { getOriginalDeliveryDistributorId, resolveReturnExchangeRoute } from "../services/returnExchangeRouting.js";
 import { lockAndGetOrderReturnExchangeClaims } from "../services/returnExchangeClaims.js";
 import { canAutomaticallyCreateNcmExchange, compareNcmReplacementItems } from "../services/ncmExchangeReplacementVerification.js";
@@ -97,6 +97,151 @@ test("customer return fee is percentage of returned product value and excludes o
   assert.equal(policy.snapshot.approvedRefundAmount, "1350.00");
   assert.equal(policy.snapshot.originalDeliveryFeeRefunded, "0.00");
   assert.equal(policy.approvedRefundAmount.toFixed(2), "1350.00");
+});
+
+test("exchange-to-return settlement nets only verified exchange cash and preserves the correct party balances", () => {
+  assert.deepEqual(calculateExchangeCancellationSettlement({
+    approvedReturnRefund: "100.00",
+    verifiedExchangeSettlement: "50.00",
+  }), {
+    approvedReturnRefund: "100.00",
+    verifiedExchangeSettlement: "50.00",
+    customerPayableAmount: "150.00",
+    customerReceivableAmount: "0.00",
+    distributorPayableAmount: "0.00",
+    distributorReceivableAmount: "50.00",
+  });
+
+  assert.deepEqual(calculateExchangeCancellationSettlement({
+    approvedReturnRefund: "100.00",
+    verifiedExchangeSettlement: "-150.00",
+  }), {
+    approvedReturnRefund: "100.00",
+    verifiedExchangeSettlement: "-150.00",
+    customerPayableAmount: "0.00",
+    customerReceivableAmount: "50.00",
+    distributorPayableAmount: "150.00",
+    distributorReceivableAmount: "0.00",
+  });
+
+  assert.throws(
+    () => calculateExchangeCancellationSettlement({
+      approvedReturnRefund: "-1",
+      verifiedExchangeSettlement: "10",
+    }),
+    { code: "EXCHANGE_CANCELLATION_AMOUNT_INVALID" },
+  );
+});
+
+test("Admin can close an exchange with no physical handoff without inventory or GL posting", async (t) => {
+  const request = {
+    id: "exchange-unfulfilled",
+    status: "APPROVED_FOR_DISTRIBUTOR",
+    deliveryRoute: "DISTRIBUTOR",
+    cardId: null,
+    replacementStockReservedAt: null,
+    replacementStockReleasedAt: null,
+    replacementStockConsumedAt: null,
+    manufacturerReceivedAt: null,
+    inspectedAt: null,
+    replacementDeliveredAt: null,
+    replacementStatus: null,
+    returnPickupStatus: null,
+    ncmReturnOrderId: null,
+    ncmReplacementOrderId: null,
+    exchangeJournalEntryId: null,
+  };
+  let persistedRequest = { ...request };
+  const events = [];
+  const tx = {
+    orderExchangeRequest: {
+      findUnique: async () => ({ ...persistedRequest, order: { deliveryOrder: null } }),
+      updateMany: async ({ where, data }) => {
+        assert.equal(where.id, request.id);
+        persistedRequest = { ...persistedRequest, ...data };
+        return { count: 1 };
+      },
+    },
+    distributorCashEvent: { findMany: async () => [] },
+    orderExchangeEvent: {
+      create: async ({ data }) => {
+        events.push(data);
+        return data;
+      },
+    },
+    systemAuditOutbox: { create: async ({ data }) => ({ id: data.id }) },
+  };
+  stubMethod(t, prisma, "$transaction", async (callback) => callback(tx));
+
+  const result = await resolveCustomerExchangeException({
+    requestId: request.id,
+    adminId: "admin-1",
+    actorContext: { actorId: "admin-1", actorRole: "ADMIN" },
+    action: "CLOSE_UNFULFILLED",
+    reason: "Customer did not hand over item",
+  });
+
+  assert.equal(result.request.status, "CLOSED_UNFULFILLED");
+  assert.equal(events[0].eventType, "CLOSED_UNFULFILLED");
+  assert.equal(events[0].metadata.accountingEffect, "NONE");
+  assert.equal(persistedRequest.replacementStockReleasedAt, null);
+});
+
+test("Admin replacement recovery requires the exact approved SKU quantities", async (t) => {
+  const request = {
+    id: "exchange-recovery-mismatch",
+    status: "IN_PROGRESS",
+    deliveryRoute: "DISTRIBUTOR",
+    distributorId: "dist-1",
+    replacementStockConsumedAt: new Date(),
+    replacementStockRecoveredAt: null,
+    replacementDeliveredAt: null,
+    replacementStatus: "DISPATCHED",
+    replacementItems: [{ productId: "product-1", size: "M", color: "Black", quantity: 1 }],
+    items: [],
+  };
+  stubMethod(t, prisma, "$transaction", (callback) => callback({
+    orderExchangeRequest: { findUnique: async () => request },
+  }));
+
+  await assert.rejects(
+    recordExchangeReplacementRecovery({
+      requestId: request.id,
+      adminId: "admin-1",
+      items: [{ productId: "product-1", size: "M", color: "Black", quantity: 2, condition: "GOOD" }],
+      reason: "Received returned replacement",
+      evidenceReference: "REC-123",
+    }),
+    (error) => error.code === "EXCHANGE_CUSTODY_QUANTITY_MISMATCH" && error.status === 409,
+  );
+});
+
+test("Admin cannot send the original exchange item back before recovering a dispatched replacement", async (t) => {
+  const request = {
+    id: "exchange-return-recovery-required",
+    status: "INSPECTED",
+    deliveryRoute: "DISTRIBUTOR",
+    returnItemHoldAt: new Date(),
+    replacementStockConsumedAt: new Date(),
+    replacementStockRecoveredAt: null,
+    replacementDeliveredAt: null,
+    replacementStatus: "DISPATCHED",
+    exchangeJournalEntryId: null,
+  };
+  stubMethod(t, prisma, "$transaction", (callback) => callback({
+    orderExchangeRequest: { findUnique: async () => request },
+  }));
+
+  await assert.rejects(
+    dispatchExchangeOriginalItemToCustomer({
+      requestId: request.id,
+      adminId: "admin-1",
+      deliveryMode: "SELF_DELIVERY",
+      trackingReference: "LOCAL-123",
+      reason: "Returning old item to customer",
+    }),
+    (error) => error.code === "EXCHANGE_REPLACEMENT_RECOVERY_REQUIRED" && error.status === 409,
+  );
 });
 
 test("completed logistics creates one payable to the selected provider", async () => {
@@ -474,6 +619,86 @@ test("NCM replacement delivery is held until the replacement plan is verified", 
   assert.equal(events[0].eventType, "NCM_REPLACEMENT_DELIVERY_HELD_UNVERIFIED");
 });
 
+test("new NCM exchange stock is consumed when the replacement enters carrier custody", async (t) => {
+  const request = {
+    id: "exchange-ledger-ncm",
+    orderId: "order-ledger-ncm",
+    status: "IN_PROGRESS",
+    deliveryRoute: "NCM",
+    ncmReplacementOrderId: 12422,
+    ncmReplacementVerificationStatus: "VERIFIED",
+    replacementStatus: "PICKUP_PENDING",
+    replacementDeliveredAt: null,
+    replacementStockReservedAt: new Date("2026-10-16T08:00:00.000Z"),
+    replacementStockConsumedAt: null,
+    replacementInventorySource: "DISTRIBUTOR_LEDGER",
+    replacementItems: [{ productId: "product-1", size: "M", color: "Black", quantity: 1 }],
+    items: [{ productId: "product-1", size: "S", color: "Red", quantity: 1 }],
+  };
+  const movements = [];
+  let updateData;
+  const tx = {
+    orderExchangeRequest: {
+      findUnique: async () => ({ ...request }),
+      update: async ({ data }) => {
+        updateData = data;
+        return { ...request, ...data };
+      },
+    },
+    orderExchangeEvent: {
+      findFirst: async () => ({
+        metadata: {
+          replacementReservations: [{
+            inventorySkuId: "replacement-sku-1",
+            locationId: "distributor-location-1",
+            quantity: 1,
+          }],
+        },
+      }),
+      create: async ({ data }) => data,
+    },
+    inventorySku: {
+      findUnique: async () => ({
+        productId: "product-1",
+        sizeKey: "m",
+        colorKey: "black",
+        isActive: true,
+      }),
+    },
+    inventoryBalance: {
+      findUnique: async () => ({ id: "balance-1", quantityOnHand: 2, reservedQuantity: 1 }),
+      updateMany: async () => ({ count: 1 }),
+      findMany: async () => [],
+    },
+    inventoryLedgerEntry: {
+      create: async ({ data }) => {
+        movements.push(data);
+        return data;
+      },
+    },
+    product: {
+      findUnique: async () => ({ id: "product-1", variants: [], stockQuantity: 2 }),
+      update: async ({ data }) => ({ id: "product-1", ...data }),
+    },
+  };
+  stubMethod(t, prisma.orderExchangeRequest, "findFirst", async () => request);
+  stubMethod(t, prisma, "$transaction", async (callback) => callback(tx));
+
+  const applied = await applyExchangeNcmStatus({
+    ncmOrderId: request.ncmReplacementOrderId,
+    status: "In Transit",
+    timestamp: "2026-10-16T10:00:00.000Z",
+    postExchangeCod: async () => null,
+  });
+
+  assert.equal(applied, true);
+  assert.equal(updateData.replacementStatus, "IN_TRANSIT");
+  assert.equal(updateData.replacementStockConsumedAt.toISOString(), "2026-10-16T10:00:00.000Z");
+  assert.equal(movements.length, 1);
+  assert.equal(movements[0].movementType, "FULFILLMENT");
+  assert.equal(movements[0].referenceType, "EXCHANGE");
+});
+
 test("Admin NCM exchange reconciliation replays both complete histories oldest-first", async (t) => {
   const attemptedAt = new Date("2026-10-16T08:00:00.000Z");
   let request = {
@@ -757,10 +982,12 @@ test("NCM exchange approval keeps the original bill without requiring a replacem
     adminId: "admin-1",
     decision: "APPROVE",
     reason: "Approved after review",
+    customerExchangeCharge: "0.00",
   });
 
   assert.equal(result.request.status, "APPROVED");
   assert.equal(result.ncmSubmission, "AWAITING_DISTRIBUTOR_SETTLEMENT");
+  assert.equal(updatedRequest.customerExchangeCharge.toFixed(2), "0.00");
   assert.equal(updatedRequest.settlementDistributorId, "dist-1");
   assert.equal(updatedRequest.replacementPaperBillNumber, undefined);
   assert.equal(decisionEvent.metadata.replacementPaperBillNumber, undefined);
@@ -777,6 +1004,7 @@ test("NCM exchange downgrade approval defers carrier submission until the distri
     deliveryRoute: null,
     status: "REQUESTED",
     priceDifference: new Prisma.Decimal("-125.00"),
+    customerExchangeCharge: new Prisma.Decimal("25.00"),
     replacementStockReservedAt: null,
     replacementStockReleasedAt: null,
     items: [{ productId: "product-1", size: "M", color: "Black", quantity: 1 }],
@@ -790,6 +1018,7 @@ test("NCM exchange downgrade approval defers carrier submission until the distri
   };
   let updateData;
   let distributorLookupId;
+  const inventoryReservations = [];
   let findRequestCount = 0;
   stubMethod(t, prisma, "$transaction", (callback) => callback({
     orderExchangeRequest: {
@@ -823,7 +1052,24 @@ test("NCM exchange downgrade approval defers carrier submission until the distri
       },
     },
     shippingConfig: { findFirst: async () => ({ ncmExchangeSettlementRate: 45 }) },
-    orderExchangeEvent: { create: async () => ({ id: "event-1" }) },
+    inventorySku: {
+      findUnique: async () => ({ id: "replacement-sku-1", isActive: true }),
+    },
+    inventoryBalance: {
+      findMany: async () => [{
+        id: "balance-1",
+        locationId: "distributor-location-1",
+        quantityOnHand: 5,
+        reservedQuantity: 0,
+      }],
+      updateMany: async (args) => {
+        inventoryReservations.push(args);
+        return { count: 1 };
+      },
+    },
+    orderExchangeEvent: {
+      create: async ({ data }) => ({ id: "event-1", ...data }),
+    },
   }));
 
   const result = await decideCustomerExchangeRequest({
@@ -831,6 +1077,7 @@ test("NCM exchange downgrade approval defers carrier submission until the distri
     adminId: "admin-1",
     decision: "APPROVE",
     reason: "Approved after review",
+    customerExchangeCharge: "25.00",
   });
 
   assert.equal(result.request.status, "APPROVED");
@@ -839,6 +1086,10 @@ test("NCM exchange downgrade approval defers carrier submission until the distri
   assert.equal(distributorLookupId, "original-distributor");
   assert.equal(updateData.distributorId, "original-distributor");
   assert.equal(updateData.settlementDistributorId, "original-distributor");
+  assert.equal(updateData.customerExchangeCharge.toFixed(2), "25.00");
+  assert.equal(updateData.priceDifferenceSettlement, "DISTRIBUTOR_PAYABLE");
+  assert.equal(updateData.replacementInventorySource, "DISTRIBUTOR_LEDGER");
+  assert.equal(inventoryReservations.length, 1);
 });
 
 test("manual NCM waybill registration is blocked until an exact downgrade refund is verified", async (t) => {
@@ -849,11 +1100,18 @@ test("manual NCM waybill registration is blocked until an exact downgrade refund
     deliveryRoute: "NCM",
     settlementDistributorId: "dist-1",
     priceDifference: new Prisma.Decimal("-125.00"),
+    customerExchangeCharge: new Prisma.Decimal("25.00"),
     order: { deliveryOrder: { ncmOrderId: 1234 } },
   };
+  let requiredRefundAmount;
   stubMethod(t, prisma, "$transaction", (callback) => callback({
     orderExchangeRequest: { findUnique: async () => request },
-    distributorCashEvent: { findFirst: async () => null },
+    distributorCashEvent: {
+      findFirst: async ({ where }) => {
+        requiredRefundAmount = where.amount;
+        return null;
+      },
+    },
   }));
 
   await assert.rejects(
@@ -867,6 +1125,7 @@ test("manual NCM waybill registration is blocked until an exact downgrade refund
     }),
     { code: "EXCHANGE_PAYMENT_NOT_VERIFIED" },
   );
+  assert.equal(requiredRefundAmount.toFixed(2), "100.00");
 });
 
 test("NCM exchange submission records the replacement COD before calling NCM", async (t) => {
@@ -1166,6 +1425,7 @@ test("admin approval routes a manufacturer-less self-delivery exchange to its di
     distributorId: "dist-1",
     deliveryRoute: "DISTRIBUTOR",
     status: "REQUESTED",
+    priceDifference: new Prisma.Decimal("-15.00"),
     replacementStockReservedAt: null,
     replacementStockReleasedAt: null,
     replacementItems: [{ productId: "product-1", size: "M", color: "Black", quantity: 1 }],
@@ -1212,12 +1472,15 @@ test("admin approval routes a manufacturer-less self-delivery exchange to its di
     adminId: "admin-1",
     decision: "APPROVE",
     reason: "Approved after review",
+    customerExchangeCharge: "20.00",
   });
 
   assert.equal(result.request.status, "APPROVED_FOR_DISTRIBUTOR");
   assert.equal(result.ncmSubmission, null);
   assert.equal(updateData.deliveryRoute, "DISTRIBUTOR");
   assert.equal(updateData.distributorId, "dist-1");
+  assert.equal(updateData.customerExchangeCharge.toFixed(2), "20.00");
+  assert.equal(updateData.priceDifferenceSettlement, "DISTRIBUTOR_COD");
   assert.ok(updateData.replacementStockReservedAt instanceof Date);
   assert.equal(Object.hasOwn(updateData, "ncmChargePayer"), false);
   assert.equal(updateData.logisticsSettlementAmount, 29);

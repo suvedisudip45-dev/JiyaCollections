@@ -86,7 +86,24 @@ const CustomerReturnRequestsPanel = ({ token }) => {
         const canResolve = isNcmRoute && (record.lifecycleStatus === "NCM_SUBMISSION_UNKNOWN" || (
           record.lifecycleStatus === "SUBMITTING" && Date.now() - new Date(record.ncmSubmissionAttemptedAt || 0).getTime() >= 120000
         ));
+        const hasNoHandover = !record.manufacturerReceivedAt && !record.distributorReceivedAt && !record.returnPickupCompletedAt;
+        const canResolvePickupException = hasNoHandover && [
+          "APPROVED_BY_ADMIN",
+          "DISTRIBUTOR_RETURN_PENDING",
+          "DISTRIBUTOR_RETURN_PROCESSING",
+          "NCM_RETURN_INITIATED",
+          "RETURN_IN_TRANSIT",
+        ].includes(record.lifecycleStatus);
+        const canCloseUnfulfilled = canResolvePickupException &&
+          (!isNcmRoute || ["PICKUP_FAILED", "CANCELLED"].includes(String(record.returnPickupStatus || "").toUpperCase()));
         const items = Array.isArray(record.items) ? record.items : [];
+        const adjustmentRequest = [...(record.events || [])].reverse()
+          .find((event) => event.eventType === "DISTRIBUTOR_REFUND_ADJUSTMENT_REQUESTED");
+        const adjustmentReview = [...(record.events || [])].reverse()
+          .find((event) => (
+            ["DISTRIBUTOR_REFUND_ADJUSTMENT_APPROVED", "DISTRIBUTOR_REFUND_ADJUSTMENT_REJECTED"].includes(event.eventType) &&
+            event.metadata?.adjustmentRequestEventId === adjustmentRequest?.id
+          ));
         const requestEvent = record.events?.find((event) => ["REQUESTED", "AUTO_APPROVED_BY_POLICY"].includes(event.eventType));
         const requestedBy = requestEvent?.metadata?.requestedByRole || requestEvent?.actorRole || "UNKNOWN";
         const marketingCardReward = requestEvent?.metadata?.marketingCardReward;
@@ -157,10 +174,18 @@ const CustomerReturnRequestsPanel = ({ token }) => {
               <div className="mt-2 grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-4">
                 <p><span className="text-slate-400">Original invoice</span><br /><span className="font-semibold text-slate-800">{money(record.order?.amount)} · {formatOrderDate(record.order?.date)}</span></p>
                 <p><span className="text-slate-400">Approved return amount</span><br /><span className="font-semibold text-slate-800">{money(record.approvedRefundAmount ?? record.totalRefundAmount)}</span></p>
+                <p><span className="text-slate-400">Refund payer</span><br /><span className="font-semibold text-slate-800">{readable(record.refundPayer || "ADMIN")}</span></p>
                 <p><span className="text-slate-400">Route / logistics</span><br /><span className="font-semibold text-slate-800">{isNcmRoute ? "NCM Courier" : isDistributorRoute ? "Distributor Self-Delivery" : "Unconfirmed"} · {money(record.ncmDeliveryCharge ?? record.logisticsSettlementAmount)}</span><br /><span className="text-slate-500">Carrier charge: merchant payable</span></p>
                 <p><span className="text-slate-400">Refund status</span><br /><span className="font-semibold text-slate-800">{readable(record.refundStatus)}</span></p>
               </div>
+              {adjustmentRequest && (
+                <p className="mt-2 text-xs text-slate-700">
+                  Distributor adjustment request: {money(adjustmentRequest.metadata?.proposedAmount)} · {adjustmentRequest.metadata?.adjustmentReason || adjustmentRequest.reason || "No reason recorded"}
+                  {adjustmentReview && <> · Admin {readable(adjustmentReview.eventType)}: {adjustmentReview.reason || "No review reason recorded"}</>}
+                </p>
+              )}
               {Number(record.approvedRefundAmount ?? record.totalRefundAmount ?? 0) > 0
+                && record.refundPayer !== "DISTRIBUTOR"
                 && ["REFUND_PENDING", "REFUNDED"].includes(record.lifecycleStatus) && (
                   <Link
                     to={`/payables?search=${encodeURIComponent(`RMA #${record.id.slice(0, 8)}`)}`}
@@ -185,6 +210,37 @@ const CustomerReturnRequestsPanel = ({ token }) => {
               {items.map((item, index) => <p key={`${item.productId}-${index}`}>{item.name} · {item.size || "One size"}{item.color ? ` · ${item.color}` : ""} · Qty {item.quantity} · Refund estimate {money(item.refundAmount)}</p>)}
             </div>
             {isNcmRoute && record.ncmSubmissionError && <p className="rounded-md border border-rose-200 bg-rose-50 p-2 text-xs text-rose-800">NCM response: {record.ncmSubmissionError}</p>}
+            {record.lifecycleStatus === "DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW" && (
+              <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-xs">
+                <p className="font-bold text-amber-950">Distributor refund adjustment requires Admin approval before the customer is paid.</p>
+                <p>
+                  Current approved: {money(record.approvedRefundAmount)} · Requested: {money(adjustmentRequest?.metadata?.proposedAmount)}
+                </p>
+                <p>Distributor reason: {adjustmentRequest?.metadata?.adjustmentReason || adjustmentRequest?.reason || "Not recorded"}</p>
+                <input
+                  value={note}
+                  onChange={(event) => setDecisionNotes({ ...decisionNotes, [record.id]: event.target.value })}
+                  className="w-full border border-amber-300 rounded-md px-3 py-2 text-xs"
+                  placeholder="Admin review reason (required)"
+                />
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    disabled={busyId === record.id || note.trim().length < 3}
+                    onClick={() => postAction(record.id, "distributor-refund-adjustment-review", { decision: "APPROVE", reviewNotes: note }, "Refund adjustment approved; distributor may now pay the approved amount")}
+                    className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-bold disabled:opacity-50"
+                  >
+                    Approve adjusted amount
+                  </button>
+                  <button
+                    disabled={busyId === record.id || note.trim().length < 3}
+                    onClick={() => postAction(record.id, "distributor-refund-adjustment-review", { decision: "REJECT", reviewNotes: note }, "Refund adjustment rejected; original approved amount remains")}
+                    className="px-3 py-2 rounded-md bg-rose-700 text-white text-xs font-bold disabled:opacity-50"
+                  >
+                    Reject adjustment
+                  </button>
+                </div>
+              </div>
+            )}
             {isNcmRoute && record.ncmAttempts?.length > 0 && (
               <details className="text-[11px] text-slate-600">
                 <summary className="cursor-pointer font-semibold">NCM attempt history ({record.ncmAttempts.length})</summary>
@@ -228,6 +284,37 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                 <button disabled={busyId === record.id || resolution.reason.trim().length < 5} onClick={() => postAction(record.id, "resolve-ncm", resolution, "NCM return outcome recorded")} className="px-3 py-2 rounded-md bg-orange-800 text-white text-xs font-bold disabled:opacity-50">Resolve NCM outcome</button>
               </div>
             )}
+            {canResolvePickupException && (
+              <div className="space-y-2 rounded-md border border-orange-200 bg-orange-50 p-3">
+                <p className="text-xs font-semibold text-orange-950">
+                  No product handover is recorded. Retry keeps the return open; closing is allowed only after NCM confirms a failed/cancelled pickup.
+                </p>
+                <input
+                  value={note}
+                  onChange={(event) => setDecisionNotes({ ...decisionNotes, [record.id]: event.target.value })}
+                  className="w-full border border-orange-300 rounded-md px-3 py-2 text-xs"
+                  placeholder="Admin action and evidence note (required)"
+                />
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    disabled={busyId === record.id || note.trim().length < 5}
+                    onClick={() => postAction(record.id, "exception-resolution", { action: "RETRY", reason: note }, "Pickup retry recorded; the return remains open")}
+                    className="px-3 py-2 rounded-md bg-blue-800 text-white text-xs font-bold disabled:opacity-50"
+                  >
+                    Record retry
+                  </button>
+                  {canCloseUnfulfilled && (
+                    <button
+                      disabled={busyId === record.id || note.trim().length < 5}
+                      onClick={() => postAction(record.id, "exception-resolution", { action: "CLOSE_UNFULFILLED", reason: note }, "Return closed as unfulfilled; no refund or inventory posting was made")}
+                      className="px-3 py-2 rounded-md border border-rose-300 text-rose-800 text-xs font-bold disabled:opacity-50"
+                    >
+                      Close unfulfilled
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
             {isNcmRoute && record.ncmReturnOrderId && (
               <button
                 disabled={busyId === record.id}
@@ -246,7 +333,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                 <button disabled={busyId === record.id || (inspection.result !== "RESTOCKABLE" && inspection.notes.trim().length < 5)} onClick={() => postAction(record.id, "inspection", inspection, "Return inspection recorded")} className="px-3 py-2 rounded-md bg-slate-900 text-white text-xs font-bold disabled:opacity-50">Record inspection</button>
               </div>
             )}
-            {record.lifecycleStatus === "REFUND_PENDING" && (
+            {record.lifecycleStatus === "REFUND_PENDING" && record.refundPayer !== "DISTRIBUTOR" && (
               <button disabled={busyId === record.id} onClick={() => postAction(record.id, "refunded", {}, "Return refund completed")} className="px-3 py-2 rounded-md border border-emerald-300 text-emerald-800 text-xs font-bold disabled:opacity-50">
                 {Number(record.approvedRefundAmount ?? record.totalRefundAmount ?? 0) > 0 ? "Confirm payable settled" : "Complete return (no refund due)"}
               </button>

@@ -1122,12 +1122,15 @@ export const DistributorExchangesSection = ({ distributorId, token }) => (
     endpoint={`${backendUrl}/api/admin/distributors/${distributorId}/exchanges`}
     responseKey="exchanges"
     token={token}
-    renderRecord={(record) => (
-      <div className="flex flex-wrap justify-between gap-3">
-        <div><p className="font-semibold text-slate-900">Exchange {record.id}</p><p className="mt-1 text-xs text-slate-500">Order {record.orderId} · {record.customer?.name || record.customerName} · {record.customer?.phone || record.customerPhone || "No phone"}</p><p className="mt-1 text-xs text-slate-600">Reason: {record.reasonCode} {record.reasonDetails ? `· ${record.reasonDetails}` : ""}</p><p className="mt-1 text-xs text-slate-500">Items: {listText(record.items)} · Replacement: {listText(record.replacementItems)}</p>{record.events?.[0] && <p className="mt-2 text-xs text-slate-500">Latest: {record.events[0].eventType} · {record.events[0].toStatus || "—"} · {dateText(record.events[0].occurredAt)}</p>}</div>
-        <div className="text-right"><p className="text-xs font-bold uppercase text-slate-700">{record.status}</p><p className="mt-1 text-xs text-slate-500">Price difference {amountText(record.priceDifference)}</p><p className="mt-1 text-xs text-slate-500">Created {dateText(record.createdAt)}</p></div>
-      </div>
-    )}
+    renderRecord={(record) => {
+      const settlementAmount = Number(record.priceDifference || 0) + Number(record.customerExchangeCharge || 0);
+      return (
+        <div className="flex flex-wrap justify-between gap-3">
+          <div><p className="font-semibold text-slate-900">Exchange {record.id}</p><p className="mt-1 text-xs text-slate-500">Order {record.orderId} · {record.customer?.name || record.customerName} · {record.customer?.phone || record.customerPhone || "No phone"}</p><p className="mt-1 text-xs text-slate-600">Reason: {record.reasonCode} {record.reasonDetails ? `· ${record.reasonDetails}` : ""}</p><p className="mt-1 text-xs text-slate-500">Items: {listText(record.items)} · Replacement: {listText(record.replacementItems)}</p>{record.events?.[0] && <p className="mt-2 text-xs text-slate-500">Latest: {record.events[0].eventType} · {record.events[0].toStatus || "—"} · {dateText(record.events[0].occurredAt)}</p>}</div>
+          <div className="text-right"><p className="text-xs font-bold uppercase text-slate-700">{record.status}</p><p className="mt-1 text-xs text-slate-500">Item difference {amountText(record.priceDifference)} · Charge {amountText(record.customerExchangeCharge)}</p><p className="mt-1 text-xs text-slate-500">{settlementAmount > 0 ? `Customer due ${amountText(settlementAmount)}` : settlementAmount < 0 ? `Customer refund ${amountText(Math.abs(settlementAmount))}` : "No customer collection/refund"}</p><p className="mt-1 text-xs text-slate-500">Created {dateText(record.createdAt)}</p></div>
+        </div>
+      );
+    }}
     emptyMessage="No exchange activity is recorded for this distributor."
   />
 );

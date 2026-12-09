@@ -410,6 +410,36 @@ test("falls back to the handler when Redis is unavailable", async () => {
   assert.equal(await cache.invalidatePortalNotificationCaches(), false);
 });
 
+test("does not block database responses while a Redis connection is pending", async () => {
+  const client = new FakeRedisClient({ isReady: false });
+  client.isOpen = false;
+  let connectCalls = 0;
+  let completeConnection;
+  client.connect = () => {
+    connectCalls += 1;
+    return new Promise((resolve) => {
+      completeConnection = () => {
+        client.isReady = true;
+        client.isOpen = true;
+        resolve();
+      };
+    });
+  };
+  const cache = createCache(client);
+  let handlerCalls = 0;
+  const response = await callMiddleware(cache.middleware("product-list"), {
+    handler: (_req, res) => res.json({ success: true, call: ++handlerCalls }),
+  });
+
+  assert.deepEqual(response, { success: true, call: 1 });
+  assert.equal(handlerCalls, 1);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(connectCalls, 1);
+  completeConnection();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(client.isReady, true);
+});
+
 test("caches logged-in carts privately with a 72-hour TTL and per-user revisions", async () => {
   const client = new FakeRedisClient();
   const cache = createCache(client);

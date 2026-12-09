@@ -6,7 +6,7 @@ import {
   submitDistributorExchangePaymentEvidence,
 } from "../services/distributorExchangePaymentService.js";
 
-const createHarness = (priceDifference = "250.00", deliveryRoute = "NCM") => {
+const createHarness = (priceDifference = "250.00", deliveryRoute = "NCM", customerExchangeCharge = "0.00") => {
   const state = {
     request: {
       id: "exchange-1",
@@ -15,6 +15,7 @@ const createHarness = (priceDifference = "250.00", deliveryRoute = "NCM") => {
       settlementDistributorId: deliveryRoute === "NCM" ? "dist-1" : null,
       status: deliveryRoute === "DISTRIBUTOR" ? "APPROVED_FOR_DISTRIBUTOR" : "NCM_CREATED",
       priceDifference: new Prisma.Decimal(priceDifference),
+      customerExchangeCharge: new Prisma.Decimal(customerExchangeCharge),
       exchangeJournalEntryId: "journal-1",
     },
     cashEvents: [],
@@ -78,9 +79,9 @@ const submit = (client, overrides = {}) => submitDistributorExchangePaymentEvide
 });
 
 test("NCM exchange upgrade evidence is rejected because NCM collects the difference as COD", async () => {
-  const { state, client } = createHarness();
+  const { state, client } = createHarness("250.00", "NCM", "25.00");
   await assert.rejects(
-    () => submit(client),
+    () => submit(client, { amount: "275.00" }),
     (error) => error.code === "EXCHANGE_UPGRADE_COLLECTED_BY_NCM",
   );
   assert.equal(state.cashEvents.length, 0);
@@ -88,20 +89,21 @@ test("NCM exchange upgrade evidence is rejected because NCM collects the differe
 });
 
 test("NCM exchange downgrade evidence records a distributor-paid customer refund", async () => {
-  const { state, client } = createHarness("-175.50");
-  const result = await submit(client, { amount: "175.50" });
+  const { state, client } = createHarness("-175.50", "NCM", "25.50");
+  const result = await submit(client, { amount: "150.00" });
   assert.equal(result.cashEvent.eventType, "EXCHANGE_DOWNGRADE_REFUND");
-  assert.equal(result.cashEvent.amount.toFixed(2), "175.50");
+  assert.equal(result.cashEvent.amount.toFixed(2), "150.00");
   assert.equal(state.request.settlementDistributorId, "dist-1");
 });
 
 test("self-delivery exchange price-difference evidence is exact, audited, and Admin-verifiable", async () => {
-  const { state, client } = createHarness("75.00", "DISTRIBUTOR");
+  const { state, client } = createHarness("75.00", "DISTRIBUTOR", "25.00");
   const submitted = await submit(client, {
-    amount: "75.00",
+    amount: "100.00",
     idempotencyKey: "self-delivery-exchange-payment",
   });
   assert.equal(submitted.cashEvent.eventType, "EXCHANGE_UPGRADE_COLLECTION");
+  assert.equal(submitted.cashEvent.amount.toFixed(2), "100.00");
   assert.equal(submitted.cashEvent.status, "PENDING_VERIFICATION");
   assert.equal(state.request.distributorId, "dist-1");
 
@@ -114,6 +116,18 @@ test("self-delivery exchange price-difference evidence is exact, audited, and Ad
   });
   assert.equal(reviewed.decision, "VERIFIED");
   assert.equal(state.cashEvents[0].status, "VERIFIED");
+});
+
+test("exchange charge offsets downgrade refunds and is included in the exact distributor payout amount", async () => {
+  const { state, client } = createHarness("-175.50", "DISTRIBUTOR", "25.50");
+  const result = await submit(client, {
+    amount: "150.00",
+    idempotencyKey: "self-delivery-net-refund",
+  });
+
+  assert.equal(result.cashEvent.eventType, "EXCHANGE_DOWNGRADE_REFUND");
+  assert.equal(result.cashEvent.amount.toFixed(2), "150.00");
+  assert.equal(state.cashEvents.length, 1);
 });
 
 test("Admin can verify distributor payment evidence and link an existing accounting document", async () => {
