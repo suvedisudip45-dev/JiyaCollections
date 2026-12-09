@@ -7,6 +7,17 @@ import { backendUrl, currency } from "../App";
 
 const money = (value) => `${currency}${Number(value || 0).toLocaleString("en-NP")}`;
 const readable = (value) => String(value || "").replace(/_/g, " ");
+const addressLabel = (value) => {
+  if (!value) return "Address not recorded";
+  if (typeof value !== "object") return String(value);
+  return [
+    value.ncmCoveredArea,
+    value.street || value.address,
+    value.city,
+    value.district,
+    value.province,
+  ].filter(Boolean).join(", ") || "Address not recorded";
+};
 const formatOrderDate = (date) => date ? new Date(Number(date)).toLocaleDateString() : "Not recorded";
 const periodLabel = (journalEntry) => journalEntry
   ? `${journalEntry.accountingPeriod?.periodName || "Period unavailable"}${journalEntry.fiscalYear?.name ? ` ${journalEntry.fiscalYear.name}` : ""}`
@@ -19,6 +30,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
   const [decisionNotes, setDecisionNotes] = useState({});
   const [inspections, setInspections] = useState({});
   const [resolutions, setResolutions] = useState({});
+  const [ncmHandoffMethods, setNcmHandoffMethods] = useState({});
 
   const fetchReturns = useCallback(async () => {
     try {
@@ -80,7 +92,11 @@ const CustomerReturnRequestsPanel = ({ token }) => {
         const resolution = resolutions[record.id] || {
           outcome: "FOUND",
           reason: "",
+          ncmOrderId: "",
         };
+        const latestNcmAttempt = (record.ncmAttempts || []).slice(-1)[0];
+        const requiresReturnWaybillId = latestNcmAttempt?.operation === "CREATE_RETURN_ORDER";
+        const ncmHandoffMethod = ncmHandoffMethods[record.id] || "DOORSTEP_PICKUP";
         const isNcmRoute = record.deliveryRoute === "NCM";
         const isDistributorRoute = record.deliveryRoute === "DISTRIBUTOR";
         const canResolve = isNcmRoute && (record.lifecycleStatus === "NCM_SUBMISSION_UNKNOWN" || (
@@ -124,15 +140,21 @@ const CustomerReturnRequestsPanel = ({ token }) => {
               </p>
               <p className="mt-1">
                 {isNcmRoute
-                  ? "After approval, the app calls NCM's vendor-return API for the original delivery order. NCM return-status updates are then tracked against that same order; no new waybill is created."
+                  ? "After approval, a separate NCM shipment is booked from the customer's return location to the original distributor. Choose NCM doorstep pickup or customer drop-off at an NCM branch; Admin continues to handle the refund separately."
                   : isDistributorRoute
                     ? `Approval assigns the return to distributor ${record.distributorId || "(profile unavailable)"} for customer pickup, receipt, QA, and inventory/refund processing.`
                     : "The original delivery route is not recorded on this request. Verify the delivered order route before approving."}
               </p>
               {isNcmRoute && returnDistributor && (
                 <p className="mt-2">
-                  <span className="font-semibold">Return receiving distributor:</span>{" "}
-                  {returnDistributor.name || "Distributor profile unavailable"}
+                  <span className="font-semibold">Return recipient:</span>{" "}
+                  {returnDistributor.name || "Distributor profile unavailable"} · {returnDistributor.pickupAddress || addressLabel(returnDistributor)}
+                </p>
+              )}
+              {isNcmRoute && (
+                <p className="mt-1">
+                  <span className="font-semibold">Customer return origin:</span>{" "}
+                  {addressLabel(record.order?.address)}
                 </p>
               )}
             </div>
@@ -162,11 +184,11 @@ const CustomerReturnRequestsPanel = ({ token }) => {
               <p><span className="text-slate-400">Cause</span><br /><span className="text-slate-800">{record.reason}</span></p>
               {isNcmRoute && <>
                 <p><span className="text-slate-400">NCM original order ID</span><br /><span className="font-mono text-slate-800">{record.originalNcmOrderId || "Not linked"}</span></p>
-                <p><span className="text-slate-400">Return-marked NCM order</span><br /><span className="font-mono text-slate-800">{record.ncmReturnOrderId || "Not submitted"}</span></p>
-                <p><span className="text-slate-400">NCM return request</span><br /><span className="font-semibold text-slate-800">{record.ncmReturnOrderId ? "Vendor return confirmed" : "Not confirmed"}</span></p>
+                <p><span className="text-slate-400">NCM return shipment order</span><br /><span className="font-mono text-slate-800">{record.ncmReturnOrderId || "Not booked"}</span></p>
+                <p><span className="text-slate-400">NCM shipment booking</span><br /><span className="font-semibold text-slate-800">{record.ncmReturnOrderId ? "New waybill booked" : "Not booked"}</span></p>
                 <p><span className="text-slate-400">NCM pickup status</span><br /><span className="font-semibold text-slate-800">{readable(record.returnPickupStatus || "AWAITING_PICKUP")}</span></p>
                 <p><span className="text-slate-400">Distributor receipt</span><br /><span className="font-mono text-slate-800">{record.distributorReceivedAt ? new Date(record.distributorReceivedAt).toLocaleString() : "Awaiting receipt"}</span></p>
-                <p><span className="text-slate-400">NCM return freight</span><br /><span className="font-semibold text-slate-800">{record.ncmDeliveryCharge == null ? "Not supplied by return API; configured estimate applies" : `${money(record.ncmDeliveryCharge)} · carrier`} · merchant payable</span></p>
+                <p><span className="text-slate-400">NCM return freight</span><br /><span className="font-semibold text-slate-800">{record.ncmDeliveryCharge == null ? "Carrier quote not recorded; configured estimate applies" : `${money(record.ncmDeliveryCharge)} · carrier`} · merchant payable</span></p>
               </>}
             </div>
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
@@ -257,17 +279,35 @@ const CustomerReturnRequestsPanel = ({ token }) => {
             )}
             {record.lifecycleStatus === "PENDING_ADMIN_REVIEW" && (
               <div className="grid gap-2 border-t border-slate-100 pt-3 sm:grid-cols-[1fr_auto]">
+                {isNcmRoute && (
+                  <select
+                    value={ncmHandoffMethod}
+                    onChange={(event) => setNcmHandoffMethods({ ...ncmHandoffMethods, [record.id]: event.target.value })}
+                    className="min-w-0 border border-slate-300 rounded-md px-3 py-2 text-xs sm:col-span-2"
+                  >
+                    <option value="DOORSTEP_PICKUP">NCM picks up from the customer address</option>
+                    <option value="BRANCH_DROPOFF">Customer drops the parcel at an NCM branch</option>
+                  </select>
+                )}
                 <input value={note} onChange={(event) => setDecisionNotes({ ...decisionNotes, [record.id]: event.target.value })} className="min-w-0 border border-slate-300 rounded-md px-3 py-2 text-xs" placeholder="Decision reason (required)" />
                 <div className="flex gap-2">
-                  <button disabled={busyId === record.id || note.trim().length < 3 || (!isNcmRoute && !isDistributorRoute)} onClick={() => postAction(record.id, "decision", { decision: "APPROVE", reason: note }, isDistributorRoute ? "Return approved and assigned to the distributor" : "Return approved and submitted to NCM")} className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-bold disabled:opacity-50">Approve</button>
+                  <button disabled={busyId === record.id || note.trim().length < 3 || (!isNcmRoute && !isDistributorRoute)} onClick={() => postAction(record.id, "decision", { decision: "APPROVE", reason: note, ncmHandoffMethod }, isDistributorRoute ? "Return approved and assigned to the distributor" : "New NCM return shipment booked")} className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-bold disabled:opacity-50">Approve</button>
                   <button disabled={busyId === record.id || note.trim().length < 3} onClick={() => postAction(record.id, "decision", { decision: "REJECT", reason: note }, "Return rejected")} className="px-3 py-2 rounded-md bg-rose-700 text-white text-xs font-bold disabled:opacity-50">Reject</button>
                 </div>
               </div>
             )}
             {isNcmRoute && record.lifecycleStatus === "NCM_REJECTED" && (
               <div className="grid gap-2 rounded-md border border-blue-200 bg-blue-50 p-3 sm:grid-cols-[1fr_auto]">
-                <p className="text-[11px] text-blue-900">NCM explicitly rejected this request. Retry submits the same original order ID after you review the recorded response.</p>
-                <button disabled={busyId === record.id || note.trim().length < 3} onClick={() => postAction(record.id, "retry-ncm", { reason: note }, "NCM vendor-return request retried")} className="px-3 py-2 rounded-md bg-blue-800 text-white text-xs font-bold disabled:opacity-50">Retry NCM return</button>
+                <p className="text-[11px] text-blue-900">The previous NCM booking failed explicitly. Retry creates a separate return waybill to the original distributor; it does not re-submit the delivered order ID.</p>
+                <select
+                  value={ncmHandoffMethod}
+                  onChange={(event) => setNcmHandoffMethods({ ...ncmHandoffMethods, [record.id]: event.target.value })}
+                  className="min-w-0 border border-blue-300 rounded-md px-3 py-2 text-xs sm:col-span-2"
+                >
+                  <option value="DOORSTEP_PICKUP">NCM picks up from the customer address</option>
+                  <option value="BRANCH_DROPOFF">Customer drops the parcel at an NCM branch</option>
+                </select>
+                <button disabled={busyId === record.id || note.trim().length < 3} onClick={() => postAction(record.id, "retry-ncm", { reason: note, ncmHandoffMethod }, "NCM return shipment booking retried")} className="px-3 py-2 rounded-md bg-blue-800 text-white text-xs font-bold disabled:opacity-50">Retry NCM booking</button>
                 <div className="flex gap-2 sm:col-span-2">
                   <input value={note} onChange={(event) => setDecisionNotes({ ...decisionNotes, [record.id]: event.target.value })} className="min-w-0 flex-1 border border-slate-300 rounded-md px-3 py-2 text-xs" placeholder="Reason for retrying or closing this request" />
                   <button disabled={busyId === record.id || note.trim().length < 3} onClick={() => postAction(record.id, "decision", { decision: "REJECT", reason: note }, "Return request closed")} className="px-3 py-2 rounded-md border border-rose-300 text-rose-800 text-xs font-bold disabled:opacity-50">Close request</button>
@@ -275,13 +315,21 @@ const CustomerReturnRequestsPanel = ({ token }) => {
               </div>
             )}
             {canResolve && (
-              <div className="grid gap-2 rounded-md border border-orange-200 bg-orange-50 p-3 sm:grid-cols-[auto_1fr_auto]">
+              <div className="grid gap-2 rounded-md border border-orange-200 bg-orange-50 p-3 sm:grid-cols-[auto_1fr_1fr_auto]">
                 <select value={resolution.outcome} onChange={(event) => setResolutions({ ...resolutions, [record.id]: { ...resolution, outcome: event.target.value } })} className="border border-orange-300 rounded-md px-2 py-2 text-xs">
-                  <option value="FOUND">NCM confirms vendor return was applied</option>
-                  <option value="NOT_CREATED">NCM confirms vendor return was not applied</option>
+                  <option value="FOUND">{requiresReturnWaybillId ? "NCM confirms new return waybill was created" : "NCM confirms vendor return was applied"}</option>
+                  <option value="NOT_CREATED">{requiresReturnWaybillId ? "NCM confirms no return waybill was created" : "NCM confirms vendor return was not applied"}</option>
                 </select>
+                {resolution.outcome === "FOUND" && requiresReturnWaybillId && (
+                  <input
+                    value={resolution.ncmOrderId}
+                    onChange={(event) => setResolutions({ ...resolutions, [record.id]: { ...resolution, ncmOrderId: event.target.value } })}
+                    className="border border-orange-300 rounded-md px-3 py-2 text-xs"
+                    placeholder="Confirmed NCM return order ID"
+                  />
+                )}
                 <input value={resolution.reason} onChange={(event) => setResolutions({ ...resolutions, [record.id]: { ...resolution, reason: event.target.value } })} className="border border-orange-300 rounded-md px-3 py-2 text-xs" placeholder="Record what NCM confirmed" />
-                <button disabled={busyId === record.id || resolution.reason.trim().length < 5} onClick={() => postAction(record.id, "resolve-ncm", resolution, "NCM return outcome recorded")} className="px-3 py-2 rounded-md bg-orange-800 text-white text-xs font-bold disabled:opacity-50">Resolve NCM outcome</button>
+                <button disabled={busyId === record.id || resolution.reason.trim().length < 5 || (resolution.outcome === "FOUND" && requiresReturnWaybillId && !/^\d+$/.test(resolution.ncmOrderId))} onClick={() => postAction(record.id, "resolve-ncm", resolution, "NCM return outcome recorded")} className="px-3 py-2 rounded-md bg-orange-800 text-white text-xs font-bold disabled:opacity-50">Resolve NCM outcome</button>
               </div>
             )}
             {canResolvePickupException && (

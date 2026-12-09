@@ -126,6 +126,7 @@ export const adminDecideReturnRequest = async (req, res) => {
       actorContext: actorContextFromRequest(req),
       decision: req.body.decision,
       reason: req.body.reason,
+      handoffMethod: req.body.ncmHandoffMethod,
     });
     return res.json({ success: true, returnRecord });
   } catch (error) {
@@ -139,6 +140,7 @@ export const adminRetryCustomerReturnNcm = async (req, res) => {
       returnId: req.params.id,
       adminId: req.adminId,
       reason: req.body.reason,
+      handoffMethod: req.body.ncmHandoffMethod,
     });
     return res.json({ success: true, returnRecord });
   } catch (error) {
@@ -289,6 +291,7 @@ export const adminResolveUnknownReturn = async (req, res) => {
       adminId: req.adminId,
       outcome: req.body.outcome,
       reason: req.body.reason,
+      ncmOrderId: req.body.ncmOrderId,
     });
     return res.json({ success: true, returnRecord });
   } catch (error) {

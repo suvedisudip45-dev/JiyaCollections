@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
-import { createExchangeOrder, createOrderComment, extractNcmDeliveryCharge, getNcmErrorMessage, getNcmResponseRejection, getOrder, getOrderStatus } from "./ncmClient.js";
+import { createExchangeOrder, createOrderComment, createOrderOnce, extractNcmCharge, extractNcmDeliveryCharge, getNcmErrorMessage, getNcmResponseRejection, getOrder, getOrderStatus, getShippingRate } from "./ncmClient.js";
 import { syncProductStock } from "./stockSyncService.js";
 import { postAdminCustomerRefundAccounting } from "./customerRefundAccountingService.js";
 import { calculateCustomerReturnRefundPolicy } from "./customerReturnWorkflowService.js";
@@ -16,6 +16,7 @@ import {
 import {
   buildNcmDistributorPickupRedirectPayload,
   ensureNcmExchangeReplacementCod,
+  getDistributorNcmPickupRecipient,
   NCM_DISTRIBUTOR_PICKUP_SELECT,
   redirectNcmReturnPickup,
 } from "./ncmReturnPickupService.js";
@@ -56,6 +57,27 @@ import {
 const ACTIVE_STATUSES = ACTIVE_EXCHANGE_CLAIM_STATES;
 const REASONS = new Set(["SIZE_OR_FIT", "DEFECTIVE", "WRONG_ITEM", "DAMAGED_IN_TRANSIT", "STITCHING_DEFECT", "THREADING_ISSUE", "OTHER"]);
 const WARRANTY_REASONS = new Set(["STITCHING_DEFECT", "THREADING_ISSUE"]);
+const NCM_EXCHANGE_NORMALIZATION_RETRY_PREFIXES = [
+  "NCM_RETURN_PICKUP_ADDRESS_UPDATE_FAILED:",
+  "NCM_EXCHANGE_WAYBILL_NORMALIZATION_FAILED:",
+  "NCM_EXCHANGE_COD_AMOUNT_UNAVAILABLE:",
+  "NCM_EXCHANGE_REPLACEMENT_RECIPIENT_INCOMPLETE:",
+  "NCM_EXCHANGE_REPLACEMENT_RECIPIENT_MISMATCH:",
+  "NCM_WAYBILL_LABEL_LOOKUP_FAILED:",
+  "NCM_WAYBILL_LABEL_INVALID:",
+];
+
+const canRetryNcmExchange = (request) => (
+  request.deliveryRoute === "NCM" && (
+    ["APPROVED", "NCM_REJECTED", "NCM_MANUAL_REQUIRED"].includes(request.status) ||
+    (
+      request.status === "NCM_CREATED" &&
+      NCM_EXCHANGE_NORMALIZATION_RETRY_PREFIXES.some((prefix) =>
+        String(request.ncmSubmissionError || "").startsWith(prefix)
+      )
+    )
+  )
+);
 
 const parseCustomerExchangeCharge = (value) => {
   const raw = String(value ?? "0").trim();
@@ -118,6 +140,85 @@ const getNcmCustomerRecipient = (order) => {
     );
   }
   return { name, phone, address: recipientAddress };
+};
+
+const getNcmCustomerAddress = (order) => {
+  const address = order?.address;
+  if (address && typeof address === "object" && !Array.isArray(address)) return address;
+  if (typeof address === "string") {
+    try {
+      const parsed = JSON.parse(address);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    } catch {
+      throw fail("The original customer delivery address is invalid for NCM exchange booking.", "NCM_EXCHANGE_CUSTOMER_ADDRESS_INVALID", 409);
+    }
+  }
+  throw fail("The original customer delivery address is unavailable for NCM exchange booking.", "NCM_EXCHANGE_CUSTOMER_ADDRESS_INVALID", 409);
+};
+
+const formatExchangeItemsForNcm = (items) => parseArray(items)
+  .map((item) => [
+    `${Number(item.quantity || 0)} x ${String(item.name || item.productId || "Product").trim()}`,
+    item.size ? `Size ${String(item.size).trim()}` : "",
+    item.color ? `Color ${String(item.color).trim()}` : "",
+  ].filter(Boolean).join(", "))
+  .join("; ")
+  .slice(0, 350);
+
+const extractNcmCreatedOrderId = (payload) => {
+  const data = payload?.data && typeof payload.data === "object" ? payload.data : payload;
+  const id = Number(data?.orderid ?? data?.order_id ?? data?.id);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+};
+
+const buildStandardNcmExchangeOrderPayloads = ({ request, distributor, replacementCodAmount }) => {
+  const orderAddress = getNcmCustomerAddress(request.order);
+  const customer = getNcmCustomerRecipient(request.order);
+  const distributorRecipient = getDistributorNcmPickupRecipient(distributor, { useBusinessContact: true });
+  const customerBranch = String(orderAddress.ncmBranch || orderAddress.city || orderAddress.district || "").trim().toUpperCase();
+  const distributorBranch = String(distributor.ncmPickupBranch || "").trim().toUpperCase();
+  if (!customerBranch || !distributorBranch) {
+    throw fail("The customer and original distributor NCM branches are required for automatic exchange booking.", "NCM_EXCHANGE_BRANCH_REQUIRED", 409);
+  }
+
+  const returnItems = parseArray(request.items);
+  const replacementItems = parseArray(request.replacementItems).length
+    ? parseArray(request.replacementItems)
+    : returnItems;
+  const returnSummary = formatExchangeItemsForNcm(returnItems);
+  const returnPayload = {
+    name: distributorRecipient.name,
+    phone: distributorRecipient.phone,
+    phone2: "",
+    cod_charge: "0",
+    address: distributorRecipient.address,
+    fbranch: customerBranch,
+    branch: distributorBranch,
+    package: `Exchange return ${request.id.slice(0, 8)}: ${returnSummary}`.slice(0, 500),
+    vref_id: `EXCHANGE-${request.id}-RETURN`,
+    instruction: `Collect from customer ${customer.name}, ${customer.phone}, ${customer.address}. Return to the original distributor. No COD collection.`.slice(0, 500),
+    delivery_type: "Door2Door",
+    weight: "1",
+  };
+
+  const replacementSummary = formatExchangeItemsForNcm(replacementItems);
+  const replacementPayload = {
+    name: customer.name,
+    phone: customer.phone,
+    phone2: String(orderAddress.phone2 || ""),
+    cod_charge: String(Number(replacementCodAmount).toFixed(2)),
+    address: customer.address,
+    fbranch: distributorBranch,
+    branch: customerBranch,
+    package: `Exchange replacement ${request.id.slice(0, 8)}: ${replacementSummary}`.slice(0, 500),
+    package_type: "Box",
+    handling: "Non-Fragile",
+    vref_id: `EXCHANGE-${request.id}-REPLACEMENT`,
+    instruction: `Approved exchange replacement. Verify items: ${replacementSummary}.`.slice(0, 500),
+    delivery_type: "Door2Door",
+    weight: "1",
+  };
+  return { returnPayload, replacementPayload };
 };
 
 const normalizeNcmExchangeWaybills = async ({
@@ -257,6 +358,37 @@ const addEvent = (tx, {
     idempotencyKey,
   },
 });
+
+const persistCreatedNcmExchangeWaybill = async ({ requestId, attemptId, leg, ncmOrderId, charge }) =>
+  prisma.$transaction(async (tx) => {
+    const isReturn = leg === "RETURN";
+    const idField = isReturn ? "ncmReturnOrderId" : "ncmReplacementOrderId";
+    const chargeField = isReturn ? "ncmReturnCharge" : "ncmReplacementCharge";
+    const claimed = await tx.orderExchangeRequest.updateMany({
+      where: { id: requestId, status: "SUBMITTING", [idField]: null },
+      data: {
+        [idField]: ncmOrderId,
+        ...(charge == null ? {} : { [chargeField]: charge }),
+      },
+    });
+    if (claimed.count !== 1) {
+      const current = await tx.orderExchangeRequest.findUnique({ where: { id: requestId } });
+      if (Number(current?.[idField]) !== ncmOrderId) {
+        throw fail("The exchange changed while saving an NCM waybill ID.", "EXCHANGE_NCM_WAYBILL_SAVE_CONFLICT", 409);
+      }
+      return current;
+    }
+    const updated = await tx.orderExchangeRequest.findUnique({ where: { id: requestId } });
+    await addEvent(tx, {
+      exchangeRequestId: requestId,
+      eventType: isReturn ? "NCM_EXCHANGE_RETURN_WAYBILL_CREATED" : "NCM_EXCHANGE_REPLACEMENT_WAYBILL_CREATED",
+      fromStatus: "SUBMITTING",
+      toStatus: "SUBMITTING",
+      metadata: { leg, ncmOrderId, charge: charge ?? null },
+      idempotencyKey: `${attemptId}:${leg}:CREATED`,
+    });
+    return updated;
+  }, { isolationLevel: "Serializable" });
 
 export const requestHashFor = ({ orderId, reasonCode, reasonDetails, items, replacementItems }) => createHash("sha256")
   .update(JSON.stringify({
@@ -1010,6 +1142,13 @@ export const decideCustomerExchangeRequest = async ({
     )) {
       throw fail("The original delivery route has changed or is unavailable. Review the order before approving this exchange.", "EXCHANGE_ROUTE_CHANGED", 409);
     }
+    const requiresStandardNcmExchangeOrders = normalizedDecision === "APPROVE" &&
+      route?.route === "NCM" &&
+      !canAutomaticallyCreateNcmExchange({
+        orderItems: current.order.items,
+        requestedItems: parseArray(current.items),
+        replacementItems: parseArray(current.replacementItems),
+      });
     if (normalizedDecision === "APPROVE" && route.route === "NCM") {
       const distributor = await tx.distributor.findUnique({
         where: { id: originalDistributorId },
@@ -1020,18 +1159,18 @@ export const decideCustomerExchangeRequest = async ({
         vendorReference: current.order.deliveryOrder?.vendorReference,
         distributor,
       });
+      if (requiresStandardNcmExchangeOrders) {
+        buildStandardNcmExchangeOrderPayloads({
+          request: current,
+          distributor,
+          replacementCodAmount: approvedNcmCodAmount,
+        });
+      }
     }
-    const requiresManualNcmExchange = normalizedDecision === "APPROVE" &&
-      route.route === "NCM" &&
-      !canAutomaticallyCreateNcmExchange({
-        orderItems: current.order.items,
-        requestedItems: parseArray(current.items),
-        replacementItems: parseArray(current.replacementItems),
-      });
     const nextStatus = normalizedDecision === "APPROVE"
       ? route.route === "DISTRIBUTOR"
         ? "APPROVED_FOR_DISTRIBUTOR"
-        : requiresManualNcmExchange ? "NCM_MANUAL_REQUIRED" : "APPROVED"
+        : "APPROVED"
       : "REJECTED";
     const shippingConfig = normalizedDecision === "APPROVE" ? await tx.shippingConfig.findFirst() : null;
     const now = new Date();
@@ -1070,9 +1209,6 @@ export const decideCustomerExchangeRequest = async ({
         ...(normalizedDecision === "APPROVE" && route.route === "NCM" ? { ncmChargePayer: "MERCHANT" } : {}),
         ...(normalizedDecision === "APPROVE" && route.route === "NCM" ? {
           ncmReplacementVerificationStatus: "PENDING",
-          ...(requiresManualNcmExchange
-            ? { ncmSubmissionError: "NCM exchange-create cannot apply the selected items or replacement variant. Create the exchange manually in NCM and register both verified waybills." }
-            : {}),
         } : {}),
         ...(normalizedDecision === "APPROVE" ? {
           customerExchangeCharge: approvedCustomerExchangeCharge,
@@ -1117,7 +1253,7 @@ export const decideCustomerExchangeRequest = async ({
           replacementCodAmount: approvedNcmCodAmount.toFixed(2),
           waivedCustomerAmount: customerSettlementAmount.minus(approvedNcmCodAmount).toFixed(2),
         } : {}),
-        ...(requiresManualNcmExchange ? { requiresManualNcmExchange: true } : {}),
+        ...(requiresStandardNcmExchangeOrders ? { ncmBookingStrategy: "STANDARD_RETURN_AND_REPLACEMENT_ORDERS" } : {}),
         ...(distributorReplacementReservations.length ? { replacementReservations: distributorReplacementReservations } : {}),
       } : undefined,
       idempotencyKey: `EXCHANGE:${current.id}:${nextStatus}`,
@@ -1218,15 +1354,9 @@ export const submitApprovedExchange = async (requestId) => {
         );
       }
     }
-    const normalizationFailure = [
-      "NCM_RETURN_PICKUP_ADDRESS_UPDATE_FAILED:",
-      "NCM_EXCHANGE_WAYBILL_NORMALIZATION_FAILED:",
-      "NCM_EXCHANGE_COD_AMOUNT_UNAVAILABLE:",
-      "NCM_EXCHANGE_REPLACEMENT_RECIPIENT_INCOMPLETE:",
-      "NCM_EXCHANGE_REPLACEMENT_RECIPIENT_MISMATCH:",
-      "NCM_WAYBILL_LABEL_LOOKUP_FAILED:",
-      "NCM_WAYBILL_LABEL_INVALID:",
-    ].some((prefix) => String(request.ncmSubmissionError || "").startsWith(prefix));
+    const normalizationFailure = NCM_EXCHANGE_NORMALIZATION_RETRY_PREFIXES.some((prefix) =>
+      String(request.ncmSubmissionError || "").startsWith(prefix)
+    );
     if (request.status === "NCM_CREATED" && normalizationFailure) {
       const assignment = await tx.orderAssignment.findUnique({
         where: { orderId: request.orderId },
@@ -1316,9 +1446,14 @@ export const submitApprovedExchange = async (requestId) => {
         allowReplacementRedirect: !doNotRepeatRedirect("REPLACEMENT"),
       };
     }
-    if (!["APPROVED", "NCM_REJECTED"].includes(request.status)) {
+    if (!["APPROVED", "NCM_REJECTED", "NCM_MANUAL_REQUIRED"].includes(request.status)) {
       throw fail("Only approved exchanges with a confirmed NCM rejection can be submitted.", "EXCHANGE_NOT_SUBMITTABLE", 409);
     }
+    const standardOrderStrategy = !canAutomaticallyCreateNcmExchange({
+      orderItems: request.order.items,
+      requestedItems: parseArray(request.items),
+      replacementItems: parseArray(request.replacementItems),
+    });
     const ncmOrderId = Number(request.order.deliveryOrder?.ncmOrderId);
     if (!Number.isInteger(ncmOrderId) || ncmOrderId <= 0) {
       throw fail("The original delivery does not have a valid NCM order ID.", "NCM_ORDER_ID_MISSING", 409);
@@ -1347,6 +1482,9 @@ export const submitApprovedExchange = async (requestId) => {
       useBusinessContact: true,
     });
     const replacementCodAmount = await resolveNcmExchangeReplacementCodAmount(tx, request);
+    const standardOrderPayloads = standardOrderStrategy
+      ? buildStandardNcmExchangeOrderPayloads({ request, distributor, replacementCodAmount })
+      : null;
     const previousStatus = request.status;
     const attemptedAt = new Date();
     const claimed = await tx.orderExchangeRequest.updateMany({
@@ -1362,24 +1500,35 @@ export const submitApprovedExchange = async (requestId) => {
     const attemptNumber = await tx.returnExchangeNcmAttempt.count({
       where: { exchangeRequestId: request.id, operation: "CREATE_EXCHANGE" },
     }) + 1;
-    const requestJson = {
-      createExchange: { pk: ncmOrderId },
-      returnPickupRedirect: {
-        name: pickupRedirectPayload.name,
-        phone: pickupRedirectPayload.phone,
-        address: pickupRedirectPayload.address,
-        vendorOrderid: pickupRedirectPayload.vendorOrderid,
-        cod_charge: 0,
-      },
-      replacementCodCharge: replacementCodAmount,
-    };
+    const requestJson = standardOrderStrategy
+      ? {
+        strategy: "STANDARD_RETURN_AND_REPLACEMENT_ORDERS",
+        originalNcmOrderId: ncmOrderId,
+        returnOrder: standardOrderPayloads.returnPayload,
+        replacementOrder: standardOrderPayloads.replacementPayload,
+        replacementCodCharge: replacementCodAmount,
+      }
+      : {
+        strategy: "NCM_EXCHANGE_CREATE",
+        createExchange: { pk: ncmOrderId },
+        returnPickupRedirect: {
+          name: pickupRedirectPayload.name,
+          phone: pickupRedirectPayload.phone,
+          address: pickupRedirectPayload.address,
+          vendorOrderid: pickupRedirectPayload.vendorOrderid,
+          cod_charge: 0,
+        },
+        replacementCodCharge: replacementCodAmount,
+      };
     const attempt = await tx.returnExchangeNcmAttempt.create({
       data: {
         exchangeRequestId: request.id,
         operation: "CREATE_EXCHANGE",
         idempotencyKey: `EXCHANGE:${request.id}:CREATE_EXCHANGE:${attemptNumber}`,
         attemptNumber,
-        requestUrl: "/api/v2/vendor/order/exchange-create -> /api/v2/vendor/order/redirect",
+        requestUrl: standardOrderStrategy
+          ? "/api/v1/shipping-rate -> /api/v1/order/create (return + replacement)"
+          : "/api/v2/vendor/order/exchange-create -> /api/v2/vendor/order/redirect",
         requestJson,
         result: "STARTED",
       },
@@ -1398,7 +1547,17 @@ export const submitApprovedExchange = async (requestId) => {
       },
       idempotencyKey: `EXCHANGE:${request.id}:SUBMISSION:${attemptNumber}`,
     });
-    return { request: updated, ncmOrderId, attempt, pickupRedirectPayload, distributor, distributorId, replacementCodAmount };
+    return {
+      request: updated,
+      ncmOrderId,
+      attempt,
+      pickupRedirectPayload,
+      distributor,
+      distributorId,
+      replacementCodAmount,
+      standardOrderStrategy,
+      standardOrderPayloads,
+    };
   }, { isolationLevel: "Serializable" });
 
   if (submission.retryWaybillNormalization) {
@@ -1507,28 +1666,142 @@ export const submitApprovedExchange = async (requestId) => {
   }
 
   let createdExchange = null;
+  let orderCreationStarted = false;
+  let returnRateResponse = null;
+  let replacementRateResponse = null;
+  let response;
+  let returnOrderId = Number(submission.request.ncmReturnOrderId) || null;
+  let replacementOrderId = Number(submission.request.ncmReplacementOrderId) || null;
   try {
-    const response = await createExchangeOrder({
-      pk: submission.ncmOrderId,
-    });
-    const rejection = getNcmResponseRejection(response.data);
-    if (rejection) {
-      throw Object.assign(new Error(rejection), {
-        code: "NCM_RESPONSE_REJECTED",
-        httpStatus: response.httpStatus,
-        response: response.data,
+    if (submission.standardOrderStrategy) {
+      const { returnPayload, replacementPayload } = submission.standardOrderPayloads;
+      if (!returnOrderId) {
+        returnRateResponse = await getShippingRate({
+          creation: returnPayload.fbranch,
+          destination: returnPayload.branch,
+          type: returnPayload.delivery_type,
+        });
+      }
+      if (!replacementOrderId) {
+        replacementRateResponse = await getShippingRate({
+          creation: replacementPayload.fbranch,
+          destination: replacementPayload.branch,
+          type: replacementPayload.delivery_type,
+        });
+      }
+
+      const createStandardOrder = async (leg, payload, rateResponse, existingOrderId, existingCharge) => {
+        if (existingOrderId) {
+          return {
+            ncmOrderId: existingOrderId,
+            response: { data: { orderid: existingOrderId }, httpStatus: null },
+            charge: existingCharge ?? null,
+            attemptHistory: [],
+          };
+        }
+        orderCreationStarted = true;
+        const orderResponse = await createOrderOnce(payload);
+        const rejection = getNcmResponseRejection(orderResponse.data);
+        if (rejection) {
+          throw Object.assign(new Error(rejection), {
+            code: "NCM_RESPONSE_REJECTED",
+            httpStatus: orderResponse.httpStatus,
+            response: orderResponse.data,
+          });
+        }
+        const createdOrderId = extractNcmCreatedOrderId(orderResponse.data);
+        if (!createdOrderId) {
+          throw Object.assign(new Error(`NCM accepted the ${leg.toLowerCase()} exchange booking without returning a valid order ID.`), {
+            code: "NCM_EXCHANGE_ORDER_ID_MISSING",
+            httpStatus: orderResponse.httpStatus,
+            response: orderResponse.data,
+          });
+        }
+        const charge = extractNcmDeliveryCharge(orderResponse.data) ?? extractNcmCharge(rateResponse);
+        await persistCreatedNcmExchangeWaybill({
+          requestId,
+          attemptId: submission.attempt.id,
+          leg,
+          ncmOrderId: createdOrderId,
+          charge,
+        });
+        return {
+          ncmOrderId: createdOrderId,
+          response: orderResponse,
+          charge,
+          attemptHistory: orderResponse.attemptHistory || [],
+        };
+      };
+
+      const returnResult = await createStandardOrder(
+        "RETURN",
+        returnPayload,
+        returnRateResponse,
+        returnOrderId,
+        submission.request.ncmReturnCharge,
+      );
+      returnOrderId = returnResult.ncmOrderId;
+      const replacementResult = await createStandardOrder(
+        "REPLACEMENT",
+        replacementPayload,
+        replacementRateResponse,
+        replacementOrderId,
+        submission.request.ncmReplacementCharge,
+      );
+      replacementOrderId = replacementResult.ncmOrderId;
+      response = {
+        data: {
+          strategy: "STANDARD_RETURN_AND_REPLACEMENT_ORDERS",
+          returnOrder: returnResult.response.data,
+          replacementOrder: replacementResult.response.data,
+        },
+        httpStatus: replacementResult.response.httpStatus || returnResult.response.httpStatus || 200,
+        attemptHistory: [
+          ...returnResult.attemptHistory,
+          ...replacementResult.attemptHistory,
+        ],
+      };
+      createdExchange = {
+        response,
+        returnOrderId,
+        replacementOrderId,
+        returnCharge: returnResult.charge,
+        replacementCharge: replacementResult.charge,
+        totalCharge: returnResult.charge !== null && replacementResult.charge !== null
+          ? Number((returnResult.charge + replacementResult.charge).toFixed(2))
+          : null,
+        auditResponse: {
+          standardReturnOrder: returnResult.response.data,
+          standardReplacementOrder: replacementResult.response.data,
+          returnRateQuote: returnRateResponse?.data || null,
+          replacementRateQuote: replacementRateResponse?.data || null,
+          returnOrderAttemptHistory: returnResult.attemptHistory,
+          replacementOrderAttemptHistory: replacementResult.attemptHistory,
+        },
+      };
+    } else {
+      response = await createExchangeOrder({
+        pk: submission.ncmOrderId,
       });
+      const rejection = getNcmResponseRejection(response.data);
+      if (rejection) {
+        throw Object.assign(new Error(rejection), {
+          code: "NCM_RESPONSE_REJECTED",
+          httpStatus: response.httpStatus,
+          response: response.data,
+        });
+      }
+      returnOrderId = Number(response.data?.ven_order);
+      replacementOrderId = Number(response.data?.cust_order);
+      if (!Number.isInteger(returnOrderId) || returnOrderId <= 0 || !Number.isInteger(replacementOrderId) || replacementOrderId <= 0) {
+        throw Object.assign(new Error("NCM returned an invalid exchange response; verify the exchange in the NCM portal before retrying."), {
+          code: "NCM_EXCHANGE_RESPONSE_UNKNOWN",
+          httpStatus: response.httpStatus,
+          response: response.data,
+        });
+      }
+      createdExchange = { response, returnOrderId, replacementOrderId };
     }
-    const returnOrderId = Number(response.data?.ven_order);
-    const replacementOrderId = Number(response.data?.cust_order);
-    if (!Number.isInteger(returnOrderId) || returnOrderId <= 0 || !Number.isInteger(replacementOrderId) || replacementOrderId <= 0) {
-      throw Object.assign(new Error("NCM returned an invalid exchange response; verify the exchange in the NCM portal before retrying."), {
-        code: "NCM_EXCHANGE_RESPONSE_UNKNOWN",
-        httpStatus: response.httpStatus,
-        response: response.data,
-      });
-    }
-    createdExchange = { response, returnOrderId, replacementOrderId };
 
     const [returnDetailResult, replacementDetailResult] = await Promise.allSettled([
       getOrder(returnOrderId),
@@ -1541,15 +1814,15 @@ export const submitApprovedExchange = async (requestId) => {
     );
     const returnDetail = returnDetailResult.status === "fulfilled" ? returnDetailResult.value.data : null;
     const replacementDetail = replacementDetailResult.status === "fulfilled" ? replacementDetailResult.value.data : null;
-    const returnCharge = extractNcmDeliveryCharge(returnDetail);
-    const replacementCharge = extractNcmDeliveryCharge(replacementDetail);
+    const returnCharge = extractNcmDeliveryCharge(returnDetail) ?? createdExchange.returnCharge ?? null;
+    const replacementCharge = extractNcmDeliveryCharge(replacementDetail) ?? createdExchange.replacementCharge ?? null;
     const totalCharge = (
       returnCharge !== null && replacementCharge !== null
         ? Number((returnCharge + replacementCharge).toFixed(2))
         : null
     );
     const auditResponse = {
-      exchangeCreate: response.data,
+      ncmOrderCreation: response.data,
       attemptHistory: response.attemptHistory || [],
       returnOrderDetail: returnDetail,
       replacementOrderDetail: replacementDetail,
@@ -1577,20 +1850,32 @@ export const submitApprovedExchange = async (requestId) => {
       initialReturnDetailResult: returnDetailResult,
       initialReplacementDetailResult: replacementDetailResult,
     });
-    const replacementVerification = compareNcmReplacementItems(
-      submission.request.replacementItems,
-      normalizedWaybills.replacementDetail.status === "fulfilled"
-        ? normalizedWaybills.replacementDetail.value.data
-        : null,
-    );
+    const replacementVerification = submission.standardOrderStrategy
+      ? {
+        result: "MATCH",
+        actualItems: parseArray(submission.request.replacementItems).length
+          ? parseArray(submission.request.replacementItems)
+          : parseArray(submission.request.items),
+        verificationSource: "APPROVED_STANDARD_ORDER_PAYLOAD",
+      }
+      : compareNcmReplacementItems(
+        submission.request.replacementItems,
+        normalizedWaybills.replacementDetail.status === "fulfilled"
+          ? normalizedWaybills.replacementDetail.value.data
+          : null,
+      );
     const verificationStatus = replacementVerification.result === "MATCH"
       ? "VERIFIED"
       : replacementVerification.result === "MISMATCH"
         ? "MISMATCH"
         : "NEEDS_ADMIN_REVIEW";
-    const verificationMessage = verificationStatus === "MISMATCH"
-      ? "NCM replacement items differ from the approved replacement plan. Hold fulfillment and resolve with NCM."
-      : "NCM replacement item details were unavailable. Admin verification is required before fulfillment can be recorded.";
+    const verificationMessage = verificationStatus === "VERIFIED"
+      ? submission.standardOrderStrategy
+        ? "The approved replacement items were included in the NCM order package and its recipient and COD were label-verified."
+        : "NCM replacement items match the approved exchange plan."
+      : verificationStatus === "MISMATCH"
+        ? "NCM replacement items differ from the approved replacement plan. Hold fulfillment and resolve with NCM."
+        : "NCM replacement item details were unavailable. Admin verification is required before fulfillment can be recorded.";
     const completedAuditResponse = {
       ...auditResponse,
       returnPickupAddressRedirect: normalizedWaybills.returnPickup.data,
@@ -1603,11 +1888,16 @@ export const submitApprovedExchange = async (requestId) => {
       replacementOrderDetailAfterNormalizationError: normalizedWaybills.replacementDetail.status === "rejected" ? getNcmErrorMessage(normalizedWaybills.replacementDetail.reason) : null,
       replacementItemVerification: replacementVerification,
     };
+    const verifiedReturnCharge = normalizedWaybills.returnCharge ?? createdExchange.returnCharge ?? null;
+    const verifiedReplacementCharge = normalizedWaybills.replacementCharge ?? createdExchange.replacementCharge ?? null;
+    const verifiedTotalCharge = verifiedReturnCharge !== null && verifiedReplacementCharge !== null
+      ? Number((verifiedReturnCharge + verifiedReplacementCharge).toFixed(2))
+      : null;
     createdExchange = {
       ...createdExchange,
-      returnCharge: normalizedWaybills.returnCharge,
-      replacementCharge: normalizedWaybills.replacementCharge,
-      totalCharge: normalizedWaybills.totalCharge,
+      returnCharge: verifiedReturnCharge,
+      replacementCharge: verifiedReplacementCharge,
+      totalCharge: verifiedTotalCharge,
       replacementVerificationStatus: verificationStatus,
       auditResponse: completedAuditResponse,
     };
@@ -1623,9 +1913,9 @@ export const submitApprovedExchange = async (requestId) => {
           returnPickupStatus: "AWAITING_PICKUP",
           replacementStatus: "CREATED",
           ncmReplacementVerificationStatus: verificationStatus,
-          ncmReturnCharge: normalizedWaybills.returnCharge,
-          ncmReplacementCharge: normalizedWaybills.replacementCharge,
-          ncmTotalCharge: normalizedWaybills.totalCharge,
+          ncmReturnCharge: verifiedReturnCharge,
+          ncmReplacementCharge: verifiedReplacementCharge,
+          ncmTotalCharge: verifiedTotalCharge,
           ncmChargePayer: "MERCHANT",
           ncmSubmissionError: verificationStatus === "VERIFIED"
             ? null
@@ -1739,7 +2029,9 @@ export const submitApprovedExchange = async (requestId) => {
         request: updated,
       });
     }
-    const explicitRejection = error.code === "NCM_RESPONSE_REJECTED" || /^NCM_HTTP_4\d\d$/.test(String(error.code || ""));
+    const explicitRejection = error.code === "NCM_RESPONSE_REJECTED" ||
+      /^NCM_HTTP_4\d\d$/.test(String(error.code || "")) ||
+      (submission.standardOrderStrategy && !orderCreationStarted);
     const nextStatus = explicitRejection ? "NCM_REJECTED" : "NCM_SUBMISSION_UNKNOWN";
     const errorMessage = getNcmErrorMessage(error);
     return prisma.$transaction(async (tx) => {
@@ -1754,7 +2046,15 @@ export const submitApprovedExchange = async (requestId) => {
         data: {
           result: explicitRejection ? "FAILED" : "UNKNOWN",
           httpStatus: error.httpStatus || null,
-          responseJson: { response: error.response || null, attemptHistory: error.attemptHistory || [] },
+          responseJson: {
+            response: error.response || null,
+            attemptHistory: error.attemptHistory || [],
+            strategy: submission.standardOrderStrategy ? "STANDARD_RETURN_AND_REPLACEMENT_ORDERS" : "NCM_EXCHANGE_CREATE",
+            partialWaybillIds: {
+              returnOrderId: current.ncmReturnOrderId || null,
+              replacementOrderId: current.ncmReplacementOrderId || null,
+            },
+          },
           errorCode: error.code || "NCM_EXCHANGE_FAILED",
           errorMessage,
           finishedAt: new Date(),
@@ -1766,7 +2066,15 @@ export const submitApprovedExchange = async (requestId) => {
         fromStatus: "SUBMITTING",
         toStatus: nextStatus,
         reason: errorMessage.slice(0, 2000),
-        metadata: { httpStatus: error.httpStatus || null, errorCode: error.code || null, response: error.response || null },
+        metadata: {
+          httpStatus: error.httpStatus || null,
+          errorCode: error.code || null,
+          response: error.response || null,
+          partialWaybillIds: {
+            returnOrderId: current.ncmReturnOrderId || null,
+            replacementOrderId: current.ncmReplacementOrderId || null,
+          },
+        },
         idempotencyKey: `EXCHANGE:${requestId}:${nextStatus}:${current.ncmSubmissionAttemptedAt?.getTime() || Date.now()}`,
       });
       return updated;
@@ -1848,8 +2156,11 @@ export const registerNcmExchangeWaybills = async ({
     ) {
       throw fail("The NCM exchange request may still be in progress. Wait two minutes before resolving it manually.", "NCM_SUBMISSION_STILL_ACTIVE", 409);
     }
-    if (request.ncmReturnOrderId || request.ncmReplacementOrderId) {
-      throw fail("NCM waybill IDs are already recorded for this exchange.", "EXCHANGE_NCM_IDS_ALREADY_REGISTERED", 409);
+    if (
+      (request.ncmReturnOrderId && Number(request.ncmReturnOrderId) !== returnId) ||
+      (request.ncmReplacementOrderId && Number(request.ncmReplacementOrderId) !== replacementId)
+    ) {
+      throw fail("Submitted NCM waybill IDs must match any IDs already recorded for this exchange.", "EXCHANGE_NCM_IDS_ALREADY_REGISTERED", 409);
     }
     const originalNcmOrderId = Number(request.order?.deliveryOrder?.ncmOrderId);
     if (
@@ -1900,7 +2211,12 @@ export const registerNcmExchangeWaybills = async ({
     }
 
     const claimed = await tx.orderExchangeRequest.updateMany({
-      where: { id: request.id, status: request.status, ncmReturnOrderId: null, ncmReplacementOrderId: null },
+      where: {
+        id: request.id,
+        status: request.status,
+        ncmReturnOrderId: request.ncmReturnOrderId,
+        ncmReplacementOrderId: request.ncmReplacementOrderId,
+      },
       data: { status: "NCM_WAYBILLS_VERIFYING" },
     });
     if (claimed.count !== 1) throw fail("This NCM exchange outcome is already being resolved.", "EXCHANGE_NCM_RESOLUTION_CONFLICT", 409);
@@ -2322,6 +2638,13 @@ export const resolveUnknownExchangeSubmission = async ({ requestId, adminId, out
       actorId: adminId,
       actorRole: "ADMIN",
       reason: resolutionReason,
+      metadata: {
+        knownReturnOrderId: request.ncmReturnOrderId || null,
+        knownReplacementOrderId: request.ncmReplacementOrderId || null,
+        resolutionScope: request.ncmReturnOrderId || request.ncmReplacementOrderId
+          ? "MISSING_WAYBILL_CONFIRMED_NOT_CREATED"
+          : "NO_EXCHANGE_WAYBILL_CREATED",
+      },
       idempotencyKey: `EXCHANGE:${request.id}:NCM_RESOLUTION:${request.ncmSubmissionAttemptedAt?.getTime() || request.updatedAt.getTime()}`,
     });
     return updated;
@@ -2710,7 +3033,7 @@ export const resolveCustomerExchangeException = async ({
   }
   if (evidence.length > 1000) throw fail("Evidence reference must be 1000 characters or fewer.", "INVALID_EXCHANGE_EXCEPTION_EVIDENCE");
 
-  return prisma.$transaction(async (tx) => {
+  const resolution = await prisma.$transaction(async (tx) => {
     const current = await tx.orderExchangeRequest.findUnique({
       where: { id: requestId },
       include: { order: { include: { deliveryOrder: true } } },
@@ -2764,6 +3087,7 @@ export const resolveCustomerExchangeException = async ({
 
     if (normalizedAction === "RETRY") {
       const eventType = "ADMIN_EXCHANGE_RETRY_REQUESTED";
+      const ncmRetryRequested = canRetryNcmExchange(current);
       await addEvent(tx, {
         exchangeRequestId: current.id,
         eventType,
@@ -2776,7 +3100,8 @@ export const resolveCustomerExchangeException = async ({
           evidenceReference: evidence || null,
           returnPickupStatus: current.returnPickupStatus || null,
           replacementStatus: current.replacementStatus || null,
-          externalRetryRequired: true,
+          ncmRetryRequested,
+          externalRetryRequired: !ncmRetryRequested,
         },
         idempotencyKey: `EXCHANGE:${current.id}:${eventType}:${randomUUID()}`,
       });
@@ -2793,6 +3118,7 @@ export const resolveCustomerExchangeException = async ({
           include: { events: { orderBy: { occurredAt: "asc" } } },
         }),
         replayed: false,
+        ncmRetryRequested,
       };
     }
 
@@ -3200,6 +3526,17 @@ export const resolveCustomerExchangeException = async ({
       replayed: false,
     };
   }, { isolationLevel: "Serializable" });
+
+  const { ncmRetryRequested, ...result } = resolution;
+  if (ncmRetryRequested) {
+    const submitted = await submitApprovedExchange(requestId);
+    return {
+      ...result,
+      request: submitted,
+      ncmSubmission: submitted.status,
+    };
+  }
+  return result;
 };
 
 const validateCustodyItemQuantities = (expectedItems, receivedItems, { requireCondition = false } = {}) => {

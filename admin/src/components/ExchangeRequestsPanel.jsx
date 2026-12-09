@@ -95,12 +95,12 @@ const ExchangeRequestsPanel = ({ token }) => {
           toast.success(latestStatusMessage);
         } else if (request?.status === "NCM_REJECTED") toast.error(request.ncmSubmissionError || "NCM rejected the exchange request");
         else if (request?.status === "NCM_SUBMISSION_UNKNOWN") toast.warning("NCM outcome is unknown. Reconcile with the carrier before retrying.");
-        else if (request?.status === "NCM_MANUAL_REQUIRED") toast.warning("NCM requires manual exchange creation because it cannot apply the selected items or variant automatically.");
+        else if (request?.status === "NCM_MANUAL_REQUIRED") toast.warning("This older exchange needs another NCM booking attempt or verified manual waybills.");
         else if (request?.status === "APPROVED_FOR_DISTRIBUTOR") toast.success("Exchange approved and assigned to the distributor for return pickup and replacement delivery.");
         else if (response.data.ncmSubmission === "AWAITING_DISTRIBUTOR_SETTLEMENT") toast.info("Exchange approved. NCM submission will start after the distributor payment or refund is verified.");
-        else if (response.data.ncmSubmission === "NCM_CREATED") toast.success("Payment evidence verified and the NCM exchange was created.");
-        else if (response.data.ncmSubmission === "NCM_SUBMISSION_UNKNOWN") toast.warning("Payment evidence verified, but the NCM exchange outcome is unknown. Reconcile with NCM.");
-        else if (response.data.ncmSubmission === "NCM_REJECTED") toast.error("Payment evidence verified, but NCM rejected the exchange.");
+        else if (response.data.ncmSubmission === "NCM_CREATED") toast.success("NCM exchange return and replacement waybills were created.");
+        else if (response.data.ncmSubmission === "NCM_SUBMISSION_UNKNOWN") toast.warning("NCM exchange creation has an unknown outcome. Reconcile with NCM before retrying.");
+        else if (response.data.ncmSubmission === "NCM_REJECTED") toast.error("NCM rejected the exchange booking.");
         else toast.success(successMessage);
         await fetchRequests();
       } else {
@@ -464,7 +464,7 @@ const ExchangeRequestsPanel = ({ token }) => {
                 <p className="font-semibold">Item price difference: {formatMoney(request.priceDifference || 0)}</p>
                 {request.replacementStockReservedAt && <p className="text-emerald-700">Replacement stock reserved {formatDate(request.replacementStockReservedAt)}{request.replacementStockConsumedAt ? ` · consumed ${formatDate(request.replacementStockConsumedAt)}` : request.replacementStockReleasedAt ? ` · released ${formatDate(request.replacementStockReleasedAt)}` : ""}{request.replacementStockRecoveredAt ? ` · recovered ${formatDate(request.replacementStockRecoveredAt)}` : ""}</p>}
                 {request.returnItemHoldAt && <p className="text-amber-800">Original exchange item received into non-sellable return hold {formatDate(request.returnItemHoldAt)}.</p>}
-                {isNcmRoute && <p className="text-amber-800">NCM exchange-create accepts the original order ID only. Verify the NCM replacement waybill matches this reserved variant before fulfillment.</p>}
+                {isNcmRoute && <p className="text-amber-800">NCM return and replacement waybills are booked separately for changed variants. Confirm the replacement label and approved item plan before fulfillment.</p>}
                 {isDistributorRoute && <p className="text-violet-800">The distributor portal provides the receive/inspect, dispatch, and delivered steps. Reserved replacement stock is consumed at dispatch.</p>}
               </div>
             </div>
@@ -518,7 +518,7 @@ const ExchangeRequestsPanel = ({ token }) => {
             )}
             {isNcmRoute && request.status === "NCM_MANUAL_REQUIRED" && (
               <p className="rounded-md border border-orange-300 bg-orange-50 p-3 text-xs text-orange-950">
-                NCM exchange-create accepts only the original waybill and cannot guarantee this selected item/variant. Create the approved exchange in NCM manually, then register both waybills below. Any downgrade refund must be verified first.
+                This older exchange has no automatic NCM waybills recorded. Retry to book separate return and replacement orders using the approved item plan, or register waybills already created manually.
               </p>
             )}
             {canVerifyReplacement && (
@@ -651,12 +651,12 @@ const ExchangeRequestsPanel = ({ token }) => {
             {canManuallyRegisterWaybills && (
               <div className="space-y-2">
                 {request.status === "NCM_REJECTED" && <div className="flex flex-col gap-2 sm:flex-row">
-                  <button disabled={busyId === request.id} onClick={() => postAction(request.id, "retry-ncm", {}, "Exchange resubmission attempted")} className="px-3 py-2 rounded-md bg-slate-900 text-white text-xs font-bold disabled:opacity-50">Retry automatic NCM exchange</button>
+                  <button disabled={busyId === request.id} onClick={() => postAction(request.id, "retry-ncm", {}, "NCM exchange booking retried")} className="px-3 py-2 rounded-md bg-slate-900 text-white text-xs font-bold disabled:opacity-50">Retry NCM booking</button>
                   <button disabled={busyId === request.id || decisionReason.trim().length < 3} onClick={() => postAction(request.id, "decision", { decision: "REJECT", reason: decisionReason }, "Exchange request closed; card unlocked")} className="px-3 py-2 rounded-md border border-rose-300 text-rose-800 text-xs font-bold disabled:opacity-50">Close exchange request</button>
                   <input value={decisionReason} onChange={(event) => setDecisionReasons({ ...decisionReasons, [request.id]: event.target.value })} className="min-w-0 flex-1 border border-slate-300 rounded-md px-3 py-2 text-xs" placeholder="Reason for closing" />
                 </div>}
                 <div className="grid gap-2 rounded-md border border-blue-200 bg-blue-50 p-3 sm:grid-cols-2">
-                  <p className="text-[11px] text-blue-950 sm:col-span-2">Create the approved exchange in the NCM portal from the original waybill, choose the customer-origin mode and approved replacement item, then enter both generated IDs. Include the NCM branch in your note for branch drop-off. The app verifies both labels&apos; recipient/COD and replacement items when NCM exposes structured details; otherwise Admin attestation is required.</p>
+                  <p className="text-[11px] text-blue-950 sm:col-span-2">If you created these orders manually in NCM, enter both IDs and the customer-origin mode. The app checks both labels, recipients, and COD before reconciling the exchange.</p>
                   <select value={manualWaybills.returnPickupMode} onChange={(event) => setManualWaybillForms({ ...manualWaybillForms, [request.id]: { ...manualWaybills, returnPickupMode: event.target.value } })} className="border border-blue-300 rounded-md px-2 py-2 text-xs">
                     <option value="CUSTOMER_DOOR_PICKUP">Customer door pickup</option>
                     <option value="CUSTOMER_DROPOFF_AT_BRANCH">Customer drops off at NCM branch</option>
@@ -821,7 +821,9 @@ const ExchangeRequestsPanel = ({ token }) => {
             {canResolveException && (
               <div className="space-y-2 rounded-md border border-orange-200 bg-orange-50 p-3">
                 <p className="text-xs font-semibold text-orange-950">
-                  Exception resolution. Retry records a manual follow-up and keeps the case open. Closing requires no physical handover; conversion requires the original item received and inspected, and the replacement not delivered.
+                  {isNcmRoute
+                    ? "Retry automatically books an eligible NCM exchange after Admin approval or confirmed rejection. Unknown outcomes must be reconciled before another booking."
+                    : "Retry records a manual follow-up and keeps the case open."} Closing requires no physical handover; conversion requires the original item received and inspected, and the replacement not delivered.
                 </p>
                 <div className="grid gap-2 sm:grid-cols-2">
                   <input
@@ -846,10 +848,10 @@ const ExchangeRequestsPanel = ({ token }) => {
                 <div className="flex flex-wrap gap-2">
                   <button
                     disabled={busyId === request.id || exceptionForm.reason.trim().length < 5}
-                    onClick={() => postAction(request.id, "exception-resolution", { action: "RETRY", ...exceptionForm }, "Retry recorded; exchange remains open")}
+                    onClick={() => postAction(request.id, "exception-resolution", { action: "RETRY", ...exceptionForm }, isNcmRoute ? "NCM exchange booking retried" : "Retry recorded; exchange remains open")}
                     className="px-3 py-2 rounded-md bg-blue-800 text-white text-xs font-bold disabled:opacity-50"
                   >
-                    Record retry
+                    {isNcmRoute ? "Retry NCM booking" : "Record retry"}
                   </button>
                   {canCloseUnfulfilled && (
                     <button
