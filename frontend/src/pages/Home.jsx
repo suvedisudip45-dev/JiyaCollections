@@ -47,7 +47,7 @@ const getRecentCategoryImages = (products, categoryName) => shuffleImages(
     .slice(0, 5)
 );
 
-const CategoryImageCarousel = ({ images }) => {
+const CategoryImageCarousel = ({ images, imagePosition = "object-center" }) => {
   const [activeIndex, setActiveIndex] = useState(0);
   const [previousIndex, setPreviousIndex] = useState(null);
   const [isTransitioning, setIsTransitioning] = useState(false);
@@ -86,7 +86,7 @@ const CategoryImageCarousel = ({ images }) => {
   }, [images]);
 
   const imageClassName =
-    "absolute inset-0 h-full w-full object-cover object-center transition-[opacity,transform] duration-700 ease-in-out group-hover:scale-110";
+    `absolute inset-0 h-full w-full object-cover ${imagePosition} transition-opacity duration-700 ease-in-out`;
 
   return (
     <div className="absolute inset-0">
@@ -258,19 +258,22 @@ const Home = () => {
       <Hero />
 
       {/* --- CATEGORY SHOWCASE TILES --- */}
-      <section className="home-category-showcase pt-1 pb-6 sm:pt-2 sm:pb-8 lg:pt-3 lg:pb-12">
+      <section className="home-category-showcase pt-1 pb-2 sm:pt-2 sm:pb-3 lg:pt-3 lg:pb-4">
         <div
           role="region"
           aria-label="Shop by category"
-          className="flex snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain px-4 pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:grid md:grid-cols-2 md:gap-[3px] md:overflow-visible md:px-0 md:pb-0"
+          className="flex snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain px-2 pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:grid md:grid-cols-2 md:gap-[3px] md:overflow-visible md:px-0 md:pb-0"
         >
           {categoryTiles.map((tile) => (
             <Link
               key={tile.label}
               to={tile.query ? `/shop?category=${tile.query}` : "/shop"}
-              className="group relative flex aspect-[3/4] w-[88%] max-w-[420px] shrink-0 snap-center flex-col justify-between overflow-hidden p-5 transition-shadow duration-300 sm:p-7 md:w-auto md:max-w-none"
+              className="group relative flex aspect-[3/4] w-[88%] max-w-[420px] shrink-0 snap-center flex-col justify-between overflow-hidden px-7 py-5 transition-shadow duration-300 sm:px-9 sm:py-7 md:w-auto md:max-w-none"
             >
-              <CategoryImageCarousel images={tile.images} />
+              <CategoryImageCarousel
+                images={tile.images}
+                imagePosition={tile.query === "Men" ? "md:object-[70%_center]" : "object-center"}
+              />
 
               {/* Gradient Vignette Overlay */}
               <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/40 to-black/20 transition-opacity duration-300 group-hover:from-black/95 group-hover:via-black/50" />
@@ -280,7 +283,7 @@ const Home = () => {
                 <h3 className="text-2xl font-black uppercase tracking-tight drop-shadow-sm sm:text-3xl lg:text-4xl">
                   {tile.label}
                 </h3>
-                <p className="text-xs font-medium text-white/80 line-clamp-1">
+                <p className="line-clamp-2 break-words text-[11px] font-medium leading-4 text-white/80 sm:text-xs sm:leading-5">
                   {tile.subtitle}
                 </p>
                 <div className="pt-2">

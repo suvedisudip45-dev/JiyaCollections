@@ -13,11 +13,11 @@ const ProductRail = ({ eyebrow, title, description, products = [], actionLabel =
   if (!products.length) return null;
 
   return (
-    <section className="py-10 sm:py-12 lg:py-16">
+    <section className="py-4 sm:py-5 lg:py-6">
       {promo && (
         <Link
           to={promo.href}
-          className="group relative left-1/2 mb-8 block w-screen -translate-x-1/2 aspect-[3/4] overflow-hidden bg-stone-300 text-white md:aspect-[1920/820]"
+          className="home-promo-banner group relative mb-4 block aspect-[3/4] overflow-hidden bg-stone-300 text-white sm:mb-5 md:aspect-[1920/820]"
         >
           <picture className="absolute inset-0">
             {promo.mobileImage && promo.mobileImage !== promo.image && (
@@ -43,7 +43,7 @@ const ProductRail = ({ eyebrow, title, description, products = [], actionLabel =
         </Link>
       )}
       <div className="storefront-section">
-        <div className="mb-6 flex items-end justify-between gap-4 sm:mb-7 sm:gap-6">
+        <div className="mb-4 flex items-end justify-between gap-4 sm:mb-5 sm:gap-6">
           <div>
             <p className="eyebrow mb-3">{eyebrow}</p>
             <h2 className="text-2xl font-bold tracking-[-0.04em] sm:text-4xl lg:text-5xl">{title}</h2>
