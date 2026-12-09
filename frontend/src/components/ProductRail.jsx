@@ -21,8 +21,8 @@ const ProductRail = ({ eyebrow, title, description, products = [], actionLabel =
           {description && <p className="mt-3 max-w-lg text-sm text-[var(--muted)]">{description}</p>}
         </div>
         <div className="hidden items-center gap-3 sm:flex">
-          <button onClick={() => moveRail(-1)} className="icon-button h-10 w-10 border border-[var(--line)]" aria-label="Previous products"><ChevronLeft size={18} /></button>
-          <button onClick={() => moveRail(1)} className="icon-button h-10 w-10 border border-[var(--line)]" aria-label="Next products"><ChevronRight size={18} /></button>
+          <button onClick={() => moveRail(-1)} className="icon-button inline-flex h-10 w-10 border border-[var(--line)]" aria-label="Previous products"><ChevronLeft size={18} /></button>
+          <button onClick={() => moveRail(1)} className="icon-button inline-flex h-10 w-10 border border-[var(--line)]" aria-label="Next products"><ChevronRight size={18} /></button>
           <Link to="/shop" className="ml-3 hidden items-center gap-2 text-xs font-bold uppercase tracking-[0.14em] lg:flex">{actionLabel} <ArrowRight size={15} /></Link>
         </div>
       </div>

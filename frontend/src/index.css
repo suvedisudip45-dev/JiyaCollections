@@ -134,13 +134,14 @@ textarea:focus-visible {
   border: 0;
   color: var(--ink);
   cursor: pointer;
-  display: inline-flex;
   justify-content: center;
   padding: 0.15rem;
 }
 
 .storefront-nav {
-  background: var(--paper);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  background: rgb(248 247 244 / 80%);
   position: sticky;
   top: 0;
   transition: box-shadow 180ms ease;

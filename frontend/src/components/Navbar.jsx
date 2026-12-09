@@ -113,7 +113,7 @@ const Navbar = () => {
         </div>
       )}
       <nav className={`storefront-nav border-b border-[var(--line)] font-medium ${isScrolled ? "is-scrolled" : ""}`}>
-        <div className="mx-auto flex max-w-[1440px] items-center justify-between px-2 py-4 sm:px-8 lg:px-12">
+        <div className="mx-auto flex max-w-[1440px] items-center justify-between px-2 py-2 sm:px-8 lg:px-12">
       <Link to={"/"} className="z-10 flex min-w-0 items-center gap-2 sm:gap-3" aria-label={`${storeName} home`}>
         {announcement.logoImage
           ? <img src={announcement.logoImage} className="w-20 min-[320px]:w-28 sm:w-36" alt={storeName} />
@@ -179,12 +179,12 @@ const Navbar = () => {
       </ul>
 
       <div className="z-10 flex items-center gap-1 sm:gap-3">
-        <button onClick={handleSearchClick} className="icon-button h-8 w-8 min-[320px]:h-11 min-[320px]:w-11" aria-label="Search products">
+        <button onClick={handleSearchClick} className="icon-button inline-flex h-8 w-8 min-[320px]:h-11 min-[320px]:w-11" aria-label="Search products">
           <Search size={19} strokeWidth={1.8} />
         </button>
         {token && <NotificationBell />}
         <div className="group relative hidden sm:block">
-          <button onClick={() => (token ? null : navigate("/login"))} className="icon-button h-8 w-8 min-[320px]:h-11 min-[320px]:w-11" aria-label="Account">
+          <button onClick={() => (token ? null : navigate("/login"))} className="icon-button inline-flex h-8 w-8 min-[320px]:h-11 min-[320px]:w-11" aria-label="Account">
             <UserRound size={19} strokeWidth={1.8} />
           </button>
           {token && (
@@ -200,11 +200,11 @@ const Navbar = () => {
         <button onClick={() => navigate("/wishlist")} className="icon-button hidden h-8 w-8 md:inline-flex min-[320px]:h-11 min-[320px]:w-11" aria-label="Wishlist">
           <Heart size={19} strokeWidth={1.8} />
         </button>
-        <Link to="/cart" className="icon-button relative h-8 w-8 min-[320px]:h-11 min-[320px]:w-11" aria-label={`Shopping bag, ${getCartCount()} items`}>
+        <Link to="/cart" className="icon-button relative inline-flex h-8 w-8 min-[320px]:h-11 min-[320px]:w-11" aria-label={`Shopping bag, ${getCartCount()} items`}>
           <ShoppingBag size={20} strokeWidth={1.8} />
           <span className="cart-count">{getCartCount()}</span>
         </Link>
-        <button onClick={() => setVisible(true)} className="icon-button h-8 w-8 min-[320px]:h-11 min-[320px]:w-11 xl:hidden" aria-label="Open menu">
+        <button onClick={() => setVisible(true)} className="icon-button inline-flex h-8 w-8 min-[320px]:h-11 min-[320px]:w-11 xl:hidden" aria-label="Open menu">
           <Menu size={21} strokeWidth={1.8} />
         </button>
       </div>
@@ -213,13 +213,19 @@ const Navbar = () => {
       </nav>
 
       {visible && <button type="button" onClick={() => setVisible(false)} aria-label="Close navigation menu" className="fixed inset-0 z-50 bg-black/45 xl:hidden" />}
-      <div role="dialog" aria-modal="true" aria-label="Store navigation" className={`fixed right-0 top-0 z-[60] h-full overflow-x-hidden overflow-y-auto bg-[var(--paper)] shadow-2xl transition-all duration-300 xl:hidden ${visible ? "w-full max-w-[390px]" : "pointer-events-none w-0 overflow-hidden"}`}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-hidden={!visible}
+        aria-label="Store navigation"
+        className={`fixed right-0 top-0 z-[60] h-full overflow-x-hidden overflow-y-auto bg-[var(--paper)] shadow-2xl transition-all duration-300 xl:hidden ${visible ? "visible w-full max-w-[390px]" : "invisible pointer-events-none w-0 overflow-hidden"}`}
+      >
         <div className="flex items-center justify-between border-b border-[var(--line)] px-5 py-4">
-          <button onClick={() => setVisible(false)} className="icon-button" aria-label="Close menu"><X size={27} strokeWidth={1.8} /></button>
+          <button onClick={() => setVisible(false)} className="icon-button inline-flex" aria-label="Close menu"><X size={27} strokeWidth={1.8} /></button>
           <button onClick={() => { setVisible(false); navigate(token ? "/profile" : "/login"); }} className="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.08em] text-[var(--ink)]">
             <UserRound size={18} strokeWidth={1.6} /> {token ? "Account" : "Login"}
           </button>
-          <Link to="/cart" onClick={() => setVisible(false)} className="icon-button" aria-label="Shopping bag"><ShoppingBag size={23} strokeWidth={1.7} /></Link>
+          <Link to="/cart" onClick={() => setVisible(false)} className="icon-button inline-flex" aria-label="Shopping bag"><ShoppingBag size={23} strokeWidth={1.7} /></Link>
         </div>
 
         <div className="flex flex-nowrap overflow-x-auto border-b border-[var(--line)] px-4 pt-4">

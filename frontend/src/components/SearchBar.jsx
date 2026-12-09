@@ -49,7 +49,7 @@ const SearchBar = () => {
             <img className="w-4 opacity-70 transition-opacity hover:opacity-100" src={assets.search_icon} alt="Search" />
           </button>
         </form>
-        <button onClick={handleClose} className="icon-button h-10 w-10 shrink-0" aria-label="Close search">
+        <button onClick={handleClose} className="icon-button inline-flex h-10 w-10 shrink-0" aria-label="Close search">
           <img className="w-3.5 opacity-60 transition-opacity hover:opacity-100" src={assets.cross_icon} alt="" />
         </button>
       </div>
