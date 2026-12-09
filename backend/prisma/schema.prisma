@@ -1593,6 +1593,7 @@ model OrderExchangeRequest {
   priceDifference                  Decimal                    @default(0) @db.Decimal(20, 2)
   customerExchangeCharge           Decimal                    @default(0) @db.Decimal(20, 2)
   priceDifferenceSettlement        String                     @default("NOT_APPLICABLE") @db.VarChar(32)
+  customerSettlementAmountOverride Decimal?                   @db.Decimal(20, 2)
   priceDifferenceCodAmount         Decimal                    @default(0) @db.Decimal(20, 2)
   exchangeJournalEntryId           String?                    @db.VarChar(191)
   scrapJournalEntryId              String?                    @db.VarChar(191)

@@ -47,6 +47,7 @@ const ReturnsManagement = ({ token }) => {
   const canReadSupplierReconciliation = can("finance:payables_read");
   const canApplySupplierCredit = can("finance:payable_settle");
   const [activeTab, setActiveTab] = useState("CUSTOMER"); // CUSTOMER or SUPPLIER
+  const [customerReturnView, setCustomerReturnView] = useState("WORKFLOW");
   const [customerReturns, setCustomerReturns] = useState([]);
   const [customerPage, setCustomerPage] = useState(1);
   const [customerPagination, setCustomerPagination] = useState({ page: 1, limit: PAGE_SIZE, total: 0, totalPages: 0 });
@@ -630,12 +631,45 @@ const ReturnsManagement = ({ token }) => {
           </button>
         </div>
 
-        {activeTab === "CUSTOMER" && <CustomerReturnRequestsPanel token={token} />}
+        {activeTab === "CUSTOMER" && (
+          <div className="flex flex-wrap gap-2 pt-4" aria-label="Customer return views">
+            <button
+              type="button"
+              aria-pressed={customerReturnView === "WORKFLOW"}
+              onClick={() => setCustomerReturnView("WORKFLOW")}
+              className={`rounded-lg px-3 py-2 text-xs font-bold ${
+                customerReturnView === "WORKFLOW"
+                  ? "bg-rose-100 text-rose-800"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+              }`}
+            >
+              Return workflow
+            </button>
+            <button
+              type="button"
+              aria-pressed={customerReturnView === "ACCOUNTING"}
+              onClick={() => setCustomerReturnView("ACCOUNTING")}
+              className={`rounded-lg px-3 py-2 text-xs font-bold ${
+                customerReturnView === "ACCOUNTING"
+                  ? "bg-rose-100 text-rose-800"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+              }`}
+            >
+              Refund &amp; accounting history
+            </button>
+          </div>
+        )}
+        {activeTab === "CUSTOMER" && customerReturnView === "WORKFLOW" && (
+          <CustomerReturnRequestsPanel token={token} />
+        )}
 
         {activeTab === "EXCHANGE" ? (
           <ExchangeRequestsPanel token={token} />
         ) : activeTab === "CUSTOMER" ? (
-          <div className="mt-4 space-y-2">
+          customerReturnView === "ACCOUNTING" ? <div className="mt-4 space-y-2">
+            <h3 className="text-sm font-bold text-slate-900">
+              Refund and accounting history ({customerPagination.total})
+            </h3>
             {customerReturns.length === 0 ? (
               <p className="p-6 text-center text-slate-400 font-medium">No customer returns processed yet.</p>
             ) : (
@@ -899,7 +933,7 @@ const ReturnsManagement = ({ token }) => {
               onPageChange={setCustomerPage}
               loading={loading}
             />
-          </div>
+          </div> : null
         ) : (
           /* SUPPLIER RETURNS TABLE */
           <>

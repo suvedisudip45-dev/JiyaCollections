@@ -366,6 +366,30 @@ export const ensureNcmExchangeReplacementCod = async ({
   });
 };
 
+export const readNcmExchangeReplacementCod = async ({
+  ncmOrderId,
+  expectedRecipient,
+  fetchLabel = getOrderLabel,
+} = {}) => {
+  const { label } = await readLabel(ncmOrderId, fetchLabel);
+  const cod = codAmount(label);
+  if (cod === null) {
+    throw fail(
+      `NCM did not provide a valid COD amount for replacement waybill ${ncmOrderId}.`,
+      "NCM_EXCHANGE_COD_AMOUNT_UNAVAILABLE",
+      502,
+    );
+  }
+  if (expectedRecipient && !recipientMatches(label, expectedRecipient)) {
+    throw fail(
+      `NCM replacement waybill ${ncmOrderId} does not match the customer's original delivery recipient.`,
+      "NCM_EXCHANGE_REPLACEMENT_RECIPIENT_MISMATCH",
+      502,
+    );
+  }
+  return { cod, label };
+};
+
 export const ensureNcmExchangeReplacementHasZeroCod = (options = {}) =>
   ensureNcmExchangeReplacementCod({ ...options, expectedCod: 0 });
 

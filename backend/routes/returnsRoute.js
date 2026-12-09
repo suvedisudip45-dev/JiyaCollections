@@ -16,6 +16,7 @@ import {
 } from "../controllers/returnsController.js";
 import {
   adminCompleteReturnRefund,
+  adminAdjustCustomerReturnRefund,
   adminCreateReturnRequest,
   adminDecideReturnRequest,
   adminGetCustomerReturnOrderDetails,
@@ -36,6 +37,7 @@ import {
 } from "../controllers/customerReturnWorkflowController.js";
 import {
   adminDecideExchangeRequest,
+  adminAdjustExchangeSettlementAmount,
   adminCreateExchangeRequest,
   adminListExchangeRequests,
   adminRecordExchangeInspection,
@@ -78,6 +80,7 @@ returnsRouter.get("/exchange/admin/order/:orderId", authenticate, authorizeAny("
 returnsRouter.get("/exchange/admin", authenticate, authorize("exchange:admin_read"), adminListExchangeRequests);
 returnsRouter.post("/exchange/admin", authenticate, authorize("exchange:admin_create"), adminCreateExchangeRequest);
 returnsRouter.post("/exchange/admin/:id/decision", authenticate, authorize("exchange:admin_review"), adminDecideExchangeRequest);
+returnsRouter.post("/exchange/admin/:id/settlement-amount", authenticate, authorize("exchange:admin_review"), adminAdjustExchangeSettlementAmount);
 returnsRouter.post("/exchange/admin/:id/exception-resolution", authenticate, authorize("exchange:admin_review"), adminResolveExchangeException);
 returnsRouter.post("/exchange/admin/:id/replacement-recovery", authenticate, authorize("exchange:admin_review"), adminRecordExchangeReplacementRecovery);
 returnsRouter.post("/exchange/admin/:id/original-item/dispatch", authenticate, authorize("exchange:admin_review"), adminDispatchExchangeOriginalItem);
@@ -108,6 +111,7 @@ returnsRouter.post("/customer/admin/:id/resolve-ncm", authenticate, authorize("r
 returnsRouter.post("/customer/admin/:id/exception-resolution", authenticate, authorize("returns:admin_review"), adminResolveCustomerReturnException);
 returnsRouter.post("/customer/admin/:id/inspection", authenticate, authorize("returns:admin_inspect"), adminInspectReturn);
 returnsRouter.post("/customer/admin/:id/refunded", authenticate, authorize("returns:admin_refund"), adminCompleteReturnRefund);
+returnsRouter.post("/customer/admin/:id/refund-amount", authenticate, authorize("returns:admin_refund"), adminAdjustCustomerReturnRefund);
 returnsRouter.post("/customer/admin/:id/distributor-refund-review", authenticate, authorize("returns:admin_refund"), adminReviewDistributorCustomerRefund);
 returnsRouter.post("/customer/admin/:id/distributor-refund-adjustment-review", authenticate, authorize("returns:admin_refund"), adminReviewDistributorRefundAdjustment);
 returnsRouter.post("/customer/admin/distributor-refunds/:documentId/settle", authenticate, authorize("returns:admin_refund"), adminSettleDistributorRefundPayable);

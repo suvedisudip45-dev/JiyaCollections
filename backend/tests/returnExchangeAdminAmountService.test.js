@@ -1,0 +1,102 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { allocateExchangeSettlementOverride } from "../services/exchangeCustomerSettlement.js";
+import {
+  calculateAdjustedReturnRefund,
+  validateExchangeSettlementAmount,
+} from "../services/returnExchangeAdminAmountService.js";
+
+test("return refund adjustments recompute VAT and policy charge while retaining snapshot fields", () => {
+  const result = calculateAdjustedReturnRefund({
+    returnRecord: {
+      approvedRefundAmount: "1146.65",
+      totalRefundAmount: 1207,
+      refundPolicySnapshot: {
+        version: 1,
+        returnedProductValue: "1207.00",
+        originalDeliveryFee: "120.00",
+        originalDeliveryFeeRefunded: "0.00",
+        vatRatePercent: "13.00",
+      },
+    },
+    amount: "1000.00",
+    reason: "Admin-approved refund correction",
+    adminId: "admin-1",
+    now: new Date("2026-12-10T00:00:00.000Z"),
+  });
+
+  assert.equal(result.approvedRefundAmount.toFixed(2), "1000.00");
+  assert.equal(result.vatRefunded, 115.04);
+  assert.equal(result.refundPolicySnapshot.customerReturnCharge, "207.00");
+  assert.equal(result.refundPolicySnapshot.originalDeliveryFee, "120.00");
+  assert.equal(result.refundPolicySnapshot.adminOverride.previousApprovedRefundAmount, "1146.65");
+});
+
+test("return refund adjustments reject amounts above returned value and exchange-converted returns", () => {
+  const base = {
+    approvedRefundAmount: "100.00",
+    totalRefundAmount: 100,
+    refundPolicySnapshot: {
+      returnedProductValue: "100.00",
+      vatRatePercent: "0.00",
+    },
+  };
+  assert.throws(
+    () => calculateAdjustedReturnRefund({ returnRecord: base, amount: "100.01", reason: "More than value", adminId: "admin-1" }),
+    { code: "REFUND_AMOUNT_EXCEEDS_RETURN_VALUE" },
+  );
+  assert.throws(
+    () => calculateAdjustedReturnRefund({
+      returnRecord: { ...base, refundPolicySnapshot: { ...base.refundPolicySnapshot, exchangeSettlement: {} } },
+      amount: "90.00",
+      reason: "Converted from exchange",
+      adminId: "admin-1",
+    }),
+    { code: "EXCHANGE_CONVERTED_RETURN_ADJUSTMENT_REQUIRED" },
+  );
+});
+
+test("exchange settlement adjustments preserve the approved signed bounds", () => {
+  assert.equal(
+    validateExchangeSettlementAmount({
+      amount: "90.50",
+      priceDifference: "100.00",
+      customerExchangeCharge: "10.50",
+    }).toFixed(2),
+    "90.50",
+  );
+  assert.equal(
+    validateExchangeSettlementAmount({
+      amount: "-15.00",
+      priceDifference: "-20.00",
+      customerExchangeCharge: "0.00",
+    }).toFixed(2),
+    "-15.00",
+  );
+  assert.throws(
+    () => validateExchangeSettlementAmount({
+      amount: "110.51",
+      priceDifference: "100.00",
+      customerExchangeCharge: "10.50",
+    }),
+    { code: "EXCHANGE_SETTLEMENT_OUT_OF_RANGE" },
+  );
+});
+
+test("exchange settlement accounting allocates overrides without inventing revenue or reversing item value", () => {
+  const reducedCollection = allocateExchangeSettlementOverride({
+    itemPriceDifference: "100.00",
+    customerExchangeCharge: "50.00",
+    settlementAmount: "20.00",
+  });
+  assert.equal(reducedCollection.accountingProductDifference.toFixed(2), "0.00");
+  assert.equal(reducedCollection.accountingExchangeCharge.toFixed(2), "20.00");
+
+  const reducedDowngradeRefund = allocateExchangeSettlementOverride({
+    itemPriceDifference: "-100.00",
+    customerExchangeCharge: "50.00",
+    settlementAmount: "-30.00",
+  });
+  assert.equal(reducedDowngradeRefund.accountingProductDifference.toFixed(2), "-80.00");
+  assert.equal(reducedDowngradeRefund.accountingExchangeCharge.toFixed(2), "50.00");
+});
