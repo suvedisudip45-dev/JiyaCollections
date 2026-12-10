@@ -131,7 +131,7 @@ const CategoryShowcase = () => {
   });
 
   return (
-    <div className="storefront-section my-10 space-y-12 sm:my-12 sm:space-y-14 lg:my-14 lg:space-y-16">
+    <div className="home-product-content my-10 space-y-12 sm:my-12 sm:space-y-14 lg:my-14 lg:space-y-16">
       {/* Render Each Category Section */}
       {activeCategories.map((catName) => {
         const currentTab = activeCategoryTabs[catName] || "combined";

@@ -85,6 +85,18 @@ textarea:focus-visible {
   padding-inline: 0;
 }
 
+.home-product-content {
+  box-sizing: border-box;
+  margin-inline: auto;
+  padding-inline: var(--storefront-section-gutter);
+  width: 100%;
+}
+
+.home-product-card {
+  flex: 0 0 calc((100vw - (2 * var(--storefront-section-gutter)) - 0.75rem) / 2);
+  min-width: calc((100vw - (2 * var(--storefront-section-gutter)) - 0.75rem) / 2);
+}
+
 .storefront-section {
   box-sizing: border-box;
   margin-inline: auto;
@@ -102,6 +114,27 @@ textarea:focus-visible {
 .home-promo-banner {
   box-sizing: border-box;
   width: 100%;
+}
+
+@media (min-width: 640px) {
+  .home-product-card {
+    flex-basis: 31vw;
+    min-width: 31vw;
+  }
+}
+
+@media (min-width: 768px) {
+  .home-product-card {
+    flex-basis: 23vw;
+    min-width: 23vw;
+  }
+}
+
+@media (min-width: 1024px) {
+  .home-product-card {
+    flex-basis: 18.5vw;
+    min-width: 18.5vw;
+  }
 }
 
 .storefront-footer-content {
