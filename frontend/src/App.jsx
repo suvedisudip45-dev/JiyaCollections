@@ -73,7 +73,7 @@ const App = () => {
       <Navbar />
       <SearchBar />
       <main className="storefront-main">
-        <Breadcrumbs />
+        {pathname !== "/" && <Breadcrumbs />}
         <Routes>
         <Route path="/" element={<Home />} />
         <Route path="/shop" element={<Collection />} />

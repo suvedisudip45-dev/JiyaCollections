@@ -247,7 +247,7 @@ const Home = () => {
   }, [products, subcategories]);
 
   return (
-    <div className="overflow-hidden">
+    <div className="home-page overflow-hidden">
       <SeoHead
         title={`${storeName} | Contemporary Clothing in Nepal`}
         description={homeDescription}
@@ -258,17 +258,17 @@ const Home = () => {
       <Hero />
 
       {/* --- CATEGORY SHOWCASE TILES --- */}
-      <section className="home-category-showcase pt-1 pb-2 sm:pt-2 sm:pb-3 lg:pt-3 lg:pb-4">
+      <section className="home-category-showcase pb-2 sm:pb-3 lg:pb-4">
         <div
           role="region"
           aria-label="Shop by category"
-          className="flex snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain px-2 pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:grid md:grid-cols-2 md:gap-[3px] md:overflow-visible md:px-0 md:pb-0"
+          className="flex snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:grid md:grid-cols-2 md:gap-[3px] md:overflow-visible md:pb-0"
         >
           {categoryTiles.map((tile) => (
             <Link
               key={tile.label}
               to={tile.query ? `/shop?category=${tile.query}` : "/shop"}
-              className="group relative flex aspect-[3/4] w-[88%] max-w-[420px] shrink-0 snap-center flex-col justify-between overflow-hidden px-7 py-5 transition-shadow duration-300 sm:px-9 sm:py-7 md:w-auto md:max-w-none"
+              className="group relative flex aspect-[3/4] w-full shrink-0 snap-start flex-col justify-between overflow-hidden px-7 py-5 transition-shadow duration-300 sm:px-9 sm:py-7 md:w-auto"
             >
               <CategoryImageCarousel
                 images={tile.images}
