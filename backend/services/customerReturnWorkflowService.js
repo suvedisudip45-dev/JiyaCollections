@@ -650,17 +650,22 @@ export const listAdminCustomerReturns = async ({ skip = 0, take = 30, status, or
 };
 
 export const listManufacturerCustomerReturns = ({ manufacturerId, distributorId }) => {
-  const where = {
-    requestKey: { not: null },
-    lifecycleStatus: { in: distributorId
-      ? ["DISTRIBUTOR_RETURN_PENDING", "REFUND_PENDING", "DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW", "DISTRIBUTOR_REFUND_REVIEW", "REFUNDED"]
-      : ["NCM_RETURN_INITIATED", "RETURN_IN_TRANSIT", "RECEIVED_AT_WAREHOUSE", "REFUND_PENDING", "REFUNDED"] },
-  };
+  const where = { requestKey: { not: null } };
   if (distributorId) {
     where.distributorId = distributorId;
-    where.deliveryRoute = "DISTRIBUTOR";
+    where.OR = [
+      {
+        deliveryRoute: "DISTRIBUTOR",
+        lifecycleStatus: { in: ["DISTRIBUTOR_RETURN_PENDING", "REFUND_PENDING", "DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW", "DISTRIBUTOR_REFUND_REVIEW", "REFUNDED"] },
+      },
+      {
+        deliveryRoute: "NCM",
+        lifecycleStatus: { in: ["NCM_RETURN_INITIATED", "RETURN_IN_TRANSIT", "RECEIVED_AT_WAREHOUSE", "REFUND_PENDING", "REFUNDED"] },
+      },
+    ];
   } else if (manufacturerId) {
     where.manufacturerId = manufacturerId;
+    where.lifecycleStatus = { in: ["NCM_RETURN_INITIATED", "RETURN_IN_TRANSIT", "RECEIVED_AT_WAREHOUSE", "REFUND_PENDING", "REFUNDED"] };
   }
   return prisma.customerReturn.findMany({
     where,
@@ -675,6 +680,154 @@ export const listManufacturerCustomerReturns = ({ manufacturerId, distributorId 
     },
     orderBy: { createdAt: "desc" },
   });
+};
+
+export const inspectDistributorNcmCustomerReturn = async ({
+  returnId,
+  distributorId,
+  actorId,
+  items: inspectionItems,
+  notes,
+}) => {
+  const inspectionNotes = String(notes || "").trim();
+  if (!returnId || !distributorId || !actorId || !Array.isArray(inspectionItems) || !inspectionItems.length) {
+    throw fail("Return, distributor, actor, and inspected item details are required.", "INVALID_DISTRIBUTOR_RETURN_INSPECTION");
+  }
+  if (inspectionItems.some((item) => String(item.condition || "").toUpperCase() === "DAMAGED") && inspectionNotes.length < 5) {
+    throw fail("Add inspection notes when a returned item is damaged.", "RETURN_INSPECTION_NOTES_REQUIRED");
+  }
+  const current = await prisma.customerReturn.findFirst({
+    where: { id: returnId, distributorId, deliveryRoute: "NCM", requestKey: { not: null } },
+  });
+  if (!current) throw fail("NCM return request not found for this distributor.", "RETURN_NOT_FOUND", 404);
+  if (current.lifecycleStatus !== "RECEIVED_AT_WAREHOUSE") {
+    throw fail("Wait for NCM to confirm delivery, then record the physical receipt and inspection at your hub.", "RETURN_NOT_RECEIVED", 409);
+  }
+  if (current.inspectedAt) throw fail("This return has already been inspected.", "RETURN_ALREADY_INSPECTED", 409);
+
+  const expected = new Map();
+  for (const item of parseArray(current.items)) {
+    const key = JSON.stringify([
+      String(item.productId || ""),
+      normalize(item.size || "Standard"),
+      normalize(item.color || "Standard"),
+    ]);
+    expected.set(key, (expected.get(key) || 0) + Number(item.quantity || 0));
+  }
+  const actual = new Map();
+  const inspectedBySku = new Map();
+  for (const item of inspectionItems) {
+    const productId = String(item.productId || "").trim();
+    const size = String(item.size || "Standard").trim();
+    const color = String(item.color || "Standard").trim();
+    const quantity = Number(item.quantity);
+    const condition = String(item.condition || "").trim().toUpperCase();
+    const key = JSON.stringify([productId, normalize(size), normalize(color)]);
+    if (!productId || !Number.isSafeInteger(quantity) || quantity <= 0 || !["GOOD", "DAMAGED"].includes(condition)) {
+      throw fail("Each returned item needs a positive whole quantity and a Good or Damaged inspection result.", "INVALID_DISTRIBUTOR_RETURN_INSPECTION");
+    }
+    actual.set(key, (actual.get(key) || 0) + quantity);
+    const inspection = inspectedBySku.get(key) || {
+      productId,
+      size,
+      color,
+      quantities: { GOOD: 0, DAMAGED: 0 },
+      conditionNotes: { GOOD: [], DAMAGED: [] },
+    };
+    inspection.quantities[condition] += quantity;
+    const conditionNote = String(item.conditionNotes || inspectionNotes).trim();
+    if (conditionNote) inspection.conditionNotes[condition].push(conditionNote);
+    inspectedBySku.set(key, inspection);
+  }
+  if (expected.size !== actual.size || [...expected].some(([key, quantity]) => actual.get(key) !== quantity)) {
+    throw fail("Inspection quantities must match the exact approved return items.", "RETURN_INSPECTION_QUANTITY_MISMATCH", 409);
+  }
+  const inspectedResult = [...inspectedBySku.values()].flatMap((item) =>
+    ["GOOD", "DAMAGED"]
+      .filter((condition) => item.quantities[condition] > 0)
+      .map((condition) => ({
+        productId: item.productId,
+        size: item.size,
+        color: item.color,
+        quantity: item.quantities[condition],
+        condition,
+        conditionNotes: [...new Set(item.conditionNotes[condition])].join("; ") || null,
+      }))
+  );
+  const inspection = inspectedResult.some((item) => item.condition === "DAMAGED") ? "DAMAGED" : "RESTOCKABLE";
+
+  return prisma.$transaction(async (tx) => {
+    const locked = await tx.customerReturn.findFirst({
+      where: { id: returnId, distributorId, deliveryRoute: "NCM", lifecycleStatus: "RECEIVED_AT_WAREHOUSE", inspectedAt: null },
+    });
+    if (!locked) {
+      throw fail("This return was updated by another user. Refresh before recording inspection.", "RETURN_INSPECTION_CONFLICT", 409);
+    }
+    await recordCustomerReturnStockTransferReceipt(tx, {
+      returnRecord: locked,
+      inspection,
+      inspectionItems: inspectedResult,
+      notes: inspectionNotes,
+      actorId,
+      actorRole: "DISTRIBUTOR",
+    });
+    const originalItems = parseArray(locked.items);
+    const remainingBySku = new Map([...inspectedBySku].map(([key, item]) => [
+      key,
+      { ...item.quantities, conditionNotes: item.conditionNotes },
+    ]));
+    const savedItems = originalItems.flatMap((item) => {
+      const key = JSON.stringify([
+        String(item.productId || ""),
+        normalize(item.size || "Standard"),
+        normalize(item.color || "Standard"),
+      ]);
+      const quantities = remainingBySku.get(key);
+      let remainingQuantity = Number(item.quantity || 0);
+      const splitItems = [];
+      for (const condition of ["GOOD", "DAMAGED"]) {
+        const quantity = Math.min(remainingQuantity, quantities[condition]);
+        if (quantity > 0) {
+          splitItems.push({
+            ...item,
+            quantity,
+            condition,
+            conditionNotes: [...new Set(quantities.conditionNotes[condition])].join("; ") || null,
+          });
+          quantities[condition] -= quantity;
+          remainingQuantity -= quantity;
+        }
+      }
+      return splitItems;
+    });
+    const now = new Date();
+    const updated = await tx.customerReturn.update({
+      where: { id: returnId },
+      data: {
+        items: savedItems,
+        distributorReceivedAt: locked.distributorReceivedAt || now,
+        inspectionResult: inspection,
+        notes: inspectionNotes ? `${locked.notes || ""}\nDistributor inspection: ${inspectionNotes}`.trim() : locked.notes,
+        inspectedAt: now,
+      },
+    });
+    await addReturnEvent(tx, {
+      returnId,
+      eventType: "DISTRIBUTOR_NCM_RETURN_INSPECTED",
+      fromStatus: locked.lifecycleStatus,
+      toStatus: locked.lifecycleStatus,
+      actorId,
+      actorRole: "DISTRIBUTOR",
+      reason: inspectionNotes || inspection,
+      metadata: {
+        distributorId,
+        inspectionResult: inspection,
+        inspectedItems: inspectedResult,
+      },
+      idempotencyKey: `RETURN:${returnId}:DISTRIBUTOR_NCM_INSPECTED`,
+    });
+    return updated;
+  }, { isolationLevel: "Serializable" });
 };
 
 const completeNcmCustomerReturn = async ({
@@ -715,6 +868,20 @@ const completeNcmCustomerReturn = async ({
       ncmSubmissionError: null,
     },
   });
+  if (current.distributorId) {
+    await createPortalNotificationForProfile(tx, {
+      profileType: "distributor",
+      profileId: current.distributorId,
+      recipientRole: "DISTRIBUTOR",
+      category: "CUSTOMER_RETURN",
+      title: "NCM return booked",
+      message: `NCM return order #${createdNcmOrderId} was created for order ${current.orderId}. Track the parcel and inspect it when it reaches your hub.`,
+      href: "/distributor/deliveries",
+      entityType: "CustomerReturn",
+      entityId: returnId,
+      dedupeKey: `CUSTOMER_RETURN_NCM_BOOKED:${returnId}:${createdNcmOrderId}`,
+    });
+  }
   await tx.returnExchangeNcmAttempt.update({
     where: { id: attempt.id },
     data: {
@@ -1340,13 +1507,10 @@ export const decideCustomerReturnRequest = async ({
 };
 
 export const inspectCustomerReturn = async ({ returnId, adminId, actorContext, result, notes }) => {
-  const inspection = String(result || "").trim().toUpperCase();
-  const inspectionNotes = String(notes || "").trim();
-  if (!returnId || !["RESTOCKABLE", "DAMAGED", "MISSING", "DISPUTED"].includes(inspection)) {
+  const requestedInspection = String(result || "").trim().toUpperCase();
+  const requestedInspectionNotes = String(notes || "").trim();
+  if (!returnId || !["RESTOCKABLE", "DAMAGED", "MISSING", "DISPUTED"].includes(requestedInspection)) {
     throw fail("Choose a valid return inspection result.", "INVALID_RETURN_INSPECTION");
-  }
-  if (["DAMAGED", "MISSING", "DISPUTED"].includes(inspection) && inspectionNotes.length < 5) {
-    throw fail("Add inspection notes for damaged, missing, or disputed items.", "RETURN_INSPECTION_NOTES_REQUIRED");
   }
 
   let restockedInventoryCost = 0;
@@ -1355,9 +1519,27 @@ export const inspectCustomerReturn = async ({ returnId, adminId, actorContext, r
     const current = await tx.customerReturn.findUnique({ where: { id: returnId } });
     if (!current) throw fail("Return request not found.", "RETURN_NOT_FOUND", 404);
     if (current.lifecycleStatus !== "RECEIVED_AT_WAREHOUSE") throw fail("The returned parcel must be received before inspection.", "RETURN_NOT_RECEIVED", 409);
-    if (current.inspectedAt) throw fail("This return has already been inspected.", "RETURN_ALREADY_INSPECTED", 409);
-
     const items = parseArray(current.items);
+    const distributorInspectionRecorded = current.deliveryRoute === "NCM" &&
+      current.distributorId &&
+      current.distributorReceivedAt &&
+      current.inspectedAt &&
+      items.every((item) => ["GOOD", "DAMAGED"].includes(String(item.condition || "").toUpperCase()));
+    if (current.inspectedAt && !distributorInspectionRecorded) {
+      throw fail("This return has already been inspected.", "RETURN_ALREADY_INSPECTED", 409);
+    }
+    const inspection = distributorInspectionRecorded
+      ? String(current.inspectionResult || "").toUpperCase()
+      : requestedInspection;
+    const inspectionNotes = distributorInspectionRecorded
+      ? String(current.notes || requestedInspectionNotes).trim()
+      : requestedInspectionNotes;
+    if (!["RESTOCKABLE", "DAMAGED", "MISSING", "DISPUTED"].includes(inspection)) {
+      throw fail("The distributor inspection result is unavailable. Reconcile the return before finalizing it.", "RETURN_INSPECTION_RESULT_MISSING", 409);
+    }
+    if (["DAMAGED", "MISSING", "DISPUTED"].includes(inspection) && inspectionNotes.length < 5) {
+      throw fail("Add inspection notes for damaged, missing, or disputed items.", "RETURN_INSPECTION_NOTES_REQUIRED");
+    }
     if (current.deliveryRoute === "NCM") {
       if (inspection === "DISPUTED") {
         throw fail("Resolve the dispute and record the actual good, damaged, and missing quantities before completing this inspection.", "RETURN_INSPECTION_DISPUTED", 409);
@@ -1365,19 +1547,27 @@ export const inspectCustomerReturn = async ({ returnId, adminId, actorContext, r
       if (!current.distributorReceivedAt) {
         throw fail("The return must be confirmed as received by the assigned distributor before inspection.", "RETURN_DISTRIBUTOR_RECEIPT_REQUIRED", 409);
       }
-      await recordCustomerReturnStockTransferReceipt(tx, {
-        returnRecord: current,
-        inspection,
-        notes: inspectionNotes,
-        adminId,
-      });
-      if (inspection === "RESTOCKABLE") {
+      if (!distributorInspectionRecorded) {
+        await recordCustomerReturnStockTransferReceipt(tx, {
+          returnRecord: current,
+          inspection,
+          notes: inspectionNotes,
+          actorId: adminId,
+          actorRole: "ADMIN",
+        });
+      }
+      if (distributorInspectionRecorded) {
+        for (const item of items) {
+          const itemCost = Number(item.unitCostPrice || 0) * Number(item.quantity || 0);
+          if (String(item.condition).toUpperCase() === "DAMAGED") damagedInventoryCost += itemCost;
+          else restockedInventoryCost += itemCost;
+        }
+      } else if (inspection === "RESTOCKABLE") {
         restockedInventoryCost = items.reduce(
           (total, item) => total + Number(item.unitCostPrice || 0) * Number(item.quantity || 0),
           0,
         );
-      }
-      if (inspection === "DAMAGED") {
+      } else if (inspection === "DAMAGED") {
         damagedInventoryCost = items.reduce(
           (total, item) => total + Number(item.unitCostPrice || 0) * Number(item.quantity || 0),
           0,
@@ -1521,7 +1711,9 @@ export const inspectCustomerReturn = async ({ returnId, adminId, actorContext, r
         lifecycleStatus: nextStatus,
         refundStatus: returnAccepted ? "PENDING" : "REJECTED",
         ...(returnAccepted ? { refundMethod: "PAYABLE" } : {}),
-        inventoryAction: inspection === "RESTOCKABLE" ? "RESTOCKED" : "WRITTEN_OFF_DAMAGED",
+        inventoryAction: distributorInspectionRecorded && restockedInventoryCost > 0 && damagedInventoryCost > 0
+          ? "PARTIAL"
+          : inspection === "RESTOCKABLE" ? "RESTOCKED" : "WRITTEN_OFF_DAMAGED",
         inspectionResult: inspection,
         notes: inspectionNotes ? `${current.notes || ""}\nInspection: ${inspectionNotes}`.trim() : current.notes,
         inspectedAt: now,
@@ -1730,12 +1922,9 @@ export const applyCustomerReturnNcmStatus = async ({
           lifecycleStatus: nextStatus,
           returnPickupStatus: pickupStatus,
           ...(pickupStatus === "PICKUP_COMPLETE" ? { returnPickupCompletedAt: returnRecord.returnPickupCompletedAt || happenedAt } : {}),
-          ...(nextStatus === "RECEIVED_AT_WAREHOUSE" ? {
-            distributorReceivedAt: returnRecord.distributorReceivedAt || happenedAt,
-            ...(returnRecord.ncmReturnOrderId === returnRecord.originalNcmOrderId
-              ? { manufacturerReceivedAt: returnRecord.manufacturerReceivedAt || happenedAt }
-              : {}),
-          } : {}),
+          ...(nextStatus === "RECEIVED_AT_WAREHOUSE" && returnRecord.ncmReturnOrderId === returnRecord.originalNcmOrderId
+            ? { manufacturerReceivedAt: returnRecord.manufacturerReceivedAt || happenedAt }
+            : {}),
         },
       });
       if (returnRecord.userId) {
@@ -1748,6 +1937,20 @@ export const applyCustomerReturnNcmStatus = async ({
           entityType: "CustomerReturn",
           entityId: returnRecord.id,
           dedupeKey: `CUSTOMER_RETURN_STATUS:${returnRecord.id}:${nextStatus}`,
+        });
+      }
+      if (nextStatus === "RECEIVED_AT_WAREHOUSE" && returnRecord.distributorId) {
+        await createPortalNotificationForProfile(tx, {
+          profileType: "distributor",
+          profileId: returnRecord.distributorId,
+          recipientRole: "DISTRIBUTOR",
+          category: "CUSTOMER_RETURN",
+          title: "NCM return delivered to hub",
+          message: `NCM return order #${returnRecord.ncmReturnOrderId} for order ${returnRecord.orderId} needs physical receipt and quality inspection.`,
+          href: "/distributor/deliveries",
+          entityType: "CustomerReturn",
+          entityId: returnRecord.id,
+          dedupeKey: `CUSTOMER_RETURN_NCM_RECEIVED:${returnRecord.id}`,
         });
       }
     }

@@ -98,14 +98,20 @@ export const processDistributorExchange = async ({
 
   const record = await prisma.$transaction(async (tx) => {
     const request = await tx.orderExchangeRequest.findFirst({
-      where: { id: requestId, distributorId, deliveryRoute: "DISTRIBUTOR" },
+      where: { id: requestId, distributorId, deliveryRoute: { in: ["DISTRIBUTOR", "NCM"] } },
     });
     if (!request) throw fail("Approved exchange request not found for this distributor.", "EXCHANGE_NOT_FOUND", 404);
 
     if (normalizedAction === "RECEIVE_AND_INSPECT") {
       if (request.inspectedAt) return request;
+      const isNcmReturn = request.deliveryRoute === "NCM";
+      if (isNcmReturn && (request.status !== "RETURN_RECEIVED" || !request.manufacturerReceivedAt)) {
+        throw fail("Wait for Admin's NCM reconciliation to confirm the returned parcel reached your hub.", "EXCHANGE_RETURN_NOT_RECEIVED", 409);
+      }
       if (request.status !== "APPROVED_FOR_DISTRIBUTOR") {
-        throw fail("Only an admin-approved exchange can be received by the distributor.", "EXCHANGE_NOT_APPROVED", 409);
+        if (!isNcmReturn) {
+          throw fail("Only an admin-approved exchange can be received by the distributor.", "EXCHANGE_NOT_APPROVED", 409);
+        }
       }
       const items = validateInspectionItems(parseArray(request.items), inspectedItems);
       const reason = String(notes || "").trim();
@@ -120,10 +126,50 @@ export const processDistributorExchange = async ({
         items,
         actorId,
         actorRole: "DISTRIBUTOR",
-        purpose: "OLD_ITEM",
+        purpose: isNcmReturn ? "NCM_RETURN_INSPECTION" : "OLD_ITEM",
         reason: `Distributor received and inspected the old exchange item: ${reason || "No damage noted."}`,
       });
       const now = new Date();
+      if (isNcmReturn) {
+        const requestWithInspection = {
+          ...request,
+          inspectionNotes: reason || null,
+        };
+        await restockExchangeItemsFromHold({
+          tx,
+          request: requestWithInspection,
+          items,
+          actorId,
+          actorRole: "DISTRIBUTOR",
+          purpose: "NCM_RETURN_INSPECTION",
+        });
+        const updated = await tx.orderExchangeRequest.update({
+          where: { id: request.id },
+          data: {
+            status: "INSPECTED",
+            inspectedAt: now,
+            inspectionResult: damagedItems.length ? "DAMAGED" : "RESTOCKABLE",
+            inspectionNotes: reason || null,
+          },
+        });
+        await addEvent(tx, {
+          requestId: request.id,
+          type: "DISTRIBUTOR_NCM_RETURN_INSPECTED",
+          fromStatus: request.status,
+          toStatus: updated.status,
+          actorId,
+          reason: reason || "Returned items received and inspected by distributor.",
+          metadata: {
+            inspectedItems: items,
+            custodyTransferId: custody.transfer.id,
+            inspectionResult: updated.inspectionResult,
+          },
+        });
+        return updated;
+      }
+      if (request.status !== "APPROVED_FOR_DISTRIBUTOR") {
+        throw fail("Only an admin-approved exchange can be received by the distributor.", "EXCHANGE_NOT_APPROVED", 409);
+      }
       const updated = await tx.orderExchangeRequest.update({
         where: { id: request.id },
         data: {
@@ -151,6 +197,10 @@ export const processDistributorExchange = async ({
         },
       });
       return updated;
+    }
+
+    if (request.deliveryRoute === "NCM") {
+      throw fail("NCM exchange delivery and reconciliation remain under Admin control.", "NCM_EXCHANGE_ADMIN_CONTROLLED", 403);
     }
 
     if (normalizedAction === "DISPATCH") {

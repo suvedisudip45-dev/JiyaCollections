@@ -6,6 +6,7 @@ import {
   buildCustomerReturnNcmOrderPayload,
   enforceNcmReturnAdminReview,
   getAdminCustomerReturnOrderDetails,
+  inspectDistributorNcmCustomerReturn,
   listAdminCustomerReturns,
   retryNcmCustomerReturn,
   resolveUnknownCustomerReturn,
@@ -508,6 +509,149 @@ test("return pickup statuses on the booked return NCM order enter the stock-tran
   } finally {
     restore();
   }
+});
+
+test("distributor NCM return inspection splits good and damaged units into the correct hub ledger movements", async (t) => {
+  const returnRecord = createReturn({
+    lifecycleStatus: "RECEIVED_AT_WAREHOUSE",
+    ncmReturnOrderId: 456,
+    distributorReceivedAt: null,
+    inspectedAt: null,
+    items: [{ productId: "product-123", size: "S", color: "Red", quantity: 2 }],
+  });
+  const transfer = {
+    id: "transfer-1",
+    distributorId: "distributor-123",
+    sourceLocationId: "transit",
+    destinationLocationId: "hub",
+    distributor: { name: "Return Distributor" },
+    lines: [{
+      id: "transfer-line-1",
+      inventorySkuId: "sku-1",
+      inventorySku: { productId: "product-123" },
+    }],
+    shipments: [{
+      id: "shipment-1",
+      status: "DISPATCHED",
+      externalReference: "456",
+      lines: [{ id: "shipment-line-1", stockTransferLineId: "transfer-line-1", quantity: 2 }],
+      receipts: [],
+    }],
+  };
+  const locations = [
+    { id: "transit", locationKey: "IN_TRANSIT:shipment-1", kind: "IN_TRANSIT", inventoryOwner: "PLATFORM", distributorId: null, manufacturerId: null },
+    { id: "hub", locationKey: "DISTRIBUTOR:distributor-123", kind: "DISTRIBUTOR", inventoryOwner: "PLATFORM", distributorId: "distributor-123", manufacturerId: null },
+    { id: "damaged", locationKey: "DAMAGED:DISTRIBUTOR:distributor-123", kind: "DAMAGED", inventoryOwner: "PLATFORM", distributorId: "distributor-123", manufacturerId: null },
+  ];
+  const balances = new Map([
+    ["transit:sku-1", { locationId: "transit", inventorySkuId: "sku-1", quantityOnHand: 2, reservedQuantity: 0 }],
+    ["hub:sku-1", { locationId: "hub", inventorySkuId: "sku-1", quantityOnHand: 0, reservedQuantity: 0 }],
+    ["damaged:sku-1", { locationId: "damaged", inventorySkuId: "sku-1", quantityOnHand: 0, reservedQuantity: 0 }],
+  ]);
+  const ledgerEntries = [];
+  const discrepancies = [];
+  let savedReturn;
+  const tx = {
+    customerReturn: {
+      findFirst: async () => returnRecord,
+      update: async ({ data }) => {
+        savedReturn = { ...returnRecord, ...data };
+        return savedReturn;
+      },
+    },
+    customerReturnEvent: { create: async ({ data }) => data },
+    stockTransfer: {
+      findUnique: async () => transfer,
+      update: async ({ data }) => data,
+    },
+    stockTransferShipment: { update: async ({ data }) => data },
+    stockTransferReceipt: {
+      create: async ({ data }) => ({
+        id: "receipt-1",
+        ...data,
+        lines: data.lines.create.map((line, index) => ({ id: `receipt-line-${index}`, ...line })),
+      }),
+    },
+    inventorySku: {
+      upsert: async () => ({ id: "sku-1" }),
+      findUnique: async () => ({ id: "sku-1", isActive: true }),
+    },
+    inventoryLocation: {
+      findUnique: async ({ where }) => locations.find((location) =>
+        where.id ? location.id === where.id : location.locationKey === where.locationKey
+      ) || null,
+      findMany: async ({ where }) => locations.filter((location) => where.id.in.includes(location.id)),
+    },
+    inventoryBalance: {
+      upsert: async ({ where }) => {
+        const key = `${where.locationId_inventorySkuId.locationId}:${where.locationId_inventorySkuId.inventorySkuId}`;
+        if (!balances.has(key)) balances.set(key, {
+          locationId: where.locationId_inventorySkuId.locationId,
+          inventorySkuId: where.locationId_inventorySkuId.inventorySkuId,
+          quantityOnHand: 0,
+          reservedQuantity: 0,
+        });
+        return balances.get(key);
+      },
+      findUnique: async ({ where }) => balances.get(
+        `${where.locationId_inventorySkuId.locationId}:${where.locationId_inventorySkuId.inventorySkuId}`
+      ),
+      updateMany: async ({ where, data }) => {
+        const balance = balances.get(`${where.locationId}:${where.inventorySkuId}`);
+        if (balance.quantityOnHand !== where.quantityOnHand) return { count: 0 };
+        if (data.quantityOnHand.decrement) balance.quantityOnHand -= data.quantityOnHand.decrement;
+        if (data.quantityOnHand.increment) balance.quantityOnHand += data.quantityOnHand.increment;
+        return { count: 1 };
+      },
+      findMany: async () => [],
+    },
+    inventoryLedgerEntry: {
+      findUnique: async () => null,
+      create: async ({ data }) => {
+        ledgerEntries.push(data);
+        return data;
+      },
+    },
+    inventoryDiscrepancy: {
+      create: async ({ data }) => {
+        discrepancies.push(data);
+        return data;
+      },
+    },
+    product: {
+      findUnique: async () => ({ id: "product-123", variants: [] }),
+      update: async ({ data }) => data,
+    },
+  };
+  const restore = replaceMethods([
+    [prisma.customerReturn, "findFirst", async () => returnRecord],
+    [prisma, "$transaction", async (callback) => callback(tx)],
+  ]);
+  t.after(restore);
+
+  const result = await inspectDistributorNcmCustomerReturn({
+    returnId: returnRecord.id,
+    distributorId: returnRecord.distributorId,
+    actorId: "distributor-account",
+    items: [
+      { productId: "product-123", size: "S", color: "Red", quantity: 1, condition: "GOOD" },
+      { productId: "product-123", size: "S", color: "Red", quantity: 1, condition: "DAMAGED" },
+    ],
+    notes: "One unit has a torn seam.",
+  });
+
+  assert.equal(result.inspectionResult, "DAMAGED");
+  assert.deepEqual(result.items.map(({ quantity, condition }) => ({ quantity, condition })), [
+    { quantity: 1, condition: "GOOD" },
+    { quantity: 1, condition: "DAMAGED" },
+  ]);
+  assert.deepEqual(ledgerEntries.map(({ movementType, quantity, actorRole }) => ({ movementType, quantity, actorRole })), [
+    { movementType: "TRANSFER_RECEIPT", quantity: 1, actorRole: "DISTRIBUTOR" },
+    { movementType: "DAMAGE", quantity: 1, actorRole: "DISTRIBUTOR" },
+  ]);
+  assert.equal(balances.get("hub:sku-1").quantityOnHand, 1);
+  assert.equal(balances.get("damaged:sku-1").quantityOnHand, 1);
+  assert.equal(discrepancies[0].custodyStage, "CUSTOMER_RETURN_INSPECTION");
 });
 
 test("Admin return list retains the original delivery distributor", async () => {

@@ -163,7 +163,27 @@ const replacementRecipientMatchesPayload = (payload, recipient) => (
   )
 );
 
-const buildStandardNcmExchangeOrderPayloads = ({ request, distributor, replacementCodAmount }) => {
+const normalizeDistributorNcmExchangePackageDetails = (details) => {
+  const packageWeight = Number(details?.packageWeight);
+  const productDescription = String(details?.productDescription || "").trim();
+  const deliveryInstruction = String(details?.deliveryInstruction || "").replace(/\s+/g, " ").trim();
+  if (!Number.isFinite(packageWeight) || packageWeight < 0.1 || packageWeight > 1000) {
+    throw fail("NCM exchange package weight must be between 0.1 and 1000 kg.", "NCM_EXCHANGE_PACKAGE_WEIGHT_INVALID", 400);
+  }
+  if (!productDescription || productDescription.length > 300) {
+    throw fail("Enter a product description of 1 to 300 characters.", "NCM_EXCHANGE_PACKAGE_DESCRIPTION_INVALID", 400);
+  }
+  if (deliveryInstruction.length > 100) {
+    throw fail("NCM delivery instructions cannot exceed 100 characters.", "NCM_EXCHANGE_DELIVERY_INSTRUCTION_INVALID", 400);
+  }
+  return {
+    packageWeight,
+    productDescription,
+    deliveryInstruction: normalizeNcmInstruction(deliveryInstruction),
+  };
+};
+
+const buildStandardNcmExchangeOrderPayloads = ({ request, distributor, replacementCodAmount, packageDetails }) => {
   const orderAddress = getNcmCustomerAddress(request.order);
   const customer = getNcmCustomerRecipient(request.order);
   const distributorRecipient = getDistributorNcmPickupRecipient(distributor, { useBusinessContact: true });
@@ -204,13 +224,13 @@ const buildStandardNcmExchangeOrderPayloads = ({ request, distributor, replaceme
     address: customer.address,
     fbranch: distributorBranch,
     branch: customerBranch,
-    package: `Exchange replacement ${request.id.slice(0, 8)}: ${replacementSummary}`.slice(0, 500),
+    package: `Exchange replacement ${request.id.slice(0, 8)}: ${packageDetails?.productDescription || replacementSummary}${packageDetails ? `; ${replacementSummary}` : ""}`.slice(0, 500),
     package_type: "Box",
     handling: "Non-Fragile",
     vref_id: createNcmVendorReference("X", request.id, "P"),
-    instruction: normalizeNcmInstruction(`Exchange replacement. Verify items: ${replacementSummary}.`),
+    instruction: packageDetails?.deliveryInstruction || normalizeNcmInstruction(`Exchange replacement. Verify items: ${replacementSummary}.`),
     delivery_type: "Door2Door",
-    weight: "1",
+    weight: String(packageDetails?.packageWeight ?? 1),
   };
   return { returnPayload, replacementPayload };
 };
@@ -1026,13 +1046,28 @@ export const listDistributorExchangeRequests = async ({ distributorId }) => {
         {
           settlementDistributorId: distributorId,
           deliveryRoute: "NCM",
-          status: { in: ["APPROVED", "NCM_CREATED", "IN_PROGRESS", "RETURN_PICKUP_COMPLETE", "RETURN_RECEIVED", "INSPECTED", "COMPLETED"] },
+          status: { in: ["APPROVED", "NCM_REJECTED", "NCM_MANUAL_REQUIRED", "SUBMITTING", "NCM_SUBMISSION_UNKNOWN", "NCM_WAYBILLS_VERIFYING", "NCM_CREATED", "IN_PROGRESS", "RETURN_PICKUP_COMPLETE", "RETURN_RECEIVED", "INSPECTED", "COMPLETED"] },
         },
       ],
     },
     include: {
       order: { select: { id: true, address: true } },
       events: { orderBy: { occurredAt: "asc" } },
+      ncmAttempts: {
+        where: { operation: "CREATE_EXCHANGE" },
+        orderBy: { startedAt: "desc" },
+        take: 5,
+        select: {
+          operation: true,
+          attemptNumber: true,
+          requestJson: true,
+          result: true,
+          errorCode: true,
+          errorMessage: true,
+          startedAt: true,
+          finishedAt: true,
+        },
+      },
       distributorCashEvents: {
         where: { eventType: { in: ["EXCHANGE_UPGRADE_COLLECTION", "EXCHANGE_DOWNGRADE_REFUND", "DISTRIBUTOR_REFUND_REIMBURSEMENT"] } },
         orderBy: { occurredAt: "desc" },
@@ -1040,10 +1075,7 @@ export const listDistributorExchangeRequests = async ({ distributorId }) => {
     },
     orderBy: { decidedAt: "asc" },
   });
-  const assignedRequests = requests.filter((request) => (
-    request.deliveryRoute !== "NCM" ||
-    getExchangeCustomerSettlementAmount(request).isNegative()
-  ));
+  const assignedRequests = requests;
   if (!assignedRequests.length) return [];
   const assignments = await prisma.orderAssignment.findMany({
     where: {
@@ -1255,15 +1287,30 @@ export const decideCustomerExchangeRequest = async ({
       } : undefined,
       idempotencyKey: `EXCHANGE:${current.id}:${nextStatus}`,
     });
-    if (current.deliveryRoute === "DISTRIBUTOR" && current.distributorId) {
+    if (updated.deliveryRoute === "NCM" && updated.distributorId) {
       await createPortalNotificationForProfile(tx, {
         profileType: "distributor",
-        profileId: current.distributorId,
+        profileId: updated.distributorId,
+        recipientRole: "DISTRIBUTOR",
+        category: "CUSTOMER_EXCHANGE",
+        title: normalizedDecision === "APPROVE" ? "NCM exchange approved" : "Exchange request declined",
+        message: normalizedDecision === "APPROVE"
+          ? `Exchange for order ${current.orderId} was approved. Admin controls NCM booking; inspect and restock the returned item when it reaches your hub.`
+          : `The exchange request for order ${current.orderId} was declined by Admin.`,
+        href: "/distributor/deliveries",
+        entityType: "OrderExchangeRequest",
+        entityId: current.id,
+        dedupeKey: `CUSTOMER_EXCHANGE_REVIEWED:${current.id}:${nextStatus}`,
+      });
+    } else if (updated.deliveryRoute === "DISTRIBUTOR" && updated.distributorId) {
+      await createPortalNotificationForProfile(tx, {
+        profileType: "distributor",
+        profileId: updated.distributorId,
         recipientRole: "DISTRIBUTOR",
         category: "CUSTOMER_EXCHANGE",
         title: normalizedDecision === "APPROVE" ? "Exchange request approved" : "Exchange request declined",
         message: `The exchange request for order ${current.orderId} was ${normalizedDecision === "APPROVE" ? "approved" : "declined"} by Admin.`,
-        href: "/distributor/operations",
+        href: "/distributor/deliveries",
         entityType: "OrderExchangeRequest",
         entityId: current.id,
         dedupeKey: `CUSTOMER_EXCHANGE_REVIEWED:${current.id}:${nextStatus}`,
@@ -1292,19 +1339,49 @@ export const decideCustomerExchangeRequest = async ({
     if (request.deliveryRoute === "NCM" && customerSettlementAmount.isNegative()) {
       return { request, ncmSubmission: "AWAITING_DISTRIBUTOR_SETTLEMENT" };
     }
-    const submitted = await submitApprovedExchange(request.id);
-    return { request: submitted, ncmSubmission: submitted.status };
+    if (request.deliveryRoute === "NCM") {
+      return { request, ncmSubmission: "AWAITING_DISTRIBUTOR_NCM_SUBMISSION" };
+    }
   }
   return { request, ncmSubmission: null };
 };
 
-export const submitApprovedExchange = async (requestId) => {
+export const submitApprovedExchange = async (
+  requestId,
+  {
+    distributorId = null,
+    actorId = null,
+    packageDetails = null,
+    requireDistributorControl = false,
+    adminNormalizationOnly = false,
+  } = {},
+) => {
+  const normalizedPackageDetails = packageDetails
+    ? normalizeDistributorNcmExchangePackageDetails(packageDetails)
+    : null;
+  if (requireDistributorControl && (!distributorId || !actorId || !normalizedPackageDetails)) {
+    throw fail("Distributor identity and complete NCM package details are required.", "NCM_EXCHANGE_PACKAGE_DETAILS_REQUIRED", 400);
+  }
   const submission = await prisma.$transaction(async (tx) => {
     const request = await tx.orderExchangeRequest.findUnique({
       where: { id: requestId },
       include: { order: { include: { deliveryOrder: true } } },
     });
     if (!request) throw fail("Exchange request not found.", "EXCHANGE_NOT_FOUND", 404);
+    if (requireDistributorControl && (
+      request.deliveryRoute !== "NCM" ||
+      (request.distributorId !== distributorId && request.settlementDistributorId !== distributorId)
+    )) {
+      throw fail("This NCM exchange is not assigned to your distributor hub.", "EXCHANGE_NOT_FOUND", 404);
+    }
+    if (adminNormalizationOnly && (
+      request.status !== "NCM_CREATED" ||
+      !NCM_EXCHANGE_NORMALIZATION_RETRY_PREFIXES.some((prefix) =>
+        String(request.ncmSubmissionError || "").startsWith(prefix)
+      )
+    )) {
+      throw fail("Only Admin reconciliation of existing NCM waybills is allowed here; new exchange bookings belong to the assigned distributor.", "NCM_EXCHANGE_DISTRIBUTOR_CONTROLLED", 403);
+    }
     if (request.status === "APPROVED") {
       const priorAttempt = await tx.returnExchangeNcmAttempt.findFirst({
         where: { exchangeRequestId: request.id, operation: "CREATE_EXCHANGE" },
@@ -1359,16 +1436,16 @@ export const submitApprovedExchange = async (requestId) => {
         where: { orderId: request.orderId },
         select: { distributorId: true },
       });
-      const distributorId = getOriginalDeliveryDistributorId({
+      const originalDistributorId = getOriginalDeliveryDistributorId({
         deliveryOrder: request.order.deliveryOrder,
         storedDistributorId: request.distributorId || request.settlementDistributorId,
         assignment,
       });
-      if (!distributorId) {
+      if (!originalDistributorId) {
         throw fail("An assigned distributor is required for the NCM exchange return pickup.", "NCM_RETURN_DISTRIBUTOR_REQUIRED", 409);
       }
       const distributor = await tx.distributor.findUnique({
-        where: { id: distributorId },
+        where: { id: originalDistributorId },
         select: NCM_DISTRIBUTOR_PICKUP_SELECT,
       });
       const previousAttempt = await tx.returnExchangeNcmAttempt.findFirst({
@@ -1504,7 +1581,7 @@ export const submitApprovedExchange = async (requestId) => {
     if (!["APPROVED", "NCM_REJECTED", "NCM_MANUAL_REQUIRED"].includes(request.status)) {
       throw fail("Only approved exchanges with a confirmed NCM rejection can be submitted.", "EXCHANGE_NOT_SUBMITTABLE", 409);
     }
-    const standardOrderStrategy = !canAutomaticallyCreateNcmExchange({
+    const standardOrderStrategy = Boolean(normalizedPackageDetails) || !canAutomaticallyCreateNcmExchange({
       orderItems: request.order.items,
       requestedItems: parseArray(request.items),
       replacementItems: parseArray(request.replacementItems),
@@ -1517,16 +1594,16 @@ export const submitApprovedExchange = async (requestId) => {
       where: { orderId: request.orderId },
       select: { distributorId: true },
     });
-    const distributorId = getOriginalDeliveryDistributorId({
+    const originalDistributorId = getOriginalDeliveryDistributorId({
       deliveryOrder: request.order.deliveryOrder,
       storedDistributorId: request.distributorId || request.settlementDistributorId,
       assignment,
     });
-    if (!distributorId) {
+    if (!originalDistributorId) {
       throw fail("An assigned distributor is required for the NCM exchange return pickup.", "NCM_RETURN_DISTRIBUTOR_REQUIRED", 409);
     }
     const distributor = await tx.distributor.findUnique({
-      where: { id: distributorId },
+      where: { id: originalDistributorId },
       select: NCM_DISTRIBUTOR_PICKUP_SELECT,
     });
     const pickupRedirectPayload = buildNcmDistributorPickupRedirectPayload({
@@ -1538,7 +1615,12 @@ export const submitApprovedExchange = async (requestId) => {
     });
     const replacementCodAmount = await resolveNcmExchangeReplacementCodAmount(tx, request);
     const standardOrderPayloads = standardOrderStrategy
-      ? buildStandardNcmExchangeOrderPayloads({ request, distributor, replacementCodAmount })
+      ? buildStandardNcmExchangeOrderPayloads({
+        request,
+        distributor,
+        replacementCodAmount,
+        packageDetails: normalizedPackageDetails,
+      })
       : null;
     const previousStatus = request.status;
     const attemptedAt = new Date();
@@ -1562,6 +1644,7 @@ export const submitApprovedExchange = async (requestId) => {
         returnOrder: standardOrderPayloads.returnPayload,
         replacementOrder: standardOrderPayloads.replacementPayload,
         replacementCodCharge: replacementCodAmount,
+        ...(normalizedPackageDetails ? { distributorPackageDetails: normalizedPackageDetails } : {}),
       }
       : {
         strategy: "NCM_EXCHANGE_CREATE",
@@ -1593,12 +1676,14 @@ export const submitApprovedExchange = async (requestId) => {
       eventType: "NCM_SUBMISSION_STARTED",
       fromStatus: previousStatus,
       toStatus: "SUBMITTING",
-      actorRole: "SYSTEM",
+      actorId: actorId || undefined,
+      actorRole: requireDistributorControl ? "DISTRIBUTOR" : "SYSTEM",
       metadata: {
         attemptNumber,
         ncmOrderId,
-        distributorId,
+        distributorId: originalDistributorId,
         returnPickupAddressRedirectRequested: true,
+        ...(normalizedPackageDetails ? { packageDetails: normalizedPackageDetails } : {}),
       },
       idempotencyKey: `EXCHANGE:${request.id}:SUBMISSION:${attemptNumber}`,
     });
@@ -1608,10 +1693,12 @@ export const submitApprovedExchange = async (requestId) => {
       attempt,
       pickupRedirectPayload,
       distributor,
-      distributorId,
+      distributorId: originalDistributorId,
       replacementCodAmount,
       standardOrderStrategy,
       standardOrderPayloads,
+      actorId,
+      actorRole: requireDistributorControl ? "DISTRIBUTOR" : "SYSTEM",
     };
   }, { isolationLevel: "Serializable" });
 
@@ -2002,6 +2089,8 @@ export const submitApprovedExchange = async (requestId) => {
         eventType: "NCM_EXCHANGE_CREATED",
         fromStatus: "SUBMITTING",
         toStatus: "NCM_CREATED",
+        actorId: submission.actorId || undefined,
+        actorRole: submission.actorRole,
         metadata: { returnOrderId, replacementOrderId, returnCharge: updated.ncmReturnCharge, replacementCharge: updated.ncmReplacementCharge, totalCharge: updated.ncmTotalCharge, ncmResponse: response.data },
         idempotencyKey: `EXCHANGE:${requestId}:NCM_CREATED`,
       });
@@ -2136,6 +2225,8 @@ export const submitApprovedExchange = async (requestId) => {
         eventType: nextStatus,
         fromStatus: "SUBMITTING",
         toStatus: nextStatus,
+        actorId: submission.actorId || undefined,
+        actorRole: submission.actorRole,
         reason: errorMessage.slice(0, 2000),
         metadata: {
           httpStatus: error.httpStatus || null,
@@ -2148,10 +2239,36 @@ export const submitApprovedExchange = async (requestId) => {
         },
         idempotencyKey: `EXCHANGE:${requestId}:${nextStatus}:${current.ncmSubmissionAttemptedAt?.getTime() || Date.now()}`,
       });
+      if (nextStatus === "NCM_REJECTED" && current.distributorId) {
+        await createPortalNotificationForProfile(tx, {
+          profileType: "distributor",
+          profileId: current.distributorId,
+          recipientRole: "DISTRIBUTOR",
+          category: "CUSTOMER_EXCHANGE",
+          title: "NCM exchange booking rejected",
+          message: `NCM rejected the exchange booking for order ${current.orderId}. Review the NCM response and submit the corrected package details from your dashboard.`,
+          href: "/distributor/deliveries",
+          entityType: "OrderExchangeRequest",
+          entityId: current.id,
+          dedupeKey: `CUSTOMER_EXCHANGE_NCM_REJECTED:${current.id}:${submission.attempt.id}`,
+        });
+      }
       return updated;
     });
   }
 };
+
+export const submitDistributorApprovedExchange = ({
+  requestId,
+  distributorId,
+  actorId,
+  packageDetails,
+}) => submitApprovedExchange(requestId, {
+  distributorId,
+  actorId,
+  packageDetails,
+  requireDistributorControl: true,
+});
 
 export const registerNcmExchangeWaybills = async ({
   requestId,
@@ -2978,6 +3095,23 @@ export const applyExchangeNcmStatus = async ({
         });
       }
     }
+    if (isReturnLeg && returnReceiptConfirmed && !current.manufacturerReceivedAt) {
+      const distributorId = current.distributorId || current.settlementDistributorId;
+      if (distributorId) {
+        await createPortalNotificationForProfile(tx, {
+          profileType: "distributor",
+          profileId: distributorId,
+          recipientRole: "DISTRIBUTOR",
+          category: "CUSTOMER_EXCHANGE",
+          title: "NCM exchange return delivered",
+          message: `NCM return order #${numericId} for exchange ${current.id.slice(0, 8)} is marked delivered. Receive and inspect it at your hub.`,
+          href: "/distributor/deliveries",
+          entityType: "OrderExchangeRequest",
+          entityId: current.id,
+          dedupeKey: `CUSTOMER_EXCHANGE_NCM_RETURN_RECEIVED:${current.id}`,
+        });
+      }
+    }
 
     return result;
   }, { isolationLevel: "Serializable" });
@@ -2998,6 +3132,9 @@ export const recordExchangeInspection = async ({ requestId, adminId, result, not
   const record = await prisma.$transaction(async (tx) => {
     const request = await tx.orderExchangeRequest.findUnique({ where: { id: requestId } });
     if (!request) throw fail("Exchange request not found.", "EXCHANGE_NOT_FOUND", 404);
+    if (request.deliveryRoute === "NCM") {
+      throw fail("The assigned distributor must inspect NCM exchange returns and restock good units.", "EXCHANGE_INSPECTION_ASSIGNED_TO_DISTRIBUTOR", 403);
+    }
     if (!request.manufacturerReceivedAt) {
       throw fail("The returned product must be received by the manufacturer before inspection.", "EXCHANGE_RETURN_NOT_RECEIVED", 409);
     }
@@ -3179,6 +3316,20 @@ export const resolveCustomerExchangeException = async ({
         },
         idempotencyKey: `EXCHANGE:${current.id}:${eventType}:${randomUUID()}`,
       });
+      if (ncmRetryRequested && current.deliveryRoute === "NCM" && current.distributorId) {
+        await createPortalNotificationForProfile(tx, {
+          profileType: "distributor",
+          profileId: current.distributorId,
+          recipientRole: "DISTRIBUTOR",
+          category: "CUSTOMER_EXCHANGE",
+          title: "NCM exchange ready to resubmit",
+          message: `Admin reviewed the NCM exchange retry for order ${current.orderId}. Submit it from your dashboard with the exchange package details.`,
+          href: "/distributor/deliveries",
+          entityType: "OrderExchangeRequest",
+          entityId: current.id,
+          dedupeKey: `CUSTOMER_EXCHANGE_RETRY_APPROVED:${current.id}:${Date.now()}`,
+        });
+      }
       await recordSystemAudit(actorContext, {
         action: "CUSTOMER_EXCHANGE_RETRY_REQUESTED",
         entityType: "OrderExchangeRequest",
@@ -3603,11 +3754,9 @@ export const resolveCustomerExchangeException = async ({
 
   const { ncmRetryRequested, ...result } = resolution;
   if (ncmRetryRequested) {
-    const submitted = await submitApprovedExchange(requestId);
     return {
       ...result,
-      request: submitted,
-      ncmSubmission: submitted.status,
+      ncmSubmission: "AWAITING_DISTRIBUTOR_SUBMISSION",
     };
   }
   return result;

@@ -53,7 +53,6 @@ const ExchangeRequestsPanel = ({ token }) => {
   const [customerExchangeCharges, setCustomerExchangeCharges] = useState({});
   const [replacementCodAmounts, setReplacementCodAmounts] = useState({});
   const [settlementAdjustmentForms, setSettlementAdjustmentForms] = useState({});
-  const [inspectionForms, setInspectionForms] = useState({});
   const [ncmResolutionForms, setNcmResolutionForms] = useState({});
   const [manualWaybillForms, setManualWaybillForms] = useState({});
   const [replacementVerificationForms, setReplacementVerificationForms] = useState({});
@@ -161,11 +160,6 @@ const ExchangeRequestsPanel = ({ token }) => {
     }
   };
 
-  const inspect = (request) => {
-    const form = inspectionForms[request.id] || { result: "RESTOCKABLE", notes: "" };
-    postAction(request.id, "inspection", form, "Return inspection recorded");
-  };
-
   if (loading) return <div className="py-12 text-center text-sm text-slate-500">Loading exchange requests...</div>;
   return (
     <div className="space-y-3 py-4">
@@ -214,7 +208,6 @@ const ExchangeRequestsPanel = ({ token }) => {
           0,
           settlementAmount - Number(request.priceDifferenceCodAmount || 0),
         );
-        const inspection = inspectionForms[request.id] || { result: "RESTOCKABLE", notes: "" };
         const ncmResolution = ncmResolutionForms[request.id] || {
           outcome: "FOUND",
           ncmReturnOrderId: "",
@@ -348,16 +341,7 @@ const ExchangeRequestsPanel = ({ token }) => {
             event.status === "VERIFIED" &&
             Number(event.amount) === Math.abs(settlementAmount),
           );
-        const hasNcmCreateAttempt = request.ncmAttempts?.some((attempt) => attempt.operation === "CREATE_EXCHANGE");
-        const canSubmitApprovedNcm = isNcmRoute &&
-          request.status === "APPROVED" &&
-          !awaitingDistributorSettlement &&
-          !request.ncmReturnOrderId &&
-          !request.ncmReplacementOrderId &&
-          !request.ncmSubmissionAttemptedAt &&
-          !hasNcmCreateAttempt;
         const statusClass = STATUS_STYLES[request.status] || "bg-slate-50 text-slate-700 border-slate-200";
-        const canInspect = isNcmRoute && request.manufacturerReceivedAt && !request.inspectedAt;
         const canRetryReturnPickupAddress = isNcmRoute &&
           request.status === "NCM_CREATED" &&
           [
@@ -433,7 +417,7 @@ const ExchangeRequestsPanel = ({ token }) => {
               )}
               <p className="mt-1">
                 {isNcmRoute
-                  ? "NCM creates separate return and replacement waybills. The return leg uses zero COD; any approved net customer amount is collected by NCM as COD on the replacement leg. NCM carrier fees remain merchant costs."
+                  ? "The assigned distributor creates the separate NCM return and replacement waybills and enters the replacement package details. Admin remains responsible for reconciliation; NCM carrier fees remain merchant costs."
                   : isDistributorRoute
                     ? `Approval assigns this request to distributor ${request.distributorId || "(profile unavailable)"}. The distributor receives and inspects the return, then dispatches and delivers the reserved replacement.`
                     : "Verify the original delivery method. The backend will resolve the current order route during approval."}
@@ -762,7 +746,7 @@ const ExchangeRequestsPanel = ({ token }) => {
                     reason: decisionReason,
                     customerExchangeCharge: String(customerExchangeCharge).trim(),
                     ...(isNcmRoute && settlementAmount > 0 ? { replacementCodAmount: String(replacementCodAmount) } : {}),
-                  }, isDistributorRoute ? "Exchange approved and assigned to distributor" : "Exchange approved and submitted to NCM")}
+                  }, isDistributorRoute ? "Exchange approved and assigned to distributor" : "Exchange approved; distributor can book NCM waybills")}
                   className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-bold disabled:opacity-50"
                 >Approve</button>
                 <button disabled={busyId === request.id || decisionReason.trim().length < 3} onClick={() => postAction(request.id, "decision", { decision: "REJECT", reason: decisionReason }, "Exchange request rejected")} className="px-3 py-2 rounded-md bg-rose-700 text-white text-xs font-bold disabled:opacity-50">Reject</button>
@@ -770,25 +754,16 @@ const ExchangeRequestsPanel = ({ token }) => {
               </div>
             )}
 
-            {canSubmitApprovedNcm && (
-              <div className="flex flex-col gap-2 rounded-md border border-blue-200 bg-blue-50 p-3 sm:flex-row sm:items-center sm:justify-between">
-                <p className="text-xs text-blue-950">
-                  Approval is saved, but no NCM submission or waybill is recorded. If NCM confirms no exchange exists, retry this same approved request.
-                </p>
-                <button
-                  disabled={busyId === request.id}
-                  onClick={() => postAction(request.id, "retry-ncm", {}, "Exchange submitted to NCM")}
-                  className="shrink-0 rounded-md bg-blue-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
-                >
-                  Retry NCM submission
-                </button>
-              </div>
+            {isNcmRoute && request.status === "APPROVED" && (
+              <p className="rounded-md border border-blue-200 bg-blue-50 p-3 text-xs text-blue-950">
+                Admin approval is saved. The assigned distributor will create both NCM waybills after entering the replacement package weight, description, and delivery instructions. Admin controls status reconciliation.
+              </p>
             )}
 
             {canManuallyRegisterWaybills && (
               <div className="space-y-2">
                 {request.status === "NCM_REJECTED" && <div className="flex flex-col gap-2 sm:flex-row">
-                  <button disabled={busyId === request.id} onClick={() => postAction(request.id, "retry-ncm", {}, "NCM exchange booking retried")} className="px-3 py-2 rounded-md bg-slate-900 text-white text-xs font-bold disabled:opacity-50">Retry NCM booking</button>
+                  <p className="rounded-md bg-amber-50 p-2 text-xs text-amber-950">The assigned distributor may correct package details and resubmit from its dashboard. Register waybills here only if the orders were already created in NCM.</p>
                   <button disabled={busyId === request.id || decisionReason.trim().length < 3} onClick={() => postAction(request.id, "decision", { decision: "REJECT", reason: decisionReason }, "Exchange request closed; card unlocked")} className="px-3 py-2 rounded-md border border-rose-300 text-rose-800 text-xs font-bold disabled:opacity-50">Close exchange request</button>
                   <input value={decisionReason} onChange={(event) => setDecisionReasons({ ...decisionReasons, [request.id]: event.target.value })} className="min-w-0 flex-1 border border-slate-300 rounded-md px-3 py-2 text-xs" placeholder="Reason for closing" />
                 </div>}
@@ -831,15 +806,10 @@ const ExchangeRequestsPanel = ({ token }) => {
               <button disabled={busyId === request.id} onClick={() => postAction(request.id, "reconcile", {}, "NCM exchange statuses refreshed")} className="px-3 py-2 rounded-md border border-slate-300 text-slate-700 text-xs font-bold disabled:opacity-50">Reconcile latest NCM statuses</button>
             )}
 
-            {canInspect && (
-              <div className="grid gap-2 border-t border-slate-100 pt-3 sm:grid-cols-[1fr_2fr_auto]">
-                <select value={inspection.result} onChange={(event) => setInspectionForms({ ...inspectionForms, [request.id]: { ...inspection, result: event.target.value } })} className="border border-slate-300 rounded-md px-3 py-2 text-xs">
-                  <option value="RESTOCKABLE">Restockable</option>
-                  <option value="DAMAGED">Damaged</option>
-                </select>
-                <input value={inspection.notes} onChange={(event) => setInspectionForms({ ...inspectionForms, [request.id]: { ...inspection, notes: event.target.value } })} className="border border-slate-300 rounded-md px-3 py-2 text-xs" placeholder="Inspection notes" />
-                <button disabled={busyId === request.id || (inspection.result !== "RESTOCKABLE" && inspection.notes.trim().length < 5)} onClick={() => inspect(request)} className="px-3 py-2 rounded-md bg-slate-900 text-white text-xs font-bold disabled:opacity-50">Record inspection</button>
-              </div>
+            {isNcmRoute && request.manufacturerReceivedAt && !request.inspectedAt && (
+              <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+                NCM reports the return delivered. The assigned distributor must confirm physical receipt, inspect quality, and restock good units before Admin completes the exchange.
+              </p>
             )}
 
             {request.inspectedAt && <p className="text-[11px] text-slate-500">Inspected {formatDate(request.inspectedAt)} · {request.inspectionResult}: {request.inspectionNotes || "No notes"}</p>}
@@ -964,7 +934,7 @@ const ExchangeRequestsPanel = ({ token }) => {
               <div className="space-y-2 rounded-md border border-orange-200 bg-orange-50 p-3">
                 <p className="text-xs font-semibold text-orange-950">
                   {isNcmRoute
-                    ? "Retry automatically books an eligible NCM exchange after Admin approval or confirmed rejection. Unknown outcomes must be reconciled before another booking."
+                    ? "Retry notifies the assigned distributor to resubmit an eligible NCM exchange. Unknown outcomes must be reconciled before another booking."
                     : "Retry records a manual follow-up and keeps the case open."} Closing requires no physical handover; conversion requires the original item received and inspected, and the replacement not delivered.
                 </p>
                 <div className="grid gap-2 sm:grid-cols-2">
@@ -990,10 +960,10 @@ const ExchangeRequestsPanel = ({ token }) => {
                 <div className="flex flex-wrap gap-2">
                   <button
                     disabled={busyId === request.id || exceptionForm.reason.trim().length < 5}
-                    onClick={() => postAction(request.id, "exception-resolution", { action: "RETRY", ...exceptionForm }, isNcmRoute ? "NCM exchange booking retried" : "Retry recorded; exchange remains open")}
+                    onClick={() => postAction(request.id, "exception-resolution", { action: "RETRY", ...exceptionForm }, isNcmRoute ? "Distributor notified to retry NCM booking" : "Retry recorded; exchange remains open")}
                     className="px-3 py-2 rounded-md bg-blue-800 text-white text-xs font-bold disabled:opacity-50"
                   >
-                    {isNcmRoute ? "Retry NCM booking" : "Record retry"}
+                    {isNcmRoute ? "Request distributor NCM retry" : "Record retry"}
                   </button>
                   {canCloseUnfulfilled && (
                     <button

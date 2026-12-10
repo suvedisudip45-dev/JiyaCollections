@@ -3,6 +3,7 @@ import {
   createCustomerReturnRequest as createRequest,
   decideCustomerReturnRequest,
   getAdminCustomerReturnOrderDetails,
+  inspectDistributorNcmCustomerReturn,
   inspectCustomerReturn,
   listAdminCustomerReturns,
   listCustomerReturnRequests,
@@ -70,6 +71,25 @@ export const manufacturerListReturnRequests = async (req, res) => {
       distributorId: req.distributorId,
     });
     return res.json({ success: true, returns });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+export const distributorInspectNcmCustomerReturn = async (req, res) => {
+  try {
+    const distributorId = req.distributorId || req.auth?.distributorId;
+    if (!distributorId) {
+      return res.status(403).json({ success: false, code: "DISTRIBUTOR_PROFILE_REQUIRED", message: "An approved distributor profile is required." });
+    }
+    const returnRecord = await inspectDistributorNcmCustomerReturn({
+      returnId: req.params.id,
+      distributorId,
+      actorId: req.auth?.accountId || req.auth?.userId,
+      items: req.body?.items,
+      notes: req.body?.notes,
+    });
+    return res.json({ success: true, returnRecord });
   } catch (error) {
     return sendError(res, error);
   }

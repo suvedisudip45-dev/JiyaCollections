@@ -88,10 +88,16 @@ const DistributorSelfDelivery = () => {
     idempotencyKey: "",
   });
   const [submittingRefundPayment, setSubmittingRefundPayment] = useState(false);
+  const [ncmReturnToInspect, setNcmReturnToInspect] = useState(null);
+  const [ncmReturnInspectionItems, setNcmReturnInspectionItems] = useState([]);
+  const [ncmReturnInspectionNotes, setNcmReturnInspectionNotes] = useState("");
+  const [submittingNcmReturnInspection, setSubmittingNcmReturnInspection] = useState(false);
   const [exchangeToInspect, setExchangeToInspect] = useState(null);
   const [exchangeInspectionItems, setExchangeInspectionItems] = useState([]);
   const [exchangeInspectionNotes, setExchangeInspectionNotes] = useState("");
   const [submittingExchange, setSubmittingExchange] = useState(false);
+  const [ncmExchangePackageForms, setNcmExchangePackageForms] = useState({});
+  const [submittingNcmExchangeId, setSubmittingNcmExchangeId] = useState(null);
   const [exchangePaymentToSubmit, setExchangePaymentToSubmit] = useState(null);
   const [exchangePaymentForm, setExchangePaymentForm] = useState({
     amount: "",
@@ -469,6 +475,42 @@ const DistributorSelfDelivery = () => {
     );
   };
 
+  const submitNcmExchangeBooking = async (request) => {
+    const form = ncmExchangePackageForms[request.id] || {};
+    const packageDetails = {
+      packageWeight: form.packageWeight || "1",
+      productDescription: String(form.productDescription || "").trim(),
+      deliveryInstruction: String(form.deliveryInstruction || "").trim(),
+    };
+    const weight = Number(packageDetails.packageWeight);
+    if (!Number.isFinite(weight) || weight < 0.1 || weight > 1000) {
+      toast.error("Package weight must be between 0.1 and 1000 kg.");
+      return;
+    }
+    if (!packageDetails.productDescription || packageDetails.productDescription.length > 300) {
+      toast.error("Enter a product description of 1 to 300 characters.");
+      return;
+    }
+    if (packageDetails.deliveryInstruction.length > 100) {
+      toast.error("Delivery instructions cannot exceed 100 characters.");
+      return;
+    }
+    setSubmittingNcmExchangeId(request.id);
+    try {
+      const response = await axios.post(
+        `${backendUrl}/api/returns/exchange/distributor/${request.id}/submit-ncm`,
+        { packageDetails },
+        { headers: { token } },
+      );
+      toast.success(response.data.message || "NCM return and replacement waybills submitted.");
+      await loadOrders();
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Could not submit the NCM exchange.");
+    } finally {
+      setSubmittingNcmExchangeId(null);
+    }
+  };
+
   const beginExchangeDispatch = (request) => {
     handleExchangeAction(request, "DISPATCH");
   };
@@ -573,6 +615,45 @@ const DistributorSelfDelivery = () => {
     openReturnModal(orderRef, returnRecord);
   };
 
+  const openNcmReturnInspection = (request) => {
+    setNcmReturnToInspect(request);
+    setNcmReturnInspectionNotes("");
+    setNcmReturnInspectionItems((request.items || []).map((item) => ({
+      productId: item.productId,
+      name: item.name || "Product",
+      size: item.size || "Standard",
+      color: item.color || "Standard",
+      quantity: Number(item.quantity || 1),
+      condition: "GOOD",
+    })));
+  };
+
+  const submitNcmReturnInspection = async (event) => {
+    event.preventDefault();
+    if (!ncmReturnToInspect || submittingNcmReturnInspection) return;
+    if (ncmReturnInspectionItems.some((item) => item.condition === "DAMAGED") && ncmReturnInspectionNotes.trim().length < 5) {
+      toast.error("Add inspection notes when a returned item is damaged.");
+      return;
+    }
+    setSubmittingNcmReturnInspection(true);
+    try {
+      const response = await axios.post(
+        `${backendUrl}/api/returns/customer/distributor/${ncmReturnToInspect.id}/inspection`,
+        { items: ncmReturnInspectionItems, notes: ncmReturnInspectionNotes },
+        { headers: { token } },
+      );
+      toast.success(response.data.message || "NCM return received and inspected; good units were restocked.");
+      setNcmReturnToInspect(null);
+      setNcmReturnInspectionItems([]);
+      setNcmReturnInspectionNotes("");
+      await loadOrders();
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Could not record the NCM return inspection.");
+    } finally {
+      setSubmittingNcmReturnInspection(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -624,11 +705,66 @@ const DistributorSelfDelivery = () => {
                     <p className="text-xs font-bold text-[#171717]">Return · Order #{String(request.orderId || "").slice(0, 8).toUpperCase()}</p>
                     <p className="mt-1 text-[11px] text-[#575757]">{request.customerName || "Customer"} · {request.reason}</p>
                     <p className="mt-2 text-[11px] text-[#575757]">
-                      {(Array.isArray(request.items) ? request.items : []).map((item) => `${item.name || "Product"} ${item.size || "One size"}/${item.color || "Default"} ×${item.quantity}`).join(", ")}
+                      {(Array.isArray(request.items) ? request.items : []).map((item) =>
+                        `${item.name || "Product"} ${item.size || "One size"}/${item.color || "Default"} ×${item.quantity}${request.inspectedAt && item.condition ? ` · ${item.condition}${item.conditionNotes ? ` (${item.conditionNotes})` : ""}` : ""}`
+                      ).join(", ")}
                     </p>
                   </div>
                   <span className="shrink-0 rounded-full bg-white px-2 py-1 text-[10px] font-bold text-rose-800">{request.lifecycleStatus}</span>
                 </div>
+                {request.deliveryRoute === "NCM" && request.lifecycleStatus === "RECEIVED_AT_WAREHOUSE" && (
+                  request.inspectedAt ? (
+                    <p className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-[11px] font-semibold text-emerald-900">
+                      Hub receipt and quality inspection recorded · {request.inspectionResult}. Admin will finalize the customer refund.
+                    </p>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => openNcmReturnInspection(request)}
+                      className="mt-3 rounded-lg bg-rose-700 px-3 py-2 text-[10px] font-bold text-white hover:bg-rose-800"
+                    >
+                      Receive & inspect NCM return
+                    </button>
+                  )
+                )}
+                {ncmReturnToInspect?.id === request.id && (
+                  <form onSubmit={submitNcmReturnInspection} className="mt-3 space-y-3 rounded-xl border border-rose-200 bg-white p-3">
+                    <p className="text-[11px] font-bold text-rose-950">Confirm physical receipt and inspect each returned variant</p>
+                    <div className="space-y-2">
+                      {ncmReturnInspectionItems.map((item, index) => (
+                        <label key={`${item.productId}-${item.size}-${item.color}-${index}`} className="grid gap-2 text-[11px] sm:grid-cols-[1fr_auto] sm:items-center">
+                          <span className="font-semibold text-slate-800">{item.name} · {item.size}/{item.color} · Qty {item.quantity}</span>
+                          <select
+                            value={item.condition}
+                            onChange={(event) => setNcmReturnInspectionItems((current) => current.map((line, lineIndex) => (
+                              lineIndex === index ? { ...line, condition: event.target.value } : line
+                            )))}
+                            className="rounded-lg border border-slate-300 px-2 py-1.5"
+                          >
+                            <option value="GOOD">Good · restock to hub</option>
+                            <option value="DAMAGED">Damaged · quarantine</option>
+                          </select>
+                        </label>
+                      ))}
+                    </div>
+                    {ncmReturnInspectionItems.some((item) => item.condition === "DAMAGED") && (
+                      <textarea
+                        required
+                        minLength={5}
+                        value={ncmReturnInspectionNotes}
+                        onChange={(event) => setNcmReturnInspectionNotes(event.target.value)}
+                        className="w-full rounded-lg border border-slate-300 p-2 text-[11px]"
+                        placeholder="Describe the damage (required)"
+                      />
+                    )}
+                    <div className="flex justify-end gap-2">
+                      <button type="button" onClick={() => setNcmReturnToInspect(null)} className="rounded-lg border border-slate-300 px-3 py-2 text-[10px] font-bold text-slate-700">Cancel</button>
+                      <button type="submit" disabled={submittingNcmReturnInspection} className="rounded-lg bg-rose-700 px-3 py-2 text-[10px] font-bold text-white disabled:opacity-50">
+                        {submittingNcmReturnInspection ? "Saving..." : "Confirm receipt & inspection"}
+                      </button>
+                    </div>
+                  </form>
+                )}
                 {request.lifecycleStatus === "DISTRIBUTOR_RETURN_PENDING" && (
                   <>
                     <p className="mt-2 text-[11px] font-semibold text-indigo-900">
@@ -761,9 +897,42 @@ const DistributorSelfDelivery = () => {
               const settlementAmount = getExchangeSettlementAmount(request);
               const paymentEvidence = request.distributorCashEvents?.[0];
               const hasSettlementAmount = settlementAmount !== 0;
-              const isNcmSettlement = request.deliveryRoute === "NCM" && settlementAmount !== 0;
+              const isNcmExchange = request.deliveryRoute === "NCM";
               const isNcmUpgradeCod = request.deliveryRoute === "NCM" && settlementAmount > 0;
               const isNcmDowngradeRefund = request.deliveryRoute === "NCM" && settlementAmount < 0;
+              const verifiedDowngradeRefund = request.distributorCashEvents?.some((event) =>
+                event.eventType === "EXCHANGE_DOWNGRADE_REFUND" &&
+                event.status === "VERIFIED" &&
+                Number(event.amount) === Math.abs(settlementAmount),
+              );
+              const hasExchangeWaybills = Boolean(request.ncmReturnOrderId || request.ncmReplacementOrderId);
+              const canSubmitNcmBooking = request.deliveryRoute === "NCM" &&
+                ((request.status === "NCM_REJECTED" && !(
+                  request.ncmReturnOrderId && request.ncmReplacementOrderId
+                )) || (
+                  request.status === "APPROVED" &&
+                  !hasExchangeWaybills &&
+                  !request.ncmSubmissionAttemptedAt &&
+                  !request.ncmAttempts?.some((attempt) => attempt.result === "STARTED" || attempt.result === "UNKNOWN")
+                )) &&
+                (!isNcmDowngradeRefund || verifiedDowngradeRefund);
+              const latestNcmAttempt = request.ncmAttempts?.[0];
+              const savedPackageDetails = latestNcmAttempt?.requestJson?.distributorPackageDetails;
+              const returnInspectionEvent = [...(request.events || [])].reverse().find((event) =>
+                event.eventType === "DISTRIBUTOR_NCM_RETURN_INSPECTED",
+              );
+              const returnInspectionItems = returnInspectionEvent?.metadata?.inspectedItems || [];
+              const ncmPackageForm = ncmExchangePackageForms[request.id] || {
+                packageWeight: "1",
+                productDescription: (request.replacementItems || request.items || [])
+                  .map((item) => `${item.name || "Product"} ${item.size || ""} ${item.color || ""}`.trim())
+                  .join(", ")
+                  .slice(0, 300),
+                deliveryInstruction: "",
+              };
+              const canInspectReturn = request.deliveryRoute === "NCM"
+                ? Boolean(request.manufacturerReceivedAt && !request.inspectedAt)
+                : !isNcmExchange && !request.inspectedAt;
               return (
               <article key={request.id} className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3">
                 <p className="text-xs font-bold text-[#171717]">Exchange · Order #{String(request.orderId || "").slice(0, 8).toUpperCase()}</p>
@@ -777,6 +946,81 @@ const DistributorSelfDelivery = () => {
                 <p className="mt-2 text-[11px] text-[#575757]">
                   Replacement: {(Array.isArray(request.replacementItems) ? request.replacementItems : []).map((item) => `${item.name || "Product"} ${item.size || "One size"}/${item.color || "Default"} ×${item.quantity}`).join(", ")}
                 </p>
+                {request.deliveryRoute === "NCM" && hasExchangeWaybills && (
+                  <div className="mt-2 rounded-lg border border-blue-200 bg-blue-50 p-2 text-[10px] text-blue-950">
+                    <p className="font-bold">NCM shipment record</p>
+                    <p>Return waybill: {request.ncmReturnOrderId || "Not created"} · {request.returnPickupStatus || "Pending"}</p>
+                    <p>Replacement waybill: {request.ncmReplacementOrderId || "Not created"} · {request.replacementStatus || "Pending"}</p>
+                    {savedPackageDetails && (
+                      <p className="mt-1">
+                        Package {savedPackageDetails.packageWeight} kg · {savedPackageDetails.productDescription}
+                        {savedPackageDetails.deliveryInstruction ? ` · Instruction: ${savedPackageDetails.deliveryInstruction}` : ""}
+                      </p>
+                    )}
+                  </div>
+                )}
+                {canSubmitNcmBooking && (
+                  <div className="mt-3 space-y-2 rounded-lg border border-blue-200 bg-white p-3">
+                    <p className="text-[11px] font-bold text-blue-950">Create NCM return and replacement waybills</p>
+                    {isNcmDowngradeRefund && !verifiedDowngradeRefund && (
+                      <p className="text-[10px] text-amber-900">Admin must verify the exact customer refund before booking.</p>
+                    )}
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <label className="text-[10px] font-semibold text-slate-700">
+                        Replacement package weight (kg)
+                        <input
+                          required
+                          type="number"
+                          min="0.1"
+                          max="1000"
+                          step="0.1"
+                          value={ncmPackageForm.packageWeight}
+                          onChange={(event) => setNcmExchangePackageForms((current) => ({
+                            ...current,
+                            [request.id]: { ...ncmPackageForm, packageWeight: event.target.value },
+                          }))}
+                          className="mt-1 w-full rounded-md border border-slate-300 px-2 py-2 text-xs"
+                        />
+                      </label>
+                      <label className="text-[10px] font-semibold text-slate-700">
+                        Replacement product description
+                        <input
+                          required
+                          maxLength={300}
+                          value={ncmPackageForm.productDescription}
+                          onChange={(event) => setNcmExchangePackageForms((current) => ({
+                            ...current,
+                            [request.id]: { ...ncmPackageForm, productDescription: event.target.value },
+                          }))}
+                          className="mt-1 w-full rounded-md border border-slate-300 px-2 py-2 text-xs"
+                          placeholder="Describe the exchanged product"
+                        />
+                      </label>
+                    </div>
+                    <label className="block text-[10px] font-semibold text-slate-700">
+                      Replacement delivery instructions (up to 100 characters)
+                      <textarea
+                        maxLength={100}
+                        rows={2}
+                        value={ncmPackageForm.deliveryInstruction}
+                        onChange={(event) => setNcmExchangePackageForms((current) => ({
+                          ...current,
+                          [request.id]: { ...ncmPackageForm, deliveryInstruction: event.target.value },
+                        }))}
+                        className="mt-1 w-full rounded-md border border-slate-300 px-2 py-2 text-xs"
+                        placeholder="Optional instructions for NCM"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={submittingNcmExchangeId === request.id}
+                      onClick={() => submitNcmExchangeBooking(request)}
+                      className="rounded-md bg-blue-800 px-3 py-2 text-[10px] font-bold text-white disabled:opacity-50"
+                    >
+                      {submittingNcmExchangeId === request.id ? "Submitting..." : "Submit exchange to NCM"}
+                    </button>
+                  </div>
+                )}
                 <p className="mt-2 text-[11px] text-[#575757]">
                   Item price difference: NPR {difference.toFixed(2)} · Customer exchange charge: NPR {exchangeCharge.toFixed(2)} · Net {settlementAmount > 0 ? `due NPR ${settlementAmount.toFixed(2)}` : settlementAmount < 0 ? `refund NPR ${Math.abs(settlementAmount).toFixed(2)}` : "NPR 0.00; nothing to collect or refund"}
                 </p>
@@ -813,17 +1057,24 @@ const DistributorSelfDelivery = () => {
                     )}
                   </div>
                 )}
-                {!isNcmSettlement && !request.inspectedAt && (
+                {canInspectReturn && (
                   <button
                     type="button"
                     onClick={() => openExchangeInspection(request)}
                     disabled={updatingId === request.id}
                     className="mt-3 rounded-lg bg-indigo-700 px-3 py-2 text-[10px] font-bold text-white hover:bg-indigo-800 disabled:opacity-50"
                   >
-                    Receive & inspect return
+                    {request.deliveryRoute === "NCM" ? "Receive & inspect NCM return" : "Receive & inspect return"}
                   </button>
                 )}
-                {!isNcmSettlement && request.inspectedAt && !request.replacementStockConsumedAt && (
+                {request.deliveryRoute === "NCM" && request.inspectedAt && (
+                  <p className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-[10px] font-semibold text-emerald-900">
+                    Returned item inspected · {returnInspectionItems.map((item) =>
+                      `${item.quantity} ${item.name || item.productId} ${item.size || "Standard"}/${item.color || "Standard"}: ${item.condition}${item.conditionNotes ? ` (${item.conditionNotes})` : ""}`
+                    ).join("; ") || request.inspectionResult}. Good units are restocked to your hub; damaged units are held in the damaged location with an open discrepancy. Admin reconciles NCM carrier status.
+                  </p>
+                )}
+                {!isNcmExchange && request.inspectedAt && !request.replacementStockConsumedAt && (
                   <button
                     type="button"
                     onClick={() => beginExchangeDispatch(request)}
@@ -833,7 +1084,7 @@ const DistributorSelfDelivery = () => {
                     {updatingId === request.id ? "Updating..." : "Dispatch reserved replacement"}
                   </button>
                 )}
-                {!isNcmSettlement && request.replacementStatus === "DISPATCHED" && (
+                {!isNcmExchange && request.replacementStatus === "DISPATCHED" && (
                   <button
                     type="button"
                     onClick={() => handleExchangeAction(request, "DELIVER")}
