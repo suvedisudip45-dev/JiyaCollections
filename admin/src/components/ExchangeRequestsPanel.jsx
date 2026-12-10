@@ -39,6 +39,12 @@ const formatMoney = (amount) => `${currency}${Number(amount || 0).toLocaleString
 const formatDate = (date) => date ? new Date(date).toLocaleString() : "Not recorded";
 const formatOrderDate = (date) => date ? new Date(Number(date)).toLocaleDateString() : "Not recorded";
 const readable = (value) => String(value || "").replace(/_/g, " ");
+const formatAttemptOperation = (operation) => ({
+  CREATE_EXCHANGE: "Create exchange waybills",
+  NORMALIZE_EXCHANGE_WAYBILLS: "Normalize existing waybills",
+  REGISTER_EXCHANGE_WAYBILLS: "Register manual waybills",
+  UPDATE_EXCHANGE_COD: "Update replacement COD",
+}[operation] || readable(operation));
 const periodLabel = (journalEntry) => journalEntry
   ? `${journalEntry.accountingPeriod?.periodName || "Period unavailable"}${journalEntry.fiscalYear?.name ? ` ${journalEntry.fiscalYear.name}` : ""}`
   : null;
@@ -254,6 +260,8 @@ const ExchangeRequestsPanel = ({ token }) => {
         const latestNcmCodAttempt = request.ncmAttempts
           ?.filter((attempt) => attempt.operation === "UPDATE_EXCHANGE_COD")
           .at(-1);
+        const latestNcmAttempt = request.ncmAttempts?.at(-1);
+        const savedPackageDetails = latestNcmAttempt?.requestJson?.distributorPackageDetails;
         const ncmCodUpdateRetryReady = request.ncmReplacementVerificationStatus === "COD_UPDATE_PENDING" &&
           ["STARTED", "UNKNOWN"].includes(latestNcmCodAttempt?.result) &&
           Date.now() - new Date(latestNcmCodAttempt.startedAt || 0).getTime() >= 120000;
@@ -591,8 +599,33 @@ const ExchangeRequestsPanel = ({ token }) => {
             </div>
 
             {isNcmRoute && (request.ncmReturnOrderId || request.ncmReplacementOrderId) && (
-              <div className="rounded-md bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
-                NCM return #{request.ncmReturnOrderId || "Pending"} · Pickup: {request.returnPickupStatus || "Pending"} · Replacement #{request.ncmReplacementOrderId || "Pending"} · {request.replacementStatus || "Pending"} · Customer-origin mode: {registeredReturnPickupMode ? readable(registeredReturnPickupMode) : "NCM exchange default"} · Charge payer: {request.ncmChargePayer || "MERCHANT"}
+              <div className="rounded-md border border-blue-200 bg-blue-50 px-3 py-3 text-[11px] text-blue-950">
+                <p className="font-bold">Complete NCM exchange record</p>
+                <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                  <p><span className="text-blue-700">Original delivery waybill</span><br /><span className="font-mono font-semibold">{request.order?.deliveryOrder?.ncmOrderId || "Not recorded"}</span></p>
+                  <p><span className="text-blue-700">Return waybill</span><br /><span className="font-mono font-semibold">{request.ncmReturnOrderId || "Not created"}</span></p>
+                  <p><span className="text-blue-700">Return pickup</span><br /><span className="font-semibold">{readable(request.returnPickupStatus || "PENDING")}</span></p>
+                  <p><span className="text-blue-700">Return pickup completed</span><br /><span className="font-semibold">{formatDate(request.returnPickupCompletedAt)}</span></p>
+                  <p><span className="text-blue-700">Replacement waybill</span><br /><span className="font-mono font-semibold">{request.ncmReplacementOrderId || "Not created"}</span></p>
+                  <p><span className="text-blue-700">Replacement status</span><br /><span className="font-semibold">{readable(request.replacementStatus || "PENDING")}</span></p>
+                  <p><span className="text-blue-700">Replacement delivered</span><br /><span className="font-semibold">{formatDate(request.replacementDeliveredAt)}</span></p>
+                  <p><span className="text-blue-700">Customer-origin mode</span><br /><span className="font-semibold">{registeredReturnPickupMode ? readable(registeredReturnPickupMode) : "NCM exchange default"}</span></p>
+                  <p><span className="text-blue-700">Return charge</span><br /><span className="font-semibold">{request.ncmReturnCharge == null ? "Not supplied" : formatMoney(request.ncmReturnCharge)}</span></p>
+                  <p><span className="text-blue-700">Replacement charge</span><br /><span className="font-semibold">{request.ncmReplacementCharge == null ? "Not supplied" : formatMoney(request.ncmReplacementCharge)}</span></p>
+                  <p><span className="text-blue-700">Total charge</span><br /><span className="font-semibold">{request.ncmTotalCharge == null ? "Not supplied" : formatMoney(request.ncmTotalCharge)}</span></p>
+                  <p><span className="text-blue-700">Charge payer</span><br /><span className="font-semibold">{readable(request.ncmChargePayer || "MERCHANT")}</span></p>
+                  <p><span className="text-blue-700">Submission attempted</span><br /><span className="font-semibold">{formatDate(request.ncmSubmissionAttemptedAt)}</span></p>
+                  <p><span className="text-blue-700">Replacement verification</span><br /><span className="font-semibold">{readable(request.ncmReplacementVerificationStatus || "NOT_VERIFIED")}</span></p>
+                  <p><span className="text-blue-700">Latest attempt</span><br /><span className="font-semibold">{latestNcmAttempt ? `${formatAttemptOperation(latestNcmAttempt.operation)} · ${latestNcmAttempt.result}` : "None"}</span></p>
+                  <p><span className="text-blue-700">NCM error</span><br /><span className="font-semibold text-rose-800">{request.ncmSubmissionError || "None"}</span></p>
+                </div>
+                {savedPackageDetails && (
+                  <div className="mt-2 rounded-md border border-blue-200 bg-white p-2">
+                    <p className="font-bold">Distributor package details</p>
+                    <p>Weight: {savedPackageDetails.packageWeight} kg · Description: {savedPackageDetails.productDescription || "Not supplied"}</p>
+                    <p>Delivery instructions: {savedPackageDetails.deliveryInstruction || "None"}</p>
+                  </div>
+                )}
               </div>
             )}
             {request.originalPaperBillRequested && (
@@ -631,8 +664,40 @@ const ExchangeRequestsPanel = ({ token }) => {
               <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-[11px] text-rose-900 space-y-1">
                 {request.ncmSubmissionError && <p><strong>Latest NCM response:</strong> {request.ncmSubmissionError}</p>}
                 <p><strong>Recorded NCM charge:</strong> Return {request.ncmReturnCharge == null ? "not supplied" : formatMoney(request.ncmReturnCharge)} · Replacement {request.ncmReplacementCharge == null ? "not supplied" : formatMoney(request.ncmReplacementCharge)} · Total {request.ncmTotalCharge == null ? "not supplied" : formatMoney(request.ncmTotalCharge)}</p>
-                {request.ncmAttempts?.length > 0 && <details><summary className="cursor-pointer font-bold">NCM attempts ({request.ncmAttempts.length})</summary><div className="mt-1 space-y-1">{request.ncmAttempts.map((attempt) => <div key={attempt.id}>Attempt {attempt.attemptNumber} · {attempt.result} · HTTP {attempt.httpStatus || "—"}{attempt.responseJson ? <pre className="whitespace-pre-wrap break-all">{JSON.stringify(attempt.responseJson)}</pre> : null}</div>)}</div></details>}
+                {request.ncmAttempts?.length > 0 && (
+                  <details>
+                    <summary className="cursor-pointer font-bold">NCM attempts ({request.ncmAttempts.length})</summary>
+                    <div className="mt-1 space-y-2">
+                      {request.ncmAttempts.map((attempt) => (
+                        <div key={attempt.id} className="rounded-md bg-white p-2">
+                          <p className="font-semibold">{formatAttemptOperation(attempt.operation)} · Attempt {attempt.attemptNumber} · {attempt.result} · HTTP {attempt.httpStatus || "—"}</p>
+                          <p>Started {formatDate(attempt.startedAt)} · Finished {formatDate(attempt.finishedAt)}</p>
+                          {attempt.errorCode && <p className="text-rose-800">{attempt.errorCode}: {attempt.errorMessage || "No error detail"}</p>}
+                          {attempt.requestJson && <details><summary className="cursor-pointer font-semibold">Carrier request</summary><pre className="mt-1 whitespace-pre-wrap break-all">{JSON.stringify(attempt.requestJson, null, 2)}</pre></details>}
+                          {attempt.responseJson && <details><summary className="cursor-pointer font-semibold">Carrier response</summary><pre className="mt-1 whitespace-pre-wrap break-all">{JSON.stringify(attempt.responseJson, null, 2)}</pre></details>}
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                )}
               </div>
+            )}
+            {isNcmRoute && request.events?.length > 0 && (
+              <details className="text-[11px] text-slate-600">
+                <summary className="cursor-pointer font-semibold">NCM exchange event timeline ({request.events.length})</summary>
+                <div className="mt-2 space-y-2">
+                  {request.events.filter((event) =>
+                    event.eventType.includes("NCM") || event.eventType === "DISTRIBUTOR_RETURN_INSPECTED"
+                  ).map((event) => (
+                    <div key={event.id} className="rounded-md border border-slate-200 bg-slate-50 p-2">
+                      <p className="font-semibold">{readable(event.eventType)} · {formatDate(event.occurredAt)}</p>
+                      <p>{readable(event.fromStatus || "START")} → {readable(event.toStatus || "UNCHANGED")} · {readable(event.actorRole || "SYSTEM")}</p>
+                      {event.reason && <p>{event.reason}</p>}
+                      {event.metadata && <pre className="mt-1 whitespace-pre-wrap break-all">{JSON.stringify(event.metadata, null, 2)}</pre>}
+                    </div>
+                  ))}
+                </div>
+              </details>
             )}
             {isNcmRoute && request.status === "SUBMITTING" && !canResolveNcm && (
               <p className="text-xs text-orange-900 bg-orange-50 border border-orange-200 rounded-md p-2">NCM submission is still being confirmed. Manual resolution becomes available after two minutes.</p>

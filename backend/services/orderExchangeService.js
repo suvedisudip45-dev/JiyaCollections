@@ -918,7 +918,7 @@ export const listCustomerExchangeRequests = ({ customerId, orderId }) => prisma.
     replacementStockRecoveredAt: true,
     replacementInventorySource: true,
     returnItemHoldAt: true,
-    events: { select: { eventType: true, fromStatus: true, toStatus: true, reason: true, occurredAt: true }, orderBy: { occurredAt: "asc" } },
+    events: { select: { id: true, eventType: true, fromStatus: true, toStatus: true, actorRole: true, reason: true, metadata: true, occurredAt: true }, orderBy: { occurredAt: "asc" } },
     ncmAttempts: { select: { operation: true, attemptNumber: true, requestJson: true, responseJson: true, httpStatus: true, result: true, errorCode: true, errorMessage: true, startedAt: true, finishedAt: true }, orderBy: { attemptNumber: "asc" } },
   },
   orderBy: { createdAt: "desc" },
