@@ -9,6 +9,12 @@ import Pagination from "./Pagination";
 const PAGE_SIZE = 10;
 const money = (value) => `${currency}${Number(value || 0).toLocaleString("en-NP")}`;
 const readable = (value) => String(value || "").replace(/_/g, " ");
+const formatDate = (value) => value ? new Date(value).toLocaleString() : "Not recorded";
+const formatAttemptOperation = (operation) => ({
+  CREATE_RETURN_ORDER: "Create return waybill",
+  MARK_ORDER_FOR_RETURN: "Mark original order for return",
+  RETURN: "Return status reconciliation",
+}[operation] || readable(operation));
 const addressLabel = (value) => {
   if (!value) return "Address not recorded";
   if (typeof value !== "object") return String(value);
@@ -245,6 +251,25 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                 <p><span className="text-slate-400">NCM return freight</span><br /><span className="font-semibold text-slate-800">{record.ncmDeliveryCharge == null ? "Carrier quote not recorded; configured estimate applies" : `${money(record.ncmDeliveryCharge)} · carrier`} · merchant payable</span></p>
               </>}
             </div>
+            {isNcmRoute && (
+              <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-950">
+                <p className="font-bold">Complete NCM return record</p>
+                <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                  <p><span className="text-blue-700">Original delivery waybill</span><br /><span className="font-mono font-semibold">{record.originalNcmOrderId || "Not recorded"}</span></p>
+                  <p><span className="text-blue-700">Return waybill</span><br /><span className="font-mono font-semibold">{record.ncmReturnOrderId || "Not booked"}</span></p>
+                  <p><span className="text-blue-700">Pickup status</span><br /><span className="font-semibold">{readable(record.returnPickupStatus || "AWAITING_PICKUP")}</span></p>
+                  <p><span className="text-blue-700">Pickup completed</span><br /><span className="font-semibold">{formatDate(record.returnPickupCompletedAt)}</span></p>
+                  <p><span className="text-blue-700">Distributor received</span><br /><span className="font-semibold">{formatDate(record.distributorReceivedAt)}</span></p>
+                  <p><span className="text-blue-700">Inspected</span><br /><span className="font-semibold">{formatDate(record.inspectedAt)}</span></p>
+                  <p><span className="text-blue-700">Carrier charge</span><br /><span className="font-semibold">{record.ncmDeliveryCharge == null ? "Not supplied" : money(record.ncmDeliveryCharge)}</span></p>
+                  <p><span className="text-blue-700">Charge source</span><br /><span className="font-semibold">{readable(record.ncmChargeSource || "Not recorded")}</span></p>
+                  <p><span className="text-blue-700">Charge payer</span><br /><span className="font-semibold">{readable(record.ncmChargePayer || "MERCHANT")}</span></p>
+                  <p><span className="text-blue-700">Submission attempted</span><br /><span className="font-semibold">{formatDate(record.ncmSubmissionAttemptedAt)}</span></p>
+                  <p><span className="text-blue-700">NCM error</span><br /><span className="font-semibold text-rose-800">{record.ncmSubmissionError || "None"}</span></p>
+                  <p><span className="text-blue-700">Latest attempt</span><br /><span className="font-semibold">{latestNcmAttempt ? `${formatAttemptOperation(latestNcmAttempt.operation)} · ${latestNcmAttempt.result}` : "None"}</span></p>
+                </div>
+              </div>
+            )}
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
               <p className="text-[10px] font-bold uppercase text-slate-500">Financial &amp; accounting summary</p>
               <div className="mt-2 grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-4">
@@ -365,9 +390,29 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                 <div className="mt-2 space-y-2">
                   {record.ncmAttempts.map((attempt) => (
                     <div key={attempt.id} className="rounded-md bg-slate-50 p-2">
-                      <p>Attempt {attempt.attemptNumber} · {attempt.result} · HTTP {attempt.httpStatus || "—"} · {new Date(attempt.startedAt).toLocaleString()}</p>
+                      <p className="font-semibold">{formatAttemptOperation(attempt.operation)} · Attempt {attempt.attemptNumber} · {attempt.result} · HTTP {attempt.httpStatus || "—"}</p>
+                      <p>Started {formatDate(attempt.startedAt)} · Finished {formatDate(attempt.finishedAt)}</p>
+                      {attempt.errorCode && <p className="text-rose-700">{attempt.errorCode}: {attempt.errorMessage || "No error detail"}</p>}
+                      {attempt.requestJson && <details className="mt-1"><summary className="cursor-pointer font-semibold">Carrier request</summary><pre className="mt-1 whitespace-pre-wrap break-all">{JSON.stringify(attempt.requestJson, null, 2)}</pre></details>}
                       {attempt.errorMessage && <p className="text-rose-700">{attempt.errorMessage}</p>}
-                      {attempt.responseJson && <pre className="mt-1 whitespace-pre-wrap break-all">{JSON.stringify(attempt.responseJson)}</pre>}
+                      {attempt.responseJson && <details className="mt-1"><summary className="cursor-pointer font-semibold">Carrier response</summary><pre className="mt-1 whitespace-pre-wrap break-all">{JSON.stringify(attempt.responseJson, null, 2)}</pre></details>}
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
+            {isNcmRoute && record.events?.length > 0 && (
+              <details className="text-[11px] text-slate-600">
+                <summary className="cursor-pointer font-semibold">NCM return event timeline ({record.events.length})</summary>
+                <div className="mt-2 space-y-2">
+                  {[...(record.events || [])].filter((event) =>
+                    event.eventType.includes("NCM") || ["DISTRIBUTOR_NCM_RETURN_INSPECTED", "REFUND_PENDING", "REFUNDED"].includes(event.eventType)
+                  ).map((event) => (
+                    <div key={event.id} className="rounded-md border border-slate-200 bg-slate-50 p-2">
+                      <p className="font-semibold">{readable(event.eventType)} · {formatDate(event.occurredAt)}</p>
+                      <p>{readable(event.fromStatus || "START")} → {readable(event.toStatus || "UNCHANGED")} · {readable(event.actorRole || "SYSTEM")}</p>
+                      {event.reason && <p>{event.reason}</p>}
+                      {event.metadata && <pre className="mt-1 whitespace-pre-wrap break-all">{JSON.stringify(event.metadata, null, 2)}</pre>}
                     </div>
                   ))}
                 </div>

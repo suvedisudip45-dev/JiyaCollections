@@ -41,6 +41,11 @@ const getExchangeSettlementAmount = (request) => (
   Math.round(Number(request.customerExchangeCharge || 0) * 100)
 ) / 100;
 
+const formatNcmAttemptResult = (attempt) => {
+  if (!attempt) return "No NCM submission recorded";
+  return `Attempt ${attempt.attemptNumber} · ${attempt.result}${attempt.httpStatus ? ` · HTTP ${attempt.httpStatus}` : ""}`;
+};
+
 const DistributorSelfDelivery = () => {
   const { token, manufacturer: distributor } = useManufacturer();
   const [orders, setOrders] = useState([]);
@@ -712,10 +717,38 @@ const DistributorSelfDelivery = () => {
                   </div>
                   <span className="shrink-0 rounded-full bg-white px-2 py-1 text-[10px] font-bold text-rose-800">{request.lifecycleStatus}</span>
                 </div>
+                {request.deliveryRoute === "NCM" && (() => {
+                  const latestAttempt = request.ncmAttempts?.[0];
+                  return (
+                    <div className="mt-3 rounded-lg border border-blue-200 bg-blue-50 p-2 text-[10px] text-blue-950">
+                      <p className="font-bold">NCM return record</p>
+                      <p>Original waybill: {request.originalNcmOrderId || "Not recorded"} · Return waybill: {request.ncmReturnOrderId || "Not created"}</p>
+                      <p>Pickup: {request.returnPickupStatus || "Pending"} · Charge: {request.ncmDeliveryCharge == null ? "Not recorded" : `${currency}${Number(request.ncmDeliveryCharge).toFixed(2)}`}</p>
+                      <p>{formatNcmAttemptResult(latestAttempt)}</p>
+                      {request.ncmSubmissionError && <p className="mt-1 text-rose-800">{request.ncmSubmissionError}</p>}
+                      {request.ncmAttempts?.length > 0 && (
+                        <details className="mt-1">
+                          <summary className="cursor-pointer font-bold">NCM attempt history ({request.ncmAttempts.length})</summary>
+                          <div className="mt-1 space-y-1">
+                            {request.ncmAttempts.map((attempt) => (
+                              <div key={attempt.id}>
+                                <p>{formatNcmAttemptResult(attempt)} · {formatDate(attempt.startedAt)}</p>
+                                {attempt.errorMessage && <p className="text-rose-800">{attempt.errorMessage}</p>}
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      )}
+                    </div>
+                  );
+                })()}
                 {request.deliveryRoute === "NCM" && request.lifecycleStatus === "RECEIVED_AT_WAREHOUSE" && (
                   request.inspectedAt ? (
                     <p className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-[11px] font-semibold text-emerald-900">
-                      Hub receipt and quality inspection recorded · {request.inspectionResult}. Admin will finalize the customer refund.
+                      Hub receipt and quality inspection recorded · {request.inspectionResult}. {(Array.isArray(request.items) ? request.items : [])
+                        .filter((item) => item.condition)
+                        .map((item) => `${item.quantity} ${item.name || item.productId} ${item.size || "Standard"}/${item.color || "Standard"}: ${item.condition}${item.conditionNotes ? ` (${item.conditionNotes})` : ""}`)
+                        .join("; ") || "Item conditions recorded"} Good units were restocked; damaged units were quarantined with discrepancies. Admin will finalize the customer refund.
                     </p>
                   ) : (
                     <button
@@ -951,11 +984,26 @@ const DistributorSelfDelivery = () => {
                     <p className="font-bold">NCM shipment record</p>
                     <p>Return waybill: {request.ncmReturnOrderId || "Not created"} · {request.returnPickupStatus || "Pending"}</p>
                     <p>Replacement waybill: {request.ncmReplacementOrderId || "Not created"} · {request.replacementStatus || "Pending"}</p>
+                    <p>{formatNcmAttemptResult(latestNcmAttempt)}</p>
+                    {request.ncmSubmissionError && <p className="mt-1 text-rose-800">{request.ncmSubmissionError}</p>}
                     {savedPackageDetails && (
                       <p className="mt-1">
                         Package {savedPackageDetails.packageWeight} kg · {savedPackageDetails.productDescription}
                         {savedPackageDetails.deliveryInstruction ? ` · Instruction: ${savedPackageDetails.deliveryInstruction}` : ""}
                       </p>
+                    )}
+                    {request.ncmAttempts?.length > 0 && (
+                      <details className="mt-1">
+                        <summary className="cursor-pointer font-bold">NCM attempt history ({request.ncmAttempts.length})</summary>
+                        <div className="mt-1 space-y-1">
+                          {request.ncmAttempts.map((attempt) => (
+                            <div key={attempt.id}>
+                              <p>{formatNcmAttemptResult(attempt)} · {formatDate(attempt.startedAt)}</p>
+                              {attempt.errorMessage && <p className="text-rose-800">{attempt.errorMessage}</p>}
+                            </div>
+                          ))}
+                        </div>
+                      </details>
                     )}
                   </div>
                 )}
