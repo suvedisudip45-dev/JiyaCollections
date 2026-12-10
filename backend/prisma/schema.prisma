@@ -926,6 +926,8 @@ model StorefrontContentConfig {
   announcementSecondary String   @default("Made for everyday movement") @db.VarChar(180)
   announcements         Json?
   logoImage             String?  @db.Text
+  logoImageLight        String?  @db.Text
+  logoImageDark         String?  @db.Text
   footerDescription     String   @db.Text
   contactPhone          String   @default("") @db.VarChar(80)
   contactEmail          String   @default("") @db.VarChar(254)

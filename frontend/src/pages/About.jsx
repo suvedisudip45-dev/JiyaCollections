@@ -32,7 +32,7 @@ const About = () => {
         description={aboutDescription}
         path="/about"
       />
-      <div className="border-t pt-8 text-center text-2xl">
+      <div id="about-us" className="scroll-mt-24 border-t pt-8 text-center text-2xl">
         <h1 className="font-display text-3xl font-bold tracking-tight text-[var(--ink)]">
           {aboutPage.title || `About ${storeName}`}
         </h1>
@@ -59,7 +59,7 @@ const About = () => {
 
       {whyCards.length > 0 && (
         <>
-          <div className="py-4 text-xl">
+          <div id="journal" className="scroll-mt-24 py-4 text-xl">
             <Title text1={aboutPage.whyTitle || "Why Choose Us"} />
           </div>
           <div className="mb-20 grid grid-cols-1 text-sm md:grid-cols-3">

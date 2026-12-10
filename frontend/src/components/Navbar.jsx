@@ -3,7 +3,7 @@ import { assets } from "../assets/assets";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { ShopContext } from "../context/ShopContext";
 import { getStorefrontName } from "../constants/storefrontContent";
-import { Heart, Menu, Search, ShoppingBag, UserRound, X } from "lucide-react";
+import { Heart, Menu, Moon, Search, ShoppingBag, Sun, UserRound, X } from "lucide-react";
 import axios from "axios";
 import { revokeAuthSession } from "../auth/tokenStorage";
 import NotificationBell from "./NotificationBell";
@@ -13,6 +13,8 @@ const Navbar = () => {
   const [isScrolled, setIsScrolled] = useState(false);
   const [activeMobileCategory, setActiveMobileCategory] = useState("");
   const [activeDesktopCategory, setActiveDesktopCategory] = useState("");
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [mobileAccountMenuOpen, setMobileAccountMenuOpen] = useState(false);
   const location = useLocation();
   const {
     setShowSearch,
@@ -24,6 +26,8 @@ const Navbar = () => {
     backendUrl,
     platformFeatures,
     storefrontContent,
+    theme,
+    toggleTheme,
   } = useContext(ShopContext);
 
   const [navigationGroups, setNavigationGroups] = useState([]);
@@ -51,6 +55,11 @@ const Navbar = () => {
       window.removeEventListener("keydown", closeOnEscape);
     };
   }, [visible]);
+
+  useEffect(() => {
+    setAccountMenuOpen(false);
+    setMobileAccountMenuOpen(false);
+  }, [location.pathname]);
 
   useEffect(() => {
     const fetchNavigationOptions = async () => {
@@ -84,12 +93,25 @@ const Navbar = () => {
     : [announcement.announcementPrimary, announcement.announcementSecondary])
     .filter((message) => typeof message === "string" && message.trim());
   const storeName = getStorefrontName(storefrontContent);
+  const logoImage = theme === "dark"
+    ? announcement.logoImageDark || announcement.logoImageLight || announcement.logoImage
+    : announcement.logoImageLight || announcement.logoImage;
 
   const handleSearchClick = () => {
     setShowSearch(true);
     if (!location.pathname.includes("shop") && !location.pathname.includes("collection")) {
       navigate("/shop");
     }
+  };
+
+  const handleAccountClick = () => {
+    if (window.matchMedia("(max-width: 639px)").matches) {
+      setMobileAccountMenuOpen((current) => !current);
+      setAccountMenuOpen(false);
+      return;
+    }
+    setAccountMenuOpen((current) => !current);
+    setMobileAccountMenuOpen(false);
   };
 
   const logout = async () => {
@@ -122,8 +144,8 @@ const Navbar = () => {
       <nav className={`storefront-nav border-b border-[var(--line)] font-medium ${isScrolled ? "is-scrolled" : ""}`}>
         <div className="mx-auto flex max-w-[1440px] items-center justify-between px-2 py-2 sm:px-8 lg:px-12">
       <Link to={"/"} className="z-10 flex min-w-0 items-center gap-2 sm:gap-3" aria-label={`${storeName} home`}>
-        {announcement.logoImage
-          ? <img src={announcement.logoImage} className="w-20 min-[320px]:w-28 sm:w-36" alt={storeName} />
+        {logoImage
+          ? <img src={logoImage} className="w-20 min-[320px]:w-28 sm:w-36" alt={storeName} />
           : <span className="max-w-[38vw] truncate font-display text-base font-bold tracking-tight text-[var(--ink)] sm:max-w-none sm:text-xl">{storeName}</span>}
         <span className="hidden border-l border-[#c9c6bc] pl-3 text-[10px] font-semibold uppercase tracking-[0.18em] text-[#77776e] sm:block">
           Kathmandu / Nepal
@@ -177,12 +199,6 @@ const Navbar = () => {
         <NavLink to="/collections" className="whitespace-nowrap py-2 transition-colors hover:text-[var(--ink)]">Collections</NavLink>
         <NavLink to="/shop?featured=new" className="py-2 transition-colors hover:text-[var(--ink)]">New Arrivals</NavLink>
         <NavLink to="/shop?featured=bestseller" className="py-2 transition-colors hover:text-[var(--ink)]">Best Sellers</NavLink>
-        <NavLink to="/about" className="py-2 transition-colors hover:text-[var(--ink)]">The Journal</NavLink>
-        {platformFeatures?.marketingCardsEnabled && (
-          <NavLink to="/marketing-cards" className="whitespace-nowrap py-2 text-[10px] transition-colors hover:text-[var(--ink)]">
-            Card Scan
-          </NavLink>
-        )}
       </ul>
 
       <div className="z-10 flex items-center gap-1 sm:gap-3">
@@ -190,16 +206,44 @@ const Navbar = () => {
           <Search size={19} strokeWidth={1.8} />
         </button>
         {token && <NotificationBell />}
-        <div className="group relative hidden sm:block">
-          <button onClick={() => (token ? null : navigate("/login"))} className="icon-button inline-flex h-8 w-8 min-[320px]:h-11 min-[320px]:w-11" aria-label="Account">
+        <div
+          className="relative"
+          onMouseEnter={() => setAccountMenuOpen(true)}
+          onMouseLeave={() => setAccountMenuOpen(false)}
+        >
+          <button onClick={handleAccountClick} className="icon-button inline-flex h-8 w-8 min-[320px]:h-11 min-[320px]:w-11" aria-label="Account menu" aria-expanded={accountMenuOpen}>
             <UserRound size={19} strokeWidth={1.8} />
           </button>
-          {token && (
-            <div className="group-hover:block hidden absolute right-0 pt-4 z-50">
-              <div className="flex w-40 flex-col gap-3 border border-[var(--line)] bg-[var(--white)] px-5 py-4 text-sm text-[var(--muted)] shadow-xl">
-                <p onClick={() => navigate("/profile")} className="cursor-pointer transition-colors hover:text-[var(--ink)]">My Profile</p>
-                <p onClick={() => navigate("/orders")} className="cursor-pointer transition-colors hover:text-[var(--ink)]">Orders</p>
-                <p onClick={logout} className="cursor-pointer font-semibold text-[var(--accent)] transition-colors hover:text-[var(--ink)]">Logout</p>
+          {accountMenuOpen && (
+            <div className="absolute right-0 top-full hidden pt-3 z-50 sm:block">
+              <div className="flex w-56 flex-col border border-[var(--line)] bg-[var(--white)] py-2 text-sm text-[var(--muted)] shadow-xl">
+                {token ? (
+                  <>
+                    <Link to="/profile" className="px-4 py-2.5 transition-colors hover:bg-[var(--stone)] hover:text-[var(--ink)]">My Profile</Link>
+                    <Link to="/orders" className="px-4 py-2.5 transition-colors hover:bg-[var(--stone)] hover:text-[var(--ink)]">Orders</Link>
+                  </>
+                ) : (
+                  <Link to="/login" className="px-4 py-2.5 font-semibold text-[var(--ink)] transition-colors hover:bg-[var(--stone)]">Login / Register</Link>
+                )}
+                {platformFeatures?.marketingCardsEnabled && (
+                  <Link to="/marketing-cards" className="px-4 py-2.5 transition-colors hover:bg-[var(--stone)] hover:text-[var(--ink)]">Card Scan</Link>
+                )}
+                <Link to="/about#journal" className="px-4 py-2.5 transition-colors hover:bg-[var(--stone)] hover:text-[var(--ink)]">The Journal</Link>
+                <Link to="/about#about-us" className="px-4 py-2.5 transition-colors hover:bg-[var(--stone)] hover:text-[var(--ink)]">About Us</Link>
+                <Link to="/contact" className="px-4 py-2.5 transition-colors hover:bg-[var(--stone)] hover:text-[var(--ink)]">Contact</Link>
+                <button
+                  type="button"
+                  onClick={toggleTheme}
+                  className="flex items-center justify-between border-t border-[var(--line)] px-4 py-3 text-left font-semibold text-[var(--ink)] transition-colors hover:bg-[var(--stone)]"
+                >
+                  <span>{theme === "dark" ? "Light theme" : "Dark theme"}</span>
+                  {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
+                </button>
+                {token && (
+                  <button type="button" onClick={logout} className="border-t border-[var(--line)] px-4 py-2.5 text-left font-semibold text-[var(--accent)] transition-colors hover:bg-[var(--stone)] hover:text-[var(--ink)]">
+                    Logout
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -218,6 +262,45 @@ const Navbar = () => {
         </div>
 
       </nav>
+      {mobileAccountMenuOpen && (
+        <>
+          <button
+            type="button"
+            aria-label="Close account menu"
+            className="fixed inset-0 z-[55] bg-black/20 sm:hidden"
+            onClick={() => setMobileAccountMenuOpen(false)}
+          />
+          <div className="fixed right-2 top-[4.25rem] z-[60] w-[min(20rem,calc(100vw-1rem))] border border-[var(--line)] bg-[var(--white)] py-2 text-sm text-[var(--muted)] shadow-xl sm:hidden">
+            {token ? (
+              <>
+                <Link onClick={() => setMobileAccountMenuOpen(false)} to="/profile" className="block px-4 py-3 text-[var(--ink)] hover:bg-[var(--stone)]">My Profile</Link>
+                <Link onClick={() => setMobileAccountMenuOpen(false)} to="/orders" className="block px-4 py-3 text-[var(--ink)] hover:bg-[var(--stone)]">Orders</Link>
+              </>
+            ) : (
+              <Link onClick={() => setMobileAccountMenuOpen(false)} to="/login" className="block px-4 py-3 font-semibold text-[var(--ink)] hover:bg-[var(--stone)]">Login / Register</Link>
+            )}
+            {platformFeatures?.marketingCardsEnabled && (
+              <Link onClick={() => setMobileAccountMenuOpen(false)} to="/marketing-cards" className="block px-4 py-3 hover:bg-[var(--stone)] hover:text-[var(--ink)]">Card Scan</Link>
+            )}
+            <Link onClick={() => setMobileAccountMenuOpen(false)} to="/about#journal" className="block px-4 py-3 hover:bg-[var(--stone)] hover:text-[var(--ink)]">The Journal</Link>
+            <Link onClick={() => setMobileAccountMenuOpen(false)} to="/about#about-us" className="block px-4 py-3 hover:bg-[var(--stone)] hover:text-[var(--ink)]">About Us</Link>
+            <Link onClick={() => setMobileAccountMenuOpen(false)} to="/contact" className="block px-4 py-3 hover:bg-[var(--stone)] hover:text-[var(--ink)]">Contact</Link>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="flex w-full items-center justify-between border-t border-[var(--line)] px-4 py-3 font-semibold text-[var(--ink)] hover:bg-[var(--stone)]"
+            >
+              <span>{theme === "dark" ? "Use light theme" : "Use dark theme"}</span>
+              {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
+            </button>
+            {token && (
+              <button type="button" onClick={logout} className="w-full border-t border-[var(--line)] px-4 py-3 text-left font-semibold text-[var(--accent)] hover:bg-[var(--stone)] hover:text-[var(--ink)]">
+                Logout
+              </button>
+            )}
+          </div>
+        </>
+      )}
 
       {visible && <button type="button" onClick={() => setVisible(false)} aria-label="Close navigation menu" className="fixed inset-0 z-50 bg-black/45 xl:hidden" />}
       <div
@@ -229,9 +312,7 @@ const Navbar = () => {
       >
         <div className="flex items-center justify-between border-b border-[var(--line)] px-5 py-4">
           <button onClick={() => setVisible(false)} className="icon-button inline-flex" aria-label="Close menu"><X size={27} strokeWidth={1.8} /></button>
-          <button onClick={() => { setVisible(false); navigate(token ? "/profile" : "/login"); }} className="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.08em] text-[var(--ink)]">
-            <UserRound size={18} strokeWidth={1.6} /> {token ? "Account" : "Login"}
-          </button>
+          <span className="text-xs font-bold uppercase tracking-[0.12em] text-[var(--ink)]">Menu</span>
           <Link to="/cart" onClick={() => setVisible(false)} className="icon-button inline-flex" aria-label="Shopping bag"><ShoppingBag size={23} strokeWidth={1.7} /></Link>
         </div>
 
@@ -271,17 +352,9 @@ const Navbar = () => {
           <Link onClick={() => setVisible(false)} to="/shop?featured=bestseller" className="border-b border-[var(--line)] px-5 py-5 text-sm font-medium uppercase tracking-[0.08em] text-[var(--muted)]">
             Best sellers
           </Link>
-          <Link onClick={() => setVisible(false)} to="/contact" className="min-h-14 border-b border-[var(--line)] px-5 py-5 text-sm font-medium uppercase tracking-[0.08em] text-[var(--muted)]">
-            Contact
-          </Link>
           <Link onClick={() => setVisible(false)} to="/wishlist" className="min-h-14 border-b border-[var(--line)] px-5 py-5 text-sm font-medium uppercase tracking-[0.08em] text-[var(--muted)]">
             Wishlist
           </Link>
-          {platformFeatures?.marketingCardsEnabled && (
-            <Link onClick={() => setVisible(false)} to="/marketing-cards" className="min-h-14 border-b border-[var(--line)] px-5 py-5 text-sm font-medium uppercase tracking-[0.08em] text-[var(--muted)]">
-              Card Scan
-            </Link>
-          )}
         </div>
 
         <Link onClick={() => setVisible(false)} to="/shop" className="group relative block aspect-[4/5] overflow-hidden bg-[var(--stone)]">
