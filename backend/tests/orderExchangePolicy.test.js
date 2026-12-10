@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { isBeforeNcmHandoff } from "../services/orderCancellationService.js";
 import { calculateCustomerReturnRefundPolicy, decideCustomerReturnRequest, nextCustomerReturnNcmState, resolveCustomerReturnNcmState, returnItemsFromOrder } from "../services/customerReturnWorkflowService.js";
-import { applyExchangeNcmStatus, buildExchangeNcmReturnComment, calculateExchangeCancellationSettlement, decideCustomerExchangeRequest, dispatchExchangeOriginalItemToCustomer, isExchangeReturnReceiptConfirmed, listAdminExchangeRequests, mapExchangeNcmStatus, normalizeNcmExchangeCodAmount, reconcileCustomerExchange, recordExchangeReplacementRecovery, registerNcmExchangeWaybills, requestHashFor, resolveCustomerExchangeException, snapshotReplacementItems, snapshotRequestedItems, submitApprovedExchange, toAdminExchangeRequestDto } from "../services/orderExchangeService.js";
+import { applyExchangeNcmStatus, buildExchangeNcmReturnComment, calculateExchangeCancellationSettlement, decideCustomerExchangeRequest, dispatchExchangeOriginalItemToCustomer, isExchangeReturnReceiptConfirmed, listAdminExchangeRequests, mapExchangeNcmStatus, normalizeNcmExchangeCodAmount, reconcileCustomerExchange, recordExchangeReplacementRecovery, registerNcmExchangeWaybills, requestHashFor, resolveCustomerExchangeException, snapshotReplacementItems, snapshotRequestedItems, submitApprovedExchange, submitDistributorApprovedExchange, toAdminExchangeRequestDto } from "../services/orderExchangeService.js";
 import { getOriginalDeliveryDistributorId, resolveReturnExchangeRoute } from "../services/returnExchangeRouting.js";
 import { lockAndGetOrderReturnExchangeClaims } from "../services/returnExchangeClaims.js";
 import { canAutomaticallyCreateNcmExchange, compareNcmReplacementItems } from "../services/ncmExchangeReplacementVerification.js";
@@ -169,7 +169,7 @@ test("Admin can close an exchange with no physical handoff without inventory or 
   assert.equal(persistedRequest.replacementStockReleasedAt, null);
 });
 
-test("Admin RETRY submits an explicitly rejected NCM exchange through the exchange-create flow", async (t) => {
+test("Admin retry request notifies the distributor without creating NCM orders", async (t) => {
   const originalFetch = global.fetch;
   const originalToken = process.env.NCM_API_TOKEN;
   const originalBaseUrl = process.env.NCM_API_BASE_URL;
@@ -198,6 +198,8 @@ test("Admin RETRY submits an explicitly rejected NCM exchange through the exchan
       orderExchangeRequest: {
         findUnique: async () => ({ ...persistedRequest, events }),
       },
+      distributor: { findUnique: async () => ({ accountId: "distributor-account" }) },
+      portalNotification: { createMany: async () => ({ count: 1 }) },
       distributorCashEvent: { findMany: async () => [] },
       orderExchangeEvent: {
         create: async ({ data }) => {
@@ -293,16 +295,12 @@ test("Admin RETRY submits an explicitly rejected NCM exchange through the exchan
     reason: "Retry rejected NCM exchange",
   });
 
-  assert.equal(requests.length, 1);
-  assert.equal(new URL(requests[0].url).pathname, "/api/v2/vendor/order/exchange-create");
-  assert.deepEqual(JSON.parse(requests[0].options.body), { pk: 6540 });
-  assert.equal(attempts[0].operation, "CREATE_EXCHANGE");
-  assert.equal(attempts[0].result, "FAILED");
+  assert.equal(requests.length, 0);
+  assert.equal(attempts.length, 0);
   assert.equal(result.request.status, "NCM_REJECTED");
-  assert.equal(result.ncmSubmission, "NCM_REJECTED");
+  assert.equal(result.ncmSubmission, "AWAITING_DISTRIBUTOR_SUBMISSION");
   assert.equal(events[0].eventType, "ADMIN_EXCHANGE_RETRY_REQUESTED");
   assert.equal(events[0].metadata.ncmRetryRequested, true);
-  assert.equal(persistedRequest.ncmSubmissionError, "NCM request failed with HTTP 400: NCM rejected this exchange");
 });
 
 test("Admin replacement recovery requires the exact approved SKU quantities", async (t) => {
@@ -1111,7 +1109,7 @@ test("NCM exchange approval keeps the original bill without requiring a replacem
   assert.equal(decisionEvent.metadata.replacementPaperBillNumber, undefined);
 });
 
-test("first Admin approval creates standard NCM return and replacement waybills for changed variants", async (t) => {
+test("Admin approval leaves standard NCM return and replacement booking for the assigned distributor", async (t) => {
   const originalFetch = global.fetch;
   const originalToken = process.env.NCM_API_TOKEN;
   const originalBaseUrl = process.env.NCM_API_BASE_URL;
@@ -1274,34 +1272,195 @@ test("first Admin approval creates standard NCM return and replacement waybills 
     customerExchangeCharge: "0.00",
   });
 
-  const orderPayloads = ncmRequests
-    .filter(({ url }) => url.pathname === "/api/v1/order/create")
-    .map(({ body }) => body);
-  assert.equal(result.request.status, "NCM_CREATED");
-  assert.equal(result.ncmSubmission, "NCM_CREATED");
-  assert.equal(orderPayloads.length, 2);
-  assert.equal(orderPayloads[0].name, distributor.name);
-  assert.equal(orderPayloads[0].address, "Main Road, Lalitpur, Bagmati Province");
-  assert.equal(orderPayloads[0].cod_charge, "0");
-  assert.equal(orderPayloads[0].package_type, "Box");
-  assert.equal(orderPayloads[0].handling, "Non-Fragile");
-  assert.ok(orderPayloads[0].vref_id.length <= 13);
-  assert.ok(orderPayloads[0].instruction.length <= 100);
-  assert.match(orderPayloads[0].package, /1 x Shirt, Size S, Color Blue/);
-  assert.equal(orderPayloads[1].name, "Customer One");
-  assert.equal(orderPayloads[1].cod_charge, "100.00");
-  assert.equal(orderPayloads[1].package_type, "Box");
-  assert.equal(orderPayloads[1].handling, "Non-Fragile");
-  assert.ok(orderPayloads[1].vref_id.length <= 13);
-  assert.ok(orderPayloads[1].instruction.length <= 100);
-  assert.match(orderPayloads[1].package, /1 x Shirt, Size M, Color Blue/);
+  assert.equal(result.request.status, "APPROVED");
+  assert.equal(result.ncmSubmission, "AWAITING_DISTRIBUTOR_NCM_SUBMISSION");
+  assert.equal(ncmRequests.some(({ url }) => url.pathname === "/api/v1/order/create"), false);
+  assert.equal(request.ncmReturnOrderId, undefined);
+  assert.equal(request.ncmReplacementOrderId, undefined);
+  assert.equal(attempts.length, 0);
+  assert.ok(events.some(({ eventType }) => eventType === "APPROVE"));
+});
+
+test("assigned distributor submits standard NCM exchange legs with its package details", async (t) => {
+  const originalFetch = global.fetch;
+  const originalToken = process.env.NCM_API_TOKEN;
+  const originalBaseUrl = process.env.NCM_API_BASE_URL;
+  const request = {
+    id: "exchange-ncm-distributor-booking",
+    orderId: "order-ncm-distributor-booking",
+    status: "APPROVED",
+    deliveryRoute: "NCM",
+    distributorId: "dist-1",
+    settlementDistributorId: "dist-1",
+    priceDifference: new Prisma.Decimal("50.00"),
+    priceDifferenceCodAmount: new Prisma.Decimal("50.00"),
+    customerExchangeCharge: new Prisma.Decimal("0.00"),
+    ncmReturnOrderId: null,
+    ncmReplacementOrderId: null,
+    ncmSubmissionAttemptedAt: null,
+    items: [{ productId: "shirt-1", name: "Shirt", size: "S", color: "Blue", quantity: 1 }],
+    replacementItems: [{ productId: "shirt-1", name: "Shirt", size: "M", color: "Blue", quantity: 1 }],
+    order: {
+      status: "Delivered",
+      address: {
+        name: "Customer One",
+        phone: "9800000001",
+        ncmBranch: "KATHMANDU",
+        street: "Thamel Street",
+      },
+      deliveryOrder: {
+        ncmOrderId: 6540,
+        vendorReference: "JIYA-ORDER-6540",
+        distributorId: "dist-1",
+      },
+    },
+  };
+  const distributor = {
+    name: "Original Distributor",
+    phone: "9800000000",
+    address: "Main Road",
+    city: "Lalitpur",
+    district: "Lalitpur",
+    province: "Bagmati Province",
+    ncmPickupBranch: "LALITPUR",
+  };
+  const attempts = [];
+  const events = [];
+  const ncmRequests = [];
+  let createdOrderCount = 0;
+  process.env.NCM_API_TOKEN = "test-ncm-token";
+  process.env.NCM_API_BASE_URL = "https://ncm.test";
+  global.fetch = async (url, options) => {
+    const parsedUrl = new URL(String(url));
+    const body = options.body ? JSON.parse(options.body) : null;
+    ncmRequests.push({ url: parsedUrl, body });
+    if (parsedUrl.pathname === "/api/v1/shipping-rate") {
+      return new Response(JSON.stringify({ delivery_charge: 50 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (parsedUrl.pathname === "/api/v1/order/create") {
+      createdOrderCount += 1;
+      if (createdOrderCount === 2) {
+        return new Response(JSON.stringify({ message: "Invalid replacement package" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ orderid: 8101 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    throw new Error(`Unexpected NCM endpoint: ${parsedUrl.pathname}`);
+  };
+  const tx = {
+    orderExchangeRequest: {
+      findUnique: async () => ({ ...request, order: request.order }),
+      updateMany: async ({ where, data }) => {
+        if (where.status && request.status !== where.status) return { count: 0 };
+        if (where.ncmReturnOrderId === null && request.ncmReturnOrderId) return { count: 0 };
+        Object.assign(request, data);
+        return { count: 1 };
+      },
+      update: async ({ data }) => {
+        Object.assign(request, data);
+        return { ...request };
+      },
+    },
+    orderAssignment: { findUnique: async () => ({ distributorId: "dist-1", deliveryType: "NCM" }) },
+    distributor: { findUnique: async () => distributor },
+    distributorCashEvent: { findFirst: async () => null },
+    returnExchangeNcmAttempt: {
+      findFirst: async () => null,
+      count: async () => attempts.length,
+      create: async ({ data }) => {
+        const attempt = { id: `attempt-${attempts.length + 1}`, ...data };
+        attempts.push(attempt);
+        return attempt;
+      },
+      update: async ({ where, data }) => {
+        const attempt = attempts.find(({ id }) => id === where.id);
+        Object.assign(attempt, data);
+        return attempt;
+      },
+    },
+    orderExchangeEvent: {
+      create: async ({ data }) => {
+        events.push(data);
+        return data;
+      },
+    },
+  };
+  stubMethod(t, prisma, "$transaction", (callback) => callback(tx));
+  t.after(() => {
+    global.fetch = originalFetch;
+    if (originalToken === undefined) delete process.env.NCM_API_TOKEN;
+    else process.env.NCM_API_TOKEN = originalToken;
+    if (originalBaseUrl === undefined) delete process.env.NCM_API_BASE_URL;
+    else process.env.NCM_API_BASE_URL = originalBaseUrl;
+  });
+
+  const result = await submitDistributorApprovedExchange({
+    requestId: request.id,
+    distributorId: "dist-1",
+    actorId: "distributor-account-1",
+    packageDetails: {
+      packageWeight: "2.4",
+      productDescription: "Blue shirt, size M",
+      deliveryInstruction: "Call customer first",
+    },
+  });
+
+  const createRequests = ncmRequests.filter(({ url }) => url.pathname === "/api/v1/order/create");
+  assert.equal(result.status, "NCM_REJECTED");
   assert.equal(request.ncmReturnOrderId, 8101);
-  assert.equal(request.ncmReplacementOrderId, 8102);
-  assert.equal(request.ncmSubmissionError, null);
-  assert.equal(attempts[0].result, "SUCCESS");
-  assert.equal(attempts[0].responseJson.replacementRecipientVerificationSource, "NCM_CREATE_REQUEST");
-  assert.ok(events.some(({ eventType }) => eventType === "NCM_EXCHANGE_CREATED"));
-  assert.equal(ncmRequests.some(({ url }) => url.pathname === "/api/v2/vendor/order/exchange-create"), false);
+  assert.equal(createRequests.length, 2);
+  assert.equal(createRequests[0].body.weight, "1");
+  assert.equal(createRequests[1].body.weight, "2.4");
+  assert.match(createRequests[1].body.package, /Blue shirt, size M/);
+  assert.equal(createRequests[1].body.instruction, "Call customer first");
+  assert.equal(attempts[0].requestJson.distributorPackageDetails.packageWeight, 2.4);
+  assert.equal(attempts[0].requestJson.replacementOrder.weight, "2.4");
+  assert.ok(events.some(({ eventType }) => eventType === "NCM_REJECTED"));
+});
+
+test("distributor NCM exchange booking rejects an unassigned distributor and invalid package details", async (t) => {
+  const request = {
+    id: "exchange-ncm-wrong-distributor",
+    status: "APPROVED",
+    deliveryRoute: "NCM",
+    distributorId: "dist-assigned",
+    settlementDistributorId: "dist-assigned",
+  };
+  stubMethod(t, prisma, "$transaction", (callback) => callback({
+    orderExchangeRequest: { findUnique: async () => request },
+  }));
+
+  await assert.rejects(submitDistributorApprovedExchange({
+    requestId: request.id,
+    distributorId: "dist-other",
+    actorId: "account-other",
+    packageDetails: {
+      packageWeight: "1",
+      productDescription: "Replacement clothing",
+      deliveryInstruction: "",
+    },
+  }), { code: "EXCHANGE_NOT_FOUND" });
+  await assert.rejects(submitDistributorApprovedExchange({
+    requestId: request.id,
+    distributorId: "dist-assigned",
+    actorId: "account-assigned",
+    packageDetails: {
+      packageWeight: "0",
+      productDescription: "Replacement clothing",
+      deliveryInstruction: "",
+    },
+  }), { code: "NCM_EXCHANGE_PACKAGE_WEIGHT_INVALID" });
+  await assert.rejects(submitApprovedExchange(request.id, { adminNormalizationOnly: true }), {
+    code: "NCM_EXCHANGE_DISTRIBUTOR_CONTROLLED",
+  });
 });
 
 test("exchange normalization retry recovers saved waybill IDs and uses the successful replacement payload", async (t) => {

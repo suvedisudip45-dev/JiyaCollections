@@ -227,7 +227,7 @@ export const markCustomerReturnStockTransferDispatched = async (
 
 export const recordCustomerReturnStockTransferReceipt = async (
   tx,
-  { returnRecord, inspection, notes, adminId },
+  { returnRecord, inspection, inspectionItems, notes, actorId, actorRole = "ADMIN" },
 ) => {
   const transfer = await tx.stockTransfer.findUnique({
     where: { customerReturnId: returnRecord.id },
@@ -243,22 +243,48 @@ export const recordCustomerReturnStockTransferReceipt = async (
   if (!transfer || !shipment || shipment.status !== "DISPATCHED") {
     throw fail("The NCM customer return must be in transit and physically received before distributor inspection.", "CUSTOMER_RETURN_SHIPMENT_NOT_RECEIVABLE");
   }
-  const receiptLines = shipment.lines.map((line) => ({
-    shipmentLineId: line.id,
-    goodQuantity: inspection === "RESTOCKABLE" ? line.quantity : 0,
-    damagedQuantity: inspection === "DAMAGED" ? line.quantity : 0,
-    missingQuantity: inspection === "MISSING" ? line.quantity : 0,
-    damageType: inspection === "DAMAGED" ? "OTHER_DAMAGE" : null,
-    note: notes || null,
-  }));
+  const inspectedBySku = new Map();
+  if (Array.isArray(inspectionItems)) {
+    for (const item of inspectionItems) {
+      const sku = await ensureInventorySku(tx, {
+        productId: item.productId,
+        size: item.size || "Standard",
+        color: item.color || "Standard",
+      });
+      const condition = String(item.condition || "").toUpperCase();
+      const quantities = inspectedBySku.get(sku.id) || { GOOD: 0, DAMAGED: 0 };
+      quantities[condition] += Number(item.quantity);
+      inspectedBySku.set(sku.id, quantities);
+    }
+  }
+  const receiptLines = shipment.lines.map((line) => {
+    const transferLine = transfer.lines.find((candidate) => candidate.id === line.stockTransferLineId);
+    const split = inspectedBySku.get(transferLine?.inventorySkuId);
+    if (inspectionItems && (!split || split.GOOD + split.DAMAGED !== line.quantity)) {
+      throw fail("Inspected quantities must match the NCM return shipment for each product variant.", "CUSTOMER_RETURN_INSPECTION_QUANTITY_MISMATCH");
+    }
+    return {
+      shipmentLineId: line.id,
+      goodQuantity: inspectionItems ? split.GOOD : inspection === "RESTOCKABLE" ? line.quantity : 0,
+      damagedQuantity: inspectionItems ? split.DAMAGED : inspection === "DAMAGED" ? line.quantity : 0,
+      missingQuantity: inspection === "MISSING" ? line.quantity : 0,
+      damageType: inspectionItems ? (split.DAMAGED ? "OTHER_DAMAGE" : null) : inspection === "DAMAGED" ? "OTHER_DAMAGE" : null,
+      note: notes || null,
+    };
+  });
+  if (inspectionItems && inspectedBySku.size !== transfer.lines.length) {
+    throw fail("Inspected items do not match the NCM return shipment.", "CUSTOMER_RETURN_INSPECTION_ITEMS_MISMATCH");
+  }
+  const hasDamaged = receiptLines.some((line) => line.damagedQuantity > 0);
+  const hasMissing = receiptLines.some((line) => line.missingQuantity > 0);
   const requestHash = createHash("sha256").update(JSON.stringify({ inspection, notes, receiptLines })).digest("hex");
   const receipt = await tx.stockTransferReceipt.create({
     data: {
       shipmentId: shipment.id,
       idempotencyKey: `${shipment.id}:customer-return:${returnRecord.id}:inspection`,
       requestHash,
-      status: inspection === "RESTOCKABLE" ? "CONFIRMED" : "DISPUTED",
-      receivedBy: adminId,
+      status: hasDamaged || hasMissing ? "DISPUTED" : "CONFIRMED",
+      receivedBy: actorId,
       notes: notes || `Customer return ${inspection.toLowerCase()} inspection.`,
       lines: { create: receiptLines },
     },
@@ -274,14 +300,14 @@ export const recordCustomerReturnStockTransferReceipt = async (
   if (!destinationLocation || destinationLocation.kind !== "DISTRIBUTOR" || destinationLocation.distributorId !== transfer.distributorId) {
     throw fail("Customer return distributor inventory location is invalid.", "CUSTOMER_RETURN_DESTINATION_INVALID");
   }
-  const damagedLocation = inspection === "DAMAGED"
+  const damagedLocation = hasDamaged
     ? await ensureInventoryLocation(tx, {
         kind: "DAMAGED",
         distributorId: transfer.distributorId,
         name: `Damaged stock ${transfer.distributor.name}`,
       })
     : null;
-  const lostLocation = inspection === "MISSING"
+  const lostLocation = hasMissing
     ? await ensureInventoryLocation(tx, {
         kind: "LOST",
         distributorId: transfer.distributorId,
@@ -297,8 +323,8 @@ export const recordCustomerReturnStockTransferReceipt = async (
       sourceLocationId: transitLocation.id,
       referenceType: "STOCK_TRANSFER_RECEIPT",
       referenceId: receipt.id,
-      actorId: adminId,
-      actorRole: "ADMIN",
+      actorId,
+      actorRole,
     };
     if (receiptLine.goodQuantity > 0) {
       await applyInventoryMovement(tx, {
@@ -331,8 +357,8 @@ export const recordCustomerReturnStockTransferReceipt = async (
           custodyStage: "CUSTOMER_RETURN_INSPECTION",
           quantity: receiptLine.damagedQuantity,
           status: "OPEN",
-          reportedBy: adminId,
-          reportedByRole: "ADMIN",
+          reportedBy: actorId,
+          reportedByRole: actorRole,
           details: notes || `Customer return ${returnRecord.id} was inspected as damaged.`,
           idempotencyKey: `customer-return:${returnRecord.id}:damaged:${transferLine.inventorySkuId}`,
         },
@@ -359,15 +385,15 @@ export const recordCustomerReturnStockTransferReceipt = async (
           custodyStage: "CUSTOMER_RETURN_RECEIPT",
           quantity: receiptLine.missingQuantity,
           status: "OPEN",
-          reportedBy: adminId,
-          reportedByRole: "ADMIN",
+          reportedBy: actorId,
+          reportedByRole: actorRole,
           details: notes || `Customer return ${returnRecord.id} was reported missing at distributor receipt.`,
           idempotencyKey: `customer-return:${returnRecord.id}:missing:${transferLine.inventorySkuId}`,
         },
       });
     }
   }
-  const hasDiscrepancy = inspection !== "RESTOCKABLE";
+  const hasDiscrepancy = hasDamaged || hasMissing;
   await tx.stockTransferShipment.update({
     where: { id: shipment.id },
     data: {
@@ -385,7 +411,7 @@ export const recordCustomerReturnStockTransferReceipt = async (
   const productIds = [...new Set(
     transfer.lines.map((line) => line.inventorySku.productId),
   )];
-  if (inspection === "RESTOCKABLE") {
+  if (receiptLines.some((line) => line.goodQuantity > 0)) {
     await Promise.all(productIds.map((productId) =>
       syncProductStock(productId, { client: tx, throwOnError: true })
     ));

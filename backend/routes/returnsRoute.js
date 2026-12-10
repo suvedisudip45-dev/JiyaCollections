@@ -31,6 +31,7 @@ import {
   adminSettleDistributorRefundPayable,
   customerCreateReturnRequest,
   customerListReturnRequests,
+  distributorInspectNcmCustomerReturn,
   distributorRequestRefundAdjustment,
   distributorSubmitCustomerRefund,
   manufacturerListReturnRequests,
@@ -52,6 +53,7 @@ import {
   customerCreateExchangeRequest,
   customerListExchangeRequests,
   distributorProcessExchangeRequest,
+  distributorSubmitNcmExchange,
   distributorListExchangeRequests,
   distributorSubmitExchangePaymentEvidence,
   adminReviewExchangePaymentEvidence,
@@ -75,6 +77,7 @@ returnsRouter.post("/exchange/customer", authenticate, authorize("exchange:custo
 returnsRouter.get("/exchange/customer", authenticate, authorize("exchange:customer_read"), customerListExchangeRequests);
 returnsRouter.get("/exchange/distributor", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorListExchangeRequests);
 returnsRouter.post("/exchange/distributor/:id/process", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorProcessExchangeRequest);
+returnsRouter.post("/exchange/distributor/:id/submit-ncm", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorSubmitNcmExchange);
 returnsRouter.post("/exchange/distributor/:id/payment-evidence", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, ...secureEvidenceUpload("evidence"), distributorSubmitExchangePaymentEvidence);
 returnsRouter.get("/exchange/admin/order/:orderId", authenticate, authorizeAny("exchange:admin_read", "exchange:admin_create"), adminListExchangeRequests);
 returnsRouter.get("/exchange/admin", authenticate, authorize("exchange:admin_read"), adminListExchangeRequests);
@@ -97,6 +100,7 @@ returnsRouter.post("/exchange/admin/:id/payment-review", authenticate, authorize
 returnsRouter.post("/customer/request", authenticate, authorize("returns:customer_create"), customerCreateReturnRequest);
 returnsRouter.get("/customer/requests", authenticate, authorize("returns:customer_read"), customerListReturnRequests);
 returnsRouter.get("/customer/manufacturer", authenticate, authorizeAny("distributor:delivery_return", "manufacturer:delivery_return", "returns:customer_read", "returns:admin_read"), setFulfillmentContext, manufacturerListReturnRequests);
+returnsRouter.post("/customer/distributor/:id/inspection", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorInspectNcmCustomerReturn);
 returnsRouter.post("/customer/distributor/:id/refund-adjustment", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorRequestRefundAdjustment);
 returnsRouter.post("/customer/distributor/:id/refund-payment", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, ...secureEvidenceUpload("evidence"), distributorSubmitCustomerRefund);
 returnsRouter.get("/customer/list", authenticate, authorize("returns:admin_read"), getCustomerReturns);

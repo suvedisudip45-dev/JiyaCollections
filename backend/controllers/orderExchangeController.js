@@ -15,6 +15,7 @@ import {
   resolveUnknownExchangeSubmission,
   resolveCustomerExchangeException,
   submitApprovedExchange,
+  submitDistributorApprovedExchange,
   verifyNcmExchangeReplacementItems,
 } from "../services/orderExchangeService.js";
 import { updateCustomerExchangeSettlementAmount } from "../services/returnExchangeAdminAmountService.js";
@@ -75,6 +76,20 @@ export const distributorProcessExchangeRequest = async (req, res) => {
       action: req.body.action,
       inspectedItems: req.body.items,
       notes: req.body.notes,
+    });
+    return res.json({ success: true, request });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+export const distributorSubmitNcmExchange = async (req, res) => {
+  try {
+    const request = await submitDistributorApprovedExchange({
+      requestId: req.params.id,
+      distributorId: req.distributorId,
+      actorId: req.auth?.accountId || req.auth?.userId,
+      packageDetails: req.body?.packageDetails,
     });
     return res.json({ success: true, request });
   } catch (error) {
@@ -184,7 +199,7 @@ export const adminAdjustExchangeSettlementAmount = async (req, res) => {
 
 export const adminRetryExchangeSubmission = async (req, res) => {
   try {
-    const request = await submitApprovedExchange(req.params.id);
+    const request = await submitApprovedExchange(req.params.id, { adminNormalizationOnly: true });
     return res.json({ success: true, request });
   } catch (error) {
     return sendError(res, error);

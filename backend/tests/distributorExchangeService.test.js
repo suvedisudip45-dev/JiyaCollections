@@ -198,6 +198,60 @@ test("distributor receives and records a good exchange return before replacement
   assert.deepEqual(stockSyncLocationKinds, ["DISTRIBUTOR"]);
 });
 
+test("distributor inspects and restocks NCM exchange returns after Admin reconciliation", async (t) => {
+  let updatedRequest;
+  const inventory = createCustodyInventoryMocks();
+  const ledgerEntries = [];
+  const baseInventoryEntryCreate = inventory.tx.inventoryLedgerEntry.create;
+  inventory.tx.inventoryLedgerEntry.create = async ({ data }) => {
+    ledgerEntries.push(data);
+    return baseInventoryEntryCreate({ data });
+  };
+  const request = {
+    id: "ncm-exchange-1",
+    distributorId: "dist-1",
+    settlementDistributorId: "dist-1",
+    deliveryRoute: "NCM",
+    status: "RETURN_RECEIVED",
+    manufacturerReceivedAt: new Date(),
+    items: [{ productId: "product-1", size: "S", color: "Red", quantity: 2 }],
+    inspectedAt: null,
+  };
+  const tx = {
+    orderExchangeRequest: {
+      findFirst: async () => request,
+      update: async ({ data }) => {
+        updatedRequest = data;
+        return { ...request, ...data };
+      },
+    },
+    orderExchangeEvent: { create: async ({ data }) => data },
+    ...inventory.tx,
+  };
+  stubMethod(t, prisma, "$transaction", (callback) => callback(tx));
+
+  const result = await processDistributorExchange({
+    requestId: request.id,
+    distributorId: "dist-1",
+    actorId: "account-1",
+    action: "RECEIVE_AND_INSPECT",
+    inspectedItems: [
+      { productId: "product-1", size: "S", color: "Red", quantity: 1, condition: "GOOD" },
+      { productId: "product-1", size: "S", color: "Red", quantity: 1, condition: "DAMAGED" },
+    ],
+    notes: "One unit has a torn seam.",
+  });
+
+  assert.equal(result.status, "INSPECTED");
+  assert.equal(updatedRequest.inspectionResult, "DAMAGED");
+  assert.ok(ledgerEntries.some((entry) =>
+    entry.referenceType === "EXCHANGE_CUSTODY_DISPOSITION" && entry.movementType === "TRANSFER_RECEIPT"
+  ));
+  assert.ok(ledgerEntries.some((entry) => entry.movementType === "DAMAGE"));
+  assert.equal(ledgerEntries.some((entry) => entry.referenceType === "EXCHANGE_CUSTODY_DISPOSITION" && entry.movementType === "TRANSFER_RECEIPT"), true);
+  assert.equal(updatedRequest.returnItemHoldAt, undefined);
+});
+
 test("dispatch consumes reserved stock without issuing another bill", async (t) => {
   const ledgerEntries = [];
   let updatedRequest;
