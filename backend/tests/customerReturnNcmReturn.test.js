@@ -8,6 +8,7 @@ import {
   getAdminCustomerReturnOrderDetails,
   inspectDistributorNcmCustomerReturn,
   listAdminCustomerReturns,
+  listManufacturerCustomerReturns,
   retryNcmCustomerReturn,
   resolveUnknownCustomerReturn,
   submitApprovedNcmCustomerReturn,
@@ -20,6 +21,33 @@ const replaceMethods = (replacements) => {
   return () => {
     for (const [target, key, original] of originals.reverse()) target[key] = original;
   };
+
+  test("distributor return listing includes historical NCM records owned by the original delivery", async (t) => {
+    let capturedWhere;
+    const originalAssignmentFindMany = prisma.orderAssignment.findMany;
+    const originalDeliveryFindMany = prisma.deliveryOrder.findMany;
+    const originalReturnFindMany = prisma.customerReturn.findMany;
+    prisma.orderAssignment.findMany = async () => [{ orderId: "order-legacy-return" }];
+    prisma.deliveryOrder.findMany = async () => [{ orderId: "order-legacy-return-2" }];
+    prisma.customerReturn.findMany = async ({ where }) => {
+      capturedWhere = where;
+      return [{ id: "return-legacy", deliveryRoute: "NCM", ncmReturnOrderId: 8101 }];
+    };
+    t.after(() => {
+      prisma.orderAssignment.findMany = originalAssignmentFindMany;
+      prisma.deliveryOrder.findMany = originalDeliveryFindMany;
+      prisma.customerReturn.findMany = originalReturnFindMany;
+    });
+
+    const records = await listManufacturerCustomerReturns({ distributorId: "dist-1" });
+
+    assert.equal(records.length, 1);
+    assert.deepEqual(capturedWhere.OR[1].OR, [
+      { distributorId: "dist-1" },
+      { orderId: { in: ["order-legacy-return", "order-legacy-return-2"] } },
+    ]);
+    assert.deepEqual(capturedWhere.OR[1].ncmReturnOrderId, { not: null });
+  });
 };
 
 const createTransaction = (initialReturn, initialAttempt = null) => {

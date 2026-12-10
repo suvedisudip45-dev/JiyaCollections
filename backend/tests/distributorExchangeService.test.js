@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { prisma } from "../config/db.js";
 import { processDistributorExchange } from "../services/distributorExchangeService.js";
+import { listDistributorExchangeRequests } from "../services/orderExchangeService.js";
 
 const stubMethod = (t, target, name, implementation) => {
   const original = target[name];
@@ -83,6 +84,42 @@ const createCustodyInventoryMocks = () => {
       }),
     },
   };
+
+  test("distributor exchange listing includes completed historical NCM records owned by the original delivery", async (t) => {
+    let capturedWhere;
+    const originalAssignmentFindMany = prisma.orderAssignment.findMany;
+    const originalDeliveryFindMany = prisma.deliveryOrder.findMany;
+    const originalExchangeFindMany = prisma.orderExchangeRequest.findMany;
+    prisma.orderAssignment.findMany = async () => [{ orderId: "order-legacy-exchange" }];
+    prisma.deliveryOrder.findMany = async () => [{ orderId: "order-legacy-exchange-2" }];
+    prisma.orderExchangeRequest.findMany = async ({ where }) => {
+      capturedWhere = where;
+      return [{
+        id: "exchange-legacy",
+        orderId: "order-legacy-exchange",
+        deliveryRoute: "NCM",
+        status: "COMPLETED",
+        ncmReturnOrderId: 8101,
+        ncmReplacementOrderId: 8102,
+      }];
+    };
+    t.after(() => {
+      prisma.orderAssignment.findMany = originalAssignmentFindMany;
+      prisma.deliveryOrder.findMany = originalDeliveryFindMany;
+      prisma.orderExchangeRequest.findMany = originalExchangeFindMany;
+    });
+
+    const records = await listDistributorExchangeRequests({ distributorId: "dist-1" });
+
+    assert.equal(records.length, 1);
+    assert.deepEqual(capturedWhere.OR[1].OR, [
+      { distributorId: "dist-1" },
+      { settlementDistributorId: "dist-1" },
+      { orderId: { in: ["order-legacy-exchange", "order-legacy-exchange-2"] } },
+    ]);
+    assert.deepEqual(capturedWhere.OR[1].ncmReturnOrderId, { not: null });
+    assert.deepEqual(capturedWhere.OR[1].ncmReplacementOrderId, { not: null });
+  });
   return { tx, balances, ledgerEntries, stockSyncLocationKinds };
 };
 

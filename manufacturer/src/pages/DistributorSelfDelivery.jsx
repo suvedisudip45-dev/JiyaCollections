@@ -46,6 +46,15 @@ const formatNcmAttemptResult = (attempt) => {
   return `Attempt ${attempt.attemptNumber} · ${attempt.result}${attempt.httpStatus ? ` · HTTP ${attempt.httpStatus}` : ""}`;
 };
 
+const formatNcmStatusEvent = (event) => {
+  const metadata = event.metadata || {};
+  return {
+    status: metadata.status || metadata.event || event.eventType.replace(/^NCM_(RETURN|REPLACEMENT)_/, "").replaceAll("_", " "),
+    timestamp: metadata.timestamp || metadata.occurredAt || event.occurredAt,
+    source: metadata.source || event.actorRole || "NCM",
+  };
+};
+
 const DistributorSelfDelivery = () => {
   const { token, manufacturer: distributor } = useManufacturer();
   const [orders, setOrders] = useState([]);
@@ -719,6 +728,10 @@ const DistributorSelfDelivery = () => {
                 </div>
                 {request.deliveryRoute === "NCM" && (() => {
                   const latestAttempt = request.ncmAttempts?.[0];
+                  const ncmStatusEvents = (request.events || []).filter((event) =>
+                    event.eventType.startsWith("NCM_") ||
+                    event.eventType === "DISTRIBUTOR_NCM_RETURN_INSPECTED"
+                  );
                   return (
                     <div className="mt-3 rounded-lg border border-blue-200 bg-blue-50 p-2 text-[10px] text-blue-950">
                       <p className="font-bold">NCM return record</p>
@@ -736,6 +749,22 @@ const DistributorSelfDelivery = () => {
                                 {attempt.errorMessage && <p className="text-rose-800">{attempt.errorMessage}</p>}
                               </div>
                             ))}
+                          </div>
+                        </details>
+                      )}
+                      {ncmStatusEvents.length > 0 && (
+                        <details className="mt-1">
+                          <summary className="cursor-pointer font-bold">NCM status history ({ncmStatusEvents.length})</summary>
+                          <div className="mt-1 space-y-1">
+                            {ncmStatusEvents.map((event) => {
+                              const status = formatNcmStatusEvent(event);
+                              return (
+                                <div key={event.id}>
+                                  <p>{status.status} · {formatDate(status.timestamp)} · {status.source}</p>
+                                  {event.reason && <p className="text-rose-800">{event.reason}</p>}
+                                </div>
+                              );
+                            })}
                           </div>
                         </details>
                       )}
@@ -950,6 +979,10 @@ const DistributorSelfDelivery = () => {
                 )) &&
                 (!isNcmDowngradeRefund || verifiedDowngradeRefund);
               const latestNcmAttempt = request.ncmAttempts?.[0];
+              const ncmStatusEvents = (request.events || []).filter((event) =>
+                event.eventType.startsWith("NCM_") ||
+                event.eventType === "DISTRIBUTOR_RETURN_INSPECTED"
+              );
               const savedPackageDetails = latestNcmAttempt?.requestJson?.distributorPackageDetails;
               const returnInspectionEvent = [...(request.events || [])].reverse().find((event) =>
                 event.eventType === "DISTRIBUTOR_NCM_RETURN_INSPECTED",
@@ -1002,6 +1035,22 @@ const DistributorSelfDelivery = () => {
                               {attempt.errorMessage && <p className="text-rose-800">{attempt.errorMessage}</p>}
                             </div>
                           ))}
+                        </div>
+                      </details>
+                    )}
+                    {ncmStatusEvents.length > 0 && (
+                      <details className="mt-1">
+                        <summary className="cursor-pointer font-bold">NCM status history ({ncmStatusEvents.length})</summary>
+                        <div className="mt-1 space-y-1">
+                          {ncmStatusEvents.map((event) => {
+                            const status = formatNcmStatusEvent(event);
+                            return (
+                              <div key={event.id}>
+                                <p>{status.status} · {formatDate(status.timestamp)} · {status.source}</p>
+                                {event.reason && <p className="text-rose-800">{event.reason}</p>}
+                              </div>
+                            );
+                          })}
                         </div>
                       </details>
                     )}

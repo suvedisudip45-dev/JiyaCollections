@@ -649,20 +649,42 @@ export const listAdminCustomerReturns = async ({ skip = 0, take = 30, status, or
   };
 };
 
-export const listManufacturerCustomerReturns = ({ manufacturerId, distributorId }) => {
-  const where = { requestKey: { not: null } };
+export const listManufacturerCustomerReturns = async ({ manufacturerId, distributorId }) => {
+  let where = { requestKey: { not: null } };
   if (distributorId) {
-    where.distributorId = distributorId;
-    where.OR = [
-      {
-        deliveryRoute: "DISTRIBUTOR",
-        lifecycleStatus: { in: ["DISTRIBUTOR_RETURN_PENDING", "REFUND_PENDING", "DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW", "DISTRIBUTOR_REFUND_REVIEW", "REFUNDED"] },
-      },
-      {
-        deliveryRoute: "NCM",
-        lifecycleStatus: { in: ["NCM_RETURN_INITIATED", "RETURN_IN_TRANSIT", "RECEIVED_AT_WAREHOUSE", "REFUND_PENDING", "REFUNDED"] },
-      },
+    const [assignments, deliveryOrders] = await Promise.all([
+      prisma.orderAssignment.findMany({
+        where: { distributorId },
+        select: { orderId: true },
+      }),
+      prisma.deliveryOrder.findMany({
+        where: { distributorId },
+        select: { orderId: true },
+      }),
+    ]);
+    const originalOrderIds = [...new Set([
+      ...assignments.map(({ orderId }) => orderId),
+      ...deliveryOrders.map(({ orderId }) => orderId),
+    ])];
+    const ownership = [
+      { distributorId },
+      ...(originalOrderIds.length ? [{ orderId: { in: originalOrderIds } }] : []),
     ];
+    where = {
+      OR: [
+        {
+          deliveryRoute: "DISTRIBUTOR",
+          distributorId,
+          requestKey: { not: null },
+          lifecycleStatus: { in: ["DISTRIBUTOR_RETURN_PENDING", "REFUND_PENDING", "DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW", "DISTRIBUTOR_REFUND_REVIEW", "REFUNDED"] },
+        },
+        {
+          deliveryRoute: "NCM",
+          ncmReturnOrderId: { not: null },
+          OR: ownership,
+        },
+      ],
+    };
   } else if (manufacturerId) {
     where.manufacturerId = manufacturerId;
     where.lifecycleStatus = { in: ["NCM_RETURN_INITIATED", "RETURN_IN_TRANSIT", "RECEIVED_AT_WAREHOUSE", "REFUND_PENDING", "REFUNDED"] };
@@ -700,6 +722,10 @@ export const listManufacturerCustomerReturns = ({ manufacturerId, distributorId 
   });
 };
 
+/*
+ * Legacy distributor NCM returns are resolved through the original order assignment
+ * and delivery record, because older rows may not have CustomerReturn.distributorId.
+ */
 export const inspectDistributorNcmCustomerReturn = async ({
   returnId,
   distributorId,

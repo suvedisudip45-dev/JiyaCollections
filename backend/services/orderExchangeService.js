@@ -1039,28 +1039,50 @@ export const listAdminExchangeRequests = async ({ status, skip = 0, take = 30, o
 
 export const listDistributorExchangeRequests = async ({ distributorId }) => {
   if (!distributorId) throw fail("An approved distributor profile is required.", "DISTRIBUTOR_REQUIRED", 403);
+  const [assignments, deliveryOrders] = await Promise.all([
+    prisma.orderAssignment.findMany({
+      where: { distributorId },
+      select: { orderId: true },
+    }),
+    prisma.deliveryOrder.findMany({
+      where: { distributorId },
+      select: { orderId: true },
+    }),
+  ]);
+  const originalOrderIds = [...new Set([
+    ...assignments.map(({ orderId }) => orderId),
+    ...deliveryOrders.map(({ orderId }) => orderId),
+  ])];
+  const ncmOwnership = [
+    { distributorId },
+    { settlementDistributorId: distributorId },
+    ...(originalOrderIds.length ? [{ orderId: { in: originalOrderIds } }] : []),
+  ];
   const requests = await prisma.orderExchangeRequest.findMany({
     where: {
       OR: [
         { distributorId, deliveryRoute: "DISTRIBUTOR", status: { in: ["APPROVED_FOR_DISTRIBUTOR", "IN_PROGRESS", "COMPLETED"] } },
         {
-          settlementDistributorId: distributorId,
           deliveryRoute: "NCM",
-          status: { in: ["APPROVED", "NCM_REJECTED", "NCM_MANUAL_REQUIRED", "SUBMITTING", "NCM_SUBMISSION_UNKNOWN", "NCM_WAYBILLS_VERIFYING", "NCM_CREATED", "IN_PROGRESS", "RETURN_PICKUP_COMPLETE", "RETURN_RECEIVED", "INSPECTED", "COMPLETED"] },
+          ncmReturnOrderId: { not: null },
+          ncmReplacementOrderId: { not: null },
+          OR: ncmOwnership,
         },
       ],
     },
     include: {
-      order: { select: { id: true, address: true } },
+      order: { select: { id: true, address: true, deliveryOrder: { select: { distributorId: true } } } },
       events: { orderBy: { occurredAt: "asc" } },
       ncmAttempts: {
         where: { operation: "CREATE_EXCHANGE" },
         orderBy: { startedAt: "desc" },
         take: 5,
         select: {
+          id: true,
           operation: true,
           attemptNumber: true,
           requestJson: true,
+          responseJson: true,
           result: true,
           errorCode: true,
           errorMessage: true,
@@ -1077,7 +1099,7 @@ export const listDistributorExchangeRequests = async ({ distributorId }) => {
   });
   const assignedRequests = requests;
   if (!assignedRequests.length) return [];
-  const assignments = await prisma.orderAssignment.findMany({
+  const paperBillAssignments = await prisma.orderAssignment.findMany({
     where: {
       orderId: { in: assignedRequests.map(({ orderId }) => orderId) },
       distributorId: { not: null },
@@ -1090,7 +1112,7 @@ export const listDistributorExchangeRequests = async ({ distributorId }) => {
       paperBillDocumentType: true,
     },
   });
-  const assignmentsByOrder = new Map(assignments.map((assignment) => [assignment.orderId, assignment]));
+  const assignmentsByOrder = new Map(paperBillAssignments.map((assignment) => [assignment.orderId, assignment]));
   return assignedRequests.map((request) => {
     const assignment = assignmentsByOrder.get(request.orderId);
     return {
