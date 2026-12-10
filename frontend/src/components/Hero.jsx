@@ -105,7 +105,7 @@ const Hero = () => {
     <section
       aria-label="Featured styles"
       aria-roledescription="carousel"
-      className="relative mx-[calc(-1*var(--storefront-page-gutter))] w-[calc(100%+2*var(--storefront-page-gutter))] max-w-none overflow-hidden bg-[#d6c9b6] text-white"
+      className="relative w-full max-w-none overflow-hidden bg-[#d6c9b6] text-white"
     >
       <div className="relative aspect-[3/4] md:aspect-[1920/820]">
         <picture key={`${activeSlide.id}-${activeIndex}`} className="absolute inset-0">

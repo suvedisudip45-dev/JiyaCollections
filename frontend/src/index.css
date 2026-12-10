@@ -75,6 +75,16 @@ textarea:focus-visible {
   padding-inline: var(--storefront-page-gutter);
 }
 
+.home-page {
+  margin-inline: calc(-1 * var(--storefront-page-gutter));
+  width: calc(100% + 2 * var(--storefront-page-gutter));
+}
+
+.home-page .storefront-section {
+  max-width: none;
+  padding-inline: 0;
+}
+
 .storefront-section {
   box-sizing: border-box;
   margin-inline: auto;
@@ -85,15 +95,13 @@ textarea:focus-visible {
 
 .home-category-showcase {
   box-sizing: border-box;
-  margin-inline: calc(-1 * var(--storefront-page-gutter));
   padding-inline: 0;
-  width: calc(100% + 2 * var(--storefront-page-gutter));
+  width: 100%;
 }
 
 .home-promo-banner {
   box-sizing: border-box;
-  margin-inline: calc(-1 * var(--storefront-page-gutter));
-  width: calc(100% + 2 * var(--storefront-page-gutter));
+  width: 100%;
 }
 
 .storefront-footer-content {
