@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { afterEach, beforeEach } from "node:test";
 import { prisma } from "../config/db.js";
 import {
   applyCustomerReturnNcmStatus,
@@ -21,6 +21,14 @@ const replaceMethods = (replacements) => {
   return () => {
     for (const [target, key, original] of originals.reverse()) target[key] = original;
   };
+
+  const originalNcmStatusHistoryCreateMany = prisma.ncmStatusHistory.createMany;
+  beforeEach(() => {
+    prisma.ncmStatusHistory.createMany = async () => ({ count: 1 });
+  });
+  afterEach(() => {
+    prisma.ncmStatusHistory.createMany = originalNcmStatusHistoryCreateMany;
+  });
 
   test("distributor return listing includes historical NCM records owned by the original delivery", async (t) => {
     let capturedWhere;
@@ -520,6 +528,7 @@ test("return pickup statuses on the booked return NCM order enter the stock-tran
   };
   const restore = replaceMethods([
     [prisma.customerReturn, "findFirst", async () => returnRecord],
+    [prisma.ncmStatusHistory, "createMany", async () => ({ count: 1 })],
     [prisma, "$transaction", async (callback) => callback(tx)],
   ]);
 

@@ -2,7 +2,7 @@
 
 ## Runtime configuration and portal security
 
-The backend reads exact browser origins from `CORS_ALLOWED_ORIGINS`; it has no built-in production or localhost origin allowlist. Configure this variable separately for local, staging, and production environments. Each portal requires `VITE_BACKEND_URL` at Vite startup/build and production builds require HTTPS. The backend URL is public client configuration, not a secret.
+The backend reads exact browser origins from `CORS_ALLOWED_ORIGINS` and also accepts configured portal URLs from `ACCEPTED_URL`, `ADMIN_URL`, `FRONTEND_URL`, `MANUFACTURER_URL`, and `MARKETING_URL`. Values are canonicalized to origin-only HTTPS/HTTP URLs, so trailing slashes and default ports do not cause intermittent mismatches. Configure the exact deployed origins separately for local, staging, and production environments. Each portal requires `VITE_BACKEND_URL` at Vite startup/build and production builds require HTTPS. The backend URL is public client configuration, not a secret.
 
 Portal API authorization uses the existing session-aware JWT, workspace context, and RBAC middleware. Browser-shipped shared-secret request signing was removed because `VITE_` values are embedded in public bundles and cannot act as confidential credentials. Passwords submitted to the login endpoint use the server-public-key envelope; the matching private key remains backend-only in `PASSWORD_ENCRYPTION_PRIVATE_KEY` or its protected file path. Continue to require HTTPS and enforce authentication/authorization on protected routes.
 
@@ -418,6 +418,7 @@ continues to reconcile already-recorded collaboration sales.
 - NCM exchange approval does not create carrier waybills. The assigned distributor submits approved NCM exchanges through `POST /api/returns/exchange/distributor/:id/submit-ncm`, entering the replacement package weight, description, and delivery instructions. The request creates separate standard return and replacement orders; a confirmed rejection can be resubmitted without recreating a saved first-leg waybill. Downgrade exchanges wait for exact distributor refund evidence before submission.
 - `POST /api/returns/exchange/admin/:id/exception-resolution` records an Admin retry request and notifies the assigned distributor; it does not call NCM. It can also close an exchange only when no physical handoff occurred and NCM legs are confirmed stopped, or convert a received and inspected exchange to a standard return.
 - `POST /api/returns/exchange/admin/:id/retry-ncm` is limited to normalizing/reconciling existing NCM waybills; new exchange bookings belong to the assigned distributor, and ambiguous outcomes require Admin reconciliation.
+- `POST /api/returns/admin/ncm/reconcile-active` reconciles up to 25 active NCM return/exchange cases whose local record has not changed for the configured stale window (15 minutes by default). `npm run returns-exchanges:ncm-reconcile` provides the same one-shot operation for a single-concurrency external scheduler; it is disabled unless `NCM_RETURN_EXCHANGE_AUTO_RECONCILIATION_ENABLED=true`. Every carrier status entry is persisted as raw `NcmStatusHistory` before normalized state application, with source and leg identifiers.
 - `POST /api/returns/customer/request` and `GET /api/returns/customer/requests`
 - `GET /api/returns/customer/admin/requests` and `POST /api/returns/customer/admin/:id/decision`
 - `GET /api/returns/customer/admin/requests/order/:orderId` and `GET /api/returns/exchange/admin/order/:orderId` provide order-scoped history for the authorized order-detail view; create-only roles cannot read the unfiltered admin lists. Admin-created returns stay pending independent Admin review; customer return auto-approval policy applies only to customer-submitted requests.
@@ -707,7 +708,7 @@ The backend uses a deterministic middleware pipeline:
    handler logs correlation and error identifiers, returns 403 for denied CORS
    origins, and avoids exposing internal exception details in 5xx responses.
 
-`CORS_ALLOWED_ORIGINS` must contain the exact deployed portal origins.
+`CORS_ALLOWED_ORIGINS` must contain the exact deployed portal origins. Existing deployment-specific portal URL variables are also accepted as fallbacks, and origin values are normalized before comparison.
 Unconfigured origins are logged and receive 403 rather than being surfaced as
 an Express-default 500. Keep this allowlist explicit; do not enable wildcard
 origins or bypass it to fix a preflight failure.

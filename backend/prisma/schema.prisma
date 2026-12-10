@@ -1557,6 +1557,7 @@ model CustomerReturn {
   updatedAt                         DateTime                   @updatedAt
   events                            CustomerReturnEvent[]
   ncmAttempts                       ReturnExchangeNcmAttempt[]
+  ncmStatusHistory                  NcmStatusHistory[]
   stockTransfer                     StockTransfer?
   distributorCashEvents             DistributorCashEvent[]
   refundPolicySnapshot              Json?
@@ -1643,6 +1644,7 @@ model OrderExchangeRequest {
   card                             MarketingCard?             @relation(fields: [cardId], references: [id], onDelete: SetNull)
   events                           OrderExchangeEvent[]
   ncmAttempts                      ReturnExchangeNcmAttempt[]
+  ncmStatusHistory                 NcmStatusHistory[]
   distributorCashEvents            DistributorCashEvent[]
   ncmSettlementBatchItems          NcmSettlementBatchItem[]
   convertedReturn                  CustomerReturn?             @relation("ExchangeConvertedReturn")
@@ -1713,6 +1715,28 @@ model ReturnExchangeNcmAttempt {
   @@index([customerReturnId, operation, attemptNumber], map: "RtnExNcmAttempt_return_op_num_idx")
   @@index([exchangeRequestId, operation, attemptNumber], map: "RtnExNcmAttempt_exchange_op_num_idx")
   @@index([result, startedAt])
+}
+
+model NcmStatusHistory {
+  id                String               @id @default(uuid())
+  eventKey          String               @unique @db.VarChar(191)
+  ncmOrderId        Int
+  contextType       String               @db.VarChar(32) // CUSTOMER_RETURN | ORDER_EXCHANGE
+  leg               String               @db.VarChar(32) // RETURN | REPLACEMENT
+  source            String               @db.VarChar(32) // NCM_WEBHOOK | NCM_POLL
+  status            String?
+  event             String?
+  occurredAt        DateTime?
+  rawJson           Json
+  customerReturnId  String?
+  exchangeRequestId String?
+  createdAt         DateTime             @default(now())
+  customerReturn    CustomerReturn?      @relation(fields: [customerReturnId], references: [id], onDelete: Cascade)
+  exchangeRequest   OrderExchangeRequest? @relation(fields: [exchangeRequestId], references: [id], onDelete: Cascade)
+
+  @@index([ncmOrderId, occurredAt])
+  @@index([customerReturnId, occurredAt])
+  @@index([exchangeRequestId, occurredAt])
 }
 
 model SupplierReturn {

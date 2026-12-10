@@ -35,6 +35,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
   const [returns, setReturns] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState("");
+  const [batchReconciling, setBatchReconciling] = useState(false);
   const [decisionNotes, setDecisionNotes] = useState({});
   const [inspections, setInspections] = useState({});
   const [resolutions, setResolutions] = useState({});
@@ -106,12 +107,45 @@ const CustomerReturnRequestsPanel = ({ token }) => {
     }
   };
 
+  const reconcileActiveNcmCases = async () => {
+    if (batchReconciling) return;
+    setBatchReconciling(true);
+    try {
+      const response = await axios.post(
+        `${backendUrl}/api/returns/admin/ncm/reconcile-active`,
+        {},
+        { headers: { token }, params: { limit: 25 } },
+      );
+      const result = response.data;
+      if (result.failed || result.partial) {
+        toast.warning(`Reconciled ${result.succeeded} active NCM case(s); ${result.failed} failed and ${result.partial} were incomplete.`);
+      } else {
+        toast.success(`Reconciled ${result.succeeded} active NCM case(s).`);
+      }
+      await fetchReturns();
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Unable to reconcile active NCM return/exchange cases.");
+    } finally {
+      setBatchReconciling(false);
+    }
+  };
+
   if (loading) return <div className="py-8 text-center text-sm text-slate-500">Loading customer return requests...</div>;
   return (
     <section className="space-y-3 border-b border-slate-200 pb-5">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-bold text-slate-900">Customer return workflow ({pagination.total})</h3>
-        <button type="button" onClick={fetchReturns} className="px-3 py-1.5 border border-slate-300 rounded-md text-xs font-semibold text-slate-700">Refresh</button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={reconcileActiveNcmCases}
+            disabled={batchReconciling}
+            className="px-3 py-1.5 border border-blue-300 rounded-md text-xs font-semibold text-blue-800 disabled:opacity-50"
+          >
+            {batchReconciling ? "Reconciling..." : "Reconcile active NCM"}
+          </button>
+          <button type="button" onClick={fetchReturns} className="px-3 py-1.5 border border-slate-300 rounded-md text-xs font-semibold text-slate-700">Refresh</button>
+        </div>
       </div>
       {!returns.length && <p className="py-5 text-center text-xs text-slate-500">No return requests recorded.</p>}
       {returns.map((record) => {
@@ -396,6 +430,20 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                       {attempt.requestJson && <details className="mt-1"><summary className="cursor-pointer font-semibold">Carrier request</summary><pre className="mt-1 whitespace-pre-wrap break-all">{JSON.stringify(attempt.requestJson, null, 2)}</pre></details>}
                       {attempt.errorMessage && <p className="text-rose-700">{attempt.errorMessage}</p>}
                       {attempt.responseJson && <details className="mt-1"><summary className="cursor-pointer font-semibold">Carrier response</summary><pre className="mt-1 whitespace-pre-wrap break-all">{JSON.stringify(attempt.responseJson, null, 2)}</pre></details>}
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
+            {isNcmRoute && record.ncmStatusHistory?.length > 0 && (
+              <details className="text-[11px] text-slate-600">
+                <summary className="cursor-pointer font-semibold">Raw NCM status history ({record.ncmStatusHistory.length})</summary>
+                <div className="mt-2 space-y-2">
+                  {record.ncmStatusHistory.map((entry) => (
+                    <div key={entry.id} className="rounded-md border border-blue-200 bg-blue-50 p-2">
+                      <p className="font-semibold">{entry.status || entry.event || "Unknown status"} · {entry.leg} · {entry.source}</p>
+                      <p>Carrier timestamp: {formatDate(entry.occurredAt)} · Recorded: {formatDate(entry.createdAt)}</p>
+                      <pre className="mt-1 whitespace-pre-wrap break-all">{JSON.stringify(entry.rawJson, null, 2)}</pre>
                     </div>
                   ))}
                 </div>

@@ -13,6 +13,7 @@
     "notifications:health": "node scripts/checkNotificationHealth.js",
     "ops:exceptions": "node scripts/reportOperationalExceptions.js",
     "delivery:ncm-reconcile": "node scripts/reconcileNcmDeliveries.js",
+    "returns-exchanges:ncm-reconcile": "node scripts/reconcileNcmReturnExchange.js",
     "check:migrations": "node scripts/checkMigrationFiles.js",
     "worker:notifications": "node notificationWorker.js",
     "start": "node server.js",

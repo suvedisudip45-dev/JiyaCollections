@@ -38,6 +38,7 @@ import {
   ACTIVE_EXCHANGE_CLAIM_STATES,
   lockAndGetOrderReturnExchangeClaims,
 } from "./returnExchangeClaims.js";
+import { recordNcmStatusHistory } from "./ncmStatusHistoryService.js";
 import { getExchangeCustomerSettlementAmount } from "./exchangeCustomerSettlement.js";
 import {
   canAutomaticallyCreateNcmExchange,
@@ -920,6 +921,7 @@ export const listCustomerExchangeRequests = ({ customerId, orderId }) => prisma.
     returnItemHoldAt: true,
     events: { select: { id: true, eventType: true, fromStatus: true, toStatus: true, actorRole: true, reason: true, metadata: true, occurredAt: true }, orderBy: { occurredAt: "asc" } },
     ncmAttempts: { select: { operation: true, attemptNumber: true, requestJson: true, responseJson: true, httpStatus: true, result: true, errorCode: true, errorMessage: true, startedAt: true, finishedAt: true }, orderBy: { attemptNumber: "asc" } },
+    ncmStatusHistory: { select: { id: true, ncmOrderId: true, leg: true, source: true, status: true, event: true, occurredAt: true, rawJson: true, createdAt: true }, orderBy: [{ occurredAt: "asc" }, { createdAt: "asc" }] },
   },
   orderBy: { createdAt: "desc" },
 });
@@ -945,6 +947,7 @@ export const listAdminExchangeRequests = async ({ status, skip = 0, take = 30, o
         customer: { select: { id: true, name: true, phone: true, email: true } },
         events: { orderBy: { occurredAt: "asc" } },
         ncmAttempts: { orderBy: { attemptNumber: "asc" } },
+        ncmStatusHistory: { orderBy: [{ occurredAt: "asc" }, { createdAt: "asc" }] },
         distributorCashEvents: {
           where: { eventType: { in: ["EXCHANGE_UPGRADE_COLLECTION", "EXCHANGE_DOWNGRADE_REFUND", "DISTRIBUTOR_REFUND_REIMBURSEMENT"] } },
           orderBy: { occurredAt: "desc" },
@@ -1088,6 +1091,20 @@ export const listDistributorExchangeRequests = async ({ distributorId }) => {
           errorMessage: true,
           startedAt: true,
           finishedAt: true,
+        },
+      },
+      ncmStatusHistory: {
+        orderBy: [{ occurredAt: "asc" }, { createdAt: "asc" }],
+        select: {
+          id: true,
+          ncmOrderId: true,
+          leg: true,
+          source: true,
+          status: true,
+          event: true,
+          occurredAt: true,
+          rawJson: true,
+          createdAt: true,
         },
       },
       distributorCashEvents: {
@@ -2897,6 +2914,7 @@ export const applyExchangeNcmStatus = async ({
   status,
   event,
   timestamp,
+  rawJson = null,
   source = "NCM_WEBHOOK",
   postExchangeCod = postNcmExchangeCodReceivable,
 }) => {
@@ -2909,6 +2927,18 @@ export const applyExchangeNcmStatus = async ({
 
   const isReturnLeg = request.ncmReturnOrderId === numericId;
   const happenedAt = timestamp && !Number.isNaN(new Date(timestamp).getTime()) ? new Date(timestamp) : new Date();
+  await recordNcmStatusHistory({
+    tx: prisma,
+    ncmOrderId: numericId,
+    contextType: "ORDER_EXCHANGE",
+    leg: isReturnLeg ? "RETURN" : "REPLACEMENT",
+    source,
+    status,
+    event,
+    timestamp,
+    rawJson: rawJson || { status, event, timestamp },
+    exchangeRequestId: request.id,
+  });
   if (request.ncmSubmissionAttemptedAt && happenedAt < request.ncmSubmissionAttemptedAt) return false;
   const updated = await prisma.$transaction(async (tx) => {
     const current = await tx.orderExchangeRequest.findUnique({ where: { id: request.id } });
@@ -2971,7 +3001,7 @@ export const applyExchangeNcmStatus = async ({
         }
       : {
           replacementStatus: appliedLegStatus,
-          ...(appliedLegStatus === "DELIVERED" ? { replacementDeliveredAt: current.replacementDeliveredAt || happenedAt } : {}),
+          ...(appliedLegStatus === "DELIVERED" ? {} : {}),
         };
 
     const replacementJustDelivered = !isReturnLeg && appliedLegStatus === "DELIVERED" && !current.replacementDeliveredAt;
@@ -3029,9 +3059,7 @@ export const applyExchangeNcmStatus = async ({
     const returnReceivedAt = returnReceiptConfirmed
       ? current.manufacturerReceivedAt || happenedAt
       : current.manufacturerReceivedAt;
-    const replacementDeliveredAt = !isReturnLeg && appliedLegStatus === "DELIVERED"
-      ? current.replacementDeliveredAt || happenedAt
-      : current.replacementDeliveredAt;
+    const replacementDeliveredAt = patch.replacementDeliveredAt || current.replacementDeliveredAt;
     let exchangeStatus = current.status;
     if (returnReceivedAt && replacementDeliveredAt && current.inspectionResult) exchangeStatus = "COMPLETED";
     else if (returnReceivedAt && current.inspectionResult) exchangeStatus = "INSPECTED";
@@ -3043,13 +3071,6 @@ export const applyExchangeNcmStatus = async ({
       where: { id: current.id },
       data: { ...patch, status: exchangeStatus, ...(exchangeStatus === "COMPLETED" ? { completedAt: current.completedAt || happenedAt } : {}) },
     });
-    if (replacementJustDelivered) {
-      await postExchangeCod({
-        exchangeRequest: result,
-        transactionDate: happenedAt,
-        client: tx,
-      });
-    }
     if (exchangeStatus === "COMPLETED" && current.status !== "COMPLETED") {
       await postOrderExchangeAccounting({ exchangeRequest: result, client: tx });
       if (current.returnItemHoldAt) {
@@ -4218,6 +4239,7 @@ export const reconcileCustomerExchange = async (requestId) => {
         status: item.status,
         event: item.event,
         timestamp: item.timestamp,
+        rawJson: item,
         source: "NCM_POLL",
       });
       if (applied) processedStatusCount += 1;

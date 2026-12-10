@@ -6,7 +6,7 @@
 
 ### Portal API configuration and authentication
 
-Portals use the public build-time `VITE_BACKEND_URL`; backend CORS permits only exact origins configured through `CORS_ALLOWED_ORIGINS`. No browser-shared request-signing secret is used. Protected APIs rely on session-aware JWT authentication, authenticated workspace context, and backend RBAC; CORS is not an authorization control. Vite variables are public and must never contain credentials or private keys. Portal login passwords use a purpose-bound envelope encrypted to the backend's public RSA key; the corresponding private key is backend-only. HTTPS remains mandatory outside local development.
+Portals use the public build-time `VITE_BACKEND_URL`; backend CORS permits only exact origins configured through `CORS_ALLOWED_ORIGINS` or configured portal URL fallbacks. No browser-shared request-signing secret is used. Protected APIs rely on session-aware JWT authentication, authenticated workspace context, and backend RBAC; CORS is not an authorization control. Vite variables are public and must never contain credentials or private keys. Portal login passwords use a purpose-bound envelope encrypted to the backend's public RSA key; the corresponding private key is backend-only. HTTPS remains mandatory outside local development.
 
 ### Admin and privileged-portal sign-in
 

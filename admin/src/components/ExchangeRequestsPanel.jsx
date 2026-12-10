@@ -699,6 +699,20 @@ const ExchangeRequestsPanel = ({ token }) => {
                 </div>
               </details>
             )}
+            {isNcmRoute && request.ncmStatusHistory?.length > 0 && (
+              <details className="text-[11px] text-slate-600">
+                <summary className="cursor-pointer font-semibold">Raw NCM status history ({request.ncmStatusHistory.length})</summary>
+                <div className="mt-2 space-y-2">
+                  {request.ncmStatusHistory.map((entry) => (
+                    <div key={entry.id} className="rounded-md border border-blue-200 bg-blue-50 p-2">
+                      <p className="font-semibold">{entry.status || entry.event || "Unknown status"} · {entry.leg} · {entry.source}</p>
+                      <p>Carrier timestamp: {formatDate(entry.occurredAt)} · Recorded: {formatDate(entry.createdAt)}</p>
+                      <pre className="mt-1 whitespace-pre-wrap break-all">{JSON.stringify(entry.rawJson, null, 2)}</pre>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
             {isNcmRoute && request.status === "SUBMITTING" && !canResolveNcm && (
               <p className="text-xs text-orange-900 bg-orange-50 border border-orange-200 rounded-md p-2">NCM submission is still being confirmed. Manual resolution becomes available after two minutes.</p>
             )}

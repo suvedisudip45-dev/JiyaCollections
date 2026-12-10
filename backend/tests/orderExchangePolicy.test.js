@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { afterEach, beforeEach } from "node:test";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { isBeforeNcmHandoff } from "../services/orderCancellationService.js";
@@ -20,6 +20,14 @@ const stubMethod = (t, target, name, implementation) => {
     target[name] = original;
   });
 };
+
+const originalNcmStatusHistoryCreateMany = prisma.ncmStatusHistory.createMany;
+beforeEach(() => {
+  prisma.ncmStatusHistory.createMany = async () => ({ count: 1 });
+});
+afterEach(() => {
+  prisma.ncmStatusHistory.createMany = originalNcmStatusHistoryCreateMany;
+});
 
 test("return and exchange routing follows the completed delivery channel", () => {
   assert.deepEqual(resolveReturnExchangeRoute({
@@ -673,23 +681,16 @@ test("return-only NCM vendor receipt labels cannot complete the exchange replace
   assert.equal(persistedRequest.status, "RETURN_PICKUP_COMPLETE");
   assert.equal(eventRows[0].eventType, "NCM_REPLACEMENT_DELIVERED_TO_VENDOR");
 
-  const codPostings = [];
   const deliveredApplied = await applyExchangeNcmStatus({
     ncmOrderId: request.ncmReplacementOrderId,
     status: "Delivered",
     timestamp: "2026-10-16T11:00:00.000Z",
-    postExchangeCod: async (input) => {
-      codPostings.push(input);
-      return { id: "exchange-cod-journal" };
-    },
   });
 
   assert.equal(deliveredApplied, true);
   assert.equal(persistedRequest.replacementStatus, "DELIVERED");
-  assert.equal(persistedRequest.replacementDeliveredAt.toISOString(), "2026-10-16T11:00:00.000Z");
+  assert.equal(persistedRequest.replacementDeliveredAt, null);
   assert.equal(persistedRequest.status, "RETURN_PICKUP_COMPLETE");
-  assert.equal(codPostings.length, 1);
-  assert.equal(codPostings[0].exchangeRequest.replacementDeliveredAt.toISOString(), "2026-10-16T11:00:00.000Z");
 });
 
 test("NCM replacement delivery is held until the replacement plan is verified", async (t) => {
@@ -895,7 +896,7 @@ test("Admin NCM exchange reconciliation replays both complete histories oldest-f
     assert.equal(request.manufacturerReceivedAt.toISOString(), "2026-10-16T10:50:00.000Z");
     assert.equal(request.returnPickupCompletedAt.toISOString(), "2026-10-16T09:03:00.000Z");
     assert.equal(request.replacementStatus, "DELIVERED");
-    assert.equal(request.replacementDeliveredAt.toISOString(), "2026-10-16T11:00:00.000Z");
+    assert.equal(request.replacementDeliveredAt, null);
     assert.equal(result.processedStatusCount, 106);
     assert.equal(result.skippedStatusCount, 2);
     assert.equal(result.partial, true);

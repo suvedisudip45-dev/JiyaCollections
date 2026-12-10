@@ -3,6 +3,7 @@ import test from "node:test";
 import { prisma } from "../config/db.js";
 import { listStorefrontCollections } from "../controllers/storefrontCollectionController.js";
 import storefrontCollectionRouter from "../routes/storefrontCollectionRoute.js";
+import returnsRouter from "../routes/returnsRoute.js";
 
 const stubMethod = (t, target, name, implementation) => {
   const original = target[name];
@@ -44,4 +45,13 @@ test("public collection listing does not hide published collections without prod
   assert.equal(queryWhere.isPublished, true);
   assert.equal(queryWhere.products, undefined);
   assert.equal(responseBody.collections.length, 1);
+});
+
+test("Admin return/exchange route exposes bounded active NCM reconciliation", () => {
+  const route = returnsRouter.stack
+    .map((layer) => layer.route)
+    .find((entry) => entry?.path === "/admin/ncm/reconcile-active" && entry.methods.post);
+
+  assert.ok(route);
+  assert.equal(route.stack.some(({ handle }) => handle.name === "adminReconcileActiveNcmReturnExchange"), true);
 });

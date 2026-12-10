@@ -768,6 +768,19 @@ const DistributorSelfDelivery = () => {
                           </div>
                         </details>
                       )}
+                      {request.ncmStatusHistory?.length > 0 && (
+                        <details className="mt-1">
+                          <summary className="cursor-pointer font-bold">Raw NCM status history ({request.ncmStatusHistory.length})</summary>
+                          <div className="mt-1 space-y-1">
+                            {request.ncmStatusHistory.map((entry) => (
+                              <div key={entry.id}>
+                                <p>{entry.status || entry.event || "Unknown status"} · {entry.leg} · {formatDate(entry.occurredAt)} · {entry.source}</p>
+                                <pre className="mt-1 whitespace-pre-wrap break-all">{JSON.stringify(entry.rawJson, null, 2)}</pre>
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      )}
                     </div>
                   );
                 })()}
@@ -1054,6 +1067,19 @@ const DistributorSelfDelivery = () => {
                         </div>
                       </details>
                     )}
+                    {request.ncmStatusHistory?.length > 0 && (
+                      <details className="mt-1">
+                        <summary className="cursor-pointer font-bold">Raw NCM status history ({request.ncmStatusHistory.length})</summary>
+                        <div className="mt-1 space-y-1">
+                          {request.ncmStatusHistory.map((entry) => (
+                            <div key={entry.id}>
+                              <p>{entry.status || entry.event || "Unknown status"} · {entry.leg} · {formatDate(entry.occurredAt)} · {entry.source}</p>
+                              <pre className="mt-1 whitespace-pre-wrap break-all">{JSON.stringify(entry.rawJson, null, 2)}</pre>
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    )}
                   </div>
                 )}
                 {canSubmitNcmBooking && (
@@ -1181,7 +1207,7 @@ const DistributorSelfDelivery = () => {
                     {updatingId === request.id ? "Updating..." : "Dispatch reserved replacement"}
                   </button>
                 )}
-                {!isNcmExchange && request.replacementStatus === "DISPATCHED" && (
+                {request.replacementStatus === "DISPATCHED" && !isNcmExchange && (
                   <button
                     type="button"
                     onClick={() => handleExchangeAction(request, "DELIVER")}
@@ -1189,6 +1215,16 @@ const DistributorSelfDelivery = () => {
                     className="mt-3 rounded-lg bg-emerald-700 px-3 py-2 text-[10px] font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
                   >
                     {updatingId === request.id ? "Updating..." : "Mark replacement delivered"}
+                  </button>
+                )}
+                {isNcmExchange && request.replacementStatus === "DELIVERED" && !request.replacementDeliveredAt && (
+                  <button
+                    type="button"
+                    onClick={() => handleExchangeAction(request, "DELIVER")}
+                    disabled={updatingId === request.id}
+                    className="mt-3 rounded-lg bg-emerald-700 px-3 py-2 text-[10px] font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                  >
+                    {updatingId === request.id ? "Updating..." : "Confirm NCM replacement delivered"}
                   </button>
                 )}
               </article>

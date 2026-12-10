@@ -2,7 +2,7 @@
 
 ## Runtime configuration and portal security
 
-Each portal requires `VITE_BACKEND_URL` at Vite startup/build; production builds require HTTPS. This is public client configuration. Backend browser origins are configured as an exact allowlist in `CORS_ALLOWED_ORIGINS`; CORS is not authorization. Portal APIs rely on session-aware JWTs and backend RBAC, not browser-shipped shared secrets. Passwords use the backend's purpose-bound public-key envelope. Never put credentials or private keys in `VITE_` variables.
+Each portal requires `VITE_BACKEND_URL` at Vite startup/build; production builds require HTTPS. This is public client configuration. Backend browser origins are configured as an exact allowlist in `CORS_ALLOWED_ORIGINS`, with configured portal URL variables accepted as fallbacks; origin values are normalized before comparison. CORS is not authorization. Portal APIs rely on session-aware JWTs and backend RBAC, not browser-shipped shared secrets. Passwords use the backend's purpose-bound public-key envelope. Never put credentials or private keys in `VITE_` variables.
 
 Portals proactively rotate the HttpOnly refresh cookie shortly before the access JWT expires, then retry a failed authenticated request once with the new access token. Configure `VITE_BACKEND_URL` as the backend origin and include each deployed portal origin in the backend's `CORS_ALLOWED_ORIGINS`; cross-origin refresh requests send credentials.
 

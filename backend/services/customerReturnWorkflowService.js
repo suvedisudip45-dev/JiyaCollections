@@ -46,6 +46,7 @@ import {
   ACTIVE_RETURN_CLAIM_STATES,
   lockAndGetOrderReturnExchangeClaims,
 } from "./returnExchangeClaims.js";
+import { recordNcmStatusHistory } from "./ncmStatusHistoryService.js";
 
 const ACTIVE_RETURN_STATES = ACTIVE_RETURN_CLAIM_STATES;
 
@@ -517,6 +518,7 @@ export const listAdminCustomerReturns = async ({ skip = 0, take = 30, status, or
       include: {
         events: { orderBy: { occurredAt: "asc" } },
         ncmAttempts: { orderBy: { attemptNumber: "asc" } },
+        ncmStatusHistory: { orderBy: [{ occurredAt: "asc" }, { createdAt: "asc" }] },
         distributorCashEvents: {
           where: { eventType: "CUSTOMER_REFUND" },
           orderBy: { occurredAt: "desc" },
@@ -709,6 +711,20 @@ export const listManufacturerCustomerReturns = async ({ manufacturerId, distribu
           errorMessage: true,
           startedAt: true,
           finishedAt: true,
+        },
+      },
+      ncmStatusHistory: {
+        orderBy: [{ occurredAt: "asc" }, { createdAt: "asc" }],
+        select: {
+          id: true,
+          ncmOrderId: true,
+          leg: true,
+          source: true,
+          status: true,
+          event: true,
+          occurredAt: true,
+          rawJson: true,
+          createdAt: true,
         },
       },
       distributorCashEvents: {
@@ -1917,6 +1933,7 @@ export const applyCustomerReturnNcmStatus = async ({
   status,
   event,
   timestamp,
+  rawJson = null,
   source = "NCM_WEBHOOK",
   actorId = null,
   actorRole = "SYSTEM",
@@ -1934,6 +1951,18 @@ export const applyCustomerReturnNcmStatus = async ({
   if (!returnRecord) return false;
 
   const happenedAt = timestamp && !Number.isNaN(new Date(timestamp).getTime()) ? new Date(timestamp) : new Date();
+  await recordNcmStatusHistory({
+    tx: prisma,
+    ncmOrderId: numericId,
+    contextType: "CUSTOMER_RETURN",
+    leg: "RETURN",
+    source,
+    status,
+    event,
+    timestamp,
+    rawJson: rawJson || { status, event, timestamp },
+    customerReturnId: returnRecord.id,
+  });
   if (
     Number(returnRecord.ncmReturnOrderId) === Number(returnRecord.originalNcmOrderId) &&
     returnRecord.ncmSubmissionAttemptedAt &&
@@ -2062,6 +2091,7 @@ export const reconcileCustomerReturnNcmStatus = async ({ returnId, adminId = nul
       status: item.status,
       event: item.event,
       timestamp: item.timestamp,
+      rawJson: item,
       source: "NCM_POLL",
       actorId: adminId,
       actorRole: "ADMIN",

@@ -364,6 +364,60 @@ test("dispatch consumes reserved stock without issuing another bill", async (t) 
     action: "DISPATCH",
   });
 
+  test("assigned distributor confirms NCM replacement delivery and posts COD/accounting", async (t) => {
+    let updatedRequest;
+    const codPostings = [];
+    const accountingPostings = [];
+    const request = {
+      id: "ncm-exchange-delivery",
+      orderId: "order-ncm-delivery",
+      distributorId: "dist-1",
+      settlementDistributorId: "dist-1",
+      deliveryRoute: "NCM",
+      status: "INSPECTED",
+      inspectedAt: new Date("2026-12-10T10:00:00.000Z"),
+      ncmReplacementOrderId: 8123,
+      replacementStatus: "DELIVERED",
+      replacementDeliveredAt: null,
+      cardId: null,
+    };
+    const tx = {
+      orderExchangeRequest: {
+        findFirst: async () => request,
+        update: async ({ data }) => {
+          updatedRequest = data;
+          return { ...request, ...data };
+        },
+      },
+      orderExchangeEvent: {
+        create: async ({ data }) => data,
+      },
+    };
+    stubMethod(t, prisma, "$transaction", (callback) => callback(tx));
+
+    const result = await processDistributorExchange({
+      requestId: request.id,
+      distributorId: "dist-1",
+      actorId: "account-1",
+      action: "DELIVER",
+      postExchangeCod: async (input) => {
+        codPostings.push(input);
+        return { id: "cod-journal" };
+      },
+      postExchangeAccounting: async (input) => {
+        accountingPostings.push(input);
+        return { id: "exchange-journal" };
+      },
+    });
+
+    assert.equal(result.status, "COMPLETED");
+    assert.equal(result.replacementStatus, "DELIVERED");
+    assert.ok(updatedRequest.replacementDeliveredAt instanceof Date);
+    assert.equal(codPostings.length, 1);
+    assert.equal(accountingPostings.length, 1);
+    assert.equal(codPostings[0].exchangeRequest.replacementDeliveredAt instanceof Date, true);
+  });
+
   assert.equal(result.replacementStatus, "DISPATCHED");
   assert.equal(updatedRequest.replacementPaperBillNumber, undefined);
   assert.equal(updatedRequest.replacementPaperBillAllocationId, undefined);
