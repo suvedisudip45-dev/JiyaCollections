@@ -14,8 +14,9 @@ import axios from "axios";
 import SeoHead from "../components/SeoHead";
 import { getAbsoluteSiteUrl } from "../utils/seo";
 
-const CATEGORY_IMAGE_INTERVAL = 4000;
+const CATEGORY_IMAGE_INTERVAL = 6000;
 const CATEGORY_IMAGE_TRANSITION = 700;
+const CATEGORY_RAIL_INTERVAL = 3500;
 
 const getProductCover = (product) => {
   const image = product?.image;
@@ -114,6 +115,7 @@ const CategoryImageCarousel = ({ images, imagePosition = "object-center" }) => {
 
 const Home = () => {
   const { products, backendUrl, storefrontContent } = useContext(ShopContext);
+  const categoryRailRef = useRef(null);
   const storeName = getStorefrontName(storefrontContent);
   const [subcategories, setSubcategories] = useState([]);
   const [featuredCollections, setFeaturedCollections] = useState([]);
@@ -246,6 +248,25 @@ const Home = () => {
     ];
   }, [products, subcategories]);
 
+  useEffect(() => {
+    const mobileQuery = window.matchMedia("(max-width: 767px)");
+    const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    if (!mobileQuery.matches || reducedMotionQuery.matches) return undefined;
+
+    let activeIndex = 0;
+    const interval = window.setInterval(() => {
+      const rail = categoryRailRef.current;
+      if (!rail) return;
+      activeIndex = (activeIndex + 1) % 2;
+      rail.scrollTo({
+        left: activeIndex === 0 ? 0 : rail.scrollWidth - rail.clientWidth,
+        behavior: "smooth",
+      });
+    }, CATEGORY_RAIL_INTERVAL);
+
+    return () => window.clearInterval(interval);
+  }, []);
+
   return (
     <div className="home-page overflow-hidden">
       <SeoHead
@@ -260,15 +281,16 @@ const Home = () => {
       {/* --- CATEGORY SHOWCASE TILES --- */}
       <section className="home-category-showcase pb-2 sm:pb-3 lg:pb-4">
         <div
+          ref={categoryRailRef}
           role="region"
           aria-label="Shop by category"
-          className="flex snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:grid md:grid-cols-2 md:gap-[3px] md:overflow-visible md:pb-0"
+          className="flex snap-x snap-mandatory gap-0 overflow-x-auto overscroll-x-contain pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:grid md:grid-cols-2 md:gap-[3px] md:overflow-visible md:pb-0"
         >
           {categoryTiles.map((tile) => (
             <Link
               key={tile.label}
               to={tile.query ? `/shop?category=${tile.query}` : "/shop"}
-              className="group relative flex aspect-[3/4] w-full shrink-0 snap-start flex-col justify-between overflow-hidden px-7 py-5 transition-shadow duration-300 sm:px-9 sm:py-7 md:w-auto"
+              className="group relative flex aspect-[3/4] w-[92vw] max-w-[420px] shrink-0 snap-start flex-col justify-between overflow-hidden px-7 py-5 transition-shadow duration-300 sm:px-9 sm:py-7 md:w-auto md:max-w-none"
             >
               <CategoryImageCarousel
                 images={tile.images}
