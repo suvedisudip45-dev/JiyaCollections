@@ -23,6 +23,7 @@ import {
 import { updateCustomerReturnApprovedRefund } from "../services/returnExchangeAdminAmountService.js";
 import { requestAccountingActionApproval } from "../services/accountingActionApprovalService.js";
 import { deleteEvidenceImage, uploadEvidenceImage } from "../utils/evidenceImageUpload.js";
+import { reconcileActiveNcmReturnExchange } from "../services/ncmReturnExchangeReconciliationService.js";
 
 const sendError = (res, error) => res.status(error.statusCode || error.status || 400).json({
   success: false,
@@ -134,6 +135,15 @@ export const adminListReturnRequests = async (req, res) => {
       returns: result.returns,
       pagination: { ...pagination, total: result.total, totalPages: Math.ceil(result.total / pagination.limit) },
     });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+export const adminReconcileActiveNcmReturnExchange = async (req, res) => {
+  try {
+    const result = await reconcileActiveNcmReturnExchange({ limit: req.query.limit });
+    return res.json({ success: true, ...result });
   } catch (error) {
     return sendError(res, error);
   }

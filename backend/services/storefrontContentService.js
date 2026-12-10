@@ -57,6 +57,8 @@ export const DEFAULT_STOREFRONT_CONTENT = Object.freeze({
   announcementSecondary: "Made for everyday movement",
   announcements: ["Free shipping on orders over Rs 3,000", "Made for everyday movement"],
   logoImage: "",
+  logoImageLight: "",
+  logoImageDark: "",
   footerDescription: "",
   contactPhone: "",
   contactEmail: "",
@@ -192,12 +194,15 @@ const normalizeAnnouncementMessages = (config) => {
 
 const normalizeContent = (config) => {
   const announcements = normalizeAnnouncementMessages(config);
+  const legacyLogo = config?.logoImage ?? DEFAULT_STOREFRONT_CONTENT.logoImage;
   return {
     storeName: config?.storeName ?? DEFAULT_STOREFRONT_CONTENT.storeName,
     announcementPrimary: announcements[0] ?? "",
     announcementSecondary: announcements[1] ?? "",
     announcements,
-    logoImage: config?.logoImage ?? DEFAULT_STOREFRONT_CONTENT.logoImage,
+    logoImage: legacyLogo,
+    logoImageLight: config?.logoImageLight ?? legacyLogo,
+    logoImageDark: config?.logoImageDark ?? legacyLogo,
     footerDescription: config?.footerDescription ?? DEFAULT_STOREFRONT_CONTENT.footerDescription,
     contactPhone:
       config?.contactPhone && config.contactPhone !== "+1-8515-56789"
@@ -261,6 +266,8 @@ export const getStorefrontContent = async (client = prisma) => {
       announcementSecondary: true,
       announcements: true,
       logoImage: true,
+      logoImageLight: true,
+      logoImageDark: true,
       footerDescription: true,
       contactPhone: true,
       contactEmail: true,
@@ -402,6 +409,8 @@ export const updateStorefrontContent = async (content, client = prisma) => {
     announcementSecondary: announcements[1] ?? "",
     announcements,
     logoImage: requireText(content.logoImage ?? "", "Storefront logo image", 2048),
+    logoImageLight: requireText(content.logoImageLight ?? content.logoImage ?? "", "Light-theme logo image", 2048),
+    logoImageDark: requireText(content.logoImageDark ?? content.logoImage ?? "", "Dark-theme logo image", 2048),
     footerDescription: requireText(content.footerDescription, "Footer description", 5000, true, true),
     contactPhone: requireText(content.contactPhone, "Contact phone", 80),
     contactEmail: requireText(content.contactEmail, "Contact email", 254),
@@ -428,11 +437,17 @@ export const updateStorefrontContent = async (content, client = prisma) => {
       };
     }),
   };
-  if (data.logoImage && !/^https:\/\//i.test(data.logoImage)) {
-    const error = new Error("Storefront logo image must use a secure URL.");
-    error.status = 400;
-    error.code = "INVALID_STOREFRONT_CONTENT";
-    throw error;
+  for (const [field, label] of [
+    ["logoImage", "Storefront logo"],
+    ["logoImageLight", "Light-theme logo"],
+    ["logoImageDark", "Dark-theme logo"],
+  ]) {
+    if (data[field] && !/^https:\/\//i.test(data[field])) {
+      const error = new Error(`${label} image must use a secure URL.`);
+      error.status = 400;
+      error.code = "INVALID_STOREFRONT_CONTENT";
+      throw error;
+    }
   }
   if (data.contactEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.contactEmail)) {
     const error = new Error("Contact email must be a valid email address.");
@@ -451,6 +466,8 @@ export const updateStorefrontContent = async (content, client = prisma) => {
       announcementSecondary: true,
       announcements: true,
       logoImage: true,
+      logoImageLight: true,
+      logoImageDark: true,
       footerDescription: true,
       contactPhone: true,
       contactEmail: true,

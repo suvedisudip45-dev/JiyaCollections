@@ -72,6 +72,8 @@ test("storefront content update saves announcements and benefit cards", async ()
     announcementPrimary: "Free delivery",
     announcements: [" Free delivery ", "", "New season arrivals"],
     logoImage: "https://res.cloudinary.com/store/logo.png",
+    logoImageLight: "https://res.cloudinary.com/store/logo-light.png",
+    logoImageDark: "https://res.cloudinary.com/store/logo-dark.png",
     footerDescription: "A shorter store description.",
     contactPhone: "+977 9800000000",
     contactEmail: "hello@example.com",
@@ -109,6 +111,8 @@ test("storefront content update saves announcements and benefit cards", async ()
   assert.equal(result.announcementSecondary, "New season arrivals");
   assert.deepEqual(result.announcements, ["Free delivery", "New season arrivals"]);
   assert.equal(result.logoImage, "https://res.cloudinary.com/store/logo.png");
+  assert.equal(result.logoImageLight, "https://res.cloudinary.com/store/logo-light.png");
+  assert.equal(result.logoImageDark, "https://res.cloudinary.com/store/logo-dark.png");
   assert.equal(result.footerDescription, "A shorter store description.");
   assert.equal(result.contactPhone, "+977 9800000000");
   assert.equal(result.contactEmail, "hello@example.com");
@@ -213,7 +217,7 @@ test("storefront content accepts blank optional promotional and About copy", asy
   assert.ok(content.benefits.every((benefit) => !benefit.title && !benefit.description));
 });
 
-test("storefront logo must be an HTTPS URL or blank to use the bundled default", async () => {
+test("storefront light and dark logos must be HTTPS URLs or blank", async () => {
   const client = {
     storefrontContentConfig: {
       findUnique: async () => null,
@@ -226,6 +230,20 @@ test("storefront logo must be an HTTPS URL or blank to use the bundled default",
   );
   await assert.rejects(
     updateStorefrontContent({ ...DEFAULT_STOREFRONT_CONTENT, logoImage: "http://example.com/logo.png" }, client),
+    { code: "INVALID_STOREFRONT_CONTENT", status: 400 },
+  );
+  await assert.rejects(
+    updateStorefrontContent({
+      ...DEFAULT_STOREFRONT_CONTENT,
+      logoImageLight: "http://example.com/light-logo.png",
+    }, client),
+    { code: "INVALID_STOREFRONT_CONTENT", status: 400 },
+  );
+  await assert.rejects(
+    updateStorefrontContent({
+      ...DEFAULT_STOREFRONT_CONTENT,
+      logoImageDark: "http://example.com/dark-logo.png",
+    }, client),
     { code: "INVALID_STOREFRONT_CONTENT", status: 400 },
   );
 });

@@ -1159,6 +1159,7 @@ export const applyNcmStatus = async ({
       status: payload.status,
       event: payload.event,
       timestamp: payload.timestamp,
+      rawJson: payload,
       source,
       actorId,
       actorRole: "SYSTEM",
@@ -1236,6 +1237,7 @@ export const applyNcmStatus = async ({
           status: payload.status,
           event: payload.event,
           timestamp: payload.timestamp,
+          rawJson: payload,
           source,
         });
         if (matchedExchange) {

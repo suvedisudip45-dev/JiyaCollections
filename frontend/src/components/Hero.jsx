@@ -25,7 +25,7 @@ const shuffle = (items) => {
 };
 
 const Hero = () => {
-  const { products, storefrontContent } = useContext(ShopContext);
+  const { products, storefrontContent, theme } = useContext(ShopContext);
   const [activeIndex, setActiveIndex] = useState(0);
 
   const slides = useMemo(() => {
@@ -123,20 +123,24 @@ const Hero = () => {
         <div className="absolute inset-0 z-10 flex items-end justify-center px-5 pb-12 pt-14 text-center sm:px-10 sm:pb-14 lg:pb-14">
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/50 via-black/10 to-transparent"
+            className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/45 to-black/10"
           />
-          <div key={`copy-${activeSlide.id}-${activeIndex}`} className="hero-carousel-copy mx-auto max-w-4xl">
-            <h1 className="text-balance font-display text-[1.7rem] font-bold uppercase leading-[1.05] tracking-[0.015em] text-white drop-shadow-lg sm:text-[2.05rem] lg:text-[2.7rem] xl:text-[3.4rem]">
+          <div key={`copy-${activeSlide.id}-${activeIndex}`} className="hero-carousel-copy mx-auto max-w-4xl bg-transparent px-4 py-3 sm:px-0 sm:py-0">
+            <h1 className="text-balance font-display text-[1.7rem] font-bold uppercase leading-[1.05] tracking-[0.015em] text-white [text-shadow:0_1px_2px_rgba(0,0,0,1),0_3px_12px_rgba(0,0,0,0.95)] sm:text-[2.05rem] lg:text-[2.7rem] xl:text-[3.4rem]">
               {activeSlide.title}
             </h1>
-            <p className="mx-auto mt-2 max-w-xl text-[11px] font-medium leading-5 text-white drop-shadow-md sm:text-[13px] sm:leading-6 lg:text-[15px]">
+            <p className="mx-auto mt-2 max-w-xl text-[11px] font-semibold leading-5 text-white [text-shadow:0_1px_2px_rgba(0,0,0,1),0_2px_8px_rgba(0,0,0,0.95)] sm:text-[13px] sm:leading-6 lg:text-[15px]">
               {activeSlide.description}
             </p>
 
             <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
               <Link
                 to={activeSlide.href}
-                className="group inline-flex min-h-11 items-center gap-2 rounded-full border border-white/90 bg-white px-6 py-3 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#211f1a] shadow-lg shadow-black/20 transition-all duration-300 hover:-translate-y-0.5 hover:border-[#f0ece4] hover:bg-[#f0ece4] hover:shadow-xl sm:text-[13px]"
+                className={`hero-carousel-action group inline-flex min-h-11 items-center gap-2 rounded-full border px-6 py-3 text-[11px] font-semibold uppercase tracking-[0.08em] shadow-lg shadow-black/20 transition-all duration-300 hover:-translate-y-0.5 hover:shadow-xl sm:text-[13px] ${
+                  theme === "dark"
+                    ? "border-[#f5f2eb] bg-[#f5f2eb] text-[#171814] hover:border-white hover:bg-white"
+                    : "border-white/90 bg-white text-[#211f1a] hover:border-[#f0ece4] hover:bg-[#f0ece4]"
+                }`}
               >
                 {activeSlide.actionLabel}
                 <ArrowRight size={15} aria-hidden="true" className="transition-transform duration-300 group-hover:translate-x-1" />

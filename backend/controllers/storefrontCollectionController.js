@@ -5,6 +5,7 @@ import {
   buildActiveStorefrontCollectionWhere,
   parseStorefrontCollectionPayload,
 } from "../services/storefrontCollectionService.js";
+import { invalidateStorefrontRedisCache } from "../services/storefrontRedisCache.js";
 
 const publicCollectionSelect = {
   id: true,
@@ -75,20 +76,8 @@ export const uploadStorefrontCollectionImage = async (req, res) => {
 
 export const listStorefrontCollections = async (req, res) => {
   try {
-    const where = {
-      ...buildActiveStorefrontCollectionWhere(),
-      products: {
-        some: {
-          product: {
-            published: true,
-            deletedAt: null,
-            collaborationLink: null,
-          },
-        },
-      },
-    };
     const collections = await prisma.storefrontCollection.findMany({
-      where,
+      where: buildActiveStorefrontCollectionWhere(),
       select: publicCollectionSelect,
       orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
     });
@@ -104,15 +93,6 @@ export const getStorefrontCollection = async (req, res) => {
       where: {
         slug: req.params.slug,
         ...buildActiveStorefrontCollectionWhere(),
-        products: {
-          some: {
-            product: {
-              published: true,
-              deletedAt: null,
-              collaborationLink: null,
-            },
-          },
-        },
       },
       select: publicCollectionSelect,
     });
@@ -148,6 +128,7 @@ export const createStorefrontCollection = async (req, res) => {
   }
   try {
     const collection = await prisma.storefrontCollection.create({ data: parsed.data });
+    await invalidateStorefrontRedisCache();
     return res.status(201).json({
       success: true,
       message: "Storefront collection created.",
@@ -177,6 +158,7 @@ export const updateStorefrontCollection = async (req, res) => {
       where: { id: existing.id },
       data: parsed.data,
     });
+    await invalidateStorefrontRedisCache();
     return res.json({
       success: true,
       message: "Storefront collection updated.",

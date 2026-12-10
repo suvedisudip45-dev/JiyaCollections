@@ -45,8 +45,8 @@ test("CORS does not allow legacy request-signature headers", async () => {
   assert.ok(!allowedHeaders.includes("x-request-signature"));
 });
 
-test("CORS accepts the unified origin list and ignores legacy origin variables", async () => {
-  process.env.CORS_ALLOWED_ORIGINS = "https://shop.example.com, https://admin.example.com";
+test("CORS accepts the unified origin list and portal origin fallbacks", async () => {
+  process.env.CORS_ALLOWED_ORIGINS = "https://shop.example.com, https://admin.example.com, http://localhost:5173";
   process.env.ACCEPTED_URL = "https://accepted.example.com";
   process.env.FRONTEND_URL = "https://frontend.example.com";
   process.env.ADMIN_URL = "https://legacy-admin.example.com";
@@ -58,14 +58,28 @@ test("CORS accepts the unified origin list and ignores legacy origin variables",
     const allowed = getAllowedOrigins();
 
     assert.ok(allowed.includes("https://shop.example.com"));
-    assert.ok(!isOriginAllowed("http://localhost:5173"));
+    assert.ok(isOriginAllowed("http://localhost:5173"));
     assert.ok(isOriginAllowed("https://shop.example.com"));
-    assert.ok(!isOriginAllowed("https://accepted.example.com"));
-    assert.ok(!isOriginAllowed("https://frontend.example.com"));
-    assert.ok(!isOriginAllowed("https://legacy-admin.example.com"));
-    assert.ok(!isOriginAllowed("https://manufacturer.example.com"));
-    assert.ok(!isOriginAllowed("https://marketing.example.com"));
+    assert.ok(isOriginAllowed("https://accepted.example.com"));
+    assert.ok(isOriginAllowed("https://frontend.example.com"));
+    assert.ok(isOriginAllowed("https://legacy-admin.example.com"));
+    assert.ok(isOriginAllowed("https://manufacturer.example.com"));
+    assert.ok(isOriginAllowed("https://marketing.example.com"));
     assert.ok(!isOriginAllowed("https://blocked.example.com"));
+  } finally {
+    restoreCorsEnv();
+  }
+});
+
+test("CORS canonicalizes trailing slashes and default ports", async () => {
+  process.env.CORS_ALLOWED_ORIGINS = "https://admin.example.com/";
+  process.env.ADMIN_URL = "https://admin.example.com:443";
+
+  try {
+    const { getAllowedOrigins, isOriginAllowed } = await loadCorsConfig();
+
+    assert.deepEqual(getAllowedOrigins(), ["https://admin.example.com"]);
+    assert.equal(isOriginAllowed("https://admin.example.com"), true);
   } finally {
     restoreCorsEnv();
   }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { prisma } from "../config/db.js";
 import { processDistributorExchange } from "../services/distributorExchangeService.js";
+import { listDistributorExchangeRequests } from "../services/orderExchangeService.js";
 
 const stubMethod = (t, target, name, implementation) => {
   const original = target[name];
@@ -83,6 +84,42 @@ const createCustodyInventoryMocks = () => {
       }),
     },
   };
+
+  test("distributor exchange listing includes completed historical NCM records owned by the original delivery", async (t) => {
+    let capturedWhere;
+    const originalAssignmentFindMany = prisma.orderAssignment.findMany;
+    const originalDeliveryFindMany = prisma.deliveryOrder.findMany;
+    const originalExchangeFindMany = prisma.orderExchangeRequest.findMany;
+    prisma.orderAssignment.findMany = async () => [{ orderId: "order-legacy-exchange" }];
+    prisma.deliveryOrder.findMany = async () => [{ orderId: "order-legacy-exchange-2" }];
+    prisma.orderExchangeRequest.findMany = async ({ where }) => {
+      capturedWhere = where;
+      return [{
+        id: "exchange-legacy",
+        orderId: "order-legacy-exchange",
+        deliveryRoute: "NCM",
+        status: "COMPLETED",
+        ncmReturnOrderId: 8101,
+        ncmReplacementOrderId: 8102,
+      }];
+    };
+    t.after(() => {
+      prisma.orderAssignment.findMany = originalAssignmentFindMany;
+      prisma.deliveryOrder.findMany = originalDeliveryFindMany;
+      prisma.orderExchangeRequest.findMany = originalExchangeFindMany;
+    });
+
+    const records = await listDistributorExchangeRequests({ distributorId: "dist-1" });
+
+    assert.equal(records.length, 1);
+    assert.deepEqual(capturedWhere.OR[1].OR, [
+      { distributorId: "dist-1" },
+      { settlementDistributorId: "dist-1" },
+      { orderId: { in: ["order-legacy-exchange", "order-legacy-exchange-2"] } },
+    ]);
+    assert.deepEqual(capturedWhere.OR[1].ncmReturnOrderId, { not: null });
+    assert.deepEqual(capturedWhere.OR[1].ncmReplacementOrderId, { not: null });
+  });
   return { tx, balances, ledgerEntries, stockSyncLocationKinds };
 };
 
@@ -325,6 +362,60 @@ test("dispatch consumes reserved stock without issuing another bill", async (t) 
     distributorId: "dist-1",
     actorId: "account-1",
     action: "DISPATCH",
+  });
+
+  test("assigned distributor confirms NCM replacement delivery and posts COD/accounting", async (t) => {
+    let updatedRequest;
+    const codPostings = [];
+    const accountingPostings = [];
+    const request = {
+      id: "ncm-exchange-delivery",
+      orderId: "order-ncm-delivery",
+      distributorId: "dist-1",
+      settlementDistributorId: "dist-1",
+      deliveryRoute: "NCM",
+      status: "INSPECTED",
+      inspectedAt: new Date("2026-12-10T10:00:00.000Z"),
+      ncmReplacementOrderId: 8123,
+      replacementStatus: "DELIVERED",
+      replacementDeliveredAt: null,
+      cardId: null,
+    };
+    const tx = {
+      orderExchangeRequest: {
+        findFirst: async () => request,
+        update: async ({ data }) => {
+          updatedRequest = data;
+          return { ...request, ...data };
+        },
+      },
+      orderExchangeEvent: {
+        create: async ({ data }) => data,
+      },
+    };
+    stubMethod(t, prisma, "$transaction", (callback) => callback(tx));
+
+    const result = await processDistributorExchange({
+      requestId: request.id,
+      distributorId: "dist-1",
+      actorId: "account-1",
+      action: "DELIVER",
+      postExchangeCod: async (input) => {
+        codPostings.push(input);
+        return { id: "cod-journal" };
+      },
+      postExchangeAccounting: async (input) => {
+        accountingPostings.push(input);
+        return { id: "exchange-journal" };
+      },
+    });
+
+    assert.equal(result.status, "COMPLETED");
+    assert.equal(result.replacementStatus, "DELIVERED");
+    assert.ok(updatedRequest.replacementDeliveredAt instanceof Date);
+    assert.equal(codPostings.length, 1);
+    assert.equal(accountingPostings.length, 1);
+    assert.equal(codPostings[0].exchangeRequest.replacementDeliveredAt instanceof Date, true);
   });
 
   assert.equal(result.replacementStatus, "DISPATCHED");

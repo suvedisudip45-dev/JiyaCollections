@@ -5,14 +5,17 @@ import { ShopContext } from "../context/ShopContext";
 import { getStorefrontName } from "../constants/storefrontContent";
 
 const Footer = () => {
-  const { storefrontContent } = useContext(ShopContext);
+  const { storefrontContent, theme } = useContext(ShopContext);
   const storeName = getStorefrontName(storefrontContent);
+  const logoImage = theme === "dark"
+    ? storefrontContent?.logoImageDark || storefrontContent?.logoImageLight || storefrontContent?.logoImage
+    : storefrontContent?.logoImageLight || storefrontContent?.logoImage;
   return (
     <footer className="mt-20 border-t border-[#d9d6cc] pt-8 text-sm sm:mt-24 sm:pt-10 lg:mt-28 lg:pt-12">
       <div className="storefront-section storefront-footer-content grid gap-8 pb-8 sm:grid-cols-2 sm:gap-10 sm:pb-10 lg:grid-cols-[2fr_1fr_1fr] lg:gap-12 lg:pb-12">
         <div className="min-w-0">
-          {storefrontContent?.logoImage
-            ? <img className="mb-4 w-32 sm:mb-5" src={storefrontContent.logoImage} alt={storeName} />
+          {logoImage
+            ? <img className="mb-4 w-32 sm:mb-5" src={logoImage} alt={storeName} />
             : <p className="mb-4 font-display text-lg font-bold tracking-tight text-[var(--ink)] sm:mb-5">{storeName}</p>}
           {storefrontContent?.footerDescription?.trim() && (
             <p className="w-full max-w-md text-xs leading-6 text-[#77776e] sm:text-sm sm:leading-7">

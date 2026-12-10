@@ -31,6 +31,8 @@ test("CORS preflight completes before route authentication and rejects unknown o
     assert.equal(allowed.headers.get("access-control-allow-origin"), "https://portal.example.com");
     assert.match(allowed.headers.get("access-control-allow-headers"), /authorization/i);
     assert.doesNotMatch(allowed.headers.get("access-control-allow-headers"), /request-signature/i);
+    assert.equal(allowed.headers.get("access-control-max-age"), "600");
+    assert.equal(allowed.headers.get("access-control-expose-headers"), "X-Correlation-ID");
 
     const rejected = await fetch(url, {
       method: "OPTIONS",

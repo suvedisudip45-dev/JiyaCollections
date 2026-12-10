@@ -1,6 +1,9 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
-import { postOrderExchangeAccounting } from "./accountingPostingEngine.js";
+import {
+  postNcmExchangeCodReceivable,
+  postOrderExchangeAccounting,
+} from "./accountingPostingEngine.js";
 import { accrueDistributorServiceCharge } from "./distributorServiceEarningService.js";
 import { releaseMarketingCardExchangeLock } from "./marketingCardRewardSuspensionService.js";
 import { getExchangeCustomerSettlementAmount } from "./exchangeCustomerSettlement.js";
@@ -90,6 +93,7 @@ export const processDistributorExchange = async ({
   notes,
   accrueServiceCharge = accrueDistributorServiceCharge,
   postExchangeAccounting = postOrderExchangeAccounting,
+  postExchangeCod = postNcmExchangeCodReceivable,
 }) => {
   const normalizedAction = String(action || "").trim().toUpperCase();
   if (!requestId || !distributorId || !actorId || !["RECEIVE_AND_INSPECT", "DISPATCH", "DELIVER"].includes(normalizedAction)) {
@@ -199,11 +203,10 @@ export const processDistributorExchange = async ({
       return updated;
     }
 
-    if (request.deliveryRoute === "NCM") {
-      throw fail("NCM exchange delivery and reconciliation remain under Admin control.", "NCM_EXCHANGE_ADMIN_CONTROLLED", 403);
-    }
-
     if (normalizedAction === "DISPATCH") {
+      if (request.deliveryRoute === "NCM") {
+        throw fail("NCM replacement transport is handled by the carrier; the distributor confirms delivery after carrier handoff.", "NCM_EXCHANGE_ADMIN_CONTROLLED", 403);
+      }
       if (request.replacementStatus === "DISPATCHED" || request.replacementStockConsumedAt) return request;
       if (!request.inspectedAt || request.status !== "IN_PROGRESS") {
         throw fail("Receive and inspect the returned items before dispatching the replacement.", "EXCHANGE_RETURN_NOT_INSPECTED", 409);
@@ -254,6 +257,48 @@ export const processDistributorExchange = async ({
     }
 
     if (request.status === "COMPLETED") return request;
+    if (request.deliveryRoute === "NCM") {
+      if (!request.ncmReplacementOrderId || request.replacementStatus !== "DELIVERED" || request.replacementDeliveredAt) {
+        throw fail("Wait for NCM to report replacement delivery before confirming receipt with the customer.", "EXCHANGE_REPLACEMENT_NOT_DELIVERED", 409);
+      }
+      if (!request.inspectedAt || request.status !== "INSPECTED") {
+        throw fail("Receive and inspect the returned item before confirming NCM replacement delivery.", "EXCHANGE_RETURN_NOT_INSPECTED", 409);
+      }
+      const now = new Date();
+      const updated = await tx.orderExchangeRequest.update({
+        where: { id: request.id },
+        data: {
+          status: "COMPLETED",
+          replacementDeliveredAt: now,
+          completedAt: now,
+        },
+      });
+      await postExchangeCod({
+        exchangeRequest: updated,
+        transactionDate: now,
+        client: tx,
+      });
+      await postExchangeAccounting({ exchangeRequest: updated, client: tx });
+      await releaseMarketingCardExchangeLock({
+        client: tx,
+        cardId: request.cardId,
+        exchangeRequestId: request.id,
+        reason: "EXCHANGE_COMPLETED",
+      });
+      await addEvent(tx, {
+        requestId: request.id,
+        type: "DISTRIBUTOR_REPLACEMENT_DELIVERED",
+        fromStatus: request.status,
+        toStatus: updated.status,
+        actorId,
+        reason: "Assigned distributor confirmed the NCM replacement was delivered to the customer.",
+        metadata: {
+          ncmReplacementOrderId: request.ncmReplacementOrderId,
+          carrierStatus: request.replacementStatus,
+        },
+      });
+      return updated;
+    }
     if (request.replacementStatus !== "DISPATCHED" || !request.replacementStockConsumedAt) {
       throw fail("Dispatch the replacement before marking it delivered.", "EXCHANGE_REPLACEMENT_NOT_DISPATCHED", 409);
     }

@@ -7,6 +7,12 @@ import { DEFAULT_STOREFRONT_CONTENT } from "../constants/storefrontContent";
 
 export const ShopContext = createContext();
 
+const getInitialTheme = () => {
+  const savedTheme = localStorage.getItem("storefront-theme");
+  if (savedTheme === "dark" || savedTheme === "light") return savedTheme;
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+};
+
 const ShopContextProvider = (props) => {
   const currency = "Rs ";
   const delivery_fee = 50; // fallback only — dynamic fee is calculateDeliveryFee
@@ -15,6 +21,7 @@ const ShopContextProvider = (props) => {
   const [showSearch, setShowSearch] = useState(false);
   const [platformFeatures, setPlatformFeatures] = useState(null);
   const [storefrontContent, setStorefrontContent] = useState(DEFAULT_STOREFRONT_CONTENT);
+  const [theme, setTheme] = useState(getInitialTheme);
   const [cartItems, setCartItems] = useState({});
   const [products, setProducts] = useState([]);
   const [priceLocation, setPriceLocation] = useState(null);
@@ -44,19 +51,31 @@ const ShopContextProvider = (props) => {
   }, [backendUrl]);
 
   useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("storefront-theme", theme);
+  }, [theme]);
+
+  const toggleTheme = () => {
+    setTheme((current) => current === "dark" ? "light" : "dark");
+  };
+
+  useEffect(() => {
     const icons = document.querySelectorAll('link[rel="icon"]');
-    if (!storefrontContent?.logoImage) {
+    const logoImage = theme === "dark"
+      ? storefrontContent?.logoImageDark || storefrontContent?.logoImageLight || storefrontContent?.logoImage
+      : storefrontContent?.logoImageLight || storefrontContent?.logoImage;
+    if (!logoImage) {
       icons.forEach((icon) => icon.remove());
       return;
     }
     const icon = icons[0] || document.createElement("link");
     icon.rel = "icon";
-    icon.href = storefrontContent.logoImage;
+    icon.href = logoImage;
     if (!icon.isConnected) document.head.appendChild(icon);
     icons.forEach((existingIcon) => {
       if (existingIcon !== icon) existingIcon.remove();
     });
-  }, [storefrontContent?.logoImage]);
+  }, [storefrontContent?.logoImage, storefrontContent?.logoImageDark, storefrontContent?.logoImageLight, theme]);
 
   useEffect(() => {
     let mounted = true;
@@ -617,6 +636,8 @@ const ShopContextProvider = (props) => {
     backendUrl,
     platformFeatures,
     storefrontContent,
+    theme,
+    toggleTheme,
     setStorefrontContent,
     setToken,
     token,

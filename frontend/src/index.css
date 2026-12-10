@@ -30,6 +30,20 @@ a.active hr {
   --storefront-section-gutter: clamp(1rem, 3.5vw, 3rem);
 }
 
+:root[data-theme="dark"] {
+  color: #f2efe8;
+  background: #11120f;
+  --ink: #f2efe8;
+  --paper: #11120f;
+  --white: #1b1d19;
+  --stone: #292b26;
+  --line: #393b35;
+  --muted: #b8b4aa;
+  --accent: #e16d52;
+  --accent-hover: #ef8066;
+  color-scheme: dark;
+}
+
 body {
   margin: 0;
   min-width: 0;
@@ -69,6 +83,40 @@ textarea:focus-visible {
 
 .fashion-shell {
   background: var(--paper);
+}
+
+[data-theme="dark"] .fashion-shell {
+  color: var(--ink);
+}
+
+[data-theme="dark"] .bg-white,
+[data-theme="dark"] .bg-\[\#fffefa\],
+[data-theme="dark"] .bg-\[\#ffffff\] {
+  background-color: var(--white) !important;
+}
+
+[data-theme="dark"] .bg-stone-100,
+[data-theme="dark"] .bg-stone-50,
+[data-theme="dark"] .bg-gray-50,
+[data-theme="dark"] .bg-slate-50,
+[data-theme="dark"] .bg-slate-100 {
+  background-color: #20221d !important;
+}
+
+[data-theme="dark"] .text-gray-500,
+[data-theme="dark"] .text-gray-600,
+[data-theme="dark"] .text-gray-700,
+[data-theme="dark"] .text-slate-500,
+[data-theme="dark"] .text-slate-600,
+[data-theme="dark"] .text-slate-700 {
+  color: #bbb7ae !important;
+}
+
+[data-theme="dark"] .border-gray-100,
+[data-theme="dark"] .border-gray-200,
+[data-theme="dark"] .border-slate-200,
+[data-theme="dark"] .border-slate-300 {
+  border-color: var(--line) !important;
 }
 
 .storefront-main {
@@ -154,6 +202,16 @@ textarea:focus-visible {
   white-space: nowrap;
 }
 
+[data-theme="dark"] .announcement-bar {
+  background: #f2efe8;
+  color: #11120f;
+  border-bottom: 1px solid #d8d4ca;
+}
+
+[data-theme="dark"] .announcement-bar b {
+  color: var(--accent-hover);
+}
+
 .announcement-track {
   animation: announcement-marquee 22s linear infinite;
   display: flex;
@@ -195,11 +253,15 @@ textarea:focus-visible {
 .storefront-nav {
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
-  background: rgb(248 247 244 / 80%);
+  background: rgb(248 247 244 / 56%);
   position: sticky;
   top: 0;
   transition: box-shadow 180ms ease;
   z-index: 40;
+}
+
+[data-theme="dark"] .storefront-nav {
+  background: rgb(17 18 15 / 62%);
 }
 
 .storefront-nav.is-scrolled {

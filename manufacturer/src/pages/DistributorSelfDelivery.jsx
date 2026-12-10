@@ -46,6 +46,15 @@ const formatNcmAttemptResult = (attempt) => {
   return `Attempt ${attempt.attemptNumber} · ${attempt.result}${attempt.httpStatus ? ` · HTTP ${attempt.httpStatus}` : ""}`;
 };
 
+const formatNcmStatusEvent = (event) => {
+  const metadata = event.metadata || {};
+  return {
+    status: metadata.status || metadata.event || event.eventType.replace(/^NCM_(RETURN|REPLACEMENT)_/, "").replaceAll("_", " "),
+    timestamp: metadata.timestamp || metadata.occurredAt || event.occurredAt,
+    source: metadata.source || event.actorRole || "NCM",
+  };
+};
+
 const DistributorSelfDelivery = () => {
   const { token, manufacturer: distributor } = useManufacturer();
   const [orders, setOrders] = useState([]);
@@ -719,6 +728,10 @@ const DistributorSelfDelivery = () => {
                 </div>
                 {request.deliveryRoute === "NCM" && (() => {
                   const latestAttempt = request.ncmAttempts?.[0];
+                  const ncmStatusEvents = (request.events || []).filter((event) =>
+                    event.eventType.startsWith("NCM_") ||
+                    event.eventType === "DISTRIBUTOR_NCM_RETURN_INSPECTED"
+                  );
                   return (
                     <div className="mt-3 rounded-lg border border-blue-200 bg-blue-50 p-2 text-[10px] text-blue-950">
                       <p className="font-bold">NCM return record</p>
@@ -734,6 +747,35 @@ const DistributorSelfDelivery = () => {
                               <div key={attempt.id}>
                                 <p>{formatNcmAttemptResult(attempt)} · {formatDate(attempt.startedAt)}</p>
                                 {attempt.errorMessage && <p className="text-rose-800">{attempt.errorMessage}</p>}
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      )}
+                      {ncmStatusEvents.length > 0 && (
+                        <details className="mt-1">
+                          <summary className="cursor-pointer font-bold">NCM status history ({ncmStatusEvents.length})</summary>
+                          <div className="mt-1 space-y-1">
+                            {ncmStatusEvents.map((event) => {
+                              const status = formatNcmStatusEvent(event);
+                              return (
+                                <div key={event.id}>
+                                  <p>{status.status} · {formatDate(status.timestamp)} · {status.source}</p>
+                                  {event.reason && <p className="text-rose-800">{event.reason}</p>}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </details>
+                      )}
+                      {request.ncmStatusHistory?.length > 0 && (
+                        <details className="mt-1">
+                          <summary className="cursor-pointer font-bold">Raw NCM status history ({request.ncmStatusHistory.length})</summary>
+                          <div className="mt-1 space-y-1">
+                            {request.ncmStatusHistory.map((entry) => (
+                              <div key={entry.id}>
+                                <p>{entry.status || entry.event || "Unknown status"} · {entry.leg} · {formatDate(entry.occurredAt)} · {entry.source}</p>
+                                <pre className="mt-1 whitespace-pre-wrap break-all">{JSON.stringify(entry.rawJson, null, 2)}</pre>
                               </div>
                             ))}
                           </div>
@@ -950,6 +992,10 @@ const DistributorSelfDelivery = () => {
                 )) &&
                 (!isNcmDowngradeRefund || verifiedDowngradeRefund);
               const latestNcmAttempt = request.ncmAttempts?.[0];
+              const ncmStatusEvents = (request.events || []).filter((event) =>
+                event.eventType.startsWith("NCM_") ||
+                event.eventType === "DISTRIBUTOR_RETURN_INSPECTED"
+              );
               const savedPackageDetails = latestNcmAttempt?.requestJson?.distributorPackageDetails;
               const returnInspectionEvent = [...(request.events || [])].reverse().find((event) =>
                 event.eventType === "DISTRIBUTOR_NCM_RETURN_INSPECTED",
@@ -1000,6 +1046,35 @@ const DistributorSelfDelivery = () => {
                             <div key={attempt.id}>
                               <p>{formatNcmAttemptResult(attempt)} · {formatDate(attempt.startedAt)}</p>
                               {attempt.errorMessage && <p className="text-rose-800">{attempt.errorMessage}</p>}
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    )}
+                    {ncmStatusEvents.length > 0 && (
+                      <details className="mt-1">
+                        <summary className="cursor-pointer font-bold">NCM status history ({ncmStatusEvents.length})</summary>
+                        <div className="mt-1 space-y-1">
+                          {ncmStatusEvents.map((event) => {
+                            const status = formatNcmStatusEvent(event);
+                            return (
+                              <div key={event.id}>
+                                <p>{status.status} · {formatDate(status.timestamp)} · {status.source}</p>
+                                {event.reason && <p className="text-rose-800">{event.reason}</p>}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </details>
+                    )}
+                    {request.ncmStatusHistory?.length > 0 && (
+                      <details className="mt-1">
+                        <summary className="cursor-pointer font-bold">Raw NCM status history ({request.ncmStatusHistory.length})</summary>
+                        <div className="mt-1 space-y-1">
+                          {request.ncmStatusHistory.map((entry) => (
+                            <div key={entry.id}>
+                              <p>{entry.status || entry.event || "Unknown status"} · {entry.leg} · {formatDate(entry.occurredAt)} · {entry.source}</p>
+                              <pre className="mt-1 whitespace-pre-wrap break-all">{JSON.stringify(entry.rawJson, null, 2)}</pre>
                             </div>
                           ))}
                         </div>
@@ -1132,7 +1207,7 @@ const DistributorSelfDelivery = () => {
                     {updatingId === request.id ? "Updating..." : "Dispatch reserved replacement"}
                   </button>
                 )}
-                {!isNcmExchange && request.replacementStatus === "DISPATCHED" && (
+                {request.replacementStatus === "DISPATCHED" && !isNcmExchange && (
                   <button
                     type="button"
                     onClick={() => handleExchangeAction(request, "DELIVER")}
@@ -1140,6 +1215,16 @@ const DistributorSelfDelivery = () => {
                     className="mt-3 rounded-lg bg-emerald-700 px-3 py-2 text-[10px] font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
                   >
                     {updatingId === request.id ? "Updating..." : "Mark replacement delivered"}
+                  </button>
+                )}
+                {isNcmExchange && request.replacementStatus === "DELIVERED" && !request.replacementDeliveredAt && (
+                  <button
+                    type="button"
+                    onClick={() => handleExchangeAction(request, "DELIVER")}
+                    disabled={updatingId === request.id}
+                    className="mt-3 rounded-lg bg-emerald-700 px-3 py-2 text-[10px] font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                  >
+                    {updatingId === request.id ? "Updating..." : "Confirm NCM replacement delivered"}
                   </button>
                 )}
               </article>
