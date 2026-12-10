@@ -671,6 +671,24 @@ export const listManufacturerCustomerReturns = ({ manufacturerId, distributorId 
     where,
     include: {
       events: { orderBy: { occurredAt: "asc" } },
+      ncmAttempts: {
+        where: { operation: { in: ["CREATE_RETURN_ORDER", "MARK_ORDER_FOR_RETURN"] } },
+        orderBy: { startedAt: "desc" },
+        take: 5,
+        select: {
+          id: true,
+          operation: true,
+          attemptNumber: true,
+          requestJson: true,
+          responseJson: true,
+          result: true,
+          httpStatus: true,
+          errorCode: true,
+          errorMessage: true,
+          startedAt: true,
+          finishedAt: true,
+        },
+      },
       distributorCashEvents: {
         where: { eventType: "CUSTOMER_REFUND" },
         orderBy: { occurredAt: "desc" },
