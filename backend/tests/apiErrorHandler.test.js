@@ -5,6 +5,16 @@ import { createApiErrorHandler } from "../middleware/apiErrorHandler.js";
 const createResponse = () => ({
   statusCode: 200,
   body: null,
+  headers: {},
+  vary(value) {
+    const existing = this.headers.Vary;
+    this.headers.Vary = existing ? `${existing}, ${value}` : value;
+    return this;
+  },
+  set(headers) {
+    Object.assign(this.headers, headers);
+    return this;
+  },
   status(statusCode) {
     this.statusCode = statusCode;
     return this;
@@ -36,6 +46,10 @@ test("CORS rejection is logged and returned as a correlated 403, not a 500", () 
   assert.equal(response.statusCode, 403);
   assert.equal(response.body.code, "CORS_ORIGIN_DENIED");
   assert.equal(response.body.correlationId, "req-123");
+  assert.equal(response.headers.Vary, "Origin");
+  assert.equal(response.headers["Cache-Control"], "no-store, private, max-age=0");
+  assert.equal(response.headers["CDN-Cache-Control"], "no-store");
+  assert.equal(response.headers["Surrogate-Control"], "no-store");
   assert.equal(warnings.length, 1);
 });
 
