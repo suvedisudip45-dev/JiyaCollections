@@ -147,13 +147,13 @@ const Navbar = () => {
         {logoImage
           ? <img src={logoImage} className="w-20 min-[320px]:w-28 sm:w-36" alt={storeName} />
           : <span className="max-w-[38vw] truncate font-display text-base font-bold tracking-tight text-[var(--ink)] sm:max-w-none sm:text-xl">{storeName}</span>}
-        <span className="hidden border-l border-[#c9c6bc] pl-3 text-[10px] font-semibold uppercase tracking-[0.18em] text-[#77776e] sm:block">
+        <span className="hidden border-l border-[var(--line)] pl-3 text-[10px] font-semibold uppercase tracking-[0.18em] text-[var(--muted)] sm:block">
           Kathmandu / Nepal
         </span>
       </Link>
 
       {/* Desktop Navigation Links */}
-      <ul className="hidden gap-4 text-[11px] font-bold uppercase tracking-[0.12em] text-[var(--muted)] xl:flex">
+      <ul className="hidden gap-4 text-[11px] font-bold uppercase tracking-[0.12em] text-[var(--ink)] xl:flex">
         {categoryLinks.map((group) => (
           <li
             key={group.name}
@@ -170,7 +170,7 @@ const Navbar = () => {
             <NavLink
               to={`/shop?category=${encodeURIComponent(group.name)}`}
               aria-expanded={activeDesktopCategory === group.name}
-              className="block whitespace-nowrap py-2 transition-colors hover:text-[var(--ink)] focus:text-[var(--ink)]"
+              className="block whitespace-nowrap py-2 transition-colors hover:text-[var(--accent)] focus:text-[var(--accent)]"
             >
               {group.name.toUpperCase()}
             </NavLink>
@@ -193,12 +193,12 @@ const Navbar = () => {
             </div>
           </li>
         ))}
-        <NavLink to="/shop?category=Unisex" className="whitespace-nowrap py-2 font-extrabold text-[var(--accent)] transition-colors hover:text-[var(--ink)]">
+        <NavLink to="/shop?category=Unisex" className="whitespace-nowrap py-2 font-extrabold text-[var(--accent)] transition-colors hover:text-[var(--accent-hover)]">
           Unisex
         </NavLink>
-        <NavLink to="/collections" className="whitespace-nowrap py-2 transition-colors hover:text-[var(--ink)]">Collections</NavLink>
-        <NavLink to="/shop?featured=new" className="py-2 transition-colors hover:text-[var(--ink)]">New Arrivals</NavLink>
-        <NavLink to="/shop?featured=bestseller" className="py-2 transition-colors hover:text-[var(--ink)]">Best Sellers</NavLink>
+        <NavLink to="/collections" className="whitespace-nowrap py-2 transition-colors hover:text-[var(--accent)]">Collections</NavLink>
+        <NavLink to="/shop?featured=new" className="py-2 transition-colors hover:text-[var(--accent)]">New Arrivals</NavLink>
+        <NavLink to="/shop?featured=bestseller" className="py-2 transition-colors hover:text-[var(--accent)]">Best Sellers</NavLink>
       </ul>
 
       <div className="z-10 flex items-center gap-1 sm:gap-3">
@@ -349,10 +349,10 @@ const Navbar = () => {
           <Link onClick={() => setVisible(false)} to="/collections" className="min-h-14 border-b border-[var(--line)] px-5 py-5 text-sm font-bold uppercase tracking-[0.08em] text-[var(--ink)]">
             Collections
           </Link>
-          <Link onClick={() => setVisible(false)} to="/shop?featured=bestseller" className="border-b border-[var(--line)] px-5 py-5 text-sm font-medium uppercase tracking-[0.08em] text-[var(--muted)]">
+          <Link onClick={() => setVisible(false)} to="/shop?featured=bestseller" className="border-b border-[var(--line)] px-5 py-5 text-sm font-medium uppercase tracking-[0.08em] text-[var(--ink)] transition-colors hover:text-[var(--accent)]">
             Best sellers
           </Link>
-          <Link onClick={() => setVisible(false)} to="/wishlist" className="min-h-14 border-b border-[var(--line)] px-5 py-5 text-sm font-medium uppercase tracking-[0.08em] text-[var(--muted)]">
+          <Link onClick={() => setVisible(false)} to="/wishlist" className="min-h-14 border-b border-[var(--line)] px-5 py-5 text-sm font-medium uppercase tracking-[0.08em] text-[var(--ink)] transition-colors hover:text-[var(--accent)]">
             Wishlist
           </Link>
         </div>

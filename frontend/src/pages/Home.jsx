@@ -7,6 +7,7 @@ import CategoryShowcase from "../components/CategoryShowcase";
 import OurPolicy from "../components/OurPolicy";
 import ProductRail from "../components/ProductRail";
 import { Link } from "react-router-dom";
+import { ArrowRight } from "lucide-react";
 import { ShopContext } from "../context/ShopContext";
 import { DEFAULT_STOREFRONT_CONTENT, getStorefrontName } from "../constants/storefrontContent";
 import { assets, products as bundledProducts } from "../assets/assets";
@@ -320,43 +321,60 @@ const Home = () => {
       </section>
 
       {featuredCollections.length > 0 && (
-        <section className="storefront-section py-8 sm:py-12">
-          <div className="mb-5 flex items-end justify-between gap-4">
-            <div>
-              <p className="eyebrow mb-2">Limited edits</p>
-              <h2 className="text-2xl font-bold tracking-tight text-[var(--ink)] sm:text-3xl">Featured collections</h2>
-            </div>
-            <Link to="/collections" className="text-xs font-bold uppercase tracking-[0.12em] text-[var(--ink)] hover:text-[var(--accent)]">
-              View all
-            </Link>
-          </div>
-          <div className="grid gap-4 md:grid-cols-3">
-            {featuredCollections.map((collection) => (
-              <Link
-                key={collection.id}
-                to={`/collections/${collection.slug}`}
-                className="group relative flex min-h-64 overflow-hidden rounded-2xl bg-stone-300"
-              >
-                {(collection.cardImage || collection.bannerImage) && (
-                  <img
-                    src={collection.cardImage || collection.bannerImage}
-                    alt=""
-                    loading="lazy"
-                    className="absolute inset-0 h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
-                  />
-                )}
-                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/10 to-transparent" />
-                <div className="relative z-10 mt-auto p-5 text-white">
-                  <p className="text-[9px] font-bold uppercase tracking-[0.16em] text-white/75">
-                    {collection.type === "COLLABORATION" ? "Collaboration" : collection.type === "HANDMADE" ? "Handmade" : "Curated edit"}
-                  </p>
-                  <h3 className="mt-1 text-xl font-bold">{collection.name}</h3>
-                  <span className="mt-2 inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-[0.12em]">
-                    Explore <span aria-hidden="true">→</span>
-                  </span>
-                </div>
+        <section className="py-8 sm:py-12">
+          <div className="home-product-content">
+            <div className="mb-5 flex items-end justify-between gap-4 sm:mb-6">
+              <div>
+                <p className="eyebrow mb-2">Limited edits</p>
+                <h2 className="text-2xl font-bold tracking-tight text-[var(--ink)] sm:text-3xl">Featured collections</h2>
+              </div>
+              <Link to="/collections" className="shrink-0 text-xs font-bold uppercase tracking-[0.12em] text-[var(--ink)] transition-colors hover:text-[var(--accent)]">
+                View all
               </Link>
-            ))}
+            </div>
+            <div className={`grid gap-4 sm:gap-5 ${featuredCollections.length === 1 ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"}`}>
+              {featuredCollections.map((collection) => {
+                const isSingleFeatured = featuredCollections.length === 1;
+                const image = collection.cardImage || collection.bannerImage;
+                const collectionType = collection.type === "COLLABORATION"
+                  ? "Collaboration"
+                  : collection.type === "HANDMADE" ? "Handmade" : "Curated edit";
+                return (
+                  <Link
+                    key={collection.id}
+                    to={`/collections/${collection.slug}`}
+                    className={`group relative isolate flex overflow-hidden rounded-2xl bg-stone-800 text-white shadow-sm ring-1 ring-black/5 transition duration-300 hover:-translate-y-1 hover:shadow-xl ${isSingleFeatured ? "min-h-[19rem] aspect-[4/3] sm:min-h-[22rem] sm:aspect-[16/7]" : "min-h-[19rem] aspect-[4/3]"}`}
+                  >
+                    {image && (
+                      <img
+                        src={image}
+                        alt=""
+                        loading="lazy"
+                        className="absolute inset-0 h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.04]"
+                      />
+                    )}
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-black/5 transition-colors duration-300 group-hover:from-black/90" />
+                    <div className="absolute inset-0 bg-gradient-to-r from-black/25 via-transparent to-transparent opacity-70" />
+                    <div className={`relative z-10 mt-auto w-full p-5 sm:p-7 ${isSingleFeatured ? "sm:p-9 lg:p-11" : ""}`}>
+                      <span className="inline-flex rounded-full border border-white/35 bg-black/15 px-3 py-1 text-[9px] font-bold uppercase tracking-[0.16em] text-white/90 backdrop-blur-sm">
+                        {collectionType}
+                      </span>
+                      <h3 className={`mt-3 max-w-3xl font-bold tracking-tight text-white ${isSingleFeatured ? "text-3xl sm:text-4xl lg:text-5xl" : "text-2xl sm:text-3xl"}`}>
+                        {collection.name}
+                      </h3>
+                      {collection.description && (
+                        <p className={`mt-2 line-clamp-2 max-w-2xl text-sm leading-6 text-white/80 ${isSingleFeatured ? "sm:text-base" : ""}`}>
+                          {collection.description}
+                        </p>
+                      )}
+                      <span className="mt-5 inline-flex items-center gap-2 rounded-full bg-white px-4 py-2.5 text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--ink)] transition-colors group-hover:bg-[var(--accent)] group-hover:text-white">
+                        Explore collection <ArrowRight size={14} aria-hidden="true" />
+                      </span>
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
           </div>
         </section>
       )}
