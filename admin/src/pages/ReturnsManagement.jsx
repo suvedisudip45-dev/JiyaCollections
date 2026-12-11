@@ -6,6 +6,7 @@ import { toast } from "react-toastify";
 import { backendUrl, currency } from "../App";
 import ExchangeRequestsPanel from "../components/ExchangeRequestsPanel";
 import CustomerReturnRequestsPanel from "../components/CustomerReturnRequestsPanel";
+import ManufacturerDamageClaimsPanel from "../components/ManufacturerDamageClaimsPanel";
 import Pagination from "../components/Pagination";
 import { usePermissions } from "../auth/PermissionsContext";
 import {
@@ -629,6 +630,16 @@ const ReturnsManagement = ({ token }) => {
           >
             Customer Exchanges
           </button>
+          <button
+            onClick={() => setActiveTab("DAMAGE_CLAIMS")}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-colors ${
+              activeTab === "DAMAGE_CLAIMS"
+                ? "bg-amber-800 text-white shadow-xs"
+                : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+            }`}
+          >
+            Manufacturer Damage Claims
+          </button>
         </div>
 
         {activeTab === "CUSTOMER" && (
@@ -663,7 +674,9 @@ const ReturnsManagement = ({ token }) => {
           <CustomerReturnRequestsPanel token={token} />
         )}
 
-        {activeTab === "EXCHANGE" ? (
+        {activeTab === "DAMAGE_CLAIMS" ? (
+          <ManufacturerDamageClaimsPanel token={token} />
+        ) : activeTab === "EXCHANGE" ? (
           <ExchangeRequestsPanel token={token} />
         ) : activeTab === "CUSTOMER" ? (
           customerReturnView === "ACCOUNTING" ? <div className="mt-4 space-y-2">

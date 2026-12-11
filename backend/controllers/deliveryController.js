@@ -24,6 +24,7 @@ import {
 import { requestAccountingActionApproval } from "../services/accountingActionApprovalService.js";
 import { applyNcmStockTransferWebhook } from "./stockTransferController.js";
 import { validateCodTransferBankDetails } from "../services/ncmClient.js";
+import { uploadEvidenceImage } from "../utils/evidenceImageUpload.js";
 
 
 const webhookSecret = process.env.NCM_WEBHOOK_SECRET || "";
@@ -561,7 +562,50 @@ export const adminListDeliveries = async (req, res) => {
     }),
     prisma.deliveryOrder.count({ where }),
   ]);
-  res.json(paginatedResponse("deliveries", deliveries, pagination, total));
+  const orderIds = [...new Set(deliveries.map(({ orderId }) => orderId).filter(Boolean))];
+  const [returns, exchanges] = orderIds.length
+    ? await Promise.all([
+      prisma.customerReturn.findMany({
+        where: {
+          orderId: { in: orderIds },
+          deliveryRoute: "NCM",
+          requestKey: { not: null },
+          ncmReturnOrderId: { not: null },
+        },
+        select: {
+          id: true,
+          orderId: true,
+          ncmReturnOrderId: true,
+          lifecycleStatus: true,
+        },
+        orderBy: { createdAt: "desc" },
+      }),
+      prisma.orderExchangeRequest.findMany({
+        where: {
+          orderId: { in: orderIds },
+          deliveryRoute: "NCM",
+          ncmReturnOrderId: { not: null },
+          ncmReplacementOrderId: { not: null },
+        },
+        select: {
+          id: true,
+          orderId: true,
+          ncmReturnOrderId: true,
+          ncmReplacementOrderId: true,
+          status: true,
+        },
+        orderBy: { createdAt: "desc" },
+      }),
+    ])
+    : [[], []];
+  const returnsByOrderId = new Map(returns.map((record) => [record.orderId, record]));
+  const exchangesByOrderId = new Map(exchanges.map((record) => [record.orderId, record]));
+  const enrichedDeliveries = deliveries.map((delivery) => ({
+    ...delivery,
+    relatedReturn: returnsByOrderId.get(delivery.orderId) || null,
+    relatedExchange: exchangesByOrderId.get(delivery.orderId) || null,
+  }));
+  res.json(paginatedResponse("deliveries", enrichedDeliveries, pagination, total));
 };
 
 export const getRecentSystemLogs = async (_req, res) => {
@@ -747,6 +791,7 @@ export const adminConfirmSettlement = async (req, res) => {
     settlementId,
     financialAccountId,
     reference,
+    evidenceUrl,
     notes,
     actualNetDeposit,
     varianceType,
@@ -767,6 +812,7 @@ export const adminConfirmSettlement = async (req, res) => {
         settlementIds: ids,
         financialAccountId,
         reference,
+        evidenceUrl,
         notes,
         actualNetDeposit,
         varianceType,
@@ -800,6 +846,23 @@ export const adminConfirmSettlement = async (req, res) => {
       success: false,
       code: error.code || "NCM_SETTLEMENT_ERROR",
       message: error.message || "Failed to confirm COD settlement.",
+    });
+  }
+};
+
+export const adminUploadNcmSettlementEvidence = async (req, res) => {
+  let uploadedEvidence;
+  try {
+    if (!req.file) {
+      return res.status(400).json({ success: false, message: "Choose a bank evidence image." });
+    }
+    uploadedEvidence = await uploadEvidenceImage(req.file, "aama_financial_evidence/ncm_settlement");
+    return res.json({ success: true, evidenceUrl: uploadedEvidence.secure_url });
+  } catch (error) {
+    return res.status(502).json({
+      success: false,
+      message: error.message || "Unable to upload NCM bank evidence.",
+      code: "NCM_SETTLEMENT_EVIDENCE_UPLOAD_FAILED",
     });
   }
 };

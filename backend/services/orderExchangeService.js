@@ -912,6 +912,7 @@ export const listCustomerExchangeRequests = ({ customerId, orderId }) => prisma.
     ncmReturnCharge: true,
     ncmReplacementCharge: true,
     ncmTotalCharge: true,
+    ncmChargeSource: true,
     ncmChargePayer: true,
     replacementStockReservedAt: true,
     replacementStockReleasedAt: true,
@@ -2085,8 +2086,8 @@ export const submitApprovedExchange = async (
       replacementOrderDetailAfterNormalizationError: normalizedWaybills.replacementDetail.status === "rejected" ? getNcmErrorMessage(normalizedWaybills.replacementDetail.reason) : null,
       replacementItemVerification: replacementVerification,
     };
-    const verifiedReturnCharge = normalizedWaybills.returnCharge ?? createdExchange.returnCharge ?? null;
-    const verifiedReplacementCharge = normalizedWaybills.replacementCharge ?? createdExchange.replacementCharge ?? null;
+    const verifiedReturnCharge = normalizedWaybills.returnCharge;
+    const verifiedReplacementCharge = normalizedWaybills.replacementCharge;
     const verifiedTotalCharge = verifiedReturnCharge !== null && verifiedReplacementCharge !== null
       ? Number((verifiedReturnCharge + verifiedReplacementCharge).toFixed(2))
       : null;
@@ -2113,6 +2114,7 @@ export const submitApprovedExchange = async (
           ncmReturnCharge: verifiedReturnCharge,
           ncmReplacementCharge: verifiedReplacementCharge,
           ncmTotalCharge: verifiedTotalCharge,
+          ncmChargeSource: verifiedTotalCharge !== null ? "NCM_ORDER_DETAIL" : null,
           ncmChargePayer: "MERCHANT",
           ncmSubmissionError: verificationStatus === "VERIFIED"
             ? null
@@ -2167,6 +2169,7 @@ export const submitApprovedExchange = async (
             ncmReturnCharge: createdExchange.returnCharge,
             ncmReplacementCharge: createdExchange.replacementCharge,
             ncmTotalCharge: createdExchange.totalCharge,
+            ncmChargeSource: null,
             ncmChargePayer: "MERCHANT",
             ncmSubmissionError: errorMessage,
           },
@@ -2590,6 +2593,7 @@ export const registerNcmExchangeWaybills = async ({
           ncmReturnCharge: returnCharge,
           ncmReplacementCharge: replacementCharge,
           ncmTotalCharge: totalCharge,
+          ncmChargeSource: totalCharge !== null ? "NCM_ORDER_DETAIL" : null,
           ncmChargePayer: "MERCHANT",
           ncmSubmissionError: null,
         },

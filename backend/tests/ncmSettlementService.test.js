@@ -9,6 +9,11 @@ import {
   summarizeNcmSettlementTotals,
 } from "../services/ncmSettlementService.js";
 
+const confirmWithEvidence = (options) => confirmNcmSettlementBatch({
+  evidenceUrl: "https://example.com/ncm-bank-evidence.jpg",
+  ...options,
+});
+
 const makeHarness = ({
   settlements,
   exchangeRequests = [],
@@ -307,13 +312,23 @@ test("NCM settlement candidates are date-filtered and paginated for manual selec
     },
     orderExchangeRequest: { findMany: async () => [] },
     accountingDocument: { findMany: async () => [] },
+    customerReturn: {
+      findMany: async () => [{
+        id: "return-b",
+        orderId: "order-b",
+        ncmReturnOrderId: 501,
+      }],
+    },
   });
 
   assert.equal(deliveryFilter.state, "DELIVERED");
+  assert.equal(deliveryFilter.ncmPaymentStatus, "COMPLETED");
   assert.ok(deliveryFilter.deliveredAt.gte instanceof Date);
   assert.ok(deliveryFilter.deliveredAt.lt instanceof Date);
   assert.deepEqual(result.candidates.map(({ id }) => id), ["settlement-b"]);
   assert.equal(result.candidates[0].calculatedNetDeposit, "460.00");
+  assert.equal(result.candidates[0].returnRequestId, "return-b");
+  assert.equal(result.candidates[0].returnNcmOrderId, 501);
   assert.deepEqual(result.pagination, { page: 2, limit: 1, total: 2, pages: 2 });
 });
 
@@ -329,6 +344,7 @@ test("NCM settlement candidates include delivered exchange COD receivables by re
       findMany: async () => [{
         id: "exchange-1",
         orderId: "order-1",
+        ncmReturnOrderId: 98764,
         ncmReplacementOrderId: 98765,
         replacementDeliveredAt: exchangeDate,
         priceDifferenceCodAmount: "200.00",
@@ -350,6 +366,9 @@ test("NCM settlement candidates include delivered exchange COD receivables by re
   assert.equal(result.candidates[0].candidateType, "EXCHANGE_COD");
   assert.equal(result.candidates[0].id, "exchange-cod:exchange-1");
   assert.equal(result.candidates[0].ncmOrderId, 98765);
+  assert.equal(result.candidates[0].exchangeRequestId, "exchange-1");
+  assert.equal(result.candidates[0].returnNcmOrderId, 98764);
+  assert.equal(result.candidates[0].replacementNcmOrderId, 98765);
   assert.equal(result.candidates[0].codAmount, "200.00");
   assert.equal(result.candidates[0].calculatedNetDeposit, "200.00");
 });
@@ -390,7 +409,7 @@ test("NCM batch history bounds resolution details but derives remaining variance
 
 test("NCM batch posts a net receipt once and atomically claims and links every order", async () => {
   const harness = makeHarness({ settlements: sampleSettlements() });
-  const result = await confirmNcmSettlementBatch({
+  const result = await confirmWithEvidence({
     settlementIds: ["set-2", "set-1"],
     financialAccountId: "treasury-1",
     actualNetDeposit: "1365.00",
@@ -462,7 +481,7 @@ test("NCM batch matches exchange COD directly with regular delivery remittances"
     }],
   });
   const allocated = [];
-  const result = await confirmNcmSettlementBatch({
+  const result = await confirmWithEvidence({
     settlementIds: ["set-1", "exchange-cod:exchange-1"],
     financialAccountId: "treasury-1",
     actualNetDeposit: "1100.00",
@@ -493,13 +512,38 @@ test("NCM batch matches exchange COD directly with regular delivery remittances"
 
 test("NCM batch refuses to substitute the expected remittance for an actual deposit", async () => {
   const harness = makeHarness({ settlements: sampleSettlements() });
-  await assert.rejects(() => confirmNcmSettlementBatch({
+  await assert.rejects(() => confirmWithEvidence({
     settlementIds: ["set-1"],
     financialAccountId: "treasury-1",
+    reference: "BANK-REF-NO-DEPOSIT",
     client: harness.client,
   }), (error) => error.code === "INVALID_NET_DEPOSIT");
   assert.equal(harness.state.cashCreates.length, 0);
   assert.equal(harness.state.batchCreates.length, 0);
+});
+
+test("NCM batch requires uploaded bank evidence before recording remittance", async () => {
+  const harness = makeHarness({ settlements: sampleSettlements() });
+  await assert.rejects(() => confirmNcmSettlementBatch({
+    settlementIds: ["set-1"],
+    financialAccountId: "treasury-1",
+    actualNetDeposit: "910.00",
+    reference: "BANK-REF-EVIDENCE",
+    client: harness.client,
+  }), (error) => error.code === "NCM_BANK_EVIDENCE_REQUIRED");
+  assert.equal(harness.state.cashCreates.length, 0);
+});
+
+test("NCM batch requires a bank reference before recording remittance", async () => {
+  const harness = makeHarness({ settlements: sampleSettlements() });
+  await assert.rejects(() => confirmNcmSettlementBatch({
+    settlementIds: ["set-1"],
+    financialAccountId: "treasury-1",
+    actualNetDeposit: "910.00",
+    evidenceUrl: "https://example.com/ncm-bank-evidence.jpg",
+    client: harness.client,
+  }), (error) => error.code === "NCM_BANK_REFERENCE_REQUIRED");
+  assert.equal(harness.state.cashCreates.length, 0);
 });
 
 test("NCM remittance aggregation preserves fractional NPR amounts as decimal strings", async () => {
@@ -516,10 +560,11 @@ test("NCM remittance aggregation preserves fractional NPR amounts as decimal str
       journalEntryId: null,
     }],
   });
-  const result = await confirmNcmSettlementBatch({
+  const result = await confirmWithEvidence({
     settlementIds: ["fractional"],
     financialAccountId: "treasury-1",
     actualNetDeposit: "95.25",
+    reference: "BANK-REF-FRACTIONAL",
     client: harness.client,
     settlementPoster: async (settlement) => {
       assert.equal(settlement.codCollected, "100.35");
@@ -536,7 +581,7 @@ test("NCM remittance aggregation preserves fractional NPR amounts as decimal str
 
 test("NCM batch execution supports the approval service transaction client", async () => {
   const harness = makeHarness({ settlements: sampleSettlements() });
-  const result = await confirmNcmSettlementBatch({
+  const result = await confirmWithEvidence({
     settlementIds: ["set-1", "set-2"],
     financialAccountId: "treasury-1",
     actualNetDeposit: "1365.00",
@@ -566,10 +611,11 @@ test("NCM discount reduces the carrier fee deduction without changing COD collec
       journalEntryId: null,
     }],
   });
-  const result = await confirmNcmSettlementBatch({
+  const result = await confirmWithEvidence({
     settlementIds: ["discounted"],
     financialAccountId: "treasury-1",
     actualNetDeposit: "1375.80",
+    reference: "BANK-REF-DISCOUNT",
     client: harness.client,
     settlementPoster: async (settlement) => {
       harness.state.journals.push(settlement);
@@ -592,16 +638,17 @@ test("NCM batch idempotency returns prior receipt and does not post cash twice",
     settlementIds: ["set-1", "set-2"],
     financialAccountId: "treasury-1",
     actualNetDeposit: "1365.00",
+    reference: "BANK-REF-IDEMPOTENCY",
     client: firstHarness.client,
     settlementPoster: async () => ({ id: "journal-1" }),
     carrierFeeAccrualPoster: async () => ({ id: "fee-journal-1" }),
   };
-  const first = await confirmNcmSettlementBatch(options);
-  const replay = await confirmNcmSettlementBatch(options);
+  const first = await confirmWithEvidence(options);
+  const replay = await confirmWithEvidence(options);
   assert.equal(first.alreadyProcessed, false);
   assert.equal(replay.alreadyProcessed, true);
   assert.equal(firstHarness.state.cashCreates.length, 1);
-  await assert.rejects(() => confirmNcmSettlementBatch({
+  await assert.rejects(() => confirmWithEvidence({
     ...options,
     actualNetDeposit: "1364.99",
   }), (error) => error.code === "NCM_SETTLEMENT_ALREADY_PROCESSED");
@@ -621,10 +668,11 @@ test("NCM settlements can be batched again after the prior batch was corrected",
       amount: "1365.00",
     },
   });
-  const result = await confirmNcmSettlementBatch({
+  const result = await confirmWithEvidence({
     settlementIds: ids,
     financialAccountId: "treasury-1",
     actualNetDeposit: "1365.00",
+    reference: "BANK-REF-RETRY",
     client: harness.client,
     settlementPoster: async () => ({ id: "journal-retry" }),
     carrierFeeAccrualPoster: async () => ({ id: "fee-journal-retry" }),
@@ -637,20 +685,22 @@ test("NCM settlements can be batched again after the prior batch was corrected",
 
 test("NCM batch rejects non-open rows and fees that exceed remittance", async () => {
   const closed = makeHarness({ settlements: [{ ...sampleSettlements()[0], settlementState: "SETTLED" }] });
-  await assert.rejects(() => confirmNcmSettlementBatch({
+  await assert.rejects(() => confirmWithEvidence({
     settlementIds: ["set-1"],
     financialAccountId: "treasury-1",
     actualNetDeposit: "1365.00",
+    reference: "BANK-REF-CLOSED",
     client: closed.client,
   }), (error) => error.code === "SETTLEMENTS_NOT_OPEN");
 
   const excessiveFee = makeHarness({
     settlements: [{ ...sampleSettlements()[0], codCollected: 50, deliveryFeeActual: 50, codExpected: 50 }],
   });
-  await assert.rejects(() => confirmNcmSettlementBatch({
+  await assert.rejects(() => confirmWithEvidence({
     settlementIds: ["set-1"],
     financialAccountId: "treasury-1",
     actualNetDeposit: "1.00",
+    reference: "BANK-REF-FEE",
     client: excessiveFee.client,
   }), (error) => error.code === "NON_POSITIVE_NET_REMITTANCE");
 });
@@ -842,10 +892,11 @@ test("NCM variance resolution rejects actions that do not match the batch varian
 
 test("NCM short payment is posted as an open receivable variance for the selected batch", async () => {
   const harness = makeHarness({ settlements: sampleSettlements() });
-  const result = await confirmNcmSettlementBatch({
+  const result = await confirmWithEvidence({
     settlementIds: ["set-1", "set-2"],
     financialAccountId: "treasury-1",
     actualNetDeposit: "1300.00",
+    reference: "BANK-REF-SHORT",
     varianceType: "PENALTY_OR_FINE",
     varianceReason: "NCM deducted a documented late pickup penalty.",
     client: harness.client,
@@ -874,10 +925,11 @@ test("NCM short payment is posted as an open receivable variance for the selecte
 
 test("NCM overpayment is held as an open payable suspense document", async () => {
   const harness = makeHarness({ settlements: sampleSettlements() });
-  const result = await confirmNcmSettlementBatch({
+  const result = await confirmWithEvidence({
     settlementIds: ["set-1", "set-2"],
     financialAccountId: "treasury-1",
     actualNetDeposit: "1400.00",
+    reference: "BANK-REF-OVER",
     varianceType: "OTHER",
     varianceReason: "NCM transferred an extra amount pending statement clarification.",
     client: harness.client,
@@ -894,19 +946,21 @@ test("NCM overpayment is held as an open payable suspense document", async () =>
 
 test("NCM variance requires an explanation and settlement claims remain concurrency-safe", async () => {
   const unexplainedVariance = makeHarness({ settlements: sampleSettlements() });
-  await assert.rejects(() => confirmNcmSettlementBatch({
+  await assert.rejects(() => confirmWithEvidence({
     settlementIds: ["set-1"],
     financialAccountId: "treasury-1",
     actualNetDeposit: "800.00",
+    reference: "BANK-REF-VARIANCE",
     client: unexplainedVariance.client,
   }), (error) => error.code === "VARIANCE_EXPLANATION_REQUIRED");
 
   const concurrent = makeHarness({ settlements: sampleSettlements(), failClaim: true });
   let journalCalls = 0;
-  await assert.rejects(() => confirmNcmSettlementBatch({
+  await assert.rejects(() => confirmWithEvidence({
     settlementIds: ["set-1"],
     financialAccountId: "treasury-1",
     actualNetDeposit: "910.00",
+    reference: "BANK-REF-CONCURRENT",
     client: concurrent.client,
     settlementPoster: async () => { journalCalls += 1; return { id: "journal-1" }; },
   }), (error) => error.code === "SETTLEMENT_CONCURRENCY_CONFLICT");
@@ -916,12 +970,13 @@ test("NCM variance requires an explanation and settlement claims remain concurre
 
 test("NCM batch rejects duplicate and oversized ID selections", async () => {
   const harness = makeHarness({ settlements: sampleSettlements() });
-  await assert.rejects(() => confirmNcmSettlementBatch({
+  await assert.rejects(() => confirmWithEvidence({
     settlementIds: ["set-1", "set-1"],
     financialAccountId: "treasury-1",
+    reference: "BANK-REF-DUPLICATE",
     client: harness.client,
   }), (error) => error.code === "INVALID_SETTLEMENT_IDS");
-  await assert.rejects(() => confirmNcmSettlementBatch({
+  await assert.rejects(() => confirmWithEvidence({
     settlementIds: Array.from({ length: 101 }, (_, index) => `set-${index}`),
     financialAccountId: "treasury-1",
     client: harness.client,

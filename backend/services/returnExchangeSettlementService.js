@@ -42,7 +42,14 @@ export const createReturnExchangeSettlementPayable = async (tx, request, operati
             : null
         )
     : null;
-  const hasReportedCharge = reportedNcmCharge !== null && reportedNcmCharge !== undefined;
+  const hasReportedCharge = request.deliveryRoute === "NCM"
+    ? request.ncmChargeSource === "NCM_ORDER_DETAIL" &&
+      reportedNcmCharge !== null &&
+      reportedNcmCharge !== undefined
+    : reportedNcmCharge !== null && reportedNcmCharge !== undefined;
+  if (request.deliveryRoute === "NCM" && !hasReportedCharge) {
+    return null;
+  }
   const amount = Number(reportedNcmCharge ?? request.logisticsSettlementAmount ?? 0);
   if (!Number.isFinite(amount) || amount < 0) {
     throw new Error("Return or exchange logistics charge must be a valid non-negative amount.");
@@ -101,7 +108,7 @@ export const createReturnExchangeSettlementPayable = async (tx, request, operati
       remainingBalance: amount,
       status: "UNPAID",
       priority: "MEDIUM",
-      notes: `${hasReportedCharge ? "Provider-reported" : "Configured rate estimate"} for ${request.deliveryRoute.toLowerCase()} ${operation.toLowerCase()} logistics settlement.`,
+      notes: `Provider-reported NCM charge for ${operation.toLowerCase()} logistics settlement.`,
     },
   });
 };

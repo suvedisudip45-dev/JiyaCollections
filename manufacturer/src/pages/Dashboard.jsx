@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { toast } from "react-toastify";
 import { backendUrl, useManufacturer } from "../context/ManufacturerContext";
+import ManufacturerDamageClaimsPanel from "../components/ManufacturerDamageClaimsPanel";
 
 const fetchAllPages = async ({ url, token, recordKey, limit }) => {
   const headers = { token };
@@ -213,6 +214,8 @@ const Dashboard = () => {
       </div>
 
       {isManufacturerWorkspace && (
+        <>
+        <ManufacturerDamageClaimsPanel />
         <section className="space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div>
@@ -359,6 +362,7 @@ const Dashboard = () => {
             )}
           </section>
         </section>
+        </>
       )}
 
       <div className="grid lg:grid-cols-[1.2fr_0.8fr] gap-4">

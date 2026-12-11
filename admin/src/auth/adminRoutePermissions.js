@@ -6,7 +6,7 @@ export const ADMIN_ROUTE_PERMISSIONS = {
   "/expenses": ["expense:read", "expense:summary_read", "finance:income_read"],
   "/tax": ["finance:tax_report_read"],
   "/nepali-calendar": ["finance:tax_configure"],
-  "/returns": ["returns:supplier_read", "returns:customer_read", "returns:admin_refund", "exchange:admin_read", "finance:treasury_read"],
+  "/returns": ["returns:supplier_read", "returns:customer_read", "returns:admin_read", "returns:admin_review", "returns:admin_refund", "exchange:admin_read", "finance:treasury_read"],
   "/payables": ["finance:payables_read"],
   "/statements": ["finance:statements_read", "accounting:statements_read"],
   "/chart-of-accounts": ["accounting:coa_read"],

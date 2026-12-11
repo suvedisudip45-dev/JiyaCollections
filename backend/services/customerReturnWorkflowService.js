@@ -11,6 +11,8 @@ import {
   getShippingRate,
   normalizeNcmInstruction,
   getOrderStatus,
+  getOrder,
+  extractNcmDeliveryCharge,
 } from "./ncmClient.js";
 import { syncProductStock } from "./stockSyncService.js";
 import { postAdminCustomerRefundAccounting } from "./customerRefundAccountingService.js";
@@ -1566,7 +1568,7 @@ export const decideCustomerReturnRequest = async ({
   }, { isolationLevel: "Serializable" });
 };
 
-export const inspectCustomerReturn = async ({ returnId, adminId, actorContext, result, notes }) => {
+export const inspectCustomerReturn = async ({ returnId, adminId, actorContext, result, notes, fetchOrder = getOrder }) => {
   const requestedInspection = String(result || "").trim().toUpperCase();
   const requestedInspectionNotes = String(notes || "").trim();
   if (!returnId || !["RESTOCKABLE", "DAMAGED", "MISSING", "DISPUTED"].includes(requestedInspection)) {
@@ -1779,7 +1781,27 @@ export const inspectCustomerReturn = async ({ returnId, adminId, actorContext, r
         inspectedAt: now,
       },
     });
-    const logisticsPayable = await createReturnExchangeSettlementPayable(tx, updated, "RETURN");
+    let settlementRecord = { ...updated, ncmDeliveryCharge: null };
+    if (updated.deliveryRoute === "NCM" && updated.ncmReturnOrderId) {
+      const detailResult = await Promise.allSettled([fetchOrder(updated.ncmReturnOrderId)]);
+      const detail = detailResult[0].status === "fulfilled" ? detailResult[0].value : null;
+      const exactCharge = detail ? extractNcmDeliveryCharge(detail.data) : null;
+      if (exactCharge !== null) {
+        settlementRecord = await tx.customerReturn.update({
+          where: { id: updated.id },
+          data: {
+            ncmDeliveryCharge: exactCharge,
+            ncmChargeSource: "NCM_ORDER_DETAIL",
+          },
+        });
+      } else {
+        settlementRecord = {
+          ...settlementRecord,
+          ncmChargeSource: "NCM_ORDER_DETAIL_UNAVAILABLE",
+        };
+      }
+    }
+    const logisticsPayable = await createReturnExchangeSettlementPayable(tx, settlementRecord, "RETURN");
     if (logisticsPayable) {
       await postReturnExchangeSettlementAccounting({
         operation: "RETURN",
@@ -1995,6 +2017,9 @@ export const applyCustomerReturnNcmStatus = async ({
           lifecycleStatus: nextStatus,
           returnPickupStatus: pickupStatus,
           ...(pickupStatus === "PICKUP_COMPLETE" ? { returnPickupCompletedAt: returnRecord.returnPickupCompletedAt || happenedAt } : {}),
+          ...(nextStatus === "RECEIVED_AT_WAREHOUSE"
+            ? { distributorReceivedAt: returnRecord.distributorReceivedAt || happenedAt }
+            : {}),
           ...(nextStatus === "RECEIVED_AT_WAREHOUSE" && returnRecord.ncmReturnOrderId === returnRecord.originalNcmOrderId
             ? { manufacturerReceivedAt: returnRecord.manufacturerReceivedAt || happenedAt }
             : {}),

@@ -382,6 +382,19 @@ const DeliveryMonitor = ({ token }) => {
                             {delivery.ncmOrderId && (
                               <CopyableId value={delivery.ncmOrderId} label="NCM Order ID" />
                             )}
+                            {delivery.relatedReturn && (
+                              <div className="mt-2 rounded bg-rose-50 px-2 py-1 text-[10px] text-rose-800">
+                                <p className="font-semibold">Return request #{delivery.relatedReturn.id.slice(0, 8)}</p>
+                                <p>Return NCM #{delivery.relatedReturn.ncmReturnOrderId} · {delivery.relatedReturn.lifecycleStatus}</p>
+                              </div>
+                            )}
+                            {delivery.relatedExchange && (
+                              <div className="mt-2 rounded bg-indigo-50 px-2 py-1 text-[10px] text-indigo-800">
+                                <p className="font-semibold">Exchange request #{delivery.relatedExchange.id.slice(0, 8)}</p>
+                                <p>Return NCM #{delivery.relatedExchange.ncmReturnOrderId} · Replacement NCM #{delivery.relatedExchange.ncmReplacementOrderId}</p>
+                                <p>{delivery.relatedExchange.status}</p>
+                              </div>
+                            )}
                             {delivery.vendorReference && (
                               <div className="text-[10px] text-slate-500">
                                 Ref: <span className="font-mono font-bold">{delivery.vendorReference}</span>

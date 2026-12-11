@@ -959,7 +959,9 @@ Their route permissions are declared in `backend/routes/manufacturerRoute.js`.
   to these bills; Accounting Health shows the source-scoped journal-to-bill
   match while leaving legacy and other manufacturer payable balances flagged.
 - Accepted production receipt posts inventory/VAT/manufacturer payable and
-  creates an idempotent bill linked to the production request. Accounting Health
+  creates an idempotent bill linked to the production request. Only accepted
+  good units count toward the payable; damaged/scrap units are excluded.
+  Accounting Health
   separately checks posted production payable journals against those bills;
   this does not clear historical or other manufacturer payable gaps.
 - NCM freight quotes/charges are platform/admin settlement amounts only. NCM
@@ -1167,9 +1169,27 @@ story/template delivery records.
 - Stock snapshots (`InventoryBalance`) and movement history
   (`InventoryLedgerEntry`) are distinct. The ledger records auditable movement
   references and idempotency keys; the balance stores current quantities.
-- Damage/loss reporting exists at distributor receipt, but a full admin
-  discrepancy investigation/resolution/financial settlement endpoint was not
-  found in the mounted routes.
+- Damage/loss reporting exists at distributor receipt. The optional
+  manufacturer-damage-claim API lets distributors submit open damaged return
+  or exchange discrepancies to the manufacturer, manufacturers propose credit,
+  replacement, repair, or physical return, and Admin approve/reject the proposal.
+  Admin-approved replacements use a separate `MANUFACTURER_REPLACEMENT`
+  stock transfer. Factory availability is checked at preparation, then the
+  manufacturer dispatches and the distributor receipts through the normal
+  ledger flow. The claim closes only after complete distributor receipt.
+  Admin-approved credits post only when explicitly executed. Physical returns are
+  consolidated by claim and are not represented as carrier-booked until a booking
+  exists. Distributor, manufacturer, and Admin dashboards expose claim
+  submission, proposal, review, dispatch, and manufacturer receipt controls.
+  Receipt records per-SKU counts and moves received units into manufacturer
+  damaged quarantine. A short count creates an open in-transit discrepancy and
+  leaves the claim in `RECEIPT_EXCEPTION`; the units are not written off
+  automatically. Admin must record evidence-backed investigation notes for
+  every short-receipt discrepancy before approving a write-off. Approval moves
+  missing units from transit to the manufacturer's `LOST` location and closes
+  the claim; it posts no second COGS expense because damaged-return cost was
+  recognized during inspection. Full receipt closes the claim, while later
+  repair, replacement, or disposal remain separate workflows.
 - The distributor operations reconciliation dashboard reuses stock-transfer
   reconciliation evidence and checks inventory discrepancies, delivered manifest
   stops without POD, and aged/conflicted offline drafts. It does not reconcile

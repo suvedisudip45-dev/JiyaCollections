@@ -410,6 +410,7 @@ test("completed logistics creates one payable to the selected provider", async (
     deliveryRoute: "NCM",
     logisticsSettlementAmount: 42,
     ncmDeliveryCharge: 55,
+    ncmChargeSource: "NCM_ORDER_DETAIL",
   }, "RETURN");
   const distributorReturnBill = await createReturnExchangeSettlementPayable(tx, {
     id: "return-dist-1234",
@@ -460,11 +461,27 @@ test("completed logistics creates one payable to the selected provider", async (
     id: "return-customer-paid",
     deliveryRoute: "NCM",
     ncmDeliveryCharge: 20,
+    ncmChargeSource: "NCM_ORDER_DETAIL",
     ncmChargePayer: "CUSTOMER",
     logisticsSettlementAmount: 18,
   }, "RETURN");
   assert.equal(Number(ncmReturnPayable.totalAmount), 20);
   assert.equal(payableCreates.length, 2);
+
+  const pendingNcmPayable = await createReturnExchangeSettlementPayable({
+    ...tx,
+    accountPayable: {
+      ...tx.accountPayable,
+      findFirst: async () => null,
+    },
+  }, {
+    id: "return-awaiting-ncm-detail",
+    deliveryRoute: "NCM",
+    ncmDeliveryCharge: 100,
+    ncmChargeSource: "NCM_RATE_QUOTE",
+    logisticsSettlementAmount: 100,
+  }, "RETURN");
+  assert.equal(pendingNcmPayable, null);
 });
 
 test("customer cancellation is allowed only before any NCM handoff attempt", () => {

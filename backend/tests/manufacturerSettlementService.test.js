@@ -406,7 +406,11 @@ test("paid logistics settlements reconcile shipment freight oldest-first and exp
   const updates = [];
   const client = {
     manufacturerSettlementRequest: {
-      aggregate: async () => ({ _sum: { amount: new Prisma.Decimal("150.00") } }),
+      aggregate: async ({ where }) => ({
+        _sum: where.status === "PAID"
+          ? { amount: new Prisma.Decimal("100.00") }
+          : { paidAmount: new Prisma.Decimal("50.00") },
+      }),
     },
     stockTransferShipment: {
       findMany: async (args) => {

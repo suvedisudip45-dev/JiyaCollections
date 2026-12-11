@@ -1563,6 +1563,7 @@ model CustomerReturn {
   refundPolicySnapshot              Json?
   approvedRefundAmount              Decimal?                   @db.Decimal(20, 2)
   sourceExchangeRequest             OrderExchangeRequest?      @relation("ExchangeConvertedReturn", fields: [sourceExchangeRequestId], references: [id], onDelete: Restrict)
+  damageClaims                      ManufacturerDamageClaim[]
 
   @@index([lifecycleStatus, createdAt])
   @@index([orderId, lifecycleStatus])
@@ -1616,6 +1617,7 @@ model OrderExchangeRequest {
   ncmReturnCharge                  Float?
   ncmReplacementCharge             Float?
   ncmTotalCharge                   Float?
+  ncmChargeSource                  String?                    @db.VarChar(32)
   ncmChargePayer                   String                     @default("MERCHANT") @db.VarChar(16)
   logisticsSettlementAmount        Float?
   replacementStockReservedAt       DateTime?
@@ -1627,6 +1629,7 @@ model OrderExchangeRequest {
   ncmSubmissionAttemptedAt         DateTime?
   ncmSubmissionError               String?                    @db.Text
   ncmReplacementVerificationStatus String?                     @db.VarChar(32)
+  ncmPaymentStatus                 String?                     @db.VarChar(64)
   returnPickupStatus               String?                    @db.VarChar(64)
   returnPickupCompletedAt          DateTime?
   replacementStatus                String?                    @db.VarChar(64)
@@ -1648,6 +1651,7 @@ model OrderExchangeRequest {
   distributorCashEvents            DistributorCashEvent[]
   ncmSettlementBatchItems          NcmSettlementBatchItem[]
   convertedReturn                  CustomerReturn?             @relation("ExchangeConvertedReturn")
+  damageClaims                     ManufacturerDamageClaim[]
   stockTransfers                   StockTransfer[]
 
   @@index([customerId, createdAt])
@@ -2493,6 +2497,7 @@ model Manufacturer {
   marketingCardOrders          MarketingCardOrder[]
   productionRequests           ManufacturerProductionRequest[]
   productionCostLayers         ManufacturerInventoryCostLayer[]
+  damageClaims                 ManufacturerDamageClaim[]
   settlementRequests           ManufacturerSettlementRequest[]
   stockLocations               InventoryLocation[]              @relation("ManufacturerStockLocations")
   stockTransfers               StockTransfer[]
@@ -2572,6 +2577,7 @@ model Distributor {
   profitSnapshots            DistributorProfitSnapshot[]
   statementExports           DistributorStatementExport[]
   reconciliationFindings     DistributorReconciliationFinding[]
+  damageClaims               ManufacturerDamageClaim[]
 
   @@index([status, isActive])
 }
@@ -3151,6 +3157,7 @@ model InventorySku {
   movements                InventoryLedgerEntry[]
   transferLines            StockTransferLine[]
   costLayers               ManufacturerInventoryCostLayer[]
+  damageClaimLines         ManufacturerDamageClaimLine[]
   discrepancies            InventoryDiscrepancy[]
   stockReturnLines         DistributorStockReturnLine[]
   prePackLines             DistributorPrePackLine[]
@@ -3415,7 +3422,7 @@ model StockTransfer {
   exchangeRequestId      String?
   manufacturerId        String?
   distributorId         String
-  transferKind          String                          @default("FACTORY_TO_DISTRIBUTOR") // FACTORY_TO_DISTRIBUTOR | PEER_DISTRIBUTOR
+  transferKind          String                          @default("FACTORY_TO_DISTRIBUTOR") // FACTORY_TO_DISTRIBUTOR | PEER_DISTRIBUTOR | MANUFACTURER_DAMAGE_RETURN | MANUFACTURER_REPLACEMENT
   sourceDistributorId   String?
   sourceLocationId      String
   destinationLocationId String
@@ -3447,6 +3454,8 @@ model StockTransfer {
   shipments             StockTransferShipment[]
   discrepancies         InventoryDiscrepancy[]
   custodyEvents         PeerStockTransferCustodyEvent[]
+  damageClaim           ManufacturerDamageClaim?
+  replacementDamageClaim ManufacturerDamageClaim? @relation("ReplacementDamageClaim")
 
   @@index([manufacturerId, status, requestedAt])
   @@index([distributorId, status, requestedAt])
@@ -3651,6 +3660,7 @@ model InventoryDiscrepancy {
   stockReturnCollectionLine   DistributorStockReturnCollectionLine? @relation(fields: [stockReturnCollectionLineId], references: [id], onDelete: Restrict)
   stockReturnCollectionLineId String?
   investigationReviews        InventoryDiscrepancyReview[]
+  damageClaimLine             ManufacturerDamageClaimLine?
 
   @@index([stockTransferId, status, createdAt])
   @@index([distributorId, status, createdAt])
@@ -3673,6 +3683,80 @@ model InventoryDiscrepancyReview {
   discrepancy    InventoryDiscrepancy @relation(fields: [discrepancyId], references: [id], onDelete: Restrict)
 
   @@index([discrepancyId, createdAt], map: "InvDiscrepReview_discrepancy_date_idx")
+}
+
+model ManufacturerDamageClaim {
+  id                   String                        @id @default(uuid())
+  requestKey           String                        @unique @db.VarChar(191)
+  requestHash          String                        @db.Char(64)
+  distributorId        String
+  manufacturerId       String
+  customerReturnId     String?
+  exchangeRequestId    String?
+  status               String                        @default("DRAFT") @db.VarChar(32) // DRAFT | SUBMITTED | MANUFACTURER_RESPONDED | CREDIT_APPROVED | CREDIT_POSTED | REPLACEMENT_APPROVED | REPAIR_APPROVED | PHYSICAL_RETURN_REQUIRED | SHIPPED | RECEIPT_EXCEPTION | CLOSED | REJECTED
+  resolutionType       String?                       @db.VarChar(32) // CREDIT | REPLACEMENT | REPAIR | PHYSICAL_RETURN | NONE
+  reason               String                        @db.Text
+  evidence             Json?
+  manufacturerEvidence Json?
+  adminDecision        String?                       @db.Text
+  totalClaimAmount     Decimal                       @default(0) @db.Decimal(20, 2)
+  accountingJournalEntryId String?                    @db.VarChar(191)
+  accountingDocumentId String?                        @db.VarChar(191)
+  stockTransferId      String?                        @unique
+  replacementStockTransferId String?                  @unique
+  receiptRequestKey    String?                        @unique @db.VarChar(191)
+  receiptRequestHash   String?                        @db.Char(64)
+  manufacturerReceiptQuantity Int?
+  manufacturerReceiptLines Json?
+  manufacturerReceiptEvidence Json?
+  manufacturerReceiptNotes String?                    @db.Text
+  manufacturerReceivedAt DateTime?
+  receiptReconciliationRequestKey String?              @unique @db.VarChar(191)
+  receiptReconciliationRequestHash String?             @db.Char(64)
+  receiptReconciliationDecision String?                @db.VarChar(32)
+  receiptReconciliationNotes String?                   @db.Text
+  receiptReconciliationEvidence Json?
+  receiptReconciledBy String?                          @db.VarChar(191)
+  receiptReconciledAt DateTime?
+  manufacturerDecision String?                       @db.Text
+  submittedAt          DateTime?
+  manufacturerRespondedAt DateTime?
+  adminReviewedAt      DateTime?
+  decidedAt            DateTime?
+  closedAt             DateTime?
+  createdAt            DateTime                      @default(now())
+  updatedAt            DateTime                      @updatedAt
+  distributor          Distributor                   @relation(fields: [distributorId], references: [id], onDelete: Restrict)
+  manufacturer         Manufacturer                  @relation(fields: [manufacturerId], references: [id], onDelete: Restrict)
+  customerReturn       CustomerReturn?               @relation(fields: [customerReturnId], references: [id], onDelete: Restrict)
+  exchangeRequest      OrderExchangeRequest?         @relation(fields: [exchangeRequestId], references: [id], onDelete: Restrict)
+  stockTransfer        StockTransfer?                @relation(fields: [stockTransferId], references: [id], onDelete: Restrict)
+  replacementStockTransfer StockTransfer?            @relation("ReplacementDamageClaim", fields: [replacementStockTransferId], references: [id], onDelete: Restrict)
+  lines                ManufacturerDamageClaimLine[]
+
+  @@index([distributorId, status, createdAt])
+  @@index([manufacturerId, status, createdAt])
+  @@index([customerReturnId, createdAt])
+  @@index([exchangeRequestId, createdAt])
+}
+
+model ManufacturerDamageClaimLine {
+  id                    String                  @id @default(uuid())
+  claimId               String
+  discrepancyId         String                  @unique
+  inventorySkuId        String
+  quantity              Int
+  unitCost              Decimal                 @db.Decimal(20, 2)
+  claimAmount           Decimal                 @db.Decimal(20, 2)
+  damageType            String                  @db.VarChar(64)
+  evidence              Json?
+  createdAt             DateTime                @default(now())
+  claim                 ManufacturerDamageClaim @relation(fields: [claimId], references: [id], onDelete: Cascade)
+  discrepancy           InventoryDiscrepancy    @relation(fields: [discrepancyId], references: [id], onDelete: Restrict)
+  inventorySku          InventorySku            @relation(fields: [inventorySkuId], references: [id], onDelete: Restrict)
+
+  @@index([claimId])
+  @@index([inventorySkuId])
 }
 
 model DistributorStockReturn {
@@ -4707,6 +4791,7 @@ model NcmSettlementBatch {
   varianceType        String?                           @db.VarChar(40)
   varianceReason      String?                           @db.Text
   reference           String?                           @db.VarChar(191)
+  evidenceUrl         String?                           @db.Text
   notes               String?                           @db.Text
   financialAccountId  String                            @db.VarChar(191)
   journalEntryId      String                            @db.VarChar(191)

@@ -2424,6 +2424,18 @@ export const receiveStockTransferShipment = async (req, res) => {
           ...(["RECEIVED", "DISCREPANCY"].includes(transferStatus) ? { completedAt: new Date() } : {}),
         },
       });
+      if (transferStatus === "RECEIVED") {
+        await tx.manufacturerDamageClaim.updateMany({
+          where: {
+            replacementStockTransferId: currentTransfer.id,
+            status: "REPLACEMENT_APPROVED",
+          },
+          data: {
+            status: "CLOSED",
+            closedAt: new Date(),
+          },
+        });
+      }
       await createPortalNotificationForProfile(tx, {
         profileType: "manufacturer",
         profileId: shipment.stockTransfer.manufacturerId,

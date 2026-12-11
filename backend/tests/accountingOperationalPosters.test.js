@@ -38,6 +38,7 @@ import {
   STANDARD_CHART_OF_ACCOUNTS,
 } from "../services/accountingPostingEngine.js";
 import { isLegacyPerOrderDeliveryExpenseEntry } from "../services/accountingRecognitionPolicy.js";
+import { summarizeAcceptedProductionCounts } from "../services/manufacturerProductionWorkflowService.js";
 import { postCollaborationFeeInvoiceAccounting } from "../services/accountingPostingEngine.js";
 import { consumeDistributorOrderInventory } from "../services/distributorOrderInventoryService.js";
 import { postReturnExchangeSettlementAccounting } from "../services/returnExchangeSettlementService.js";
@@ -1916,6 +1917,30 @@ test("accepted production posts inventory, verified VAT, and manufacturer payabl
   assert.equal(state.documents[0].partyTaxIdType, "VAT");
   assert.equal(state.documents[0].partyTaxIdNumber, "123456789");
   assert.equal(journal.totalDebit.toFixed(2), journal.totalCredit.toFixed(2));
+});
+
+test("manufacturer production payable is calculated only from accepted good units", async () => {
+  const { client, state } = createComprehensiveHarness();
+  delete client.$transaction;
+  const { goodQuantity } = summarizeAcceptedProductionCounts([
+    { quantity: 10, damagedQuantity: 2 },
+  ]);
+  const inventoryValue = new Prisma.Decimal("100").mul(goodQuantity);
+  const recoverableInputVat = new Prisma.Decimal("13").mul(goodQuantity);
+  const journal = await postManufacturerProductionAccounting({
+    productionRequest: { id: "production-good-only-001", manufacturerId: "mfg-001" },
+    manufacturer: { id: "mfg-001" },
+    goodQuantity,
+    inventoryValue,
+    recoverableInputVat,
+    supplierTaxIdType: "VAT",
+    supplierTaxIdNumber: "123456789",
+    transactionDate: new Date("2026-10-29T12:00:00.000Z"),
+    client,
+  });
+
+  assert.equal(journal.lines.find((line) => line.account.accountCode === "2160").credit.toFixed(2), "904.00");
+  assert.equal(state.documents[0].originalAmount.toFixed(2), "904.00");
 });
 
 test("PAN-only production capitalizes verified supplier VAT and rejects input VAT recovery", async () => {
