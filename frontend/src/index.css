@@ -265,7 +265,11 @@ textarea:focus-visible {
 }
 
 .storefront-nav.is-scrolled {
-  box-shadow: 0 8px 24px rgb(22 23 20 / 8%);
+  box-shadow: 0 8px 24px rgb(22 23 20 / 10%);
+}
+
+[data-theme="dark"] .storefront-nav.is-scrolled {
+  box-shadow: 0 8px 24px rgb(0 0 0 / 32%);
 }
 
 .icon-button:hover {
