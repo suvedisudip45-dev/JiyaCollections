@@ -5,6 +5,7 @@ import { prisma } from "../config/db.js";
 const MOVEMENT_TYPES = new Set([
   "OPENING_BALANCE",
   "PRODUCTION_RECEIPT",
+  "SUPPLIER_PURCHASE_RECEIPT",
   "TRANSFER_DISPATCH",
   "TRANSFER_RECEIPT",
   "FULFILLMENT",
@@ -17,6 +18,7 @@ const MOVEMENT_TYPES = new Set([
 const MOVEMENT_LOCATION_RULES = Object.freeze({
   OPENING_BALANCE: { source: false, destination: true },
   PRODUCTION_RECEIPT: { source: false, destination: true },
+  SUPPLIER_PURCHASE_RECEIPT: { source: false, destination: true },
   TRANSFER_DISPATCH: { source: true, destination: true },
   TRANSFER_RECEIPT: { source: true, destination: true },
   FULFILLMENT: { source: true, destination: false },
@@ -26,7 +28,7 @@ const MOVEMENT_LOCATION_RULES = Object.freeze({
   ADJUSTMENT: { source: "optional", destination: "optional" },
 });
 
-const LOCATION_KINDS = new Set(["FACTORY", "DISTRIBUTOR", "IN_TRANSIT", "QUARANTINE", "DAMAGED", "LOST", "RETURN_HOLD", "RETURN_RECEIPT"]);
+const LOCATION_KINDS = new Set(["FACTORY", "DISTRIBUTOR", "ADMIN_HUB", "ADMIN_HUB_PENDING_VAT", "IN_TRANSIT", "QUARANTINE", "DAMAGED", "LOST", "RETURN_HOLD", "RETURN_RECEIPT"]);
 
 const fail = (message, code, statusCode = 400) => Object.assign(new Error(message), { code, statusCode });
 
@@ -204,6 +206,12 @@ export const buildInventoryLocationKey = ({ kind, manufacturerId, distributorId,
   if (normalizedKind === "DISTRIBUTOR") {
     if (!distributorId || manufacturerId) throw fail("A distributor location must belong to exactly one distributor.", "INVALID_LOCATION_OWNER");
     return `DISTRIBUTOR:${distributorId}`;
+  }
+  if (normalizedKind === "ADMIN_HUB" || normalizedKind === "ADMIN_HUB_PENDING_VAT") {
+    if (manufacturerId || distributorId || referenceId) {
+      throw fail("Admin inventory locations cannot have a profile or shipment owner.", "INVALID_LOCATION_OWNER");
+    }
+    return normalizedKind;
   }
   if (normalizedKind === "IN_TRANSIT") {
     if (!referenceId || manufacturerId || distributorId) throw fail("An in-transit location requires a shipment reference.", "INVALID_LOCATION_OWNER");

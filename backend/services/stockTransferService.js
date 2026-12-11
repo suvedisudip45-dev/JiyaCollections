@@ -42,7 +42,7 @@ export const normalizeTransferRequestLines = (lines) => {
   });
 };
 
-export const validateTransferRequestAvailability = (requestLines, balances) => {
+export const validateTransferRequestAvailability = (requestLines, balances, sourceName = "manufacturer") => {
   const availableBySku = new Map(balances.map((balance) => [
     balance.inventorySkuId,
     Math.max(0, Number(balance.quantityOnHand) - Number(balance.reservedQuantity)),
@@ -50,9 +50,12 @@ export const validateTransferRequestAvailability = (requestLines, balances) => {
   for (const line of requestLines) {
     const available = availableBySku.get(line.inventorySkuId) || 0;
     if (line.requestedQuantity > available) {
+      const sourceLabel = sourceName.toLowerCase() === "manufacturer"
+        ? "The manufacturer"
+        : sourceName;
       throw fail(
-        `The manufacturer has only ${available} units available for this product variant, but you requested ${line.requestedQuantity}. Reduce the quantity or choose another variant.`,
-        "INSUFFICIENT_FACTORY_STOCK",
+        `${sourceLabel} has only ${available} units available for this product variant, but you requested ${line.requestedQuantity}. Reduce the quantity or choose another variant.`,
+        sourceName === "manufacturer" ? "INSUFFICIENT_FACTORY_STOCK" : "INSUFFICIENT_ADMIN_HUB_STOCK",
         409,
       );
     }
@@ -107,12 +110,14 @@ export const validateWebhookDispatchAuthorization = ({
     throw fail("A verified transfer and shipment source is required.", "WEBHOOK_DISPATCH_SOURCE_REQUIRED", 409);
   }
   if (!sourceLocation?.id) {
-    throw fail("The stock-transfer factory source location is missing.", "WEBHOOK_SOURCE_LOCATION_REQUIRED", 409);
+    throw fail("The stock-transfer source location is missing.", "WEBHOOK_SOURCE_LOCATION_REQUIRED", 409);
   }
+  const isAdminHubTransfer = transfer.transferKind === "ADMIN_TO_DISTRIBUTOR";
+  const expectedKind = isAdminHubTransfer ? "ADMIN_HUB" : "FACTORY";
   if (
-    sourceLocation.kind !== "FACTORY" ||
+    sourceLocation.kind !== expectedKind ||
     sourceLocation.inventoryOwner !== "PLATFORM" ||
-    sourceLocation.manufacturerId !== transfer.manufacturerId ||
+    (isAdminHubTransfer ? transfer.manufacturerId !== null : sourceLocation.manufacturerId !== transfer.manufacturerId) ||
     sourceLocation.isActive !== true
   ) {
     throw fail("The NCM dispatch source location is inactive, mismatched, or not platform-owned.", "WEBHOOK_SOURCE_LOCATION_INVALID", 409);
@@ -215,7 +220,7 @@ export const normalizeNcmStockTransferPackageDetails = (input = {}) => {
   };
 };
 
-export const buildNcmStockTransferPayload = ({ transfer, packageDetails }) => {
+export const buildNcmStockTransferPayload = ({ transfer, packageDetails, originBranch = null }) => {
   const instruction = [
     packageDetails.deliveryInstruction,
     "No COD collection.",
@@ -227,7 +232,7 @@ export const buildNcmStockTransferPayload = ({ transfer, packageDetails }) => {
     phone2: "",
     cod_charge: "0",
     address: transfer.distributor.address,
-    fbranch: transfer.manufacturer.ncmPickupBranch,
+    fbranch: originBranch || transfer.manufacturer?.ncmPickupBranch,
     branch: transfer.distributor.ncmPickupBranch,
     package: normalizeNcmPackageName(packageDetails.packageType),
     instruction,

@@ -4347,19 +4347,31 @@ const finalizeAccountPayablePayout = async (tx, payout, actorId) => {
   });
   if (!journal?.id) throw new Error("Accounts-payable settlement journal could not be posted.");
   if (payable.accountingPartyId) {
+    const billSourceTypeByReferenceType = new Map([
+      ["ADMIN_GOODS_PURCHASE", "ADMIN_GOODS_PURCHASE"],
+      ["ADMIN_GIFT_PURCHASE", "ADMIN_GIFT_PURCHASE"],
+      ["ADMIN_STOCK_TRANSFER_FREIGHT", "ADMIN_STOCK_TRANSFER_FREIGHT"],
+      ["EXPENSE", "OPERATING_EXPENSE"],
+    ]);
+    const billSourceType = billSourceTypeByReferenceType.get(payable.referenceType) || "OPERATING_EXPENSE";
     const billDocument = await tx.accountingDocument.findFirst({
       where: {
         partyId: payable.accountingPartyId,
         side: "PAYABLE",
         documentType: "BILL",
-        sourceType: "OPERATING_EXPENSE",
+        sourceType: billSourceType,
         sourceId: payable.referenceId,
       },
     });
     if (!billDocument) {
       throw Object.assign(
-        new Error("The supplier bill document linked to this expense payable is missing."),
-        { statusCode: 409, code: "EXPENSE_BILL_DOCUMENT_MISSING" },
+        new Error("The supplier bill document linked to this payable is missing."),
+        {
+          statusCode: 409,
+          code: billSourceType === "OPERATING_EXPENSE"
+            ? "EXPENSE_BILL_DOCUMENT_MISSING"
+            : "PAYABLE_BILL_DOCUMENT_MISSING",
+        },
       );
     }
     const allocation = await allocatePaymentToDocuments({

@@ -632,6 +632,7 @@ model Product {
   collaborationSales               CollaborationSale[]
   manufacturerProductionRequests   ManufacturerProductionRequest[]
   manufacturerProductionCostLayers ManufacturerInventoryCostLayer[]
+  adminGoodsPurchaseLines          AdminGoodsPurchaseLine[]
   inventorySkus                    InventorySku[]
   deliveryChargeNegotiations       DistributorDeliveryChargeNegotiation[]
   marketingCampaignRule            MarketingCampaignProductRule?
@@ -984,6 +985,9 @@ model GiftCatalog {
   createdAt            DateTime                     @default(now())
   updatedAt            DateTime                     @updatedAt
   inventory            ManufacturerGiftInventory[]
+  purchases            AdminGiftPurchaseLine[]
+  adminStockMovements  AdminGiftMovementLog[]
+  writeOffs            GiftInventoryWriteOff[]
   movements            GiftMovementLog[]
   distributorInventory DistributorGiftInventory[]
   distributorMovements DistributorGiftMovementLog[]
@@ -991,6 +995,105 @@ model GiftCatalog {
   rewardEntitlements   GiftRewardEntitlement[]
 
   @@index([isActive, category])
+}
+
+model AdminGiftPurchase {
+  id                    String                   @id @default(uuid())
+  idempotencyKey        String?                  @unique @db.VarChar(191)
+  idempotencyRequestHash String?                 @db.VarChar(64)
+  supplierName          String                   @db.VarChar(191)
+  supplierVatNumber     String?                  @db.VarChar(9)
+  invoiceNumber         String?                  @db.VarChar(191)
+  invoiceEvidenceUrl    String?                  @db.VarChar(5000)
+  purchaseDate          DateTime                 @default(now())
+  vatBill               Boolean                  @default(false)
+  vatAmount             Decimal                  @default(0) @db.Decimal(20, 2)
+  vatRate               Decimal?                 @db.Decimal(5, 2)
+  grossAmount           Decimal                  @db.Decimal(20, 2)
+  landedCostAmount      Decimal                  @default(0) @db.Decimal(20, 2)
+  paidAmount            Decimal                  @default(0) @db.Decimal(20, 2)
+  payableAmount         Decimal                  @default(0) @db.Decimal(20, 2)
+  vatStatus             String                   @default("NOT_CLAIMED") @db.VarChar(24)
+  vatReviewedAt         DateTime?
+  vatReviewedBy         String?                  @db.VarChar(191)
+  vatReviewReason       String?                  @db.Text
+  vatJournalEntryId     String?                  @db.VarChar(191)
+  journalEntryId        String?                  @db.VarChar(191)
+  payableId             String?                  @db.VarChar(191)
+  paidFromAccountId     String?
+  createdBy             String?                  @db.VarChar(191)
+  createdAt             DateTime                 @default(now())
+  updatedAt             DateTime                 @updatedAt
+  paidFromAccount       FinancialAccount?        @relation(fields: [paidFromAccountId], references: [id], onDelete: Restrict)
+  lines                 AdminGiftPurchaseLine[]
+
+  @@index([purchaseDate])
+  @@index([vatStatus, createdAt])
+  @@index([supplierVatNumber, invoiceNumber])
+  @@index([paidFromAccountId])
+}
+
+model AdminGiftPurchaseLine {
+  id                String                     @id @default(uuid())
+  purchaseId        String
+  giftId            String
+  quantity          Int
+  quantityAvailable Int
+  grossAmount       Decimal                    @db.Decimal(20, 2)
+  vatAmount         Decimal                    @default(0) @db.Decimal(20, 2)
+  landedCostAmount  Decimal                    @default(0) @db.Decimal(20, 2)
+  unitCost          Decimal                    @db.Decimal(20, 8)
+  expiryDate        DateTime?                  @db.Date
+  createdAt         DateTime                   @default(now())
+  purchase          AdminGiftPurchase          @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  gift              GiftCatalog                @relation(fields: [giftId], references: [id], onDelete: Restrict)
+  distributorStock  DistributorGiftInventory[]
+  movements         AdminGiftMovementLog[]
+  writeOffs         GiftInventoryWriteOff[]
+
+  @@unique([purchaseId, giftId])
+  @@index([giftId, expiryDate, createdAt])
+  @@index([purchaseId])
+}
+
+model AdminGiftMovementLog {
+  id             String               @id @default(uuid())
+  purchaseLineId String
+  giftId         String
+  movementType   String               @db.VarChar(32)
+  quantity       Int
+  referenceId    String?              @db.VarChar(191)
+  notes          String?              @db.Text
+  actorId        String?              @db.VarChar(191)
+  createdAt      DateTime             @default(now())
+  purchaseLine   AdminGiftPurchaseLine @relation(fields: [purchaseLineId], references: [id], onDelete: Restrict)
+  gift           GiftCatalog          @relation(fields: [giftId], references: [id], onDelete: Restrict)
+
+  @@index([purchaseLineId, createdAt])
+  @@index([giftId, createdAt])
+}
+
+model GiftInventoryWriteOff {
+  id                       String                    @id @default(uuid())
+  giftId                   String
+  adminGiftPurchaseLineId  String?
+  distributorGiftInventoryId String?
+  writeOffType             String                    @db.VarChar(24)
+  quantity                 Int
+  unitCost                 Decimal                   @db.Decimal(20, 8)
+  amount                   Decimal                   @db.Decimal(20, 2)
+  evidenceReference        String                    @db.VarChar(500)
+  reason                   String                    @db.Text
+  journalEntryId           String?                   @db.VarChar(191)
+  approvedBy               String?                   @db.VarChar(191)
+  createdAt                DateTime                  @default(now())
+  gift                     GiftCatalog               @relation(fields: [giftId], references: [id], onDelete: Restrict)
+  adminGiftPurchaseLine    AdminGiftPurchaseLine?    @relation(fields: [adminGiftPurchaseLineId], references: [id], onDelete: Restrict)
+  distributorGiftInventory DistributorGiftInventory? @relation(fields: [distributorGiftInventoryId], references: [id], onDelete: Restrict)
+
+  @@index([giftId, createdAt])
+  @@index([adminGiftPurchaseLineId, createdAt])
+  @@index([distributorGiftInventoryId, createdAt])
 }
 
 model ManufacturerGiftInventory {
@@ -1036,17 +1139,24 @@ model DistributorGiftInventory {
   quantityAvailable  Int                     @default(0)
   quantityReserved   Int                     @default(0)
   receivedQuantity   Int?
+  quantityMissing    Int                     @default(0)
+  quantityDamaged    Int                     @default(0)
+  quantityExpired    Int                     @default(0)
+  adminGiftPurchaseLineId String?
   status             String                  @default("PENDING_ACCEPTANCE") // PENDING_ACCEPTANCE | ACCEPTED | REJECTED
   notes              String?                 @db.Text
   createdAt          DateTime                @default(now())
   updatedAt          DateTime                @updatedAt
   distributor        Distributor             @relation(fields: [distributorId], references: [id], onDelete: Cascade)
   gift               GiftCatalog             @relation(fields: [giftId], references: [id], onDelete: Cascade)
+  adminGiftPurchaseLine AdminGiftPurchaseLine? @relation(fields: [adminGiftPurchaseLineId], references: [id], onDelete: Restrict)
   assignedOrders     Order[]                 @relation("DistributorGiftInventoryOrders")
   rewardEntitlements GiftRewardEntitlement[]
+  writeOffs          GiftInventoryWriteOff[]
 
   @@index([distributorId, status])
   @@index([giftId, status])
+  @@index([adminGiftPurchaseLineId, status])
 }
 
 model DistributorGiftMovementLog {
@@ -1054,7 +1164,7 @@ model DistributorGiftMovementLog {
   distributorId String
   giftId        String
   orderId       String?
-  movementType  String      @default("ALLOCATED") // ALLOCATED | RESERVED | DEDUCTED | RESTOCKED | LOST | REJECTED | ADJUSTED | CANCELLED
+  movementType  String      @default("ALLOCATED") // ALLOCATED | RESERVED | DEDUCTED | RESTOCKED | EXPIRED | LOST | REJECTED | ADJUSTED | CANCELLED
   quantity      Int         @default(0)
   notes         String?     @db.Text
   createdAt     DateTime    @default(now())
@@ -1210,6 +1320,8 @@ model FinancialAccount {
   financialPayouts              FinancialPayout[]
   ncmVarianceResolutions        NcmSettlementVarianceResolution[]
   treasuryReconciliations       TreasuryReconciliation[]
+  adminGoodsPurchases           AdminGoodsPurchase[]
+  adminGiftPurchases            AdminGiftPurchase[]
 
   @@index([accountingAccountId])
 }
@@ -3165,6 +3277,7 @@ model InventorySku {
   warehouseCycleCountLines WarehouseCycleCountLine[]
   replenishmentPolicies    DistributorInventoryPolicy[]
   replenishmentSuggestions DistributorReplenishmentSuggestion[]
+  adminGoodsPurchaseLines  AdminGoodsPurchaseLine[]
 
   @@unique([productId, sizeKey, colorKey])
   @@index([productId, isActive])
@@ -3352,7 +3465,7 @@ model InventoryLocation {
   id             String   @id @default(uuid())
   locationKey    String   @unique @db.VarChar(191)
   name           String   @db.VarChar(191)
-  kind           String // FACTORY | DISTRIBUTOR | IN_TRANSIT | QUARANTINE | DAMAGED | LOST | RETURN_HOLD | RETURN_RECEIPT
+  kind           String // FACTORY | DISTRIBUTOR | ADMIN_HUB | ADMIN_HUB_PENDING_VAT | IN_TRANSIT | QUARANTINE | DAMAGED | LOST | RETURN_HOLD | RETURN_RECEIPT
   inventoryOwner String   @default("PLATFORM") @db.VarChar(32)
   manufacturerId String?
   distributorId  String?
@@ -3369,6 +3482,7 @@ model InventoryLocation {
   destinationTransfers StockTransfer[]          @relation("TransferDestinationLocation")
   discrepancies        InventoryDiscrepancy[]
   stockReturns         DistributorStockReturn[] @relation("DistributorStockReturnHoldLocation")
+  adminGoodsPurchases  AdminGoodsPurchase[]     @relation("AdminGoodsPurchaseStockLocation")
 
   @@index([kind, isActive])
   @@index([manufacturerId, kind])
@@ -3395,7 +3509,7 @@ model InventoryLedgerEntry {
   sourceLocationId      String?
   destinationLocationId String?
   quantity              Int
-  movementType          String // OPENING_BALANCE | PRODUCTION_RECEIPT | TRANSFER_DISPATCH | TRANSFER_RECEIPT | FULFILLMENT | RETURN | DAMAGE | LOSS | ADJUSTMENT
+  movementType          String // OPENING_BALANCE | PRODUCTION_RECEIPT | SUPPLIER_PURCHASE_RECEIPT | TRANSFER_DISPATCH | TRANSFER_RECEIPT | FULFILLMENT | RETURN | DAMAGE | LOSS | ADJUSTMENT
   inventoryOwner        String                          @default("PLATFORM") @db.VarChar(32)
   referenceType         String?                         @db.VarChar(64)
   referenceId           String?                         @db.VarChar(191)
@@ -3422,7 +3536,7 @@ model StockTransfer {
   exchangeRequestId      String?
   manufacturerId        String?
   distributorId         String
-  transferKind          String                          @default("FACTORY_TO_DISTRIBUTOR") // FACTORY_TO_DISTRIBUTOR | PEER_DISTRIBUTOR | MANUFACTURER_DAMAGE_RETURN | MANUFACTURER_REPLACEMENT
+  transferKind           String                          @default("FACTORY_TO_DISTRIBUTOR") // FACTORY_TO_DISTRIBUTOR | ADMIN_TO_DISTRIBUTOR | PEER_DISTRIBUTOR | MANUFACTURER_DAMAGE_RETURN | MANUFACTURER_REPLACEMENT
   sourceDistributorId   String?
   sourceLocationId      String
   destinationLocationId String
@@ -3522,6 +3636,7 @@ model StockTransferShipment {
   packageDimensions       String?                      @db.VarChar(120)
   isFragile               Boolean                      @default(false)
   deliveryInstruction     String?                      @db.VarChar(500)
+  originBranch            String?                      @db.VarChar(191)
   packagingNotes          String?                      @db.VarChar(500)
   ncmStatus               String?                      @db.VarChar(191)
   ncmStatusHistory        Json?
@@ -4490,8 +4605,9 @@ model ManufacturerSettlementRequest {
 
 model ManufacturerInventoryCostLayer {
   id                                        String                                @id @default(uuid())
-  productionRequestId                       String
-  manufacturerId                            String
+  productionRequestId                       String?
+  manufacturerId                            String?
+  adminGoodsPurchaseLineId                  String?                               @unique
   productId                                 String
   inventorySkuId                            String?
   size                                      String                                @db.VarChar(120)
@@ -4509,8 +4625,9 @@ model ManufacturerInventoryCostLayer {
   inputVatRecoverable                       Boolean                               @default(false)
   unitDeliveryCost                          Decimal                               @default(0) @db.Decimal(20, 2)
   createdAt                                 DateTime                              @default(now())
-  productionRequest                         ManufacturerProductionRequest         @relation(fields: [productionRequestId], references: [id], onDelete: Restrict)
-  manufacturer                              Manufacturer                          @relation(fields: [manufacturerId], references: [id], onDelete: Restrict)
+  productionRequest                         ManufacturerProductionRequest?        @relation(fields: [productionRequestId], references: [id], onDelete: Restrict)
+  manufacturer                              Manufacturer?                         @relation(fields: [manufacturerId], references: [id], onDelete: Restrict)
+  adminGoodsPurchaseLine                    AdminGoodsPurchaseLine?               @relation(fields: [adminGoodsPurchaseLineId], references: [id], onDelete: Restrict)
   product                                   Product                               @relation(fields: [productId], references: [id], onDelete: Restrict)
   inventorySku                              InventorySku?                         @relation(fields: [inventorySkuId], references: [id], onDelete: Restrict)
   allocations                               ManufacturerInventoryCostAllocation[]
@@ -4519,6 +4636,60 @@ model ManufacturerInventoryCostLayer {
 
   @@unique([productionRequestId, size, color], map: "MfgInvCostLayer_req_size_color_key")
   @@index([manufacturerId, productId, size, color, createdAt], map: "MfgInvCostLayer_mfg_prod_variant_created_idx")
+}
+
+model AdminGoodsPurchase {
+  id                 String                   @id @default(uuid())
+  idempotencyKey     String?                  @unique @db.VarChar(191)
+  idempotencyRequestHash String?               @db.VarChar(64)
+  supplierName       String                   @db.VarChar(191)
+  supplierVatNumber  String?                  @db.VarChar(9)
+  invoiceNumber      String?                  @db.VarChar(191)
+  invoiceEvidenceUrl String?                  @db.VarChar(5000)
+  purchaseDate       DateTime                 @default(now())
+  vatBill            Boolean                  @default(false)
+  vatAmount          Decimal                  @default(0) @db.Decimal(20, 2)
+  vatRate            Decimal?                 @db.Decimal(5, 2)
+  grossAmount        Decimal                  @db.Decimal(20, 2)
+  paidAmount         Decimal                  @default(0) @db.Decimal(20, 2)
+  payableAmount      Decimal                  @default(0) @db.Decimal(20, 2)
+  vatStatus          String                   @default("NOT_CLAIMED") @db.VarChar(24) // NOT_CLAIMED | PENDING_REVIEW | VERIFIED | REJECTED
+  vatReviewedAt      DateTime?
+  vatReviewedBy      String?                  @db.VarChar(191)
+  vatReviewReason    String?                  @db.Text
+  vatJournalEntryId  String?                  @db.VarChar(191)
+  journalEntryId     String?                  @db.VarChar(191)
+  payableId          String?                  @db.VarChar(191)
+  paidFromAccountId  String?
+  stockLocationId    String
+  createdBy          String?                  @db.VarChar(191)
+  createdAt          DateTime                 @default(now())
+  updatedAt          DateTime                 @updatedAt
+  paidFromAccount    FinancialAccount?        @relation(fields: [paidFromAccountId], references: [id], onDelete: Restrict)
+  stockLocation      InventoryLocation        @relation("AdminGoodsPurchaseStockLocation", fields: [stockLocationId], references: [id], onDelete: Restrict)
+  lines              AdminGoodsPurchaseLine[]
+
+  @@index([purchaseDate])
+  @@index([vatStatus, createdAt])
+  @@index([supplierVatNumber, invoiceNumber])
+}
+
+model AdminGoodsPurchaseLine {
+  id             String                          @id @default(uuid())
+  purchaseId     String
+  productId      String
+  inventorySkuId String
+  quantity       Int
+  grossAmount    Decimal                         @db.Decimal(20, 2)
+  vatAmount      Decimal                         @default(0) @db.Decimal(20, 2)
+  createdAt      DateTime                        @default(now())
+  purchase       AdminGoodsPurchase              @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  product        Product                         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  inventorySku   InventorySku                    @relation(fields: [inventorySkuId], references: [id], onDelete: Restrict)
+  costLayer      ManufacturerInventoryCostLayer?
+
+  @@unique([purchaseId, inventorySkuId])
+  @@index([productId, inventorySkuId])
 }
 
 model ManufacturerInventoryCostAllocation {

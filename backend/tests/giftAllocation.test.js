@@ -231,14 +231,20 @@ test("admin order-value rule cannot overwrite a loyalty tier with a matching nam
 
 test("admin distributor gift distribution writes a matching audit event", async () => {
   let audit;
+  const movementEntries = [];
   const inventory = {
     id: "stock-1",
     status: "PENDING_ACCEPTANCE",
     notes: "Admin distributed gift inventory to distributor.",
   };
   const tx = {
+    adminGiftPurchaseLine: {
+      findMany: async () => [{ id: "purchase-line-1", quantityAvailable: 4, expiryDate: null }],
+      updateMany: async () => ({ count: 1 }),
+    },
+    adminGiftMovementLog: { create: async ({ data }) => { movementEntries.push(data); return data; } },
     distributorGiftInventory: { create: async () => inventory },
-    distributorGiftMovementLog: { create: async () => ({}) },
+    distributorGiftMovementLog: { create: async ({ data }) => { movementEntries.push(data); return data; } },
     systemAuditOutbox: { create: async ({ data }) => { audit = data.event; return { id: "audit-1" }; } },
   };
   const client = {
@@ -258,6 +264,50 @@ test("admin distributor gift distribution writes a matching audit event", async 
   assert.equal(audit.action, "DISTRIBUTOR_GIFT_STOCK_DISTRIBUTED");
   assert.equal(audit.afterState.quantitySent, 3);
   assert.equal(audit.actorId, "admin-1");
+  assert.equal(movementEntries.length, 2);
+});
+
+test("Admin gift transfer consumes unexpired purchase lots in FEFO order", async () => {
+  const firstExpiry = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
+  const secondExpiry = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000);
+  const stockClaims = [];
+  let lotQuery;
+  let stockId = 0;
+  const tx = {
+    adminGiftPurchaseLine: {
+      findMany: async (query) => {
+        lotQuery = query;
+        return [
+          { id: "lot-later", quantityAvailable: 4, expiryDate: secondExpiry },
+          { id: "lot-sooner", quantityAvailable: 2, expiryDate: firstExpiry },
+        ];
+      },
+      updateMany: async (query) => { stockClaims.push(query); return { count: 1 }; },
+    },
+    adminGiftMovementLog: { create: async () => ({}) },
+    distributorGiftInventory: {
+      create: async ({ data }) => ({ id: `stock-${++stockId}`, ...data }),
+    },
+    distributorGiftMovementLog: { create: async () => ({}) },
+    systemAuditOutbox: { create: async () => ({ id: "audit-1" }) },
+  };
+  const client = {
+    giftCatalog: { findUnique: async () => ({ id: "gift-1", isActive: true }) },
+    distributor: { findFirst: async () => ({ id: "distributor-1" }) },
+    $transaction: async (callback) => callback(tx),
+  };
+
+  const inventories = await assignGiftToDistributor({
+    distributorId: "distributor-1",
+    giftId: "gift-1",
+    quantity: 3,
+    client,
+  });
+
+  assert.deepEqual(stockClaims.map(({ where }) => where.id), ["lot-sooner", "lot-later"]);
+  assert.deepEqual(lotQuery.where.purchase.vatStatus, { not: "PENDING_REVIEW" });
+  assert.deepEqual(inventories.map(({ quantitySent }) => quantitySent), [2, 1]);
+  assert.deepEqual(inventories.map(({ adminGiftPurchaseLineId }) => adminGiftPurchaseLineId), ["lot-sooner", "lot-later"]);
 });
 
 test("admin cancellation preserves history and only cancels pending, unreserved stock", async () => {
@@ -401,6 +451,9 @@ test("admin gift stock adjustments preserve reservations and record movement plu
 test("admin gift stock listing is paginated and validates page size", async () => {
   let stockQuery;
   const client = {
+    $transaction: async (callback) => callback({
+      distributorGiftInventory: { findMany: async () => [] },
+    }),
     distributorGiftInventory: {
       findMany: async (query) => { stockQuery = query; return [{ id: "stock-51" }]; },
       count: async () => 101,
@@ -781,6 +834,95 @@ test("a suspended Own Store card gift cannot be marked delivered", async () => {
   assert.equal(stockUpdates, 0);
 });
 
+test("expired reserved Admin gifts are flagged without blocking main-order delivery or posting COGS", async () => {
+  const calls = [];
+  const client = {
+    order: {
+      findUnique: async () => ({
+        id: "order-expired",
+        manufacturerId: null,
+        distributorId: "distributor-1",
+        assignedGiftId: "gift-1",
+        assignedGiftInventoryId: null,
+        assignedDistributorGiftInventoryId: "stock-1",
+        giftStatus: "RESERVED",
+      }),
+      update: async ({ data }) => ({ id: "order-expired", ...data }),
+    },
+    orderAssignment: { findUnique: async () => ({ distributorId: "distributor-1" }) },
+    giftRewardEntitlement: {
+      findUnique: async () => ({ sourceType: "LOYALTY" }),
+      updateMany: async ({ data }) => { calls.push(["entitlement", data]); return { count: 1 }; },
+    },
+    distributorGiftInventory: {
+      findFirst: async () => ({
+        id: "stock-1",
+        adminGiftPurchaseLineId: "purchase-line-1",
+        adminGiftPurchaseLine: { expiryDate: new Date("2020-01-01"), unitCost: "12.50" },
+      }),
+      updateMany: async ({ data }) => { calls.push(["stock", data]); return { count: 1 }; },
+    },
+    distributorGiftMovementLog: { create: async ({ data }) => { calls.push(["movement", data]); return data; } },
+    adminGiftMovementLog: { create: async ({ data }) => { calls.push(["admin-movement", data]); return data; } },
+  };
+
+  const result = await applyGiftDeliveryTransition(client, "order-expired");
+
+  assert.equal(result.updated, true);
+  assert.match(result.reason, /continues/);
+  assert.equal(result.order.giftStatus, "EXPIRED");
+  assert.deepEqual(calls.find(([kind]) => kind === "stock")[1], {
+    quantityReserved: { decrement: 1 },
+    quantityExpired: { increment: 1 },
+  });
+  assert.equal(calls.find(([kind]) => kind === "entitlement")[1].status, "EXPIRED");
+  assert.equal(calls.find(([kind]) => kind === "admin-movement")[1].movementType, "EXPIRED_AFTER_RESERVATION");
+});
+
+test("customer handoff posts idempotent COGS for purchased Admin gift lots", async () => {
+  let cogsKey;
+  const client = {
+    order: {
+      findUnique: async () => ({
+        id: "order-costed",
+        manufacturerId: null,
+        distributorId: "distributor-1",
+        assignedGiftId: "gift-1",
+        assignedGiftInventoryId: null,
+        assignedDistributorGiftInventoryId: "stock-1",
+        giftStatus: "RESERVED",
+      }),
+      update: async ({ data }) => ({ id: "order-costed", ...data }),
+    },
+    orderAssignment: { findUnique: async () => ({ distributorId: "distributor-1" }) },
+    giftRewardEntitlement: {
+      findUnique: async () => null,
+      findMany: async () => [],
+      updateMany: async () => ({ count: 1 }),
+    },
+    distributorGiftInventory: {
+      findFirst: async () => ({
+        id: "stock-1",
+        adminGiftPurchaseLine: { expiryDate: null, unitCost: "125.34" },
+      }),
+      updateMany: async () => ({ count: 1 }),
+    },
+    journalEntry: {
+      findUnique: async ({ where }) => {
+        cogsKey = where.idempotencyKey;
+        return { id: "journal-cogs-1", status: "POSTED" };
+      },
+    },
+    distributorGiftMovementLog: { create: async () => ({}) },
+  };
+
+  const result = await applyGiftDeliveryTransition(client, "order-costed");
+
+  assert.equal(result.updated, true);
+  assert.equal(result.order.giftStatus, "DELIVERED");
+  assert.equal(cogsKey, "GIFT_CUSTOMER_HANDOFF_COGS:order-costed");
+});
+
 test("checkout reserves a selected loyalty reward before older queued gifts", async () => {
   const calls = [];
   const client = {
@@ -995,6 +1137,7 @@ test("legacy non-card gift assignment releases distributor reserve and clears ch
       },
     },
     distributorGiftInventory: {
+      findMany: async () => [],
       findUnique: async () => ({ id: "stock-1", distributorId: "distributor-1" }),
       updateMany: async (query) => {
         calls.push(["stock", query]);
@@ -1112,6 +1255,7 @@ test("distributor inventory refresh releases stale unclaimed gift reservations b
       updateMany: async (query) => { calls.push(["entitlement", query]); return { count: 1 }; },
     },
     distributorGiftInventory: {
+      findMany: async () => [],
       findUnique: async () => ({ id: "stock-1", distributorId: "distributor-1" }),
       updateMany: async (query) => {
         calls.push(["stock", query]);
@@ -1155,10 +1299,13 @@ test("distributor receipt records the counted quantity and rejects counts above 
     distributorId: "distributor-1",
     decision: "ACCEPTED",
     receivedQuantity: 3,
+    damagedQuantity: 1,
     client,
   });
   assert.equal(stockUpdate.quantityAvailable, 3);
   assert.equal(stockUpdate.receivedQuantity, 3);
+  assert.equal(stockUpdate.quantityDamaged, 1);
+  assert.equal(stockUpdate.quantityMissing, 1);
   assert.equal(movement.movementType, "RECEIVED");
   assert.equal(movement.quantity, 3);
 
@@ -1206,7 +1353,7 @@ test("unfulfilled rewards return to pending only after every checkout shipment i
   assert.equal(entitlement.checkoutGroupId, "later-order");
 });
 
-test("order cancellation restores reserved distributor gift stock and releases the reward", async () => {
+test("order cancellation expires an expired reserved gift and releases the reward", async () => {
   const events = [];
   const tx = {
     order: {
@@ -1227,6 +1374,11 @@ test("order cancellation restores reserved distributor gift stock and releases t
     },
     orderAssignment: { findUnique: async () => ({ distributorId: "distributor-1" }) },
     distributorGiftInventory: {
+      findFirst: async () => ({
+        id: "stock-1",
+        distributorId: "distributor-1",
+        adminGiftPurchaseLine: { expiryDate: new Date("2020-01-01") },
+      }),
       updateMany: async ({ data }) => { events.push(["stock", data]); return { count: 1 }; },
     },
     distributorGiftMovementLog: { create: async ({ data }) => { events.push(["movement", data]); return {}; } },
@@ -1239,8 +1391,9 @@ test("order cancellation restores reserved distributor gift stock and releases t
 
   assert.deepEqual(events.find(([type]) => type === "stock")[1], {
     quantityReserved: { decrement: 1 },
-    quantityAvailable: { increment: 1 },
+    quantityExpired: { increment: 1 },
   });
+  assert.equal(events.find(([type]) => type === "movement")[1].movementType, "EXPIRED");
   assert.equal(events.find(([type]) => type === "entitlement")[1].status, "PENDING");
 });
 
@@ -1262,6 +1415,7 @@ test("an intact returned gift is restocked in distributor inventory", async () =
     },
     orderAssignment: { findUnique: async () => ({ distributorId: "distributor-1" }) },
     distributorGiftInventory: {
+      findFirst: async () => ({ id: "stock-1", adminGiftPurchaseLine: null }),
       updateMany: async ({ where, data }) => { events.push(["stock", { where, data }]); return { count: 1 }; },
     },
     distributorGiftMovementLog: { create: async ({ data }) => { events.push(["movement", data]); return {}; } },
@@ -1273,6 +1427,51 @@ test("an intact returned gift is restocked in distributor inventory", async () =
   assert.equal(result.updated, true);
   assert.equal(events.find(([type]) => type === "stock")[1].data.quantityAvailable.increment, 1);
   assert.equal(events.find(([type]) => type === "movement")[1].movementType, "RESTOCKED");
+});
+
+test("intact returned purchased gifts restore inventory and reverse handoff COGS", async () => {
+  const events = [];
+  let cogsReversalKey;
+  let orderReadCount = 0;
+  const tx = {
+    order: {
+      findUnique: async () => ({
+        id: "order-return",
+        manufacturerId: null,
+        distributorId: "distributor-1",
+        assignedGiftId: "gift-1",
+        assignedGiftInventoryId: null,
+        assignedDistributorGiftInventoryId: "stock-1",
+        giftStatus: orderReadCount++ === 0 ? "DELIVERED" : "RETURNED",
+      }),
+      updateMany: async ({ data }) => { events.push(["order", data]); return { count: 1 }; },
+    },
+    orderAssignment: { findUnique: async () => ({ distributorId: "distributor-1" }) },
+    distributorGiftInventory: {
+      findFirst: async () => ({
+        id: "stock-1",
+        adminGiftPurchaseLine: { expiryDate: null, unitCost: "25.75" },
+      }),
+      updateMany: async ({ data }) => { events.push(["stock", data]); return { count: 1 }; },
+    },
+    journalEntry: {
+      findUnique: async ({ where }) => {
+        cogsReversalKey = where.idempotencyKey;
+        return { id: "journal-reversal-1", status: "POSTED" };
+      },
+    },
+    distributorGiftMovementLog: { create: async ({ data }) => { events.push(["movement", data]); return data; } },
+  };
+  const client = { $transaction: async (callback) => callback(tx) };
+
+  const result = await onOrderReturned("order-return", {
+    giftReturned: true,
+    expectedDistributorId: "distributor-1",
+  }, client);
+
+  assert.equal(result.updated, true);
+  assert.equal(events.find(([kind]) => kind === "stock")[1].quantityAvailable.increment, 1);
+  assert.equal(cogsReversalKey, "GIFT_RETURN_COGS_REVERSAL:order-return");
 });
 
 test("accepted returns cancel unpacked card gifts and release their reserved stock", async () => {
@@ -1300,6 +1499,11 @@ test("accepted returns cancel unpacked card gifts and release their reserved sto
     },
     orderAssignment: { findUnique: async () => ({ distributorId: "distributor-1" }) },
     distributorGiftInventory: {
+      findFirst: async () => ({
+        id: "stock-1",
+        distributorId: "distributor-1",
+        adminGiftPurchaseLine: { expiryDate: null },
+      }),
       updateMany: async ({ data }) => { events.push(["stock", data]); return { count: 1 }; },
     },
     distributorGiftMovementLog: { create: async ({ data }) => { events.push(["movement", data]); return {}; } },
@@ -1542,4 +1746,80 @@ test("Admin replacement only accepts same-distributor stock at the exact reward 
   );
   assert.equal(stockQuery.where.distributorId, "distributor-1");
   assert.deepEqual(stockQuery.where.gift.priceValue, { equals: 500 });
+});
+
+test("Admin replacement rejects expired stock and expires the old reserved unit", async () => {
+  const updates = [];
+  const oldStock = {
+    id: "stock-1",
+    distributorId: "distributor-1",
+    adminGiftPurchaseLine: { expiryDate: new Date("2020-01-01") },
+  };
+  const order = {
+    id: "order-1",
+    status: "Processing",
+    fulfillmentStatus: "pending",
+    giftStatus: "PENDING_PACKING",
+    assignedGiftId: "gift-1",
+    assignedGift: { id: "gift-1", priceValue: 500 },
+    assignedDistributorGiftInventory: oldStock,
+    assignedDistributorGiftInventoryId: "stock-1",
+    giftRewardEntitlement: { id: "entitlement-1", rewardValue: 500 },
+  };
+  const tx = {
+    order: {
+      findUnique: async () => order,
+      updateMany: async () => ({ count: 1 }),
+    },
+    distributorGiftInventory: {
+      findFirst: async () => ({
+        id: "replacement-stock",
+        distributorId: "distributor-1",
+        giftId: "gift-2",
+        status: "ACCEPTED",
+        quantityAvailable: 1,
+        adminGiftPurchaseLine: { expiryDate: null },
+        gift: { id: "gift-2", priceValue: 500 },
+      }),
+      updateMany: async ({ data }) => { updates.push(data); return { count: 1 }; },
+    },
+    distributorGiftMovementLog: { createMany: async ({ data }) => { updates.push(data); } },
+    giftRewardEntitlement: { update: async () => ({}) },
+    systemAuditOutbox: { create: async () => ({ id: "audit-1" }) },
+  };
+  const client = { $transaction: async (callback) => callback(tx) };
+
+  await replaceAdminOrderGift({ orderId: "order-1", inventoryId: "replacement-stock", client });
+
+  assert.deepEqual(updates[0], {
+    quantityAvailable: { decrement: 1 },
+    quantityReserved: { increment: 1 },
+  });
+  assert.deepEqual(updates[1], {
+    quantityReserved: { decrement: 1 },
+    quantityExpired: { increment: 1 },
+  });
+
+  const expiredStock = {
+    ...tx.distributorGiftInventory,
+    findFirst: async () => ({
+      id: "replacement-stock",
+      distributorId: "distributor-1",
+      giftId: "gift-2",
+      status: "ACCEPTED",
+      quantityAvailable: 1,
+      adminGiftPurchaseLine: { expiryDate: new Date("2020-01-01") },
+      gift: { id: "gift-2", priceValue: 500 },
+    }),
+  };
+  const expiredClient = {
+    $transaction: async (callback) => callback({
+      ...tx,
+      distributorGiftInventory: expiredStock,
+    }),
+  };
+  await assert.rejects(
+    replaceAdminOrderGift({ orderId: "order-1", inventoryId: "replacement-stock", client: expiredClient }),
+    /unexpired available gift/
+  );
 });

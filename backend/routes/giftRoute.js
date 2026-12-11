@@ -20,14 +20,38 @@ import {
   markGiftReturned,
   markDistributorGiftReturned,
 } from "../controllers/giftController.js";
+import {
+  createAdminGiftPurchase,
+  listAdminGiftPurchases,
+  listAdminGiftTreasuryAccounts,
+  listAdminGiftInventory,
+  reviewAdminGiftPurchaseVat,
+  writeOffAdminGiftInventory,
+} from "../controllers/adminGiftInventoryController.js";
 
 const adminGiftRouter = express.Router();
 const distributorGiftRouter = express.Router();
+const requireAdminRole = (req, res, next) => {
+  if (req.auth?.role !== "ADMIN") {
+    return res.status(403).json({
+      success: false,
+      code: "ADMIN_ROLE_REQUIRED",
+      message: "Only administrators can manage Admin gift inventory.",
+    });
+  }
+  return next();
+};
 
 adminGiftRouter.get("/catalog", authenticate, authorize("loyalty:level_manage"), getGiftCatalog);
 adminGiftRouter.post("/catalog", authenticate, authorize("loyalty:level_manage"), saveGiftEntry);
 adminGiftRouter.delete("/catalog/:id", authenticate, authorize("loyalty:level_manage"), deleteGiftEntry);
 adminGiftRouter.get("/stock", authenticate, authorize("loyalty:level_manage"), getAdminGiftStock);
+adminGiftRouter.get("/stock/admin", authenticate, requireAdminRole, authorize("loyalty:level_manage"), listAdminGiftInventory);
+adminGiftRouter.get("/purchases", authenticate, requireAdminRole, authorize("finance:payables_read"), listAdminGiftPurchases);
+adminGiftRouter.get("/treasury-accounts", authenticate, requireAdminRole, authorize("finance:treasury_read"), listAdminGiftTreasuryAccounts);
+adminGiftRouter.post("/purchases", authenticate, requireAdminRole, authorize("loyalty:level_manage"), authorize("finance:payable_create"), createAdminGiftPurchase);
+adminGiftRouter.patch("/purchases/:id/vat-review", authenticate, requireAdminRole, authorize("finance:tax_configure"), reviewAdminGiftPurchaseVat);
+adminGiftRouter.post("/stock/write-offs", authenticate, requireAdminRole, authorize("loyalty:level_manage"), authorize("finance:payable_create"), writeOffAdminGiftInventory);
 adminGiftRouter.post("/stock/:inventoryId/adjust", authenticate, authorize("loyalty:level_manage"), adjustAdminGiftStock);
 adminGiftRouter.post("/stock/:inventoryId/cancel", authenticate, authorize("loyalty:level_manage"), cancelAdminGiftAllocation);
 adminGiftRouter.get("/orders", authenticate, authorize("loyalty:level_manage"), getAdminGiftAssignments);
@@ -36,7 +60,7 @@ adminGiftRouter.put("/orders/:orderId/gift", authenticate, authorize("loyalty:le
 adminGiftRouter.get("/tiers", authenticate, authorize("loyalty:level_manage"), getTierConfigs);
 adminGiftRouter.post("/tiers", authenticate, authorize("loyalty:level_manage"), saveTierConfig);
 adminGiftRouter.delete("/tiers/:id", authenticate, authorize("loyalty:level_manage"), archiveTierConfig);
-adminGiftRouter.post("/assign-distributor", authenticate, authorize("loyalty:level_manage"), createDistributorGiftDistribution);
+adminGiftRouter.post("/assign-distributor", authenticate, requireAdminRole, authorize("loyalty:level_manage"), createDistributorGiftDistribution);
 adminGiftRouter.post("/returned/:orderId", authenticate, authorize("returns:admin_review"), markGiftReturned);
 
 distributorGiftRouter.get("/inbound", authenticate, authorize("distributor:hub_gifts_read"), setDistributorContext, getDistributorGiftQueue);

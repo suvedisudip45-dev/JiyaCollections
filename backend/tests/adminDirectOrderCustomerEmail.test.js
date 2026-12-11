@@ -64,3 +64,28 @@ test("admin direct-order creation rejects an invalid supplied email", async (t) 
   assert.equal(result.statusCode, 400);
   assert.equal(result.body.code, "INVALID_CUSTOMER_EMAIL");
 });
+
+test("admin direct-order creation accepts delivery details without a landmark", async (t) => {
+  stubMethod(t, prisma.user, "findFirst", async () => null);
+  stubMethod(t, prisma.order, "findMany", async () => []);
+  stubMethod(t, prisma.authAccount, "findUnique", async () => null);
+  stubMethod(t, prisma.user, "findUnique", async () => null);
+  stubMethod(t, prisma.admin, "findUnique", async () => null);
+  stubMethod(t, prisma.manufacturer, "findUnique", async () => null);
+  stubMethod(t, prisma.marketingPartner, "findUnique", async () => null);
+
+  const result = await invoke(adminCreateOrder, {
+    client: {
+      firstName: "Test",
+      lastName: "Customer",
+      phone: "9846008537",
+      street: "Main Street",
+      ncmBranch: "Kathmandu",
+      landmark: "",
+    },
+    items: [],
+  });
+
+  assert.equal(result.body.success, false);
+  assert.equal(result.body.message, "Please select at least one product for the order");
+});

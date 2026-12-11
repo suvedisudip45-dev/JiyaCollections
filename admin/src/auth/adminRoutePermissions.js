@@ -42,6 +42,7 @@ export const ADMIN_ROUTE_PERMISSIONS = {
   "/distributors/:distributorId": ["distributor:admin_detail", "distributor:admin_finance_read", "finance:receivable_collect", "finance:treasury_read"],
   "/inventory-ledger": ["inventory:ledger_read"],
   "/stock-transfers": ["transfer:admin_read"],
+  "/admin-goods": ["finance:payables_read", "transfer:admin_review", "inventory:admin_read_all"],
   "/marketing-cards": ["marketing_card:admin_manage", "marketing_card:own_store_manage", "marketing_card:custom_assign"],
   "/marketing-partners/:partnerId": ["marketing_card:analytics_read"],
   "/customers": ["customer:admin_list"],
@@ -65,7 +66,7 @@ export const ADMIN_ROUTE_PERMISSIONS = {
 export const ADMIN_SECTION_PERMISSIONS = {
   catalog: ["product:create", "product:update", "product:delete", "product:list_admin", "category:create", "category:delete", "combo_bundle:create", "combo_bundle:update", "combo_bundle:delete", "subcategory:create", "subcategory:update", "subcategory:delete", "color:create", "color:delete", "offer:list", "offer:create", "offer:update", "offer:delete"],
   sales: ["order:list_admin", "order:control", "order:admin_create", "product:sales_analytics_read"],
-  supply: ["assignment:admin_list", "order:control", "delivery:admin_list", "manufacturer:admin_list", "manufacturer:admin_detail", "manufacturer:production_admin", "distributor:admin_list", "distributor:admin_stock_return", "inventory:admin_read_all", "inventory:admin_low_stock", "transfer:admin_read"],
+  supply: ["assignment:admin_list", "order:control", "delivery:admin_list", "manufacturer:admin_list", "manufacturer:admin_detail", "manufacturer:production_admin", "distributor:admin_list", "distributor:admin_stock_return", "inventory:admin_read_all", "inventory:admin_low_stock", "transfer:admin_read", "transfer:admin_review", "finance:payables_read"],
   marketing: ["marketing_card:admin_manage", "marketing_card:own_store_manage", "marketing_card:custom_assign"],
   operations: ["inventory:admin_read_all", "inventory:ledger_read", "cogs:read", "shipping:config_update"],
   finance: ["finance:dashboard_read", "finance:treasury_read", "finance:assets_read", "finance:partnership_read", "expense:read", "finance:income_read", "finance:tax_report_read", "finance:tax_configure", "returns:supplier_read", "finance:payables_read", "finance:receivable_collect", "finance:statements_read"],

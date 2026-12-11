@@ -5,7 +5,11 @@ import { recordSystemAudit } from "../services/auditService.js";
 import { applyInventoryMovement, ensureInventoryLocation, normalizeSkuOption } from "../services/inventoryLedgerService.js";
 import { buildManufacturerStockMovements } from "../services/manufacturerInventoryAudit.js";
 import { syncProductStock } from "../services/stockSyncService.js";
-import { postManufacturerLogisticsAccounting } from "../services/accountingPostingEngine.js";
+import {
+  postDirectExpenseAccounting,
+  postManufacturerLogisticsAccounting,
+} from "../services/accountingPostingEngine.js";
+import { createAccountingDocument } from "../services/accountingSubledgerService.js";
 import {
   createAdminPortalNotifications,
   createPortalNotificationForProfile,
@@ -76,6 +80,7 @@ const transferInclude = {
             freightCharge: true, freightPaidAmount: true, freightSettlementStatus: true, packageWeight: true,
             packageType: true, productType: true, productDescription: true,
             packageDimensions: true, isFragile: true, deliveryInstruction: true,
+            originBranch: true,
             packagingNotes: true, ncmStatus: true, ncmStatusHistory: true,
             ncmPaymentStatus: true, ncmLastSyncedAt: true, ncmLastEventAt: true,
             ncmReturnStatus: true, ncmReturnReason: true, ncmReturnRequestedAt: true,
@@ -271,6 +276,7 @@ const groupedShipmentLines = (transfer, shipmentLines) => {
 };
 
 const updateLegacyFactoryStock = async (tx, transfer, shipmentLines, { reserve = false, release = false, actorId = null } = {}) => {
+  if (transfer.transferKind === "ADMIN_TO_DISTRIBUTOR") return;
   const grouped = groupedShipmentLines(transfer, shipmentLines);
   for (const [productId, stockLines] of grouped) {
     const inventory = await tx.manufacturerInventory.findUnique({
@@ -470,6 +476,7 @@ const createTransferShipment = async (tx, transfer, {
   freightCharge = null,
   initialStatus = "PREPARING",
   packageDetails = null,
+  originBranch = null,
 }) => tx.stockTransferShipment.create({
   data: {
     stockTransferId: transfer.id,
@@ -481,6 +488,7 @@ const createTransferShipment = async (tx, transfer, {
     trackingNumber,
     externalReference,
     freightCharge,
+    originBranch,
     ...(packageDetails ? {
       packageWeight: packageDetails.packageWeight,
       packageType: packageDetails.packageType,
@@ -656,10 +664,12 @@ export const getStockTransferCatalog = async (req, res) => {
       take: 5000,
     });
     const manufacturers = new Map();
+    const adminHubStock = [];
     for (const balance of balances) {
       const manufacturer = balance.location.manufacturer;
       const availableQuantity = balance.quantityOnHand - balance.reservedQuantity;
-      if (!manufacturer || availableQuantity <= 0) continue;
+      if (availableQuantity <= 0) continue;
+      if (!manufacturer) continue;
       if (!manufacturers.has(manufacturer.id)) manufacturers.set(manufacturer.id, { ...manufacturer, stock: [] });
       manufacturers.get(manufacturer.id).stock.push({
         inventorySkuId: balance.inventorySku.id,
@@ -671,7 +681,51 @@ export const getStockTransferCatalog = async (req, res) => {
         availableQuantity,
       });
     }
-    return res.json({ success: true, manufacturers: [...manufacturers.values()] });
+    const adminHubLocation = await prisma.inventoryLocation.findFirst({
+      where: { kind: "ADMIN_HUB", inventoryOwner: "PLATFORM", isActive: true },
+      select: { id: true },
+    });
+    if (adminHubLocation) {
+      const adminBalances = await prisma.inventoryBalance.findMany({
+        where: {
+          locationId: adminHubLocation.id,
+          quantityOnHand: { gt: 0 },
+          inventorySku: { isActive: true, product: { published: true, deletedAt: null } },
+        },
+        select: {
+          quantityOnHand: true,
+          reservedQuantity: true,
+          inventorySku: {
+            select: {
+              id: true,
+              size: true,
+              color: true,
+              product: { select: { id: true, name: true, image: true } },
+            },
+          },
+        },
+        orderBy: [{ inventorySku: { product: { name: "asc" } } }, { inventorySku: { size: "asc" } }, { inventorySku: { color: "asc" } }],
+        take: 5000,
+      });
+      for (const balance of adminBalances) {
+        const availableQuantity = balance.quantityOnHand - balance.reservedQuantity;
+        if (availableQuantity <= 0) continue;
+        adminHubStock.push({
+          inventorySkuId: balance.inventorySku.id,
+          productId: balance.inventorySku.product.id,
+          productName: balance.inventorySku.product.name,
+          productImage: balance.inventorySku.product.image,
+          size: balance.inventorySku.size,
+          color: balance.inventorySku.color,
+          availableQuantity,
+        });
+      }
+    }
+    const sources = [...manufacturers.values()];
+    if (adminHubStock.length) {
+      sources.unshift({ id: "ADMIN_HUB", name: "Admin Hub", city: "Central inventory", stock: adminHubStock });
+    }
+    return res.json({ success: true, manufacturers: sources });
   } catch (error) {
     return respondError(res, error, "getStockTransferCatalog");
   }
@@ -684,6 +738,38 @@ export const getStockTransferEditCatalog = async (req, res) => {
     const manufacturerId = req.manufacturerId || clean(req.query?.manufacturerId);
     if (!manufacturerId || (!req.manufacturerId && !isAdmin)) {
       throw fail("A valid manufacturer is required.", "MANUFACTURER_NOT_FOUND", 400);
+    }
+    if (isAdmin && manufacturerId === "ADMIN_HUB") {
+      const location = await prisma.inventoryLocation.findFirst({
+        where: { kind: "ADMIN_HUB", inventoryOwner: "PLATFORM", isActive: true },
+        select: { id: true },
+      });
+      if (!location) return res.json({ success: true, skus: [] });
+      const balances = await prisma.inventoryBalance.findMany({
+        where: {
+          locationId: location.id,
+          quantityOnHand: { gt: 0 },
+          inventorySku: { isActive: true, product: { published: true, deletedAt: null } },
+        },
+        select: {
+          quantityOnHand: true,
+          reservedQuantity: true,
+          inventorySku: {
+            select: { id: true, productId: true, size: true, color: true, product: { select: { name: true } } },
+          },
+        },
+        orderBy: [{ inventorySku: { product: { name: "asc" } } }, { inventorySku: { size: "asc" } }, { inventorySku: { color: "asc" } }],
+        take: 5000,
+      });
+      const skus = balances.map(({ quantityOnHand, reservedQuantity, inventorySku }) => ({
+        inventorySkuId: inventorySku.id,
+        productId: inventorySku.productId,
+        productName: inventorySku.product.name,
+        size: inventorySku.size,
+        color: inventorySku.color,
+        availableQuantity: Math.max(0, quantityOnHand - reservedQuantity),
+      })).filter((sku) => sku.availableQuantity > 0);
+      return res.json({ success: true, skus });
     }
     const manufacturer = await prisma.manufacturer.findFirst({
       where: { id: manufacturerId, isActive: true },
@@ -742,45 +828,52 @@ export const createStockTransferRequest = async (req, res) => {
   try {
     const manufacturerId = clean(req.body?.manufacturerId);
     if (!manufacturerId || manufacturerId.length > 191) throw fail("Select a valid manufacturer.");
+    const fromAdminHub = manufacturerId === "ADMIN_HUB";
     const transfer = await prisma.$transaction(async (tx) => {
       await ensureActiveDistributor(tx, req.distributorId);
       const requestedLines = await resolveStockRequestLines(tx, req.body?.lines);
-      const manufacturer = await tx.manufacturer.findFirst({
+      const manufacturer = fromAdminHub ? null : await tx.manufacturer.findFirst({
         where: { id: manufacturerId, isActive: true },
         select: { id: true },
       });
-      if (!manufacturer) throw fail("The selected manufacturer is not active.", "MANUFACTURER_NOT_ACTIVE", 404);
+      if (!fromAdminHub && !manufacturer) throw fail("The selected manufacturer is not active.", "MANUFACTURER_NOT_ACTIVE", 404);
       const skus = await tx.inventorySku.findMany({
         where: { id: { in: requestedLines.map((line) => line.inventorySkuId) }, isActive: true, product: { published: true, deletedAt: null } },
         select: { id: true },
       });
       if (skus.length !== requestedLines.length) throw fail("Every requested product variant must be active.", "SKU_INACTIVE", 409);
       const sourceLocation = await tx.inventoryLocation.findFirst({
-        where: { kind: "FACTORY", manufacturerId, inventoryOwner: "PLATFORM", isActive: true },
+        where: fromAdminHub
+          ? { kind: "ADMIN_HUB", inventoryOwner: "PLATFORM", isActive: true }
+          : { kind: "FACTORY", manufacturerId, inventoryOwner: "PLATFORM", isActive: true },
         select: { id: true },
       });
-      if (!sourceLocation) throw fail("The selected manufacturer has no factory stock location yet.", "FACTORY_LOCATION_NOT_FOUND", 409);
-      const factoryBalances = await tx.inventoryBalance.findMany({
+      if (!sourceLocation) throw fail(fromAdminHub ? "Admin Hub has no available stock yet." : "The selected manufacturer has no factory stock location yet.", fromAdminHub ? "ADMIN_HUB_LOCATION_NOT_FOUND" : "FACTORY_LOCATION_NOT_FOUND", 409);
+      const sourceBalances = await tx.inventoryBalance.findMany({
         where: {
           locationId: sourceLocation.id,
           inventorySkuId: { in: requestedLines.map((line) => line.inventorySkuId) },
         },
         select: { inventorySkuId: true, quantityOnHand: true, reservedQuantity: true },
       });
-      validateTransferRequestAvailability(requestedLines, factoryBalances);
+      validateTransferRequestAvailability(requestedLines, sourceBalances, fromAdminHub ? "Admin Hub" : "manufacturer");
       const destinationLocation = await ensureInventoryLocation(tx, {
         kind: "DISTRIBUTOR",
         distributorId: req.distributorId,
         name: `Distributor ${req.distributorId.slice(-8)}`,
       });
-      const { evaluateStockTransferAutoApproval } = await import("../services/autoApprovalPolicyService.js");
-      const autoApproval = await evaluateStockTransferAutoApproval({
-        distributorId: req.distributorId,
-        manufacturerId,
-        requestedLines,
-        factoryBalances,
-        client: tx,
-      });
+      const autoApproval = fromAdminHub
+        ? { shouldAutoApprove: false, reason: null }
+        : await (async () => {
+            const { evaluateStockTransferAutoApproval } = await import("../services/autoApprovalPolicyService.js");
+            return evaluateStockTransferAutoApproval({
+              distributorId: req.distributorId,
+              manufacturerId,
+              requestedLines,
+              factoryBalances: sourceBalances,
+              client: tx,
+            });
+          })();
 
       const initialStatus = autoApproval.shouldAutoApprove ? "APPROVED" : "PENDING_ADMIN_APPROVAL";
       const initialLines = requestedLines.map((line) => ({
@@ -790,7 +883,8 @@ export const createStockTransferRequest = async (req, res) => {
 
       const created = await tx.stockTransfer.create({
         data: {
-          manufacturerId,
+          manufacturerId: fromAdminHub ? null : manufacturerId,
+          transferKind: fromAdminHub ? "ADMIN_TO_DISTRIBUTOR" : "FACTORY_TO_DISTRIBUTOR",
           distributorId: req.distributorId,
           sourceLocationId: sourceLocation.id,
           destinationLocationId: destinationLocation.id,
@@ -806,8 +900,10 @@ export const createStockTransferRequest = async (req, res) => {
       if (initialStatus === "PENDING_ADMIN_APPROVAL") {
         await createAdminPortalNotifications(tx, {
           category: "STOCK_TRANSFER",
-          title: "New bulk stock request",
-          message: `${created.distributor.name} requested stock from ${created.manufacturer.name}.`,
+          title: fromAdminHub ? "New Admin Hub stock request" : "New bulk stock request",
+          message: fromAdminHub
+            ? `${created.distributor.name} requested goods from Admin Hub.`
+            : `${created.distributor.name} requested stock from ${created.manufacturer.name}.`,
           href: `/stock-transfers/${encodeURIComponent(created.id)}`,
           entityType: "StockTransfer",
           entityId: created.id,
@@ -1071,6 +1167,7 @@ export const listAdminInventoryDiscrepancies = async (req, res) => {
       ...(status ? { status } : {}),
       ...(distributorId ? { distributorId } : {}),
     };
+
     const [discrepancies, total] = await prisma.$transaction([
       prisma.inventoryDiscrepancy.findMany({
         where,
@@ -1093,6 +1190,19 @@ export const listAdminInventoryDiscrepancies = async (req, res) => {
     return res.json({ success: true, discrepancies, page, limit, total });
   } catch (error) {
     return respondError(res, error, "listAdminInventoryDiscrepancies");
+  }
+};
+
+export const listActiveAdminNcmBranches = async (_req, res) => {
+  try {
+    const branches = await prisma.ncmBranch.findMany({
+      where: { isActive: true },
+      select: { id: true, name: true, provinceName: true, districtName: true },
+      orderBy: [{ provinceName: "asc" }, { districtName: "asc" }, { name: "asc" }],
+    });
+    return res.json({ success: true, branches });
+  } catch (error) {
+    return respondError(res, error, "listActiveAdminNcmBranches");
   }
 };
 
@@ -1146,7 +1256,8 @@ export const reviewStockTransferRequest = async (req, res) => {
         const balance = balances.get(line.inventorySkuId);
         const available = balance ? balance.quantityOnHand - balance.reservedQuantity : 0;
         if (approval.approvedQuantity > available) {
-          throw fail(`Approved quantity for ${line.inventorySku.product.name} (${line.inventorySku.size}/${line.inventorySku.color}) exceeds available factory stock.`, "INSUFFICIENT_FACTORY_STOCK", 409);
+          const sourceLabel = current.transferKind === "ADMIN_TO_DISTRIBUTOR" ? "Admin Hub stock" : "factory stock";
+          throw fail(`Approved quantity for ${line.inventorySku.product.name} (${line.inventorySku.size}/${line.inventorySku.color}) exceeds available ${sourceLabel}.`, current.transferKind === "ADMIN_TO_DISTRIBUTOR" ? "INSUFFICIENT_ADMIN_HUB_STOCK" : "INSUFFICIENT_FACTORY_STOCK", 409);
         }
       }
       if (approvalLines.every((line) => line.approvedQuantity === 0)) {
@@ -1168,7 +1279,7 @@ export const reviewStockTransferRequest = async (req, res) => {
         },
         include: transferInclude,
       });
-      await Promise.all([
+      const approvalNotifications = [
         createPortalNotificationForProfile(tx, {
           profileType: "distributor",
           profileId: approved.distributorId,
@@ -1181,7 +1292,9 @@ export const reviewStockTransferRequest = async (req, res) => {
           entityId: approved.id,
           dedupeKey: `STOCK_TRANSFER_REVIEWED:${approved.id}:APPROVED`,
         }),
-        createPortalNotificationForProfile(tx, {
+      ];
+      if (approved.transferKind !== "ADMIN_TO_DISTRIBUTOR") {
+        approvalNotifications.push(createPortalNotificationForProfile(tx, {
           profileType: "manufacturer",
           profileId: approved.manufacturerId,
           recipientRole: "MANUFACTURER",
@@ -1192,8 +1305,9 @@ export const reviewStockTransferRequest = async (req, res) => {
           entityType: "StockTransfer",
           entityId: approved.id,
           dedupeKey: `STOCK_TRANSFER_APPROVED:${approved.id}`,
-        }),
-      ]);
+        }));
+      }
+      await Promise.all(approvalNotifications);
       return approved;
     }, { isolationLevel: "Serializable" });
     return res.json({ success: true, transfer });
@@ -1217,13 +1331,17 @@ export const dispatchManualStockTransfer = async (req, res) => {
     if (trackingNumber?.length > 191 || externalReference?.length > 191) throw fail("Shipment tracking details are too long.");
     const freightCharge = normalizeFreightCharge(req.body?.freightCharge);
     if (!isPositiveLocalFreightCharge(freightCharge)) {
-      throw fail("Local logistics requires a positive manufacturer-paid freight charge.", "LOCAL_FREIGHT_REQUIRED", 400);
+      throw fail("Local logistics requires a positive freight charge.", "LOCAL_FREIGHT_REQUIRED", 400);
     }
     const outcome = await prisma.$transaction(async (tx) => {
       const transfer = await loadTransfer(tx, req.params.id);
-      if (!transfer || transfer.manufacturerId !== req.manufacturerId) throw fail("Stock transfer not found.", "TRANSFER_NOT_FOUND", 404);
-      assertPreparationComplete(transfer);
-      if (await isOwnStoreTransfer(tx, transfer)) {
+      const isAdminHubTransfer = transfer?.transferKind === "ADMIN_TO_DISTRIBUTOR";
+      const isAdmin = String(req.auth?.role || "").toUpperCase() === "ADMIN";
+      if (!transfer || (isAdminHubTransfer ? !isAdmin : transfer.manufacturerId !== req.manufacturerId)) {
+        throw fail("Stock transfer not found.", "TRANSFER_NOT_FOUND", 404);
+      }
+      if (!isAdminHubTransfer) assertPreparationComplete(transfer);
+      if (!isAdminHubTransfer && await isOwnStoreTransfer(tx, transfer)) {
         throw fail("This distributor is your own store. Use own-store delivery with zero freight instead.", "OWN_STORE_DELIVERY_REQUIRED", 409);
       }
       const actor = actorFor(req);
@@ -1268,14 +1386,78 @@ export const dispatchManualStockTransfer = async (req, res) => {
         include: { lines: true },
       });
       if (freightCharge?.greaterThan(0)) {
-        await postManufacturerLogisticsAccounting({
-          shipment: updatedShipment,
-          transfer,
-          freightCharge,
-          transactionDate: updatedShipment.dispatchedAt || new Date(),
-          createdBy: req.auth?.accountId || "system",
-          client: tx,
-        });
+        if (isAdminHubTransfer) {
+          const carrierParty = await tx.accountingParty.upsert({
+            where: {
+              partyType_sourceEntityId: {
+                partyType: "CARRIER",
+                sourceEntityId: `ADMIN-LOCAL-CARRIER:${crypto.createHash("sha256").update(deliveryPartner.toLowerCase()).digest("hex")}`,
+              },
+            },
+            create: {
+              partyType: "CARRIER",
+              sourceEntityId: `ADMIN-LOCAL-CARRIER:${crypto.createHash("sha256").update(deliveryPartner.toLowerCase()).digest("hex")}`,
+              displayName: deliveryPartner,
+              legalName: deliveryPartner,
+              currency: "NPR",
+              status: "ACTIVE",
+            },
+            update: { displayName: deliveryPartner, legalName: deliveryPartner },
+          });
+          const expenseJournal = await postDirectExpenseAccounting({
+            expenseId: updatedShipment.id,
+            category: "DELIVERY",
+            title: `Admin Hub local freight for stock transfer ${transfer.id}`,
+            amount: freightCharge.toString(),
+            paidAmount: "0",
+            payableAmount: freightCharge.toString(),
+            idempotencyKey: `ADMIN_STOCK_TRANSFER_FREIGHT:${updatedShipment.id}`,
+            referenceNumber: `ADMIN-FREIGHT-${updatedShipment.id.slice(-10)}`,
+            payeeName: deliveryPartner,
+            accountingPartyId: carrierParty.id,
+            transactionDate: updatedShipment.dispatchedAt || new Date(),
+            client: tx,
+            throwOnError: true,
+          });
+          if (!expenseJournal) throw fail("Local freight accounting could not be posted.", "FREIGHT_ACCOUNTING_FAILED", 409);
+          await createAccountingDocument({
+            documentType: "BILL",
+            documentNumber: `ADMIN-FREIGHT-${updatedShipment.id}`,
+            partyId: carrierParty.id,
+            side: "PAYABLE",
+            sourceType: "ADMIN_STOCK_TRANSFER_FREIGHT",
+            sourceId: updatedShipment.id,
+            issueDate: updatedShipment.dispatchedAt || new Date(),
+            amount: freightCharge,
+            notes: `Local freight for Admin Hub stock transfer ${transfer.id}.`,
+            idempotencyKey: `ADMIN_STOCK_TRANSFER_FREIGHT_BILL:${updatedShipment.id}`,
+          }, { client: tx });
+          await tx.accountPayable.create({
+            data: {
+              accountingPartyId: carrierParty.id,
+              title: `Local freight for stock transfer ${transfer.id.slice(-8)}`,
+              payeeName: deliveryPartner,
+              category: "SUPPLIER_INVOICE",
+              referenceType: "ADMIN_STOCK_TRANSFER_FREIGHT",
+              referenceId: updatedShipment.id,
+              totalAmount: freightCharge,
+              paidAmount: 0,
+              remainingBalance: freightCharge,
+              status: "UNPAID",
+              priority: "MEDIUM",
+              notes: `Admin-paid local delivery freight; accounting journal ${expenseJournal.journalNumber}.`,
+            },
+          });
+        } else {
+          await postManufacturerLogisticsAccounting({
+            shipment: updatedShipment,
+            transfer,
+            freightCharge,
+            transactionDate: updatedShipment.dispatchedAt || new Date(),
+            createdBy: req.auth?.accountId || "system",
+            client: tx,
+          });
+        }
       }
       await createPortalNotificationForProfile(tx, {
         profileType: "distributor",
@@ -1300,14 +1482,24 @@ export const dispatchManualStockTransfer = async (req, res) => {
 export const bookNcmStockTransfer = async (req, res) => {
   try {
     const transfer = await loadTransfer(prisma, req.params.id);
-    if (!transfer || transfer.manufacturerId !== req.manufacturerId) throw fail("Stock transfer not found.", "TRANSFER_NOT_FOUND", 404);
-    assertPreparationComplete(transfer);
-    if (await isOwnStoreTransfer(prisma, transfer)) {
+    const isAdminHubTransfer = transfer?.transferKind === "ADMIN_TO_DISTRIBUTOR";
+    const isAdmin = String(req.auth?.role || "").toUpperCase() === "ADMIN";
+    if (!transfer || (isAdminHubTransfer ? !isAdmin : transfer.manufacturerId !== req.manufacturerId)) {
+      throw fail("Stock transfer not found.", "TRANSFER_NOT_FOUND", 404);
+    }
+    if (!isAdminHubTransfer) assertPreparationComplete(transfer);
+    if (!isAdminHubTransfer && await isOwnStoreTransfer(prisma, transfer)) {
       throw fail("This distributor is your own store. Use own-store delivery with zero freight instead.", "OWN_STORE_DELIVERY_REQUIRED", 409);
     }
     const idempotencyKey = requestKeyFor(req);
     if (!idempotencyKey || idempotencyKey.length > 140) throw fail("Provide a valid Idempotency-Key for this NCM booking.");
     const packageDetails = normalizeNcmStockTransferPackageDetails(req.body?.packageDetails || req.body);
+    const originBranch = isAdminHubTransfer
+      ? clean(req.body?.originBranch || req.body?.packageDetails?.originBranch)
+      : transfer.manufacturer.ncmPickupBranch;
+    if (!originBranch || originBranch.length > 191) {
+      throw fail("Select an active NCM origin branch for the Admin Hub shipment.", "NCM_ORIGIN_BRANCH_REQUIRED", 400);
+    }
     const requestedLines = normalizeDispatchRequestLines(req.body?.lines, transfer.lines);
     const fullIdempotencyKey = `${transfer.id}:ncm:${idempotencyKey}`;
     const requestHash = buildShipmentRequestHash(shipmentHashPayload({
@@ -1318,7 +1510,7 @@ export const bookNcmStockTransfer = async (req, res) => {
       freightCharge: null,
       weight: packageDetails.packageWeight,
       packageDetails,
-      originBranch: transfer.manufacturer.ncmPickupBranch,
+      originBranch,
       destinationBranch: transfer.distributor.ncmPickupBranch,
       lines: requestedLines,
     }));
@@ -1335,7 +1527,7 @@ export const bookNcmStockTransfer = async (req, res) => {
       });
     }
     const branchNames = [
-      clean(transfer.manufacturer.ncmPickupBranch).toUpperCase(),
+      clean(originBranch).toUpperCase(),
       clean(transfer.distributor.ncmPickupBranch).toUpperCase(),
     ];
     const activeBranches = await prisma.ncmBranch.findMany({
@@ -1343,16 +1535,19 @@ export const bookNcmStockTransfer = async (req, res) => {
       select: { name: true },
     });
     const activeBranchNames = activeBranches.map(({ name }) => name);
+    const originBranchStatus = isAdminHubTransfer ? null : transfer.manufacturer.pickupBranchStatus;
     if (!isNcmBranchEligible({
-      branchName: transfer.manufacturer.ncmPickupBranch,
-      status: transfer.manufacturer.pickupBranchStatus,
+      branchName: originBranch,
+      status: originBranchStatus,
       activeBranchNames,
     })) {
-      const rejected = String(transfer.manufacturer.pickupBranchStatus || "").toUpperCase() === "REJECTED";
+      const rejected = String(originBranchStatus || "").toUpperCase() === "REJECTED";
       throw fail(
         rejected
           ? "The manufacturer's NCM pickup branch was rejected. Ask an administrator to assign a valid branch."
-          : "The manufacturer's NCM pickup branch is missing from the active NCM branch catalog. Sync the NCM branches or choose manual booking.",
+          : isAdminHubTransfer
+            ? "The selected Admin Hub origin branch is not in the active NCM branch catalog."
+            : "The manufacturer's NCM pickup branch is missing from the active NCM branch catalog. Sync the NCM branches or choose manual booking.",
         rejected ? "NCM_PICKUP_BRANCH_REJECTED" : "NCM_PICKUP_BRANCH_UNAVAILABLE",
         409,
       );
@@ -1373,7 +1568,7 @@ export const bookNcmStockTransfer = async (req, res) => {
     }
     const branchVerifiedAt = new Date();
     const branchVerificationUpdates = [
-      ...(transfer.manufacturer.pickupBranchStatus !== "VERIFIED" ? [
+      ...(!isAdminHubTransfer && transfer.manufacturer.pickupBranchStatus !== "VERIFIED" ? [
         prisma.manufacturer.update({
           where: { id: transfer.manufacturer.id },
           data: { pickupBranchStatus: "VERIFIED", pickupBranchVerifiedAt: branchVerifiedAt },
@@ -1393,7 +1588,7 @@ export const bookNcmStockTransfer = async (req, res) => {
     let rateResponse;
     try {
       rateResponse = await getShippingRate({
-        creation: transfer.manufacturer.ncmPickupBranch,
+        creation: originBranch,
         destination: transfer.distributor.ncmPickupBranch,
         type: "Door2Door",
       });
@@ -1408,7 +1603,9 @@ export const bookNcmStockTransfer = async (req, res) => {
     const freightCharge = new Prisma.Decimal(rate).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     const prepared = await prisma.$transaction(async (tx) => {
       const current = await loadTransfer(tx, transfer.id);
-      if (!current || current.manufacturerId !== req.manufacturerId) throw fail("Stock transfer not found.", "TRANSFER_NOT_FOUND", 404);
+      if (!current || (isAdminHubTransfer ? !isAdmin : current.manufacturerId !== req.manufacturerId)) {
+        throw fail("Stock transfer not found.", "TRANSFER_NOT_FOUND", 404);
+      }
       if (!["APPROVED", "IN_TRANSIT", "PARTIALLY_RECEIVED"].includes(current.status)) {
         throw fail("This transfer is not available for dispatch.", "TRANSFER_STATE_CONFLICT", 409);
       }
@@ -1438,6 +1635,7 @@ export const bookNcmStockTransfer = async (req, res) => {
         deliveryPartner: "NCM",
         freightCharge,
         packageDetails,
+        originBranch,
         initialStatus: "BOOKING_PENDING",
       });
       await allocateShipmentCostLayers(tx, current, shipment, { reserve: true });
@@ -1448,7 +1646,7 @@ export const bookNcmStockTransfer = async (req, res) => {
       return res.json({ success: true, ...prepared, bookingPending: ["BOOKING_PENDING", "BOOKING_UNKNOWN"].includes(prepared.shipment.status) });
     }
 
-    const ncmPayload = buildNcmStockTransferPayload({ transfer, packageDetails });
+    const ncmPayload = buildNcmStockTransferPayload({ transfer, packageDetails, originBranch });
 
     let ncmResponse;
     try {
@@ -1707,10 +1905,10 @@ export const applyNcmStockTransferWebhook = async ({ payload, ncmId, source = "N
     if (!isStaleEvent && String(status || "").toLowerCase() === "delivered") {
       const transfer = await tx.stockTransfer.findUnique({
         where: { id: current.stockTransferId },
-        select: { id: true, manufacturerId: true, distributorId: true },
+        select: { id: true, transferKind: true, manufacturerId: true, distributorId: true },
       });
       if (transfer) {
-        await Promise.all([
+        const notifications = [
           createPortalNotificationForProfile(tx, {
             profileType: "distributor",
             profileId: transfer.distributorId,
@@ -1723,7 +1921,9 @@ export const applyNcmStockTransferWebhook = async ({ payload, ncmId, source = "N
             entityId: current.id,
             dedupeKey: `STOCK_TRANSFER_NCM_DELIVERED:${current.id}`,
           }),
-          createPortalNotificationForProfile(tx, {
+        ];
+        if (transfer.transferKind !== "ADMIN_TO_DISTRIBUTOR") {
+          notifications.push(createPortalNotificationForProfile(tx, {
             profileType: "manufacturer",
             profileId: transfer.manufacturerId,
             recipientRole: "MANUFACTURER",
@@ -1734,8 +1934,9 @@ export const applyNcmStockTransferWebhook = async ({ payload, ncmId, source = "N
             entityType: "StockTransferShipment",
             entityId: current.id,
             dedupeKey: `STOCK_TRANSFER_NCM_DELIVERED:${current.id}:MANUFACTURER`,
-          }),
-        ]);
+          }));
+        }
+        await Promise.all(notifications);
       }
     }
     return {

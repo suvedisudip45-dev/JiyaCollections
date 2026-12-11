@@ -101,13 +101,13 @@ const DistributorDemandReceipt = () => {
         .then(({ data }) => {
           const manufacturers = data?.manufacturers;
           if (!Array.isArray(manufacturers)) {
-            throw new Error("The factory stock catalog returned an invalid response.");
+            throw new Error("The stock source catalog returned an invalid response.");
           }
           setCatalog(manufacturers);
           setCatalogError("");
         })
         .catch((error) => {
-          const message = error?.response?.data?.message || error?.message || "Could not load available factory stock.";
+          const message = error?.response?.data?.message || error?.message || "Could not load available replenishment stock.";
           setCatalogError(message);
           toast.error(message);
         });
@@ -193,7 +193,7 @@ const DistributorDemandReceipt = () => {
   const submitDemandRequest = async (e) => {
     e.preventDefault();
     if (!manufacturerId) {
-      toast.error("Please select a manufacturing factory.");
+      toast.error("Please select a stock source.");
       return;
     }
     const validLines = requestLines.filter((l) => l.inventorySkuId && Number(l.quantity) > 0);
@@ -246,7 +246,7 @@ const DistributorDemandReceipt = () => {
     !(transfer.lines || []).some((line) => line.dispatchedQuantity > 0 || line.reservedShipmentQuantity > 0)
   );
   const beginEdit = (transfer) => {
-    setManufacturerId(transfer.manufacturerId);
+    setManufacturerId(transfer.transferKind === "ADMIN_TO_DISTRIBUTOR" ? "ADMIN_HUB" : transfer.manufacturerId);
     setEditLines(transfer.lines.map((line) => ({
       inventorySkuId: line.inventorySkuId,
       quantity: String(line.requestedQuantity),
@@ -429,11 +429,11 @@ const DistributorDemandReceipt = () => {
         /* ================= DEMAND REQUEST VIEW ================= */
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 bg-[#ffffff] border border-[#dedbd3] rounded-2xl p-6 shadow-xs space-y-5">
-            <h2 className="text-sm font-bold text-[#171717]">Create Factory Stock Request</h2>
+            <h2 className="text-sm font-bold text-[#171717]">Request Replenishment Stock</h2>
 
             <form onSubmit={submitDemandRequest} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-[#171717] mb-1.5">Select Manufacturer Factory</label>
+                <label className="block text-xs font-semibold text-[#171717] mb-1.5">Select Stock Source</label>
                 <select
                   value={manufacturerId}
                   disabled={loading || Boolean(catalogError) || catalog.length === 0}
@@ -446,7 +446,7 @@ const DistributorDemandReceipt = () => {
                   required
                 >
                   <option value="">
-                    {loading ? "Loading factories..." : catalogError ? "Factory catalog unavailable" : catalog.length ? "-- Choose Factory Partner --" : "No factories with available stock"}
+                    {loading ? "Loading stock sources..." : catalogError ? "Stock catalog unavailable" : catalog.length ? "-- Choose Stock Source --" : "No available stock sources"}
                   </option>
                   {catalog.map((m) => (
                     <option key={m.id} value={m.id}>
@@ -459,7 +459,7 @@ const DistributorDemandReceipt = () => {
                 )}
                 {!loading && !catalogError && catalog.length === 0 && (
                   <p className="mt-2 text-xs text-[#575757]">
-                    Factories appear here when they have an active factory location and unreserved stock for published product variants. If stock is expected, ask an administrator to check the factory inventory ledger.
+                    Active factories and Admin Hub appear here when they have unreserved stock for published product variants.
                   </p>
                 )}
               </div>
@@ -670,7 +670,7 @@ const DistributorDemandReceipt = () => {
                   <thead className="bg-[#f8f7f4] text-[10px] uppercase tracking-wider text-[#575757]">
                     <tr>
                       <th className="px-4 py-3">Transfer / Date</th>
-                      <th className="px-4 py-3">Factory</th>
+                      <th className="px-4 py-3">Source</th>
                       <th className="px-4 py-3">Products</th>
                       <th className="px-4 py-3 text-center">Shipments</th>
                       <th className="px-4 py-3">Status</th>
@@ -690,7 +690,7 @@ const DistributorDemandReceipt = () => {
                               {transfer.requestedAt ? new Date(transfer.requestedAt).toLocaleDateString() : "Date unavailable"}
                             </p>
                           </td>
-                          <td className="px-4 py-3 font-medium text-[#171717]">{transfer.manufacturer?.name || "Factory"}</td>
+                          <td className="px-4 py-3 font-medium text-[#171717]">{transfer.transferKind === "ADMIN_TO_DISTRIBUTOR" ? "Admin Hub" : transfer.manufacturer?.name || "Factory"}</td>
                           <td className="px-4 py-3 text-[#575757]">
                             {productNames.slice(0, 2).join(", ") || "No product details"}
                             {productNames.length > 2 ? ` +${productNames.length - 2} more` : ""}
@@ -724,7 +724,7 @@ const DistributorDemandReceipt = () => {
                       <div className="flex items-start justify-between gap-3">
                         <div>
                           <h3 className="text-sm font-bold text-indigo-950">Edit product request</h3>
-                          <p className="mt-1 text-xs text-indigo-800">You can edit quantities and SKU variants until the manufacturer passes all preparation checks. Saving returns the request to Admin review.</p>
+                          <p className="mt-1 text-xs text-indigo-800">You can edit quantities and SKU variants until dispatch starts. Saving returns the request to Admin review.</p>
                         </div>
                         {editingTransferId !== transfer.id && (
                           <button type="button" onClick={() => beginEdit(transfer)} className="rounded-lg border border-indigo-300 bg-white px-3 py-2 text-xs font-bold text-indigo-900">
@@ -881,7 +881,7 @@ const DistributorDemandReceipt = () => {
                       ))}
                     </div>
                   ) : (
-                    <p className="text-[11px] text-[#575757] italic">Awaiting factory dispatch.</p>
+                    <p className="text-[11px] text-[#575757] italic">{transfer.transferKind === "ADMIN_TO_DISTRIBUTOR" ? "Awaiting Admin Hub dispatch." : "Awaiting factory dispatch."}</p>
                   )}
                 </div>
               )))}

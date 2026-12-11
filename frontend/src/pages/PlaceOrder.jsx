@@ -746,10 +746,6 @@ const PlaceOrder = () => {
       toast.error("Street address must be 255 characters or fewer.");
       return;
     }
-    if (!formData.landmark.trim()) {
-      toast.error("Please provide a nearest landmark for delivery");
-      return;
-    }
     if (!formData.province || !formData.district || !formData.city) {
       toast.error("Please select your province, district, and NCM delivery town");
       return;
@@ -1087,9 +1083,10 @@ const PlaceOrder = () => {
 
           {/* Precise nearest location */}
           <div>
-            <label className="block text-xs font-semibold text-gray-600 mb-1">Nearest Location *</label>
+            <label className="block text-xs font-semibold text-gray-600 mb-1">
+              Nearest Location <span className="font-normal text-gray-400">(Optional)</span>
+            </label>
             <input
-              required
               onChange={onChangeHandler}
               name="landmark"
               value={formData.landmark}

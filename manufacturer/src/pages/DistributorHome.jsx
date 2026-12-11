@@ -57,13 +57,13 @@ const DistributorHome = () => {
         .then(({ data }) => {
           const manufacturers = data?.manufacturers;
           if (!Array.isArray(manufacturers)) {
-            throw new Error("The factory stock catalog returned an invalid response.");
+            throw new Error("The stock source catalog returned an invalid response.");
           }
           setCatalog(manufacturers);
           setCatalogError("");
         })
         .catch((error) => {
-          const message = error?.response?.data?.message || error?.message || "Could not load available factory stock.";
+          const message = error?.response?.data?.message || error?.message || "Could not load available replenishment stock.";
           setCatalogError(message);
           toast.error(message);
         });
@@ -150,7 +150,7 @@ const DistributorHome = () => {
   const submitRequest = async (event) => {
     event.preventDefault();
     if (!manufacturerId) {
-      toast.error("Select a manufacturer.");
+      toast.error("Select a stock source.");
       return;
     }
     if (requestLines.length === 0) {
@@ -171,7 +171,7 @@ const DistributorHome = () => {
     );
     if (exceededSku) {
       const requestedQuantity = requestQuantities.get(exceededSku.inventorySkuId);
-      toast.error(`Only ${exceededSku.availableQuantity} ${exceededSku.productName} (${exceededSku.size} / ${exceededSku.color}) are available from the manufacturer, but you requested ${requestedQuantity}. Reduce the quantity or choose another variant.`);
+      toast.error(`Only ${exceededSku.availableQuantity} ${exceededSku.productName} (${exceededSku.size} / ${exceededSku.color}) are available from this source, but you requested ${requestedQuantity}. Reduce the quantity or choose another variant.`);
       return;
     }
     setSaving(true);
@@ -325,7 +325,7 @@ const DistributorHome = () => {
             className="flex items-center justify-between p-4 rounded-xl bg-[#f8f7f4] border border-[#dedbd3] hover:border-[#171717] transition-all group"
           >
             <div>
-              <p className="text-xs text-[#575757] font-medium">Factory Stock Inbound</p>
+              <p className="text-xs text-[#575757] font-medium">Goods Stock Inbound</p>
               <h4 className="text-sm font-bold text-[#171717] group-hover:text-emerald-700 transition-colors">
                 Demand &amp; Receipts
               </h4>
@@ -373,7 +373,7 @@ const DistributorHome = () => {
           <p className="mt-1 text-sm text-slate-500">Requests require admin approval. Accepted stock becomes sellable only after you receive it.</p>
         </div>
         <label className="mb-4 block text-sm font-medium text-slate-700">
-          Manufacturer
+          Stock source
           <select
             value={manufacturerId}
             disabled={loading || Boolean(catalogError) || catalog.length === 0}
@@ -388,7 +388,7 @@ const DistributorHome = () => {
             required
           >
             <option value="">
-              {loading ? "Loading factories..." : catalogError ? "Factory catalog unavailable" : catalog.length ? "Choose a manufacturer with available factory stock" : "No factories with available stock"}
+              {loading ? "Loading stock sources..." : catalogError ? "Stock catalog unavailable" : catalog.length ? "Choose a source with available stock" : "No available stock sources"}
             </option>
             {catalog.map((item) => <option key={item.id} value={item.id}>{item.name} — {item.city || "Location not listed"}</option>)}
           </select>
@@ -397,7 +397,7 @@ const DistributorHome = () => {
           )}
           {!loading && !catalogError && catalog.length === 0 && (
             <span className="mt-2 block text-xs text-slate-500">
-              Factories appear here when they have an active factory location and unreserved stock for published product variants. If stock is expected, ask an administrator to check the factory inventory ledger.
+              Active factories and Admin Hub appear here when they have unreserved stock for published product variants.
             </span>
           )}
         </label>
@@ -616,7 +616,7 @@ const DistributorHome = () => {
           <article key={transfer.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h4 className="font-semibold text-slate-900">{transfer.manufacturer?.name || "Manufacturer"} · {transfer.id.slice(-8)}</h4>
+                <h4 className="font-semibold text-slate-900">{transfer.transferKind === "ADMIN_TO_DISTRIBUTOR" ? "Admin Hub" : transfer.manufacturer?.name || "Manufacturer"} · {transfer.id.slice(-8)}</h4>
                 <p className="mt-1 text-xs text-slate-500">Requested {new Date(transfer.requestedAt).toLocaleString()}</p>
                 <p className="mt-1 text-xs text-slate-600">
                   NCM destination branch: {transfer.distributor?.ncmPickupBranch || "Not configured"}
@@ -663,7 +663,7 @@ const DistributorHome = () => {
                         </p>
                       )}
                       <p className="text-xs text-slate-600">
-                        Route: {transfer.manufacturer?.ncmPickupBranch || "origin not set"} → {transfer.distributor?.ncmPickupBranch || "destination not set"}
+                        Route: {shipment.originBranch || transfer.manufacturer?.ncmPickupBranch || "origin not set"} → {transfer.distributor?.ncmPickupBranch || "destination not set"}
                         {transfer.distributor?.pickupBranchStatus === "UNVERIFIED"
                           ? " · Booking verifies a destination matching the active NCM catalog."
                           : ""}

@@ -59,6 +59,7 @@ import DistributorDirectory from "./pages/DistributorDirectory";
 import DistributorDetail from "./pages/DistributorDetail";
 import InventoryLedgerAudit from "./pages/InventoryLedgerAudit";
 import StockTransfers from "./pages/StockTransfers";
+import AdminGoods from "./pages/AdminGoods";
 import StoryLetterLibrary from "./pages/StoryLetterLibrary";
 import MarketingCards from "./pages/MarketingCards";
 import MarketingPartnerDetail from "./pages/MarketingPartnerDetail";
@@ -269,6 +270,7 @@ const App = () => {
                   <Route path="/inventory-ledger" element={withPermission("/inventory-ledger", <InventoryLedgerAudit token={token} />)} />
                   <Route path="/stock-transfers" element={withPermission("/stock-transfers", <StockTransfers token={token} />)} />
                   <Route path="/stock-transfers/:transferId" element={withPermission("/stock-transfers", <StockTransfers token={token} />)} />
+                  <Route path="/admin-goods" element={withPermission("/admin-goods", <AdminGoods token={token} />)} />
                   <Route path="/marketing-cards" element={withPermission("/marketing-cards", <MarketingCards token={token} />)} />
                   <Route path="/marketing-partners/:partnerId" element={withPermission("/marketing-partners/:partnerId", <MarketingPartnerDetail token={token} />)} />
                   <Route path="/customers" element={withPermission("/customers", <Customers token={token} />)} />
