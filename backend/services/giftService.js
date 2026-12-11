@@ -1,7 +1,9 @@
 import { randomInt } from "node:crypto";
+import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { recordSystemAudit } from "./auditService.js";
 import { compareDecimals } from "./accountingDecimal.js";
+import { postJournalEntry } from "./accountingPostingEngine.js";
 import {
   decimalFromStoredFloat,
   pricingSnapshotAmounts,
@@ -121,6 +123,46 @@ const isAssignedDistributor = async (client, order, distributorId) =>
   });
 
 const normalizeLocationKey = (value) => String(value || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+const getKathmanduToday = () => {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Kathmandu",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const value = Object.fromEntries(parts.map(({ type, value: part }) => [type, part]));
+  return new Date(Date.UTC(Number(value.year), Number(value.month) - 1, Number(value.day)));
+};
+const isExpiredGiftLot = (stock, today = getKathmanduToday()) => {
+  const expiryDate = stock?.adminGiftPurchaseLine?.expiryDate;
+  return expiryDate ? new Date(expiryDate) < today : false;
+};
+const giftExpiryRank = (stock) => stock?.adminGiftPurchaseLine?.expiryDate
+  ? new Date(stock.adminGiftPurchaseLine.expiryDate).getTime()
+  : Number.POSITIVE_INFINITY;
+const isFefoStock = (stock, candidates) => {
+  const earliestExpiry = Math.min(...candidates.map(giftExpiryRank));
+  return giftExpiryRank(stock) === earliestExpiry;
+};
+const releaseDistributorGiftReservation = async (client, { inventoryId, distributorId, quantity = 1 }) => {
+  const inventory = await client.distributorGiftInventory.findFirst({
+    where: { id: inventoryId, distributorId },
+    include: { adminGiftPurchaseLine: { select: { expiryDate: true } } },
+  });
+  if (!inventory) throw new Error("Reserved distributor gift stock was not found.");
+  const expired = isExpiredGiftLot(inventory);
+  const updated = await client.distributorGiftInventory.updateMany({
+    where: { id: inventoryId, distributorId, quantityReserved: { gte: quantity } },
+    data: {
+      quantityReserved: { decrement: quantity },
+      ...(expired
+        ? { quantityExpired: { increment: quantity } }
+        : { quantityAvailable: { increment: quantity } }),
+    },
+  });
+  if (updated.count !== 1) throw new Error("Reserved distributor gift stock could not be released.");
+  return { inventory, expired };
+};
 const GIFT_PACKED_STATUSES = [
   "checklist_complete",
   "packed",
@@ -196,12 +238,18 @@ export const autoAssignGiftForCheckout = async ({ orderId, client = prisma }) =>
       quantityAvailable: { gt: 0 },
       gift: { isActive: true, priceValue: { equals: Number(entitlement.rewardValue) } },
     },
-    include: { gift: true, distributor: { select: { province: true, district: true } } },
+    include: {
+      gift: true,
+      distributor: { select: { province: true, district: true } },
+      adminGiftPurchaseLine: { select: { expiryDate: true } },
+    },
   });
   const deliveryAddress = parseObject(order.address);
   const deliveryDistrict = normalizeLocationKey(deliveryAddress.district);
   const deliveryProvince = normalizeLocationKey(deliveryAddress.province);
-  const eligibleStock = stock.filter((item) => isExactGiftValue(item.gift?.priceValue, entitlement.rewardValue));
+  const eligibleStock = stock.filter((item) => (
+    isExactGiftValue(item.gift?.priceValue, entitlement.rewardValue) && !isExpiredGiftLot(item)
+  ));
   const rank = (item) => {
     const district = normalizeLocationKey(item.distributor?.district);
     const province = normalizeLocationKey(item.distributor?.province);
@@ -210,7 +258,8 @@ export const autoAssignGiftForCheckout = async ({ orderId, client = prisma }) =>
     return 2;
   };
   const bestRank = eligibleStock.reduce((best, item) => Math.min(best, rank(item)), Infinity);
-  const bestStock = eligibleStock.filter((item) => rank(item) === bestRank);
+  const bestLocationStock = eligibleStock.filter((item) => rank(item) === bestRank);
+  const bestStock = bestLocationStock.filter((item) => isFefoStock(item, bestLocationStock));
   if (!bestStock.length) {
     return { assigned: false, reason: "no assigned distributor has an exact-value gift in stock" };
   }
@@ -318,12 +367,16 @@ export const reconcileNonCardGiftAssignment = async (orderId, client = prisma) =
   if (order.assignedDistributorGiftInventoryId) {
     const inventory = await tx.distributorGiftInventory.findUnique({
       where: { id: order.assignedDistributorGiftInventoryId },
-      select: { id: true, distributorId: true },
+      include: { adminGiftPurchaseLine: { select: { expiryDate: true } } },
     });
     if (!inventory) throw new Error("Assigned distributor gift inventory was not found; gift stock was not changed.");
+    const expired = isExpiredGiftLot(inventory);
     const released = await tx.distributorGiftInventory.updateMany({
       where: { id: inventory.id, distributorId: inventory.distributorId, quantityReserved: { gt: 0 } },
-      data: { quantityReserved: { decrement: 1 }, quantityAvailable: { increment: 1 } },
+      data: {
+        quantityReserved: { decrement: 1 },
+        ...(expired ? { quantityExpired: { increment: 1 } } : { quantityAvailable: { increment: 1 } }),
+      },
     });
     if (released.count !== 1) throw new Error("Reserved distributor gift stock could not be released; gift assignment was not changed.");
     await tx.distributorGiftMovementLog.create({
@@ -331,9 +384,11 @@ export const reconcileNonCardGiftAssignment = async (orderId, client = prisma) =
         distributorId: inventory.distributorId,
         giftId: order.assignedGiftId,
         orderId,
-        movementType: "RESTOCKED",
+        movementType: expired ? "EXPIRED" : "RESTOCKED",
         quantity: 1,
-        notes: "Released a legacy gift assignment without a valid card or loyalty entitlement.",
+        notes: expired
+          ? "Released gift reservation to the expired stock bucket after its expiry date."
+          : "Released a legacy gift assignment without a valid card or loyalty entitlement.",
       },
     });
   } else if (order.assignedGiftInventoryId) {
@@ -736,40 +791,93 @@ export const assignGiftToDistributor = async ({
   if (!distributor) throw new Error("An active distributor profile is required.");
 
   return client.$transaction(async (tx) => {
-    const inventory = await tx.distributorGiftInventory.create({
-      data: {
-        distributorId,
+    const purchaseLines = await tx.adminGiftPurchaseLine.findMany({
+      where: {
         giftId,
-        quantitySent: normalizedQuantity,
-        quantityAvailable: normalizedQuantity,
-        status: "PENDING_ACCEPTANCE",
-        notes: notes || "Assigned by admin.",
+        quantityAvailable: { gt: 0 },
+        purchase: { vatStatus: { not: "PENDING_REVIEW" } },
+      },
+      select: {
+        id: true,
+        quantityAvailable: true,
+        expiryDate: true,
+        unitCost: true,
       },
     });
-    await tx.distributorGiftMovementLog.create({
-      data: {
-        distributorId,
-        giftId,
-        movementType: "ALLOCATED",
-        quantity: normalizedQuantity,
-        notes: notes || "Admin distributed gift inventory to distributor.",
-      },
-    });
-    await recordSystemAudit(actorContext, {
-      action: "DISTRIBUTOR_GIFT_STOCK_DISTRIBUTED",
-      entityType: "DistributorGiftInventory",
-      entityId: inventory.id,
-      beforeState: {},
-      afterState: {
-        distributorId,
-        giftId,
-        quantitySent: normalizedQuantity,
-        status: inventory.status,
-        notes: inventory.notes,
-      },
-    }, { client: tx });
-    return inventory;
-  });
+    const today = getKathmanduToday();
+    const availableLines = purchaseLines
+      .filter((line) => !isExpiredGiftLot({ adminGiftPurchaseLine: line }, today))
+      .sort((left, right) => giftExpiryRank({ adminGiftPurchaseLine: left }) - giftExpiryRank({ adminGiftPurchaseLine: right }));
+    const totalAvailable = availableLines.reduce((total, line) => total + line.quantityAvailable, 0);
+    if (totalAvailable < normalizedQuantity) {
+      throw new Error(`Insufficient unexpired Admin gift stock. Available: ${totalAvailable}.`);
+    }
+
+    let remaining = normalizedQuantity;
+    const inventories = [];
+    for (const line of availableLines) {
+      if (remaining === 0) break;
+      const quantity = Math.min(remaining, line.quantityAvailable);
+      const claimed = await tx.adminGiftPurchaseLine.updateMany({
+        where: { id: line.id, quantityAvailable: { gte: quantity } },
+        data: { quantityAvailable: { decrement: quantity } },
+      });
+      if (claimed.count !== 1) {
+        throw Object.assign(new Error("Admin gift stock changed during transfer. Refresh and retry."), {
+          code: "ADMIN_GIFT_STOCK_CHANGED",
+          statusCode: 409,
+        });
+      }
+
+      const inventory = await tx.distributorGiftInventory.create({
+        data: {
+          distributorId,
+          giftId,
+          adminGiftPurchaseLineId: line.id,
+          quantitySent: quantity,
+          quantityAvailable: 0,
+          status: "PENDING_ACCEPTANCE",
+          notes: notes || "Assigned by Admin; awaiting distributor receipt.",
+        },
+      });
+      await tx.adminGiftMovementLog.create({
+        data: {
+          purchaseLineId: line.id,
+          giftId,
+          movementType: "TRANSFERRED",
+          quantity,
+          referenceId: inventory.id,
+          actorId: actorContext?.actorId || null,
+          notes: notes || `Transferred to distributor ${distributorId}.`,
+        },
+      });
+      await tx.distributorGiftMovementLog.create({
+        data: {
+          distributorId,
+          giftId,
+          movementType: "ALLOCATED",
+          quantity,
+          notes: notes || "Admin dispatched gift stock; awaiting receipt.",
+        },
+      });
+      await recordSystemAudit(actorContext, {
+        action: "DISTRIBUTOR_GIFT_STOCK_DISTRIBUTED",
+        entityType: "DistributorGiftInventory",
+        entityId: inventory.id,
+        beforeState: { adminPurchaseLineId: line.id, adminAvailable: line.quantityAvailable },
+        afterState: {
+          distributorId,
+          giftId,
+          quantitySent: quantity,
+          status: inventory.status,
+          notes: inventory.notes,
+        },
+      }, { client: tx });
+      inventories.push(inventory);
+      remaining -= quantity;
+    }
+    return inventories;
+  }, { isolationLevel: "Serializable" });
 };
 
 export const cancelPendingAdminDistributorGiftAllocation = async ({
@@ -797,6 +905,7 @@ export const cancelPendingAdminDistributorGiftAllocation = async ({
         quantityReserved: true,
         receivedQuantity: true,
         notes: true,
+        adminGiftPurchaseLineId: true,
       },
     });
     if (!inventory || inventory.status !== "PENDING_ACCEPTANCE") {
@@ -817,6 +926,24 @@ export const cancelPendingAdminDistributorGiftAllocation = async ({
       throw Object.assign(new Error("This allocation was already accepted or changed. Refresh stock and try again."), {
         code: "GIFT_ALLOCATION_CHANGED",
         statusCode: 409,
+      });
+    }
+    if (inventory.adminGiftPurchaseLineId) {
+      const restored = await tx.adminGiftPurchaseLine.updateMany({
+        where: { id: inventory.adminGiftPurchaseLineId },
+        data: { quantityAvailable: { increment: inventory.quantitySent } },
+      });
+      if (restored.count !== 1) throw new Error("The source Admin gift lot could not be restored.");
+      await tx.adminGiftMovementLog.create({
+        data: {
+          purchaseLineId: inventory.adminGiftPurchaseLineId,
+          giftId: inventory.giftId,
+          movementType: "TRANSFER_RETURNED",
+          quantity: inventory.quantitySent,
+          referenceId: inventoryId,
+          actorId: actorContext?.actorId || null,
+          notes,
+        },
       });
     }
 
@@ -847,13 +974,64 @@ export const cancelPendingAdminDistributorGiftAllocation = async ({
 };
 
 export const getDistributorGiftInventory = async (distributorId, client = prisma) => {
+  await reconcileExpiredDistributorGiftStock({ distributorId, client });
   await reconcileDistributorGiftAssignments(distributorId, client);
   return client.distributorGiftInventory.findMany({
     where: { distributorId },
-    include: { gift: true },
+    include: { gift: true, adminGiftPurchaseLine: { select: { expiryDate: true, unitCost: true } } },
     orderBy: { createdAt: "desc" },
   });
 };
+
+const reconcileExpiredDistributorGiftStock = async ({ distributorId, client = prisma }) => client.$transaction(async (tx) => {
+  const rows = await tx.distributorGiftInventory.findMany({
+    where: {
+      ...(distributorId ? { distributorId } : {}),
+      status: "ACCEPTED",
+      quantityAvailable: { gt: 0 },
+      adminGiftPurchaseLine: { is: { expiryDate: { lt: getKathmanduToday() } } },
+    },
+    select: {
+      id: true,
+      distributorId: true,
+      giftId: true,
+      quantityAvailable: true,
+      adminGiftPurchaseLineId: true,
+    },
+  });
+  let reconciledCount = 0;
+  for (const row of rows) {
+    const quantity = row.quantityAvailable;
+    const changed = await tx.distributorGiftInventory.updateMany({
+      where: { id: row.id, status: "ACCEPTED", quantityAvailable: quantity },
+      data: { quantityAvailable: { decrement: quantity }, quantityExpired: { increment: quantity } },
+    });
+    if (changed.count !== 1) continue;
+    await tx.distributorGiftMovementLog.create({
+      data: {
+        distributorId: row.distributorId,
+        giftId: row.giftId,
+        movementType: "EXPIRED",
+        quantity,
+        notes: "Unreserved distributor gift stock moved to the expired bucket.",
+      },
+    });
+    if (row.adminGiftPurchaseLineId) {
+      await tx.adminGiftMovementLog.create({
+        data: {
+          purchaseLineId: row.adminGiftPurchaseLineId,
+          giftId: row.giftId,
+          movementType: "EXPIRED_AT_DISTRIBUTOR",
+          quantity,
+          referenceId: row.id,
+          notes: "Distributor lot expired; Admin write-off resolution required.",
+        },
+      });
+    }
+    reconciledCount += 1;
+  }
+  return reconciledCount;
+});
 
 export const listAdminDistributorGiftStock = async ({ page = 1, pageSize = 50 } = {}, client = prisma) => {
   const normalizedPage = Number(page);
@@ -866,6 +1044,7 @@ export const listAdminDistributorGiftStock = async ({ page = 1, pageSize = 50 } 
   }
   const skip = (normalizedPage - 1) * normalizedPageSize;
   if (!Number.isSafeInteger(skip)) throw new Error("Gift stock page is outside the supported range.");
+  await reconcileExpiredDistributorGiftStock({ client });
   const where = {};
   const [inventory, total] = await Promise.all([
     client.distributorGiftInventory.findMany({
@@ -878,11 +1057,16 @@ export const listAdminDistributorGiftStock = async ({ page = 1, pageSize = 50 } 
         quantityAvailable: true,
         quantityReserved: true,
         receivedQuantity: true,
+        quantityMissing: true,
+        quantityDamaged: true,
+        quantityExpired: true,
+        adminGiftPurchaseLineId: true,
         status: true,
         notes: true,
         createdAt: true,
         gift: { select: { id: true, name: true, sku: true, priceValue: true, category: true } },
         distributor: { select: { id: true, name: true, district: true, province: true } },
+        adminGiftPurchaseLine: { select: { id: true, expiryDate: true, unitCost: true } },
       },
       orderBy: { createdAt: "desc" },
       skip,
@@ -918,12 +1102,16 @@ export const adjustAdminDistributorGiftStock = async ({
         distributorId: true,
         giftId: true,
         status: true,
+        adminGiftPurchaseLineId: true,
         quantityAvailable: true,
         quantityReserved: true,
       },
     });
     if (!inventory || inventory.status !== "ACCEPTED") {
       throw new Error("Only acknowledged distributor gift stock can be adjusted.");
+    }
+    if (inventory.adminGiftPurchaseLineId) {
+      throw new Error("Costed Admin gift stock cannot be adjusted directly. Use an evidence-backed inventory write-off.");
     }
     const quantityAvailable = Number(inventory.quantityAvailable);
     const quantityReserved = Number(inventory.quantityReserved);
@@ -986,9 +1174,14 @@ export const listAdminGiftAssignments = async () => {
   const orders = await prisma.order.findMany({
     where: {
       assignedGiftId: { not: null },
-      giftStatus: { in: ["PENDING_PACKING", "RESERVED"] },
-      fulfillmentStatus: { notIn: GIFT_PACKED_STATUSES },
-      status: { notIn: ["Cancelled", "cancelled", "delivered", "returned"] },
+      OR: [
+        {
+          giftStatus: { in: ["PENDING_PACKING", "RESERVED"] },
+          fulfillmentStatus: { notIn: GIFT_PACKED_STATUSES },
+          status: { notIn: ["Cancelled", "cancelled", "delivered", "returned"] },
+        },
+        { giftStatus: "EXPIRED" },
+      ],
     },
     select: {
       id: true,
@@ -1002,7 +1195,9 @@ export const listAdminGiftAssignments = async () => {
         select: {
           id: true,
           distributorId: true,
+          quantityExpired: true,
           distributor: { select: { id: true, name: true, district: true, province: true } },
+          adminGiftPurchaseLine: { select: { expiryDate: true, unitCost: true } },
         },
       },
       giftRewardEntitlement: { select: { id: true, rewardValue: true } },
@@ -1043,14 +1238,14 @@ export const getAdminOrderGiftOptions = async ({ orderId, client = prisma }) => 
       quantityAvailable: { gt: 0 },
       gift: { isActive: true, priceValue: { equals: requiredValue } },
     },
-    select: {
-      id: true,
-      giftId: true,
-      quantityAvailable: true,
+    include: {
       gift: { select: { id: true, name: true, sku: true, priceValue: true } },
+      adminGiftPurchaseLine: { select: { expiryDate: true } },
     },
-    orderBy: { createdAt: "asc" },
   });
+  const eligibleOptions = options
+    .filter((item) => !isExpiredGiftLot(item))
+    .sort((left, right) => giftExpiryRank(left) - giftExpiryRank(right));
   return {
     requiredValue,
     assignedGift: {
@@ -1059,13 +1254,14 @@ export const getAdminOrderGiftOptions = async ({ orderId, client = prisma }) => 
       priceValue: Number(order.assignedGift.priceValue),
       inventoryId: order.assignedDistributorGiftInventoryId,
     },
-    options: options.filter((item) => isExactGiftValue(item.gift.priceValue, requiredValue)).map((item) => ({
+    options: eligibleOptions.filter((item) => isExactGiftValue(item.gift.priceValue, requiredValue)).map((item) => ({
       inventoryId: item.id,
       giftId: item.giftId,
       name: item.gift.name,
       sku: item.gift.sku,
       priceValue: Number(item.gift.priceValue),
       quantityAvailable: item.quantityAvailable,
+      expiryDate: item.adminGiftPurchaseLine?.expiryDate || null,
     })),
   };
 };
@@ -1081,7 +1277,13 @@ export const replaceAdminOrderGift = async ({ orderId, inventoryId, actorContext
       assignedGiftId: true,
       assignedGift: { select: { id: true, priceValue: true } },
       assignedDistributorGiftInventoryId: true,
-      assignedDistributorGiftInventory: { select: { id: true, distributorId: true } },
+      assignedDistributorGiftInventory: {
+        select: {
+          id: true,
+          distributorId: true,
+          adminGiftPurchaseLine: { select: { expiryDate: true } },
+        },
+      },
       giftRewardEntitlement: { select: { id: true, rewardValue: true } },
     },
   });
@@ -1100,15 +1302,13 @@ export const replaceAdminOrderGift = async ({ orderId, inventoryId, actorContext
       quantityAvailable: { gt: 0 },
       gift: { isActive: true, priceValue: { equals: requiredValue } },
     },
-    select: {
-      id: true,
-      distributorId: true,
-      giftId: true,
+    include: {
+      adminGiftPurchaseLine: { select: { expiryDate: true } },
       gift: { select: { id: true, priceValue: true } },
     },
   });
-  if (!selectedStock || !isExactGiftValue(selectedStock.gift.priceValue, requiredValue)) {
-    throw new Error("Choose an available gift with the exact reward value from this order's distributor.");
+  if (!selectedStock || !isExactGiftValue(selectedStock.gift.priceValue, requiredValue) || isExpiredGiftLot(selectedStock)) {
+    throw new Error("Choose an unexpired available gift with the exact reward value from this order's distributor.");
   }
   if (selectedStock.id === order.assignedDistributorGiftInventoryId) {
     return tx.order.findUnique({ where: { id: orderId }, include: { assignedGift: true } });
@@ -1118,13 +1318,19 @@ export const replaceAdminOrderGift = async ({ orderId, inventoryId, actorContext
     data: { quantityAvailable: { decrement: 1 }, quantityReserved: { increment: 1 } },
   });
   if (reserved.count !== 1) throw new Error("Selected gift stock changed. Refresh and try again.");
+  const oldGiftExpired = isExpiredGiftLot(order.assignedDistributorGiftInventory);
   const released = await tx.distributorGiftInventory.updateMany({
     where: {
       id: order.assignedDistributorGiftInventoryId,
       distributorId: order.assignedDistributorGiftInventory.distributorId,
       quantityReserved: { gt: 0 },
     },
-    data: { quantityReserved: { decrement: 1 }, quantityAvailable: { increment: 1 } },
+    data: {
+      quantityReserved: { decrement: 1 },
+      ...(oldGiftExpired
+        ? { quantityExpired: { increment: 1 } }
+        : { quantityAvailable: { increment: 1 } }),
+    },
   });
   if (released.count !== 1) throw new Error("The currently reserved gift stock could not be released.");
 
@@ -1156,9 +1362,11 @@ export const replaceAdminOrderGift = async ({ orderId, inventoryId, actorContext
         distributorId: order.assignedDistributorGiftInventory.distributorId,
         giftId: order.assignedGiftId,
         orderId,
-        movementType: "RESTOCKED",
+        movementType: oldGiftExpired ? "EXPIRED" : "RESTOCKED",
         quantity: 1,
-        notes: "Admin replaced the order gift before packing; prior reservation returned to available stock.",
+        notes: oldGiftExpired
+          ? "Old reserved gift expired and was moved to the expired bucket during Admin replacement."
+          : "Old reserved gift released during Admin replacement.",
       },
       {
         distributorId: selectedStock.distributorId,
@@ -1166,7 +1374,7 @@ export const replaceAdminOrderGift = async ({ orderId, inventoryId, actorContext
         orderId,
         movementType: "ALLOCATED",
         quantity: 1,
-        notes: "Admin selected a replacement gift of the exact reward value before packing.",
+        notes: "Admin replaced the order gift with an exact-value available distributor gift.",
       },
     ],
   });
@@ -1181,27 +1389,45 @@ export const replaceAdminOrderGift = async ({ orderId, inventoryId, actorContext
   return updatedOrder;
 });
 
-export const respondToDistributorGiftAllocation = async ({ inventoryId, distributorId, decision, receivedQuantity, notes, client = prisma }) => {
+export const respondToDistributorGiftAllocation = async ({
+  inventoryId,
+  distributorId,
+  decision,
+  receivedQuantity,
+  damagedQuantity = 0,
+  notes,
+  client = prisma,
+}) => {
   const normalizedDecision = String(decision || "").toUpperCase();
   if (!["ACCEPTED", "REJECTED"].includes(normalizedDecision)) {
     throw new Error("Decision must be ACCEPTED or REJECTED.");
   }
   const parsedReceivedQuantity = Number(receivedQuantity);
+  const parsedDamagedQuantity = Number(damagedQuantity);
   if (normalizedDecision === "ACCEPTED" && (!Number.isSafeInteger(parsedReceivedQuantity) || parsedReceivedQuantity < 0)) {
     throw new Error("Enter the whole-number quantity received before accepting gift stock.");
+  }
+  if (normalizedDecision === "ACCEPTED" && (!Number.isSafeInteger(parsedDamagedQuantity) || parsedDamagedQuantity < 0)) {
+    throw new Error("Enter a valid whole-number quantity for damaged gifts.");
   }
   return client.$transaction(async (tx) => {
     const inventory = await tx.distributorGiftInventory.findFirst({
       where: { id: inventoryId, distributorId },
-      include: { gift: true },
+      include: { gift: true, adminGiftPurchaseLine: true },
     });
     if (!inventory) throw new Error("Gift allocation not found for this distributor.");
     if (inventory.status !== "PENDING_ACCEPTANCE") {
       throw new Error("Only pending gift allocations can be accepted or rejected.");
     }
-    if (normalizedDecision === "ACCEPTED" && parsedReceivedQuantity > inventory.quantityAvailable) {
-      throw new Error("Received quantity cannot exceed the number of gifts sent.");
+    if (normalizedDecision === "ACCEPTED" && parsedReceivedQuantity + parsedDamagedQuantity > inventory.quantitySent) {
+      throw new Error("Good and damaged quantities cannot exceed the number of gifts sent.");
     }
+    const missingQuantity = normalizedDecision === "ACCEPTED"
+      ? inventory.quantitySent - parsedReceivedQuantity - parsedDamagedQuantity
+      : 0;
+    const acceptedUnitsExpired = normalizedDecision === "ACCEPTED" && isExpiredGiftLot(inventory)
+      ? parsedReceivedQuantity
+      : 0;
     const updatedCount = await tx.distributorGiftInventory.updateMany({
       where: {
         id: inventoryId,
@@ -1211,8 +1437,11 @@ export const respondToDistributorGiftAllocation = async ({ inventoryId, distribu
       },
       data: {
         status: normalizedDecision,
-        quantityAvailable: normalizedDecision === "ACCEPTED" ? parsedReceivedQuantity : 0,
+        quantityAvailable: normalizedDecision === "ACCEPTED" ? parsedReceivedQuantity - acceptedUnitsExpired : 0,
         receivedQuantity: normalizedDecision === "ACCEPTED" ? parsedReceivedQuantity : null,
+        quantityDamaged: normalizedDecision === "ACCEPTED" ? parsedDamagedQuantity : 0,
+        quantityMissing: missingQuantity,
+        quantityExpired: acceptedUnitsExpired,
         notes: notes || `${normalizedDecision} by distributor.`,
       },
     });
@@ -1223,14 +1452,60 @@ export const respondToDistributorGiftAllocation = async ({ inventoryId, distribu
         distributorId,
         giftId: inventory.giftId,
         movementType: normalizedDecision === "ACCEPTED" ? "RECEIVED" : "REJECTED",
-        quantity: normalizedDecision === "ACCEPTED" ? parsedReceivedQuantity : inventory.quantityAvailable,
+        quantity: normalizedDecision === "ACCEPTED" ? parsedReceivedQuantity : inventory.quantitySent,
         notes: notes || (
           normalizedDecision === "ACCEPTED"
-            ? `Distributor acknowledged receipt of ${parsedReceivedQuantity} of ${inventory.quantityAvailable} gift(s).`
+            ? `Distributor acknowledged ${parsedReceivedQuantity} good, ${parsedDamagedQuantity} damaged, and ${missingQuantity} missing gift(s). ${acceptedUnitsExpired} received good unit(s) had already expired.`
             : "Distributor rejected the gift allocation."
         ),
       },
     });
+    if (acceptedUnitsExpired > 0) {
+      await tx.distributorGiftMovementLog.create({
+        data: {
+          distributorId,
+          giftId: inventory.giftId,
+          movementType: "EXPIRED",
+          quantity: acceptedUnitsExpired,
+          notes: "Good units received after their source lot expired; moved directly to the expired bucket.",
+        },
+      });
+    }
+    if (normalizedDecision === "REJECTED" && inventory.adminGiftPurchaseLineId) {
+      await tx.adminGiftPurchaseLine.update({
+        where: { id: inventory.adminGiftPurchaseLineId },
+        data: { quantityAvailable: { increment: inventory.quantitySent } },
+      });
+      await tx.adminGiftMovementLog.create({
+        data: {
+          purchaseLineId: inventory.adminGiftPurchaseLineId,
+          giftId: inventory.giftId,
+          movementType: "TRANSFER_RETURNED",
+          quantity: inventory.quantitySent,
+          referenceId: inventoryId,
+          notes: notes || "Distributor rejected the gift allocation; stock returned to Admin.",
+        },
+      });
+    }
+    if (normalizedDecision === "ACCEPTED" && inventory.adminGiftPurchaseLineId) {
+      const discrepancies = [
+        ...(parsedDamagedQuantity > 0 ? [{ movementType: "DAMAGE_REPORTED", quantity: parsedDamagedQuantity }] : []),
+        ...(missingQuantity > 0 ? [{ movementType: "LOSS_REPORTED", quantity: missingQuantity }] : []),
+        ...(acceptedUnitsExpired > 0 ? [{ movementType: "EXPIRED_AT_DISTRIBUTOR", quantity: acceptedUnitsExpired }] : []),
+      ];
+      for (const discrepancy of discrepancies) {
+        await tx.adminGiftMovementLog.create({
+          data: {
+            purchaseLineId: inventory.adminGiftPurchaseLineId,
+            giftId: inventory.giftId,
+            movementType: discrepancy.movementType,
+            quantity: discrepancy.quantity,
+            referenceId: inventoryId,
+            notes: notes || `Distributor reported ${discrepancy.quantity} ${discrepancy.movementType === "DAMAGE_REPORTED" ? "damaged" : "missing"} gift(s); evidence-backed Admin resolution required.`,
+          },
+        });
+      }
+    }
     return updated;
   });
 };
@@ -1381,9 +1656,15 @@ export const getManufacturerGiftOptions = async ({ orderId, manufacturerId, clie
         quantityAvailable: { gt: 0 },
         gift: { isActive: true, priceValue: { equals: eligibility.requiredValue, gt: 0 } },
       },
-      include: { gift: true },
-      orderBy: [{ gift: { priceValue: "asc" } }, { createdAt: "asc" }],
+      include: {
+        gift: true,
+        adminGiftPurchaseLine: { select: { expiryDate: true } },
+      },
     });
+    const eligibleInventory = inventory
+      .filter((stock) => !isExpiredGiftLot(stock))
+      .sort((left, right) => Number(left.gift.priceValue) - Number(right.gift.priceValue)
+        || giftExpiryRank(left) - giftExpiryRank(right));
 
     return {
       eligible: true,
@@ -1391,7 +1672,7 @@ export const getManufacturerGiftOptions = async ({ orderId, manufacturerId, clie
       groupGiftAssigned: false,
       eligibility,
       assignedGift: null,
-      options: inventory.map((stock) => ({
+      options: eligibleInventory.map((stock) => ({
         inventoryId: stock.id,
         giftId: stock.giftId,
         name: stock.gift.name,
@@ -1399,6 +1680,7 @@ export const getManufacturerGiftOptions = async ({ orderId, manufacturerId, clie
         category: stock.gift.category,
         priceValue: Number(stock.gift.priceValue),
         quantityAvailable: stock.quantityAvailable,
+        expiryDate: stock.adminGiftPurchaseLine?.expiryDate || null,
       })),
     };
   };
@@ -1410,33 +1692,42 @@ export const getManufacturerGiftOptions = async ({ orderId, manufacturerId, clie
     const selected = options.options.find((option) => option.inventoryId === inventoryId);
     if (!selected) throw new Error("Select an eligible gift from your accepted, available distributor stock.");
 
-    const stockClaim = await client.distributorGiftInventory.updateMany({
-      where: { id: selected.inventoryId, distributorId, status: "ACCEPTED", quantityAvailable: { gt: 0 } },
-      data: { quantityAvailable: { decrement: 1 }, quantityReserved: { increment: 1 } },
-    });
-    if (stockClaim.count !== 1) throw new Error("This gift just became unavailable. Refresh the available gifts and choose again.");
+    return client.$transaction(async (tx) => {
+      const currentStock = await tx.distributorGiftInventory.findFirst({
+        where: { id: selected.inventoryId, distributorId, status: "ACCEPTED", quantityAvailable: { gt: 0 } },
+        include: { adminGiftPurchaseLine: { select: { expiryDate: true } } },
+      });
+      if (!currentStock || isExpiredGiftLot(currentStock)) {
+        throw new Error("This gift just became unavailable or expired. Refresh the available gifts and choose again.");
+      }
+      const stockClaim = await tx.distributorGiftInventory.updateMany({
+        where: { id: selected.inventoryId, distributorId, status: "ACCEPTED", quantityAvailable: { gt: 0 } },
+        data: { quantityAvailable: { decrement: 1 }, quantityReserved: { increment: 1 } },
+      });
+      if (stockClaim.count !== 1) throw new Error("This gift just became unavailable. Refresh the available gifts and choose again.");
 
-    const orderClaim = await client.order.updateMany({
-      where: { id: orderId, assignedGiftId: null, giftStatus: "NONE" },
-      data: {
-        assignedGiftId: selected.giftId,
-        assignedDistributorGiftInventoryId: selected.inventoryId,
-        giftStatus: "PENDING_PACKING",
-      },
-    });
-    if (orderClaim.count !== 1) throw new Error("Order gift state changed before the gift could be assigned.");
+      const orderClaim = await tx.order.updateMany({
+        where: { id: orderId, assignedGiftId: null, giftStatus: "NONE" },
+        data: {
+          assignedGiftId: selected.giftId,
+          assignedDistributorGiftInventoryId: selected.inventoryId,
+          giftStatus: "PENDING_PACKING",
+        },
+      });
+      if (orderClaim.count !== 1) throw new Error("Order gift state changed before the gift could be assigned.");
 
-    await client.distributorGiftMovementLog.create({
-      data: {
-        distributorId,
-        giftId: selected.giftId,
-        orderId,
-        movementType: "ALLOCATED",
-        quantity: 1,
-        notes: "Distributor allocated an accepted in-stock gift to this eligible order.",
-      },
-    });
-    return client.order.findUnique({ where: { id: orderId }, include: { assignedGift: true } });
+      await tx.distributorGiftMovementLog.create({
+        data: {
+          distributorId,
+          giftId: selected.giftId,
+          orderId,
+          movementType: "ALLOCATED",
+          quantity: 1,
+          notes: "Distributor allocated an accepted in-stock gift to this eligible order.",
+        },
+      });
+      return tx.order.findUnique({ where: { id: orderId }, include: { assignedGift: true } });
+    }, { isolationLevel: "Serializable" });
   };
 
   export const assignGiftToOrder = async ({ orderId, manufacturerId, inventoryId, client = prisma }) => {
@@ -1557,6 +1848,61 @@ export const applyGiftDeliveryTransition = async (client, orderId, expectedManuf
     : null;
   const giftDistributorId = order.distributorId || assignment?.distributorId;
   const distributorGift = Boolean(giftDistributorId && order.assignedDistributorGiftInventoryId);
+  const distributorInventory = distributorGift
+    ? await client.distributorGiftInventory.findFirst({
+      where: { id: order.assignedDistributorGiftInventoryId, distributorId: giftDistributorId },
+      include: { adminGiftPurchaseLine: true },
+    })
+    : null;
+  if (distributorGift && !distributorInventory) {
+    throw new Error("Reserved distributor gift stock is missing for this order.");
+  }
+  if (distributorGift && isExpiredGiftLot(distributorInventory)) {
+    const expired = await client.distributorGiftInventory.updateMany({
+      where: {
+        id: distributorInventory.id,
+        distributorId: giftDistributorId,
+        quantityReserved: { gt: 0 },
+      },
+      data: {
+        quantityReserved: { decrement: 1 },
+        quantityExpired: { increment: 1 },
+      },
+    });
+    if (expired.count !== 1) throw new Error("Expired reserved gift stock could not be reconciled.");
+    const updatedOrder = await client.order.update({
+      where: { id: orderId },
+      data: { giftStatus: "EXPIRED" },
+      include: { assignedGift: true },
+    });
+    await client.giftRewardEntitlement.updateMany({
+      where: { orderId, status: "ASSIGNED" },
+      data: { status: "EXPIRED" },
+    });
+    await client.distributorGiftMovementLog.create({
+      data: {
+        distributorId: giftDistributorId,
+        giftId: order.assignedGiftId,
+        orderId,
+        movementType: "EXPIRED",
+        quantity: 1,
+        notes: "Reserved gift lot expired before customer handoff; main order delivery continues without the gift.",
+      },
+    });
+    if (distributorInventory.adminGiftPurchaseLineId) {
+      await client.adminGiftMovementLog.create({
+        data: {
+          purchaseLineId: distributorInventory.adminGiftPurchaseLineId,
+          giftId: order.assignedGiftId,
+          movementType: "EXPIRED_AFTER_RESERVATION",
+          quantity: 1,
+          referenceId: orderId,
+          notes: "Gift expired before customer handoff and requires Admin write-off resolution.",
+        },
+      });
+    }
+    return { order: updatedOrder, updated: true, reason: "gift expired before handoff; main order delivery continues" };
+  }
   const inventoryUpdate = distributorGift
     ? await client.distributorGiftInventory.updateMany({
       where: { id: order.assignedDistributorGiftInventoryId, distributorId: giftDistributorId, quantityReserved: { gt: 0 } },
@@ -1567,6 +1913,27 @@ export const applyGiftDeliveryTransition = async (client, orderId, expectedManuf
       data: { quantityReserved: { decrement: 1 } },
     });
   if (inventoryUpdate.count !== 1) throw new Error("Reserved gift stock is missing for this order.");
+
+  let cogsJournalEntry = null;
+  if (distributorInventory?.adminGiftPurchaseLine) {
+    const giftCost = new Prisma.Decimal(String(distributorInventory.adminGiftPurchaseLine.unitCost))
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    if (!giftCost.greaterThan(0)) throw new Error("Gift inventory has no positive acquisition cost to recognize.");
+    cogsJournalEntry = await postJournalEntry({
+      transactionDate: new Date(),
+      sourceType: "GIFT_CUSTOMER_HANDOFF_COGS",
+      sourceId: orderId,
+      idempotencyKey: `GIFT_CUSTOMER_HANDOFF_COGS:${orderId}`,
+      referenceNumber: orderId.slice(-12),
+      description: `Gift inventory COGS on customer handoff for order ${orderId}`,
+      createdBy: "SYSTEM",
+      lines: [
+        { accountCode: "5100", debit: giftCost, credit: 0, description: "Cost of promotional gift handed to customer" },
+        { mappingKey: "INVENTORY", debit: 0, credit: giftCost, description: "Remove handed-over promotional gift from inventory" },
+      ],
+      client,
+    });
+  }
 
   const updatedOrder = await client.order.update({
     where: { id: orderId },
@@ -1599,7 +1966,7 @@ export const applyGiftDeliveryTransition = async (client, orderId, expectedManuf
         orderId,
         movementType: "DEDUCTED",
         quantity: 1,
-        notes: "Gift was handed over to the customer and deducted from reserved distributor stock.",
+        notes: `Gift was handed over to the customer and deducted from reserved distributor stock.${cogsJournalEntry ? ` COGS journal ${cogsJournalEntry.id}.` : ""}`,
       },
     });
   } else {
@@ -1647,19 +2014,20 @@ export const releaseGiftRewardOnOrderCancellation = async (client, orderId) => {
     if (order.assignedDistributorGiftInventoryId) {
       const distributorId = order.distributorId || (await getOrderAssignment(client, orderId))?.distributorId;
       if (!distributorId) throw new Error("The distributor for the reserved gift could not be resolved.");
-      const released = await client.distributorGiftInventory.updateMany({
-        where: { id: order.assignedDistributorGiftInventoryId, quantityReserved: { gt: 0 } },
-        data: { quantityReserved: { decrement: 1 }, quantityAvailable: { increment: 1 } },
+      const { expired } = await releaseDistributorGiftReservation(client, {
+        inventoryId: order.assignedDistributorGiftInventoryId,
+        distributorId,
       });
-      if (released.count !== 1) throw new Error("Reserved distributor gift stock could not be released for this cancelled order.");
       await client.distributorGiftMovementLog.create({
         data: {
           distributorId,
           giftId: order.assignedGiftId,
           orderId,
-          movementType: "RESTOCKED",
+          movementType: expired ? "EXPIRED" : "RESTOCKED",
           quantity: 1,
-          notes: "Order cancelled before delivery; reserved gift returned to available stock.",
+          notes: expired
+            ? "Order cancelled after the reserved gift expired; stock moved to the expired bucket."
+            : "Order cancelled before delivery; reserved gift returned to available stock.",
         },
       });
     } else if (order.assignedGiftInventoryId) {
@@ -1724,6 +2092,9 @@ export const onOrderReturned = async (
   if (expectedDistributorId && !await isAssignedDistributor(tx, order, expectedDistributorId)) {
     throw new Error("Order does not belong to this distributor.");
   }
+  if (order.giftStatus === "EXPIRED") {
+    return { order, updated: false, reason: "gift expired before handoff and was not included in the return" };
+  }
   if (["RETURNED", "LOST"].includes(order.giftStatus)) return { order, updated: false, reason: "gift return already recorded" };
 
   const distributorAssignment = order.assignedDistributorGiftInventoryId
@@ -1736,6 +2107,16 @@ export const onOrderReturned = async (
     throw new Error("Gift cannot be restocked from its current lifecycle state.");
   }
   const nextGiftStatus = giftReturned ? "RETURNED" : "LOST";
+  const distributorInventory = distributorGift
+    ? await tx.distributorGiftInventory.findFirst({
+      where: { id: order.assignedDistributorGiftInventoryId, distributorId: giftDistributorId },
+      include: { adminGiftPurchaseLine: true },
+    })
+    : null;
+  if (distributorGift && !distributorInventory) {
+    throw new Error("Assigned distributor gift inventory was not found.");
+  }
+  const returnedToExpiredBucket = Boolean(giftReturned && distributorGift && isExpiredGiftLot(distributorInventory));
   const claimed = await tx.order.updateMany({
     where: { id: orderId, giftStatus: order.giftStatus },
     data: { giftStatus: nextGiftStatus },
@@ -1749,7 +2130,8 @@ export const onOrderReturned = async (
       ...(hasReservation ? { quantityReserved: { gt: 0 } } : {}),
     };
     const data = {
-      ...(giftReturned ? { quantityAvailable: { increment: 1 } } : {}),
+      ...(giftReturned && !returnedToExpiredBucket ? { quantityAvailable: { increment: 1 } } : {}),
+      ...(returnedToExpiredBucket ? { quantityExpired: { increment: 1 } } : {}),
       ...(hasReservation ? { quantityReserved: { decrement: 1 } } : {}),
     };
     const inventoryUpdate = distributorGift
@@ -1764,6 +2146,26 @@ export const onOrderReturned = async (
     if (inventoryUpdate.count !== 1) throw new Error("Assigned gift inventory is missing or no longer reserved.");
   }
 
+  let cogsReversal = null;
+  if (giftReturned && order.giftStatus === "DELIVERED" && distributorInventory?.adminGiftPurchaseLine && !returnedToExpiredBucket) {
+    const giftCost = new Prisma.Decimal(String(distributorInventory.adminGiftPurchaseLine.unitCost))
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    cogsReversal = await postJournalEntry({
+      transactionDate: new Date(),
+      sourceType: "GIFT_RETURN_COGS_REVERSAL",
+      sourceId: orderId,
+      idempotencyKey: `GIFT_RETURN_COGS_REVERSAL:${orderId}`,
+      referenceNumber: orderId.slice(-12),
+      description: `Reverse gift COGS for intact returned gift on order ${orderId}`,
+      createdBy: "SYSTEM",
+      lines: [
+        { mappingKey: "INVENTORY", debit: giftCost, credit: 0, description: "Restore returned promotional gift to inventory" },
+        { accountCode: "5100", debit: 0, credit: giftCost, description: "Reverse cost of intact returned promotional gift" },
+      ],
+      client: tx,
+    });
+  }
+
   if (distributorGift) {
     await tx.distributorGiftMovementLog.create({
       data: {
@@ -1772,7 +2174,11 @@ export const onOrderReturned = async (
         orderId,
         movementType: giftReturned ? "RESTOCKED" : "LOST",
         quantity: 1,
-        notes: notes || (giftReturned ? "Gift returned intact and restored to distributor inventory." : "Gift was not returned or was damaged during return inspection."),
+        notes: notes || (giftReturned
+          ? returnedToExpiredBucket
+            ? "Gift returned after lot expiry; moved to expired stock and not restored to usable inventory."
+            : `Gift returned intact and restored to distributor inventory.${cogsReversal ? ` COGS reversal journal ${cogsReversal.id}.` : ""}`
+          : "Gift was not returned or was damaged during return inspection."),
       },
     });
   } else {
@@ -1862,23 +2268,20 @@ export const onOrderReturned = async (
           const distributorId = assignedOrder.distributorId ||
             (await getOrderAssignment(client, assignedOrder.id))?.distributorId;
           if (!distributorId) throw new Error("The distributor for the reserved card gift could not be resolved.");
-          const released = await client.distributorGiftInventory.updateMany({
-            where: {
-              id: assignedOrder.assignedDistributorGiftInventoryId,
-              distributorId,
-              quantityReserved: { gt: 0 },
-            },
-            data: { quantityReserved: { decrement: 1 }, quantityAvailable: { increment: 1 } },
+          const { expired } = await releaseDistributorGiftReservation(client, {
+            inventoryId: assignedOrder.assignedDistributorGiftInventoryId,
+            distributorId,
           });
-          if (released.count !== 1) throw new Error("Reserved distributor card gift stock could not be released.");
           await client.distributorGiftMovementLog.create({
             data: {
               distributorId,
               giftId: assignedOrder.assignedGiftId,
               orderId: assignedOrder.id,
-              movementType: "RESTOCKED",
+              movementType: expired ? "EXPIRED" : "RESTOCKED",
               quantity: 1,
-              notes: `Card gift reservation released after customer return ${returnId} was accepted.`,
+              notes: expired
+                ? `Card gift reservation expired and was moved to the expired bucket after return ${returnId} was accepted.`
+                : `Card gift reservation released after customer return ${returnId} was accepted.`,
             },
           });
         } else if (assignedOrder.assignedGiftInventoryId) {

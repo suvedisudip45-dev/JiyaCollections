@@ -76,6 +76,15 @@ test("stock request cannot exceed unreserved factory stock for any SKU", () => {
     ),
     (error) => error.code === "INSUFFICIENT_FACTORY_STOCK",
   );
+  assert.throws(
+    () => validateTransferRequestAvailability(
+      [{ inventorySkuId: "sku-1", requestedQuantity: 6 }],
+      factoryBalances,
+      "Admin Hub",
+    ),
+    (error) => error.code === "INSUFFICIENT_ADMIN_HUB_STOCK" &&
+      error.message.startsWith("Admin Hub has only 5 units available"),
+  );
 });
 
 test("manufacturer preparation checklist requires explicit pass/fail values before dispatch", () => {

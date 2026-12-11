@@ -105,13 +105,15 @@ The backend mounts the following major route groups in `backend/server.js`:
 | `/api/auth` | Login, refresh, MFA, OTP, password recovery, logout, authenticated profile-image upload |
 | `/api/admin/access` | Access management and RBAC control |
 | `/api/admin/accounting` | Permission-protected stock-transfer reconciliation JSON/CSV reader; bounded page, read-only source snapshot |
+| `/api/admin-goods` | Admin Hub purchases, Treasury supplier payments/payables, goods receipt, and VAT invoice review |
+| `/api/stock-transfers/admin` | Admin review and Admin Hub-to-distributor custody dispatch using local logistics or NCM |
 | `/api/admin/inventory-ledger` | Admin inventory-ledger reads and reconciliation |
 | `/api/admin/product-analytics` | Admin product sales, revenue, return, location, and timeline analytics |
 | `/api/admin/discount-analytics` | Admin discount totals and customer/order-level classification analytics |
 | `/api/admin/manufacturer-locations` | Province/district coverage for manufacturers used in local pricing |
 | `/api/admin/location-discounts` | Dynamic product discounts by province/district and admin overrides |
 | `/api/lookups` | Public Nepal province, district, active NCM branch, and covered-area lookups |
-| `/api/admin/gifts` | Gift catalog, spend-rule configuration, distributor distributions, and admin return review |
+| `/api/admin/gifts` | Gift catalog/rules, Admin purchase/VAT/stock/write-off, custody transfers, distributor allocations, and Admin exception review |
 | `/api/admin/distributors` | Distributor administration, per-distributor Finance records, paginated settlement-position summaries, and audited distributor stock-return authorization |
 | `/api/distributor/gifts` | Distributor gift-stock inbox, allocation decisions, order options, and return/loss recording |
 | `/api/distributor` | Distributor direct orders, ledger-backed inventory reads, transfers, delivery, finance, and workspace profile |
@@ -137,6 +139,33 @@ The backend mounts the following major route groups in `backend/server.js`:
 | `/api/features` | Public feature flags and admin-only platform feature updates |
 | `/api/storefront-content` | Public shared company/store name and logo plus storefront announcement, card, footer, About, and terms content with permission-protected admin updates/image uploads |
 | `/webhooks`, `/api/ncm-webhook` | Delivery/NCM webhook receivers |
+
+Admin Goods records goods-only supplier purchases against published product
+variants. Purchase receipt, stock cost layers, any Treasury outflow, supplier
+payable, and journals are committed together. VAT-bill stock is held outside
+requestable Admin Hub inventory until evidence review; input VAT is recognized
+only after supplier identity, invoice math, and buyer VAT-registration checks
+pass. Admin Hub transfer dispatch is consignment custody, not a sale to the
+distributor. Local freight creates delivery expense, a carrier bill, and a
+settleable carrier payable; purchase and freight settlements allocate against
+their source bills. NCM booking uses the existing shared `createOrderOnce`
+integration and records the selected active Admin Hub origin branch on the
+shipment. The distributor receives stock through the existing shipment receipt
+ledger path and can then sell it through the current direct-sale/customer-order
+flows, relieving the Admin-purchased inventory to COGS without accruing a
+duplicate manufacturer payable.
+
+Gift purchasing is separate from product catalog inventory. Admin gift
+purchases create acquisition-cost lots and post to 1140 inventory, Treasury,
+AP 2110, and (after verified invoice review) input VAT 1150. Custody transfer
+to a distributor has no GL effect; receipt counts distinguish good, damaged,
+and missing units. Reward selection uses exact catalog reward value and FEFO
+unexpired cost lots. Confirmed gift handoff posts COGS 5100 against 1140; an
+intact, non-expired return reverses that posting. If a reserved lot expires
+before handoff, the main order delivery continues without a gift, the order is
+flagged as `EXPIRED`, and no COGS is recognized. Evidence-backed loss,
+damage, and expiry write-offs debit 5500 and credit 1140. Expiry is optional
+per lot; legacy manufacturer gift stock remains historical and uncosted.
 
 Distributor logistics routes add manifest/POD and peer-transfer operations under
 `/api/distributor/logistics` and `/api/distributor/peer-transfers`. Manifest stop

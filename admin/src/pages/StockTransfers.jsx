@@ -1,5 +1,5 @@
 /* eslint-disable react/prop-types */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import axios from "axios";
 import { toast } from "react-toastify";
@@ -11,13 +11,14 @@ const TRANSFER_PAGE_SIZE = 10;
 
 const hasNcmOrderId = (value) =>
   /^\d+$/.test(String(value ?? "")) && Number.isSafeInteger(Number(value)) && Number(value) > 0;
+const requestKey = () => globalThis.crypto?.randomUUID?.() || `transfer-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
 const StockTransfers = ({ token }) => {
   const { transferId } = useParams();
   const [transfers, setTransfers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState("");
-  const [filter, setFilter] = useState("NCM");
+  const [filter, setFilter] = useState("");
   const [page, setPage] = useState(1);
   const [pagination, setPagination] = useState(null);
   const [approvals, setApprovals] = useState({});
@@ -26,6 +27,25 @@ const StockTransfers = ({ token }) => {
   const [editingTransferId, setEditingTransferId] = useState("");
   const [editLines, setEditLines] = useState([]);
   const [editCatalog, setEditCatalog] = useState([]);
+  const [ncmBranches, setNcmBranches] = useState([]);
+  const [shipmentMode, setShipmentMode] = useState("MANUAL");
+  const [shipmentDraft, setShipmentDraft] = useState({
+    deliveryPartner: "",
+    deliveryContactPhone: "",
+    trackingNumber: "",
+    freightCharge: "",
+    originBranch: "",
+    packageType: "Box",
+    productType: "Clothing",
+    productDescription: "Clothing goods",
+    packageWeight: "",
+    packageDimensions: "",
+    deliveryInstruction: "",
+    isFragile: false,
+    packagingNotes: "",
+  });
+  const [shipmentQuantities, setShipmentQuantities] = useState({});
+  const shipmentIdempotencyKeys = useRef({});
 
   const loadTransfers = useCallback(async () => {
     setLoading(true);
@@ -59,6 +79,14 @@ const StockTransfers = ({ token }) => {
     loadTransfers();
   }, [loadTransfers]);
 
+  useEffect(() => {
+    const transfer = transfers.find((item) => item.id === transferId);
+    if (transfer?.transferKind !== "ADMIN_TO_DISTRIBUTOR" || ncmBranches.length) return;
+    axios.get(`${backendUrl}/api/stock-transfers/admin/ncm-branches`, { headers: { token } })
+      .then(({ data }) => setNcmBranches(data.branches || []))
+      .catch((error) => toast.error(error.response?.data?.message || "Could not load active NCM branches."));
+  }, [ncmBranches.length, token, transferId, transfers]);
+
   const review = async (transfer, status) => {
     setSavingId(transfer.id);
     try {
@@ -69,7 +97,7 @@ const StockTransfers = ({ token }) => {
           ? transfer.lines.map((line) => ({ lineId: line.id, approvedQuantity: Number(approvals[transfer.id]?.[line.id] ?? line.requestedQuantity) }))
           : undefined,
       }, { headers: { token } });
-      toast.success(status === "APPROVED" ? "Demand approved and published to the manufacturer's factory portal." : "Transfer request rejected.");
+      toast.success(status === "APPROVED" ? "Distributor demand approved." : "Transfer request rejected.");
       await loadTransfers();
     } catch (error) {
       toast.error(error.response?.data?.message || "Could not review the transfer.");
@@ -92,7 +120,7 @@ const StockTransfers = ({ token }) => {
         trackingNumber: draft.trackingNumber,
         freightCharge: draft.freightCharge || shipment.freightCharge,
       }, { headers: { token } });
-      toast.success(outcome === "BOOKED" ? "Confirmed NCM booking. Factory stock remains reserved until pickup is confirmed." : "Confirmed no NCM booking; factory reservations released.");
+      toast.success(outcome === "BOOKED" ? "Confirmed NCM booking. Goods remain reserved until pickup is confirmed." : "Confirmed no NCM booking; reservations released.");
       await loadTransfers();
     } catch (error) {
       toast.error(error.response?.data?.message || "Could not reconcile the NCM booking.");
@@ -113,6 +141,81 @@ const StockTransfers = ({ token }) => {
       await loadTransfers();
     } catch (error) {
       toast.error(error.response?.data?.message || "Could not reconcile NCM tracking.");
+    } finally {
+      setSavingId("");
+    }
+  };
+
+  const updateShipmentDraft = (field, value) => setShipmentDraft((current) => ({ ...current, [field]: value }));
+
+  const dispatchAdminTransfer = async (transfer) => {
+    const lines = transfer.lines.map((line) => ({
+      lineId: line.id,
+      quantity: Number(shipmentQuantities[line.id] ?? Math.max(
+        0,
+        Number(line.approvedQuantity || 0) - Number(line.dispatchedQuantity || 0) - Number(line.reservedShipmentQuantity || 0),
+      )),
+    })).filter((line) => Number.isSafeInteger(line.quantity) && line.quantity > 0);
+    if (!lines.length) {
+      toast.error("Enter at least one approved quantity to dispatch.");
+      return;
+    }
+
+    const isNcm = shipmentMode === "NCM";
+    if (isNcm && (!shipmentDraft.originBranch || !shipmentDraft.packageType || !shipmentDraft.productType ||
+      !shipmentDraft.productDescription.trim() || !shipmentDraft.packageDimensions.trim() ||
+      !Number.isFinite(Number(shipmentDraft.packageWeight)) || Number(shipmentDraft.packageWeight) < 0.1)) {
+      toast.error("Select an NCM origin branch and complete the package type, contents, weight, and dimensions.");
+      return;
+    }
+    if (!isNcm && (!shipmentDraft.deliveryPartner.trim() || !shipmentDraft.deliveryContactPhone.trim() ||
+      !Number.isFinite(Number(shipmentDraft.freightCharge)) || Number(shipmentDraft.freightCharge) <= 0)) {
+      toast.error("Enter a local carrier, carrier contact phone, and positive freight charge.");
+      return;
+    }
+
+    setSavingId(transfer.id);
+    try {
+      const url = isNcm
+        ? `${backendUrl}/api/stock-transfers/admin/${transfer.id}/ncm-booking`
+        : `${backendUrl}/api/stock-transfers/admin/${transfer.id}/dispatch`;
+      const payload = {
+        lines,
+        ...(isNcm ? {
+          originBranch: shipmentDraft.originBranch,
+          packageDetails: {
+            packageType: shipmentDraft.packageType,
+            productType: shipmentDraft.productType,
+            productDescription: shipmentDraft.productDescription,
+            packageWeight: Number(shipmentDraft.packageWeight),
+            packageDimensions: shipmentDraft.packageDimensions,
+            deliveryInstruction: shipmentDraft.deliveryInstruction,
+            isFragile: shipmentDraft.isFragile,
+            packagingNotes: shipmentDraft.packagingNotes,
+          },
+        } : {
+          deliveryPartner: shipmentDraft.deliveryPartner,
+          deliveryContactPhone: shipmentDraft.deliveryContactPhone,
+          trackingNumber: shipmentDraft.trackingNumber,
+          freightCharge: shipmentDraft.freightCharge,
+        }),
+      };
+      const requestFingerprint = `${transfer.id}:${JSON.stringify(payload)}`;
+      if (!shipmentIdempotencyKeys.current[requestFingerprint]) {
+        shipmentIdempotencyKeys.current[requestFingerprint] = requestKey();
+      }
+      const response = await axios.post(url, payload, {
+        headers: { token, "Idempotency-Key": shipmentIdempotencyKeys.current[requestFingerprint] },
+      });
+      toast.success(response.data?.bookingPending
+        ? "NCM booking is pending reconciliation; stock remains reserved."
+        : isNcm ? "NCM booking created; stock remains reserved until pickup is confirmed." : "Goods dispatched and local freight payable recorded.");
+      setShipmentQuantities({});
+      delete shipmentIdempotencyKeys.current[requestFingerprint];
+      await loadTransfers();
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Could not dispatch Admin Hub goods.");
+      await loadTransfers();
     } finally {
       setSavingId("");
     }
@@ -145,7 +248,7 @@ const StockTransfers = ({ token }) => {
     try {
       const response = await axios.get(`${backendUrl}/api/stock-transfers/admin/catalog`, {
         headers: { token },
-        params: { manufacturerId: transfer.manufacturerId },
+        params: { manufacturerId: transfer.transferKind === "ADMIN_TO_DISTRIBUTOR" ? "ADMIN_HUB" : transfer.manufacturerId },
       });
       setEditCatalog(response.data.skus || []);
     } catch (error) {
@@ -189,8 +292,8 @@ const StockTransfers = ({ token }) => {
       <header className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h1 className="text-xl font-semibold text-slate-900">{transferId ? "Stock Transfer Details" : "Distributor demand approvals"}</h1>
-            <p className="mt-1 text-sm text-slate-500">Approve or reject distributor product demands. Approved quantities are published to the manufacturer factory portal for inspection, packaging, and delivery.</p>
+            <h1 className="text-xl font-semibold text-slate-900">{transferId ? "Stock Transfer Details" : "Distributor stock requests"}</h1>
+            <p className="mt-1 text-sm text-slate-500">Review distributor requests, adjust approved quantities, and dispatch Admin Hub goods with local logistics or NCM.</p>
           </div>
           {transferId ? (
             <Link to="/stock-transfers" className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Back to transfers</Link>
@@ -214,7 +317,7 @@ const StockTransfers = ({ token }) => {
               <thead className="bg-slate-50 text-xs uppercase text-slate-500">
                 <tr>
                   <th className="px-4 py-3">Transfer / Date</th>
-                  <th className="px-4 py-3">Manufacturer → Distributor</th>
+                  <th className="px-4 py-3">Source → Distributor</th>
                   <th className="px-4 py-3">Products / Units</th>
                   <th className="px-4 py-3">Shipments</th>
                   <th className="px-4 py-3">Status</th>
@@ -231,7 +334,7 @@ const StockTransfers = ({ token }) => {
                         <p className="font-mono font-semibold">{transfer.id.slice(-8)}</p>
                         <p className="mt-1 text-[10px] text-slate-500">{transfer.requestedAt ? new Date(transfer.requestedAt).toLocaleDateString() : "Date unavailable"}</p>
                       </td>
-                      <td className="px-4 py-3">{transfer.manufacturer?.name || "Manufacturer"} → {transfer.distributor?.name || "Distributor"}</td>
+                      <td className="px-4 py-3">{transfer.transferKind === "ADMIN_TO_DISTRIBUTOR" ? "Admin Hub" : transfer.manufacturer?.name || "Manufacturer"} → {transfer.distributor?.name || "Distributor"}</td>
                       <td className="px-4 py-3">
                         {productNames.slice(0, 2).join(", ") || "No products"}
                         {productNames.length > 2 ? ` +${productNames.length - 2} more` : ""}
@@ -262,10 +365,10 @@ const StockTransfers = ({ token }) => {
         <article key={transfer.id} className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h2 className="font-semibold text-slate-900">{transfer.manufacturer?.name} → {transfer.distributor?.name}</h2>
+              <h2 className="font-semibold text-slate-900">{transfer.transferKind === "ADMIN_TO_DISTRIBUTOR" ? "Admin Hub" : transfer.manufacturer?.name || "Manufacturer"} → {transfer.distributor?.name || "Distributor"}</h2>
               <p className="mt-1 text-xs text-slate-500">Transfer {transfer.id} · requested {new Date(transfer.requestedAt).toLocaleString()}</p>
               <p className="mt-1 text-xs text-slate-600">
-                NCM route: {transfer.manufacturer?.ncmPickupBranch || "No origin branch"} → {transfer.distributor?.ncmPickupBranch || "No destination branch"}
+                NCM route: {transfer.transferKind === "ADMIN_TO_DISTRIBUTOR" ? "Select per shipment" : transfer.manufacturer?.ncmPickupBranch || "No origin branch"} → {transfer.distributor?.ncmPickupBranch || "No destination branch"}
                 {" · Branch status: "}
                 {transfer.manufacturer?.pickupBranchStatus || "UNVERIFIED"} / {transfer.distributor?.pickupBranchStatus || "UNVERIFIED"}
               </p>
@@ -350,6 +453,75 @@ const StockTransfers = ({ token }) => {
             </div>
           )}
 
+          {transfer.transferKind === "ADMIN_TO_DISTRIBUTOR" &&
+            ["APPROVED", "IN_TRANSIT", "PARTIALLY_RECEIVED"].includes(transfer.status) && (
+              <section className="mt-4 space-y-4 rounded-lg border border-emerald-200 bg-emerald-50/40 p-4">
+                <div>
+                  <h3 className="text-sm font-semibold text-emerald-950">Dispatch Admin Hub goods</h3>
+                  <p className="mt-1 text-xs text-emerald-900">This is a custody transfer: no wholesale revenue or distributor receivable is posted. Local freight creates an expense and carrier payable; NCM bookings use the shared booking flow.</p>
+                </div>
+                <div className="space-y-2">
+                  {transfer.lines.map((line) => {
+                    const remaining = Math.max(
+                      0,
+                      Number(line.approvedQuantity || 0) - Number(line.dispatchedQuantity || 0) - Number(line.reservedShipmentQuantity || 0),
+                    );
+                    return (
+                      <label key={line.id} className="flex flex-wrap items-center gap-3 text-xs text-slate-700">
+                        <span className="min-w-60 flex-1">{line.inventorySku.product.name} · {line.inventorySku.size} · {line.inventorySku.color} (remaining {remaining})</span>
+                        <input
+                          type="number"
+                          min="0"
+                          max={remaining}
+                          step="1"
+                          value={shipmentQuantities[line.id] ?? remaining}
+                          onChange={(event) => setShipmentQuantities((current) => ({ ...current, [line.id]: event.target.value }))}
+                          aria-label={`Dispatch quantity for ${line.inventorySku.product.name}`}
+                          className="w-28 rounded border border-slate-300 px-2 py-1.5"
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Logistics
+                  <select value={shipmentMode} onChange={(event) => setShipmentMode(event.target.value)} className="mt-1 block w-full max-w-sm rounded border border-slate-300 bg-white px-2 py-2">
+                    <option value="MANUAL">Local carrier</option>
+                    <option value="NCM">NCM</option>
+                  </select>
+                </label>
+                {shipmentMode === "NCM" ? (
+                  <div className="grid gap-3 md:grid-cols-3">
+                    <label className="text-xs font-medium text-slate-700">
+                      Admin Hub origin branch
+                      <select value={shipmentDraft.originBranch} onChange={(event) => updateShipmentDraft("originBranch", event.target.value)} className="mt-1 block w-full rounded border border-slate-300 bg-white px-2 py-2">
+                        <option value="">Select active branch</option>
+                        {ncmBranches.map((branch) => <option key={branch.id} value={branch.name}>{branch.name} · {branch.districtName || branch.provinceName}</option>)}
+                      </select>
+                    </label>
+                    <label className="text-xs font-medium text-slate-700">Package type<input value={shipmentDraft.packageType} onChange={(event) => updateShipmentDraft("packageType", event.target.value)} maxLength={64} className="mt-1 block w-full rounded border border-slate-300 px-2 py-2" /></label>
+                    <label className="text-xs font-medium text-slate-700">Product type<input value={shipmentDraft.productType} onChange={(event) => updateShipmentDraft("productType", event.target.value)} maxLength={120} className="mt-1 block w-full rounded border border-slate-300 px-2 py-2" /></label>
+                    <label className="text-xs font-medium text-slate-700 md:col-span-2">Package contents / description<input value={shipmentDraft.productDescription} onChange={(event) => updateShipmentDraft("productDescription", event.target.value)} maxLength={300} className="mt-1 block w-full rounded border border-slate-300 px-2 py-2" /></label>
+                    <label className="text-xs font-medium text-slate-700">Weight (kg)<input type="number" min="0.1" max="1000" step="0.1" value={shipmentDraft.packageWeight} onChange={(event) => updateShipmentDraft("packageWeight", event.target.value)} className="mt-1 block w-full rounded border border-slate-300 px-2 py-2" /></label>
+                    <label className="text-xs font-medium text-slate-700">Dimensions<input value={shipmentDraft.packageDimensions} onChange={(event) => updateShipmentDraft("packageDimensions", event.target.value)} maxLength={120} placeholder="L × W × H" className="mt-1 block w-full rounded border border-slate-300 px-2 py-2" /></label>
+                    <label className="flex items-center gap-2 text-xs font-medium text-slate-700"><input type="checkbox" checked={shipmentDraft.isFragile} onChange={(event) => updateShipmentDraft("isFragile", event.target.checked)} />Fragile</label>
+                    <label className="text-xs font-medium text-slate-700 md:col-span-2">Delivery instructions<input value={shipmentDraft.deliveryInstruction} onChange={(event) => updateShipmentDraft("deliveryInstruction", event.target.value)} maxLength={480} className="mt-1 block w-full rounded border border-slate-300 px-2 py-2" /></label>
+                    <label className="text-xs font-medium text-slate-700 md:col-span-3">Packaging notes<input value={shipmentDraft.packagingNotes} onChange={(event) => updateShipmentDraft("packagingNotes", event.target.value)} maxLength={500} className="mt-1 block w-full rounded border border-slate-300 px-2 py-2" /></label>
+                  </div>
+                ) : (
+                  <div className="grid gap-3 md:grid-cols-4">
+                    <label className="text-xs font-medium text-slate-700">Carrier<input value={shipmentDraft.deliveryPartner} onChange={(event) => updateShipmentDraft("deliveryPartner", event.target.value)} maxLength={191} className="mt-1 block w-full rounded border border-slate-300 px-2 py-2" /></label>
+                    <label className="text-xs font-medium text-slate-700">Freight (NPR)<input type="number" min="0.01" step="0.01" value={shipmentDraft.freightCharge} onChange={(event) => updateShipmentDraft("freightCharge", event.target.value)} className="mt-1 block w-full rounded border border-slate-300 px-2 py-2" /></label>
+                    <label className="text-xs font-medium text-slate-700">Carrier contact phone<input required value={shipmentDraft.deliveryContactPhone} onChange={(event) => updateShipmentDraft("deliveryContactPhone", event.target.value)} maxLength={32} className="mt-1 block w-full rounded border border-slate-300 px-2 py-2" /></label>
+                    <label className="text-xs font-medium text-slate-700">Tracking / reference<input value={shipmentDraft.trackingNumber} onChange={(event) => updateShipmentDraft("trackingNumber", event.target.value)} maxLength={191} className="mt-1 block w-full rounded border border-slate-300 px-2 py-2" /></label>
+                  </div>
+                )}
+                <button type="button" onClick={() => dispatchAdminTransfer(transfer)} disabled={savingId === transfer.id} className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                  {savingId === transfer.id ? "Dispatching…" : `Create ${shipmentMode === "NCM" ? "NCM booking" : "local shipment"}`}
+                </button>
+              </section>
+            )}
+
           <div className="mt-4 space-y-3">
             {(transfer.shipments || []).map((shipment) => (
               <div key={shipment.id} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
@@ -363,7 +535,9 @@ const StockTransfers = ({ token }) => {
                     {shipment.freightCharge === null ? " not entered" : ` NPR ${shipment.freightCharge}`}
                     {shipment.bookingMode === "NCM"
                       ? " · company payable to NCM; not payable to manufacturer/distributor"
-                      : ` · manufacturer-paid; company payable to manufacturer · paid NPR ${Number(shipment.freightPaidAmount || 0).toFixed(2)} · outstanding NPR ${Math.max(0, Number(shipment.freightCharge || 0) - Number(shipment.freightPaidAmount || 0)).toFixed(2)}`}
+                      : transfer.transferKind === "ADMIN_TO_DISTRIBUTOR"
+                        ? " · Admin Hub delivery expense; company payable to carrier"
+                        : ` · manufacturer-paid; company payable to manufacturer · paid NPR ${Number(shipment.freightPaidAmount || 0).toFixed(2)} · outstanding NPR ${Math.max(0, Number(shipment.freightCharge || 0) - Number(shipment.freightPaidAmount || 0)).toFixed(2)}`}
                     {` · ${shipment.freightSettlementStatus.replaceAll("_", " ")}`}
                     {shipment.ncmPaymentStatus && ` · NCM payment ${shipment.ncmPaymentStatus}`}
                     {shipment.ncmLastSyncedAt && ` · Updated ${new Date(shipment.ncmLastSyncedAt).toLocaleString()}`}
@@ -387,6 +561,9 @@ const StockTransfers = ({ token }) => {
                         {shipment.packagingNotes ? ` · Packaging notes: ${shipment.packagingNotes}` : ""}
                       </p>
                     )}
+                    <p className="basis-full text-xs text-slate-600">
+                      Route: {shipment.originBranch || transfer.manufacturer?.ncmPickupBranch || "origin not set"} → {transfer.distributor?.ncmPickupBranch || "destination not set"}
+                    </p>
                     <button onClick={() => refreshNcmStatus(shipment)} disabled={savingId === shipment.id} className="rounded border border-slate-300 px-3 py-1.5 text-xs font-semibold disabled:opacity-50">
                       {savingId === shipment.id ? "Reconciling..." : "Reconcile with NCM"}
                     </button>

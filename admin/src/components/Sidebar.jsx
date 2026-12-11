@@ -215,13 +215,14 @@ const Sidebar = ({ isOpen = false, onClose }) => {
         <SectionGroup
           label="Supply Partners & Production"
           icon={Icon.factory}
-          routes={["/manufacturers", "/manufacturer-production", "/distributor-applications", "/distributors", "/stock-transfers", "/location-pricing"]}
+          routes={["/manufacturers", "/manufacturer-production", "/distributor-applications", "/distributors", "/stock-transfers", "/admin-goods", "/location-pricing"]}
         >
           <NavItem to="/manufacturers" icon={Icon.factory} label="Manufacturers" />
           <NavItem to="/manufacturer-production" icon={Icon.factory} label="Production Requests" />
           <NavItem to="/distributor-applications" icon={Icon.customers} label="Distributor Applications" />
           <NavItem to="/distributors" icon={Icon.customers} label="Distributor Directory" />
           <NavItem to="/stock-transfers" icon={Icon.shipping} label="Stock Transfers" />
+          <NavItem to="/admin-goods" icon={Icon.inventory} label="Admin Hub Goods" />
           <NavItem to="/location-pricing" icon={Icon.offers} label="District Pricing Rules" />
         </SectionGroup>
 

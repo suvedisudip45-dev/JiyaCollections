@@ -748,10 +748,6 @@ const CreateOrder = ({ token }) => {
       toast.error("Street address must be 255 characters or fewer.");
       return;
     }
-    if (!client.landmark.trim()) {
-      toast.error("Please enter a Nearest Landmark / Nearby Location for accurate courier delivery.");
-      return;
-    }
     if (selectedItems.length === 0) {
       toast.error("Please select at least one product before placing the order.");
       return;
@@ -1172,22 +1168,21 @@ const CreateOrder = ({ token }) => {
               />
             </div>
 
-            {/* Landmark (CRITICAL for courier delivery) */}
+            {/* Optional landmark */}
             <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl">
               <label className="block text-[11px] font-extrabold text-amber-900 uppercase tracking-wider mb-1 flex items-center gap-1">
-                <span>🚩</span> Nearby Landmark / Delivery Spot <span className="text-rose-500">*</span>
+                <span>🚩</span> Nearby Landmark / Delivery Spot <span className="font-medium normal-case text-amber-700">(Optional)</span>
               </label>
               <input
                 type="text"
                 name="landmark"
-                required
                 placeholder="e.g. Near Siddhartha Bank, Opposite Civil Mall, Beside Water Tank"
                 value={client.landmark}
                 onChange={handleClientChange}
                 className="w-full px-3 py-2 text-xs bg-white border border-amber-300 rounded-lg focus:border-amber-600 focus:outline-none font-medium text-gray-900"
               />
               <p className="text-[10px] text-amber-700 mt-1">
-                Required for courier dispatch riders to locate destination quickly without failed deliveries.
+                Add a nearby landmark if it helps the courier locate the address.
               </p>
             </div>
 
@@ -1977,7 +1972,8 @@ const CreateOrder = ({ token }) => {
               <div className="flex justify-between">
                 <span className="text-gray-500">Destination:</span>
                 <span className="font-semibold text-gray-800">
-                  {createdOrderForPrint.address?.city} (📍 {createdOrderForPrint.address?.landmark})
+                  {createdOrderForPrint.address?.city}
+                  {createdOrderForPrint.address?.landmark && ` (📍 ${createdOrderForPrint.address.landmark})`}
                 </span>
               </div>
               <div className="flex justify-between pt-1 border-t border-gray-200">

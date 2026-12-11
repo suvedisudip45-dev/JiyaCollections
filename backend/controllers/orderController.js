@@ -1804,7 +1804,7 @@ const adminCreateOrder = async (req, res) => {
       landmark: sanitizeText(resolvedClient.landmark, { stripAllHtml: true }) || "",
     };
 
-    if (!resolvedClient.firstName || !resolvedClient.lastName || !resolvedClient.landmark) {
+    if (!resolvedClient.firstName || !resolvedClient.lastName) {
       return res.json({
         success: false,
         message: "Complete the required customer and delivery details before creating the order",

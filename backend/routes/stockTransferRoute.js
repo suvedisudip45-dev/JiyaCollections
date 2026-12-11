@@ -8,6 +8,7 @@ import {
   getStockTransferEditCatalog,
   listAdminStockTransfers,
   listAdminInventoryDiscrepancies,
+  listActiveAdminNcmBranches,
   listDistributorStockTransfers,
   listManufacturerStockTransfers,
   receiveStockTransferShipment,
@@ -140,6 +141,13 @@ stockTransferRouter.get(
   authorize("transfer:admin_read"),
   listAdminInventoryDiscrepancies,
 );
+stockTransferRouter.get(
+  "/admin/ncm-branches",
+  authenticate,
+  requireAdminRole,
+  authorize("transfer:admin_review"),
+  listActiveAdminNcmBranches,
+);
 stockTransferRouter.patch(
   "/admin/:id",
   authenticate,
@@ -152,6 +160,20 @@ stockTransferRouter.patch(
   authenticate,
   authorize("transfer:admin_review"),
   reviewStockTransferRequest,
+);
+stockTransferRouter.post(
+  "/admin/:id/dispatch",
+  authenticate,
+  requireAdminRole,
+  authorize("transfer:admin_review"),
+  dispatchManualStockTransfer,
+);
+stockTransferRouter.post(
+  "/admin/:id/ncm-booking",
+  authenticate,
+  requireAdminRole,
+  authorize("transfer:admin_review"),
+  bookNcmStockTransfer,
 );
 stockTransferRouter.patch(
   "/admin/shipments/:shipmentId/ncm-resolution",

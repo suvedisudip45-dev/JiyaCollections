@@ -1310,6 +1310,51 @@ test("unpaid direct distributor hub sales recognize cost-layer COGS and customer
   assert.equal(journal.totalDebit.toFixed(2), journal.totalCredit.toFixed(2));
 });
 
+test("Admin Hub cost layers stay unassigned to a legacy manufacturer on distributor sale", async () => {
+  const { client, state } = createComprehensiveHarness();
+  state.costLayers.push({
+    id: "admin-hub-layer-001",
+    manufacturerId: null,
+    unitVatAmount: "0.00",
+    vatInvoiceVerified: false,
+    inputVatRecoverable: false,
+    manufacturerPayableRecognizedAtProduction: true,
+  });
+  client.manufacturer.findUnique = async () => {
+    throw new Error("Admin Hub goods must not require a manufacturer lookup.");
+  };
+
+  const journal = await postDeliveredOrderAccounting({
+    id: "ord-admin-hub-goods-001",
+    userId: "user-admin-hub-001",
+    manufacturerId: "legacy-mfg-001",
+    amount: 1130,
+    payment: false,
+    paymentMethod: "CASH",
+    orderType: "DIRECT_DISTRIBUTOR",
+    directOrderType: "HUB_VISIT",
+    items: [{
+      productId: "prod-admin-hub-001",
+      quantity: 1,
+      legacyCostQuantity: 0,
+      productionCostAllocations: [{
+        quantity: 1,
+        costLayerId: "admin-hub-layer-001",
+        unitCogs: "125.00",
+        unitDeliveryCost: "0.00",
+      }],
+    }],
+  }, { client });
+
+  const cogsLine = journal.lines.find((line) => line.account.accountCode === "5100");
+  const inventoryLine = journal.lines.find((line) => line.account.accountCode === "1140");
+  assert.equal(cogsLine.debit.toFixed(2), "125.00");
+  assert.equal(cogsLine.accountingPartyId, null);
+  assert.equal(inventoryLine.credit.toFixed(2), "125.00");
+  assert.equal(journal.lines.some((line) => line.account.accountCode === "2160"), false);
+  assert.equal(journal.totalDebit.toFixed(2), journal.totalCredit.toFixed(2));
+});
+
 test("unpaid direct distributor phone sales post to customer receivables without inferring collection", async () => {
   const { client, state } = createComprehensiveHarness();
   const journal = await postDeliveredOrderAccounting({

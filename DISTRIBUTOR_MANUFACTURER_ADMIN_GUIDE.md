@@ -6,12 +6,12 @@ defined in [`backend/prisma/schema.prisma`](./backend/prisma/schema.prisma), rou
 mounts in [`backend/server.js`](./backend/server.js), and route-level permission
 checks in `backend/routes/` and `backend/middleware/unifiedAuth.js`.
 
-> **Scope note:** “Distributor requests goods from manufacturer” is currently a
-> bulk stock-transfer workflow, not a distributor purchase-order/payment
-> workflow. The distributor submits a request, an admin approves quantities,
-> the manufacturer dispatches the approved goods, and the distributor records
-> receipt. The code does not expose a manufacturer accept/reject step for these
-> bulk requests.
+> **Scope note:** Distributor replenishment is a custody-based bulk stock
+> transfer, not a distributor purchase-order/payment workflow. Requests may use
+> manufacturer factory stock (Admin approval → manufacturer preparation and
+> dispatch) or Admin Hub stock (Admin approval and dispatch). The distributor
+> records receipt in either path; manufacturer accept/reject is not part of this
+> bulk request flow.
 
 ## Nepal location lookups
 
@@ -561,21 +561,54 @@ filter for direct carrier tracking and return-request review.
    `PATCH /api/distributor/admin/applications/:id/review`.
 4. Transfer operations require a valid active distributor context.
 
-### Step 2: See available factory stock and request it
+### Admin Hub purchase and distributor custody flow
+
+Admin records a goods-only supplier purchase from **Admin Hub Goods**. Each
+purchase line identifies a published product SKU and quantity, gross purchase
+cost, and (when applicable) VAT amount. Admin records the supplier, invoice
+evidence, purchase date, and an optional full/partial Treasury payment; any
+unpaid balance becomes a supplier payable. Purchase receipt, cost layers, cash
+movement, payable/subledger records, and journals are atomic. Gift purchasing
+and gift transfers are intentionally outside this goods workflow.
+
+Without a VAT bill, purchased stock is received directly into Admin Hub
+inventory. With a VAT bill, stock remains unavailable in a separate VAT review
+location until Admin reviews the supplier identity, invoice, and VAT amount.
+Approval recognizes input VAT only when the supplier and buyer VAT checks pass;
+rejection retains the gross purchase cost and releases the stock without an
+input-VAT claim. Admin updates product description, price, and other selling
+details separately in Product Catalog.
+
+Distributors can request available Admin Hub SKUs through the same
+`GET /api/stock-transfers/catalog` and `POST /api/stock-transfers/requests`
+workflow used for factory stock. Admin may adjust requested SKU quantities
+before approving. Approved Admin Hub requests skip manufacturer preparation
+checks and are dispatched by Admin, either through a local carrier (delivery
+expense plus a supplier bill/payable that can be settled through Payables) or
+NCM (active origin branch selected per shipment). Admin Hub transfers are
+consignment custody movements: they do not create wholesale revenue or a
+distributor receivable. The distributor records the normal shipment receipt;
+those goods then enter the existing sellable inventory and direct-sale/
+fulfillment flows, where the purchase cost is relieved to COGS without creating
+a second manufacturer payable. NCM Admin Hub bookings use the shared
+`createOrderOnce` path. This is separate from the later gift-transfer workflow.
+
+### Step 2: See available factory or Admin Hub stock and request it
 
 1. Distributor loads `GET /api/stock-transfers/catalog`. The catalog is based
-   on active, published products and available balances at active manufacturer
-   factory locations.
+   on active, published products and unreserved balances at active manufacturer
+   factory locations; when available, Admin Hub stock is listed as another
+   request source.
 2. Distributor submits `POST /api/distributor/stock-requests` (legacy alias:
    `POST /api/stock-transfers/requests`) with
-   `manufacturerId` and 1–100 unique SKU lines, each containing either
+   `manufacturerId` (or `ADMIN_HUB` for Admin Hub goods) and 1–100 unique SKU lines, each containing either
    `inventorySkuId` or `productId`, `size`, and `color`, plus a positive
    whole-number `quantity`. Variant labels are resolved to active inventory
    SKUs by the server.
-3. The API checks that the distributor is active, the manufacturer is active,
-   each SKU/product is valid, a platform-owned factory location exists, and
-   each requested quantity is no greater than the SKU's current unreserved
-   factory balance. The API repeats this check in the request transaction;
+3. The API checks that the distributor is active, the selected source is
+   available, each SKU/product is valid, a platform-owned source location
+   exists, and each requested quantity is no greater than the SKU's current
+   unreserved source balance. The API repeats this check in the request transaction;
    catalog values and browser-side quantity limits are only guidance.
 4. It creates a `StockTransfer` in `PENDING_ADMIN_APPROVAL`, with a
    `StockTransferLine` for each requested SKU and the distributor's own
@@ -593,8 +626,9 @@ filter for direct carrier tracking and return-request review.
    approved.
 4. Rejected requests get approved quantity zeroed and enter `REJECTED`. Approval
    records the reviewing account/time and moves the transfer to `APPROVED`.
-   The approved demand then appears in the manufacturer's **Distributor
-   Demands** page; unapproved requests are not shown in the manufacturer queue.
+   The approved    demand appears in the Admin review queue. Manufacturer-sourced requests
+   then appear in the manufacturer's **Distributor Demands** page; Admin Hub
+   requests remain in the Admin dispatch flow.
 5. Before all five manufacturer preparation checks pass, the distributor,
    assigned manufacturer, or Admin may edit the request's SKU lines and
    quantities. Saving an edit clears prior checks and approved quantities and
@@ -688,9 +722,9 @@ authentication and the permission shown.
 
 | Method and path | Actor | Permission | Action |
 |---|---|---|---|
-| `GET /stock-transfers/catalog` | Distributor | `transfer:distributor_request` | Read available factory SKU stock grouped by manufacturer. |
+| `GET /stock-transfers/catalog` | Distributor | `transfer:distributor_request` | Read available factory stock grouped by manufacturer plus Admin Hub stock when available. |
 | `GET /stock-transfers/manufacturer/catalog` | Manufacturer | `transfer:manufacturer_read` | Read available factory SKUs for adding lines to an editable transfer. |
-| `GET /stock-transfers/admin/catalog?manufacturerId=:id` | Admin | `transfer:admin_review` | Read available factory SKUs for the selected manufacturer when editing a transfer. |
+| `GET /stock-transfers/admin/catalog?manufacturerId=:id` | Admin | `transfer:admin_review` | Read available factory SKUs for a manufacturer or Admin Hub SKUs (`manufacturerId=ADMIN_HUB`) when editing a transfer. |
 | `POST /stock-transfers/requests` | Distributor | `transfer:distributor_request` | Create bulk stock request. |
 | `PATCH /stock-transfers/distributor/:id` | Distributor | `transfer:distributor_request` | Edit request SKU lines/quantities before manufacturer preparation passes; resets checks and requires Admin review. |
 | `PATCH /stock-transfers/manufacturer/:id` | Manufacturer | `transfer:manufacturer_dispatch` | Edit assigned request SKU lines/quantities before preparation passes; resets checks and requires Admin review. |
@@ -706,6 +740,9 @@ authentication and the permission shown.
 | `POST /stock-transfers/:id/dispatch` | Manufacturer | `transfer:manufacturer_dispatch` | Create/dispatch manual shipment. |
 | `POST /stock-transfers/:id/ncm-booking` | Manufacturer | `transfer:manufacturer_dispatch` | Book an NCM shipment. |
 | `GET /stock-transfers/admin` | Admin | `transfer:admin_read` | List transfers; optional `status`, `page`, and `limit`. |
+| `GET /stock-transfers/admin/ncm-branches` | Admin | `transfer:admin_review` | List active NCM origin branches for per-shipment Admin Hub booking. |
+| `POST /stock-transfers/admin/:id/dispatch` | Admin | `transfer:admin_review` | Dispatch approved Admin Hub goods with local logistics; posts delivery expense and carrier payable. |
+| `POST /stock-transfers/admin/:id/ncm-booking` | Admin | `transfer:admin_review` | Book approved Admin Hub goods through the shared NCM booking integration. |
 | `GET /stock-transfers/admin/discrepancies` | Admin | `transfer:admin_read` | Review damage/loss discrepancy alerts; supports status, distributorId, page, and limit filters. |
 
 The distributor request screen presents the selected manufacturer's available
@@ -720,6 +757,11 @@ is available. Submission continues to use the existing
 availability checks and approval workflow are unchanged.
 | `PATCH /stock-transfers/admin/:id/review` | Admin | `transfer:admin_review` | Approve/reject and set per-line approved quantities. |
 | `PATCH /stock-transfers/admin/shipments/:shipmentId/ncm-resolution` | Admin | `transfer:admin_review` | Resolve supported uncertain NCM booking outcomes. |
+| `GET /admin-goods/catalog` | Admin | `product:list_admin` | List published products and active variants for purchase entry. |
+| `GET /admin-goods/purchases` | Admin | `finance:payables_read` | Read bounded purchase history, VAT status, and payable/payment details. |
+| `GET /admin-goods/treasury-accounts` | Admin | `finance:treasury_read` | List active NPR asset accounts eligible for upfront payment. |
+| `POST /admin-goods/purchases` | Admin | `finance:payable_create` and `transfer:admin_review` | Record goods receipt, inventory cost, upfront Treasury payment, supplier payable, and journal atomically. |
+| `PATCH /admin-goods/purchases/:id/vat-review` | Admin | `finance:tax_configure` | Approve or reject supplier VAT evidence and release held stock. |
 | `GET /admin/inventory-ledger` | Admin | `ADMIN` role and `inventory:ledger_read` | Read ledger entries. |
 | `GET /admin/inventory-ledger/options` | Admin | `ADMIN` role and `inventory:ledger_read` | Read ledger filters/options. |
 | `GET /admin/inventory-ledger/reconciliation` | Admin | `ADMIN` role and `inventory:ledger_read` | Compare balances with ledger for reconciliation. |
@@ -968,28 +1010,57 @@ Their route permissions are declared in `backend/routes/manufacturerRoute.js`.
   return status, return reason, carrier status, carrier payment status, and
   event timeline are visible in the admin, distributor, and manufacturer stock
   transfer views; only the manufacturer can submit the NCM return request.
-- The admin stock-transfer view opens on NCM shipments. If a booking outcome or
-  webhook is uncertain, an administrator can reconcile the carrier booking or
+- The admin stock-transfer view defaults to all transfer requests and also
+  provides an NCM-only filter. If a booking outcome or webhook is uncertain, an administrator can reconcile the carrier booking or
   carrier status. Booking reconciliation alone does not move stock; pickup
   confirmation or admin carrier-status reconciliation triggers the same
   idempotent custody transition.
 
 ### Gifts
 
-Admins create, edit, and archive gift catalog items; configure exact-value
-order-value rules; and allocate catalog stock to active distributors.
-Distributor allocations start `PENDING_ACCEPTANCE`; acceptance requires the
-distributor to enter the quantity actually received, which becomes the
-available count. Only acknowledged, accepted stock can be selected.
+Admins create, edit, and archive gift catalog items, configure exact-value
+order-value rules, and record supplier purchases into costed Admin Hub lots.
+Each purchase captures supplier, date, one or more catalog gift lines,
+quantities, line totals, optional per-lot expiry, inbound freight/customs,
+upfront payment, and any unpaid payable. Landed costs are allocated to gift
+lots; acquisition cost remains separate from the catalog reward value.
+
+The purchase journal debits inventory 1140, credits the selected Treasury
+account for amounts paid, and credits AP 2110 for the outstanding balance.
+Eligible inbound freight/customs is capitalized into the lots. A supplier VAT
+bill requires supplier identity, invoice reference, evidence URL, and matching
+invoice math. These lots remain unavailable for transfer while VAT is pending.
+Approval reclassifies input VAT to 1150 and reduces lot cost; rejection leaves
+VAT in inventory cost and does not claim input VAT. Gift purchase payables are
+settled against their source bill.
+
+Admin dispatch is custody transfer, not a sale: the source lot's Admin
+quantity decreases and a pending distributor lot is created without a GL
+posting. Transfers use unexpired lots in FEFO order. A distributor records
+good, damaged, and missing quantities at receipt; only good units become
+available. Rejected or cancelled pending transfers return to the source Admin
+lot. Partial shortages and damage remain visible for evidence-backed Admin
+resolution. Expiry is optional; lots without an expiry remain eligible.
 
 At `letter_ready`, the backend automatically selects one physical gift for the
 entire checkout group. The reward value must match exactly to the cent, and
 selection is limited to accepted stock at distributors already assigned to the
 group. It prefers a distributor in the customer's district, then province,
-then another assigned distributor, randomizing equivalent candidates. If no
-matching stock exists, the entitlement remains pending for a later order. The
-packing checklist confirms the selected gift; reservation, delivery deduction,
-return/restock, and loss are recorded in the distributor movement log.
+then another assigned distributor; within a distributor, it uses FEFO among
+unexpired lots and randomizes equivalent choices. If no matching stock exists,
+the entitlement remains pending for a later order. The packing checklist
+confirms the selected gift. At confirmed customer handoff, acquired gift cost
+posts to COGS 5100 against inventory 1140. An intact return from a non-expired
+lot restores inventory and reverses the COGS. Manufacturer gift records remain
+historical and do not receive Admin-purchased stock.
+
+If a reserved lot expires before customer handoff, the main order still
+completes; the gift becomes `EXPIRED`, reserved quantity moves to the expired
+bucket, and no gift COGS is posted. The order appears in the Admin exception
+list for resolution. Evidence-backed expired, damaged, or lost Admin and
+distributor stock write-offs debit inventory loss 5500 and credit inventory
+1140. Distributor write-offs must reference the applicable available, expired,
+damaged, or missing stock bucket and include evidence and a reason.
 
 Own Store card gifts become eligible only after customers scan and claim them.
 When a customer selects a loyalty reward with a gift, checkout creates a
@@ -1004,15 +1075,13 @@ of exactly the same value at the same distributor. Catalog value edits are
 blocked while that gift is attached to an unfulfilled order. Manufacturer gift
 records are retained for history, but new gift allocation and customer-order
 fulfillment are distributor-scoped.
-Admins can also reconcile acknowledged distributor stock with a non-zero whole
-number adjustment and a required reason. Adjustments change available units
-only, cannot reduce stock below zero or alter reserved units, and write both an
-inventory movement and an admin audit event in the same transaction. Stock
-records are server-paginated so the Admin view is not limited to the newest
-200 allocations. Catalog creation, updates and archival, order-value rule
-changes, distributor stock dispatch, stock adjustments, and order gift
-replacements are recorded in the system audit outbox in the same transaction
-as their corresponding data changes.
+Legacy distributor gift rows can still be reconciled with an audited quantity
+adjustment. Costed Admin-origin stock cannot be adjusted directly; use the
+evidence-backed write-off workflow so GL 5500 and inventory 1140 remain in
+balance. Stock records are server-paginated. Catalog changes, order-value rule
+changes, purchase receipts, distributor stock dispatch/cancellation, VAT
+review, write-offs, and eligible order gift replacements are audit-recorded
+with their data changes.
 An Admin can cancel an unacknowledged distributor allocation with a reason;
 the cancellation is conditional on the allocation still being pending and
 unreserved, and it remains visible in stock and movement history.

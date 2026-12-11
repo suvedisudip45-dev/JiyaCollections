@@ -551,7 +551,7 @@ const hydrateProductionCostRecognitionMode = async (items, client) => {
       }
       throw new Error(`Production cost layer ${allocation.costLayerId} was not found; reconcile before delivery accounting.`);
     }
-    allocation.manufacturerId ||= layer.manufacturerId;
+    if (allocation.manufacturerId == null) allocation.manufacturerId = layer.manufacturerId;
     allocation.unitVatAmount ??= String(layer.unitVatAmount || 0);
     allocation.vatInvoiceVerified ??= layer.vatInvoiceVerified === true;
     allocation.inputVatRecoverable ??= layer.inputVatRecoverable === true;
@@ -946,7 +946,10 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
             code: "DELIVERED_SALE_COST_INVALID",
           });
         }
-        const costs = getManufacturerCosts(allocation.manufacturerId || manufacturerId);
+        const allocationManufacturerId = Object.prototype.hasOwnProperty.call(allocation, "manufacturerId")
+          ? allocation.manufacturerId
+          : manufacturerId;
+        const costs = getManufacturerCosts(allocationManufacturerId);
         costs.legacyDeliveryOverhead = costs.legacyDeliveryOverhead.plus(
           multiplyDecimals(unitDeliveryCost, allocationQty)
         );
@@ -982,24 +985,26 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
           code: "DELIVERED_SALE_COST_INVALID",
         });
       }
-      const costs = getManufacturerCosts(manufacturerId);
-      const directLegacyUnitCost = item.legacyInventoryUnitCogs ?? item.costPrice;
-      if (isDirectDistributorSale && directLegacyUnitCost !== undefined && directLegacyUnitCost !== null) {
-        const directUnitCost = accountingDecimal(String(directLegacyUnitCost), "Legacy inventory unit COGS");
-        if (directUnitCost.isNegative()) {
-          throw Object.assign(new Error("Delivered sale contains a negative legacy inventory unit COGS."), {
-            code: "DELIVERED_SALE_COST_INVALID",
-          });
+      if (legacyQty.greaterThan(0)) {
+        const costs = getManufacturerCosts(manufacturerId);
+        const directLegacyUnitCost = item.legacyInventoryUnitCogs ?? item.costPrice;
+        if (isDirectDistributorSale && directLegacyUnitCost !== undefined && directLegacyUnitCost !== null) {
+          const directUnitCost = accountingDecimal(String(directLegacyUnitCost), "Legacy inventory unit COGS");
+          if (directUnitCost.isNegative()) {
+            throw Object.assign(new Error("Delivered sale contains a negative legacy inventory unit COGS."), {
+              code: "DELIVERED_SALE_COST_INVALID",
+            });
+          }
+          directLegacyInventoryCogs = directLegacyInventoryCogs.plus(
+            multiplyDecimals(directUnitCost, legacyQty)
+          );
+        } else {
+          costs.legacyGrossCogs = costs.legacyGrossCogs.plus(multiplyDecimals(legacyUnitCost, legacyQty));
         }
-        directLegacyInventoryCogs = directLegacyInventoryCogs.plus(
-          multiplyDecimals(directUnitCost, legacyQty)
+        costs.legacyDeliveryOverhead = costs.legacyDeliveryOverhead.plus(
+          multiplyDecimals(legacyUnitDeliveryCost, legacyQty)
         );
-      } else {
-        costs.legacyGrossCogs = costs.legacyGrossCogs.plus(multiplyDecimals(legacyUnitCost, legacyQty));
       }
-      costs.legacyDeliveryOverhead = costs.legacyDeliveryOverhead.plus(
-        multiplyDecimals(legacyUnitDeliveryCost, legacyQty)
-      );
     } else {
       const unitCost = item.agreedUnitCogsVatInclusiveAtAcceptance !== undefined && item.agreedUnitCogsVatInclusiveAtAcceptance !== null
         ? accountingDecimal(String(item.agreedUnitCogsVatInclusiveAtAcceptance), "Agreed unit COGS")
@@ -1170,7 +1175,7 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
         mappingKey: "COGS",
         debit: cogs,
         credit: 0,
-        description: `Approved manufacturer COGS for delivered Order #${order.id.slice(-6)}`,
+        description: `Cost of goods sold for delivered Order #${order.id.slice(-6)}`,
         accountingPartyId: costs.party?.id,
       });
     }
@@ -1179,7 +1184,7 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
         mappingKey: "INVENTORY",
         debit: 0,
         credit: costs.inventoryRecognizedCogs,
-        description: `Relieve previously recognized manufacturer inventory for Order #${order.id.slice(-6)}`,
+        description: `Relieve inventory for delivered Order #${order.id.slice(-6)}`,
       });
     }
     if (inputVat.greaterThan(0)) {

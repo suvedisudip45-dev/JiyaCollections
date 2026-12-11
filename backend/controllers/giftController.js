@@ -242,6 +242,7 @@ export const respondToDistributorGiftQueue = async (req, res) => {
       distributorId: req.distributorId,
       decision: req.body.decision,
       receivedQuantity: req.body.receivedQuantity,
+      damagedQuantity: req.body.damagedQuantity,
       notes: req.body.notes,
     });
     res.json({ success: true, message: "Distributor gift response recorded.", inventory });

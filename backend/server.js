@@ -39,6 +39,7 @@ import adminManufacturerSettlementRouter from "./routes/adminManufacturerSettlem
 import inventoryLedgerRouter from "./routes/inventoryLedgerRoute.js";
 import adminStockTransferReconciliationRouter from "./routes/adminStockTransferReconciliationRoute.js";
 import stockTransferRouter from "./routes/stockTransferRoute.js";
+import adminGoodsRouter from "./routes/adminGoodsRoute.js";
 import expenseRouter from "./routes/expenseRoute.js";
 import deliveryRouter from "./routes/deliveryRoute.js";
 import personalizedLetterRouter from "./routes/personalizedLetterRoute.js";
@@ -261,6 +262,7 @@ app.use("/api/admin/finance", adminManufacturerSettlementRouter);
 app.use("/api/admin/inventory-ledger", inventoryLedgerRouter);
 app.use("/api/admin/accounting", adminStockTransferReconciliationRouter);
 app.use("/api/stock-transfers", stockTransferRouter);
+app.use("/api/admin-goods", adminGoodsRouter);
 app.use("/api/admin/access", accessManagementRouter);
 app.use("/api/admin", locationPricingRouter);
 app.use("/api/admin/product-analytics", productSalesAnalyticsRouter);
