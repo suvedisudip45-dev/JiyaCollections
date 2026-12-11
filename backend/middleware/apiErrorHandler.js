@@ -34,6 +34,12 @@ export const createApiErrorHandler = (log = logger) => (error, req, res, next) =
   }
 
   if (isCorsRejection) {
+    res.vary("Origin");
+    res.set({
+      "Cache-Control": "no-store, private, max-age=0",
+      "CDN-Cache-Control": "no-store",
+      "Surrogate-Control": "no-store",
+    });
     return res.status(403).json({
       success: false,
       message: "Origin is not allowed.",
