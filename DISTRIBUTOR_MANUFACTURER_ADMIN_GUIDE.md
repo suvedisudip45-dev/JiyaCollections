@@ -565,7 +565,8 @@ filter for direct carrier tracking and return-request review.
 
 Admin records a goods-only supplier purchase from **Admin Hub Goods**. Each
 purchase line identifies a published product SKU and quantity, gross purchase
-cost, and (when applicable) VAT amount. Admin records the supplier, invoice
+cost per unit, and (when applicable) VAT per unit. The form multiplies both by
+quantity before recording line totals, purchase totals, and cost layers. Admin records the supplier, invoice
 evidence, purchase date, and an optional full/partial Treasury payment; any
 unpaid balance becomes a supplier payable. Purchase receipt, cost layers, cash
 movement, payable/subledger records, and journals are atomic. Gift purchasing

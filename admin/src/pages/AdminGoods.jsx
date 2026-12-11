@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import { toast } from "react-toastify";
 import { backendUrl } from "../App";
+import { compareDecimalStrings, multiplyDecimalStringByInteger } from "../utils/decimalDisplay";
 
 const requestKey = () => globalThis.crypto?.randomUUID?.() || `goods-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 const money = (value) => Number(value || 0).toLocaleString("en-NP", { maximumFractionDigits: 2 });
@@ -68,14 +69,17 @@ const AdminGoods = ({ token }) => {
 
   const addLine = () => {
     const quantity = Number(draftLine.quantity);
-    const grossAmountValue = Number(draftLine.grossAmount);
-    const vatAmountValue = vatBill ? Number(draftLine.vatAmount || 0) : 0;
+    const grossUnitAmount = String(draftLine.grossAmount || "").trim();
+    const vatUnitAmount = vatBill ? String(draftLine.vatAmount || "0").trim() : "0";
+    const validMoney = /^\d+(?:\.\d{1,2})?$/;
     if (!selectedProduct || !selectedVariant || !Number.isSafeInteger(quantity) || quantity <= 0 ||
-        !Number.isFinite(grossAmountValue) || grossAmountValue <= 0 ||
-        !Number.isFinite(vatAmountValue) || vatAmountValue < 0 || vatAmountValue >= grossAmountValue) {
-      toast.error("Choose an active product variant and enter a valid quantity and gross line amount.");
+        !validMoney.test(grossUnitAmount) || compareDecimalStrings(grossUnitAmount, "0") <= 0 ||
+        !validMoney.test(vatUnitAmount) || compareDecimalStrings(vatUnitAmount, grossUnitAmount) >= 0) {
+      toast.error("Choose an active product variant and enter a valid quantity and per-unit gross amount.");
       return;
     }
+    const grossLineAmount = multiplyDecimalStringByInteger(grossUnitAmount, quantity);
+    const vatLineAmount = multiplyDecimalStringByInteger(vatUnitAmount, quantity);
     const duplicate = lines.some((line) => (
       line.productId === selectedProduct.id &&
       line.size === selectedVariant.size &&
@@ -92,8 +96,8 @@ const AdminGoods = ({ token }) => {
       size: selectedVariant.size,
       color: selectedVariant.color,
       quantity,
-      grossAmount: grossAmountValue.toFixed(2),
-      vatAmount: vatAmountValue.toFixed(2),
+      grossAmount: grossLineAmount,
+      vatAmount: vatLineAmount,
     }]);
     setDraftLine(emptyLine());
   };
@@ -242,21 +246,22 @@ const AdminGoods = ({ token }) => {
               <input type="number" min="1" step="1" value={draftLine.quantity} onChange={(event) => setDraftLine((current) => ({ ...current, quantity: event.target.value }))} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
             </label>
             <label className="text-xs font-medium text-slate-600">
-              Gross line amount (NPR)
+              Gross per unit (NPR)
               <input type="number" min="0.01" step="0.01" value={draftLine.grossAmount} onChange={(event) => setDraftLine((current) => ({ ...current, grossAmount: event.target.value }))} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
             </label>
           </div>
           {vatBill && (
             <label className="block max-w-xs text-xs font-medium text-slate-600">
-              Line VAT amount (NPR)
+              VAT per unit (NPR)
               <input type="number" min="0" step="0.01" value={draftLine.vatAmount} onChange={(event) => setDraftLine((current) => ({ ...current, vatAmount: event.target.value }))} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
             </label>
           )}
+          <p className="text-xs text-slate-500">Gross and VAT totals are calculated as quantity × per-unit amount.</p>
           <button type="button" onClick={addLine} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Add variant</button>
           {lines.length > 0 && (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[560px] text-left text-sm">
-                <thead className="text-xs uppercase text-slate-500"><tr><th className="py-2">Product / SKU</th><th>Qty</th><th>Gross</th><th>VAT</th><th /></tr></thead>
+                <thead className="text-xs uppercase text-slate-500"><tr><th className="py-2">Product / SKU</th><th>Qty</th><th>Gross total</th><th>VAT total</th><th /></tr></thead>
                 <tbody className="divide-y divide-slate-100">
                   {lines.map((line, index) => (
                     <tr key={`${line.productId}|${line.size}|${line.color}`}>
