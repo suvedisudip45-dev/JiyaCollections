@@ -1,6 +1,7 @@
 import express from "express";
 import {
   adminConfirmSettlement,
+  adminUploadNcmSettlementEvidence,
   adminListSettlementBatches,
   adminListSettlementCandidates,
   adminResolveSettlementVariance,
@@ -23,6 +24,7 @@ import {
   receiveOrderStatusWebhook,
   requestReturn,
 } from "../controllers/deliveryController.js";
+import { secureEvidenceUpload } from "../middleware/secureUpload.js";
 import {
   authenticate,
   authorize,
@@ -120,6 +122,7 @@ deliveryRouter.post("/admin/settlements/batches/:batchId/resolve", authenticate,
 deliveryRouter.get("/admin/settlements/summary", authenticate, authorize("delivery:settlement_summary"), adminSettlementSummary);
 deliveryRouter.post("/admin/settlements/request", authenticate, authorize("delivery:settlement_request"), adminRequestSettlement);
 deliveryRouter.post("/admin/settlements/confirm", authenticate, authorize("delivery:settlement_request"), adminConfirmSettlement);
+deliveryRouter.post("/admin/settlements/evidence", authenticate, authorize("delivery:settlement_request"), ...secureEvidenceUpload("evidence"), adminUploadNcmSettlementEvidence);
 deliveryRouter.get("/admin/logs", authenticate, authorize("delivery:logs_read"), getRecentSystemLogs);
 deliveryRouter.get("/admin/:id", authenticate, authorize("delivery:admin_detail"), getDelivery);
 deliveryRouter.post("/admin/:id/reconcile", authenticate, authorize("delivery:reconcile"), adminReconcileDelivery);

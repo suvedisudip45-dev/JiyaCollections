@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { afterEach, beforeEach } from "node:test";
 import { prisma } from "../config/db.js";
 import { applyNcmStatus, reconcileActiveDeliveries, reconcileDelivery, reconcileDueActiveDeliveries, requestDeliveryReturn, storeAndApplyWebhook } from "../services/deliveryService.js";
 import { reconcileCustomerReturnNcmStatus } from "../services/customerReturnWorkflowService.js";
@@ -10,6 +10,14 @@ const replaceMethods = (replacements) => {
   return () => {
     for (const [target, key, original] of originals.reverse()) target[key] = original;
   };
+
+  const originalNcmStatusHistoryCreateMany = prisma.ncmStatusHistory.createMany;
+  beforeEach(() => {
+    prisma.ncmStatusHistory.createMany = async () => ({ count: 1 });
+  });
+  afterEach(() => {
+    prisma.ncmStatusHistory.createMany = originalNcmStatusHistoryCreateMany;
+  });
 };
 
 const statusLookupMocks = (delivery, tx) => replaceMethods([
@@ -1291,6 +1299,7 @@ test("NCM return delivery confirms distributor receipt without completing return
     [prisma.stockTransferShipment, "findMany", async () => [{ id: "customer-return-stock-transfer-shipment" }]],
     [prisma.deliveryOrder, "findMany", async () => []],
     [prisma.customerReturn, "findFirst", async () => customerReturn],
+    [prisma.ncmStatusHistory, "createMany", async () => ({ count: 1 })],
     [prisma, "$transaction", async (callback) => callback(tx)],
   ]);
 
@@ -1390,6 +1399,7 @@ test("Admin NCM return reconciliation replays reverse-waybill statuses even if l
       returnPickupStatus,
       distributorReceivedAt,
     })],
+    [prisma.ncmStatusHistory, "createMany", async () => ({ count: 1 })],
     [prisma, "$transaction", async (callback) => callback(tx)],
   ]);
 

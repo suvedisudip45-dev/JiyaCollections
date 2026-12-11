@@ -4,6 +4,7 @@ import {
   isAdminProductionRequestEditable,
   validateAdminProductionPlan,
   validatePostProductionChecklist,
+  summarizeAcceptedProductionCounts,
   validatePreProductionChecklist,
   summarizeManufacturerProductionDashboard,
 } from "../services/manufacturerProductionWorkflowService.js";
@@ -176,6 +177,20 @@ test("post-production counts cover each requested variant and exclude damaged un
 
   assert.equal(checklist.passed, true);
   assert.equal(checklist.actualCounts.reduce((total, line) => total + line.quantity - line.damagedQuantity, 0), 16);
+});
+
+test("accepted production totals exclude damaged units from payable quantity", () => {
+  assert.deepEqual(summarizeAcceptedProductionCounts([
+    { size: "S", color: "Navy", quantity: 6, damagedQuantity: 2 },
+    { size: "M", color: "Navy", quantity: 4, damagedQuantity: 0 },
+  ]), {
+    producedQuantity: 10,
+    damagedQuantity: 2,
+    goodQuantity: 8,
+  });
+  assert.throws(() => summarizeAcceptedProductionCounts([
+    { quantity: 2, damagedQuantity: 3 },
+  ]), /valid whole numbers/);
 });
 
 test("post-production validation rejects duplicated, missing, and excessive variant counts", () => {

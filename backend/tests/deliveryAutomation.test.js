@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createCodTransferTicket, createExchangeOrder, createOrder, extractNcmCharge, extractNcmDeliveryCharge, extractNcmDeliveryPricing, getNcmErrorMessage, getNcmResponseRejection, normalizeNcmPackageName, requestNcm, requestOrderReturnOnce, shippingRateTypeForNcm, validateCodTransferBankDetails } from "../services/ncmClient.js";
+import { createCodTransferTicket, createExchangeOrder, createOrder, extractNcmCharge, extractNcmDeliveryCharge, extractNcmDeliveryPricing, extractNcmPaymentStatus, getNcmErrorMessage, getNcmResponseRejection, normalizeNcmPackageName, requestNcm, requestOrderReturnOnce, shippingRateTypeForNcm, validateCodTransferBankDetails } from "../services/ncmClient.js";
 import {
   STATUS_MAP,
   assignmentStatusFromNcmStatus,
@@ -42,6 +42,8 @@ test("NCM COD bank details validate text names and digit-only account numbers", 
     assert.equal(extractNcmDeliveryCharge({ amount: 1400, charge: 250, cod_charge: 990 }), null);
     assert.equal(extractNcmDeliveryCharge({ data: { delivery_charge: "125.50" } }), 125.5);
     assert.equal(extractNcmDeliveryCharge({ delivery_charge: "-1" }), null);
+    assert.equal(extractNcmPaymentStatus({ payment_status: "Completed" }), "COMPLETED");
+    assert.equal(extractNcmPaymentStatus({ data: { paymentStatus: "Pending" } }), "PENDING");
   });
 
   for (const bankDetails of [

@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { backendUrl, useManufacturer, currency } from "../context/ManufacturerContext";
 import DistributorCourierSlip from "../components/DistributorCourierSlip";
+import DistributorDamageClaimsPanel from "../components/DistributorDamageClaimsPanel";
 import OtpInput from "../components/OtpInput";
 
 const PAGE_SIZE = 25;
@@ -699,6 +700,12 @@ const DistributorSelfDelivery = () => {
           </button>
         </div>
       </div>
+
+      <DistributorDamageClaimsPanel
+        token={token}
+        returnRequests={customerReturnRequests}
+        exchangeRequests={exchangeRequests}
+      />
 
       {(customerReturnRequests.length > 0 || exchangeRequests.length > 0) && (
         <section className="rounded-2xl border border-[#dedbd3] bg-[#ffffff] p-4 sm:p-5 space-y-4">

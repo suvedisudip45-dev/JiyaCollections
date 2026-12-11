@@ -53,6 +53,20 @@ const splitSettlementIds = (ids) => ({
 const getNcmSettlementPeriod = (startDate, endDate) =>
   getKathmanduDateRange({ range: "custom", startDate, endDate });
 
+const getReturnNcmOrderIds = async (client, orderIds) => {
+  if (!orderIds.length) return new Map();
+  const returns = await client.customerReturn.findMany({
+    where: {
+      orderId: { in: orderIds },
+      deliveryRoute: "NCM",
+      ncmReturnOrderId: { not: null },
+      requestKey: { not: null },
+    },
+    select: { id: true, orderId: true, ncmReturnOrderId: true },
+  });
+  return new Map(returns.map((record) => [record.orderId, record]));
+};
+
 const getSelectedNcmSettlementRecords = async (ids, period, client) => {
   if (!ids.length) return [];
   const settlements = await client.deliveryFinancialSettlement.findMany({
@@ -70,6 +84,7 @@ const getSelectedNcmSettlementRecords = async (ids, period, client) => {
       id: { in: settlements.map(({ deliveryOrderId }) => deliveryOrderId) },
       state: "DELIVERED",
       ncmOrderId: { not: null },
+      ncmPaymentStatus: "COMPLETED",
       deliveredAt: { gte: period.start, lt: period.endExclusive },
     },
     select: { id: true },
@@ -89,6 +104,7 @@ const getNcmExchangeCodRecords = async (ids, period, client, { strict = false } 
       priceDifferenceSettlement: "NCM_COD_COLLECTION",
       priceDifferenceCodAmount: { gt: 0 },
       replacementStatus: "DELIVERED",
+      ncmPaymentStatus: "COMPLETED",
       replacementDeliveredAt: period
         ? { gte: period.start, lt: period.endExclusive }
         : { not: null },
@@ -98,7 +114,9 @@ const getNcmExchangeCodRecords = async (ids, period, client, { strict = false } 
     select: {
       id: true,
       orderId: true,
+      ncmReturnOrderId: true,
       ncmReplacementOrderId: true,
+      ncmPaymentStatus: true,
       replacementDeliveredAt: true,
       priceDifferenceCodAmount: true,
     },
@@ -298,6 +316,7 @@ export const listNcmSettlementCandidates = async ({
     where: {
       state: "DELIVERED",
       ncmOrderId: { not: null },
+      ncmPaymentStatus: "COMPLETED",
       deliveredAt: { gte: range.start, lt: range.endExclusive },
     },
     select: {
@@ -309,7 +328,7 @@ export const listNcmSettlementCandidates = async ({
     orderBy: [{ deliveredAt: "desc" }, { id: "desc" }],
   });
   const deliveryIds = deliveries.map(({ id }) => id);
-  const [settlements, exchangeRequests] = await Promise.all([
+  const [settlements, exchangeRequests, returnRecordsByOrderId] = await Promise.all([
     client.deliveryFinancialSettlement.findMany({
     where: {
       deliveryOrderId: { in: deliveryIds },
@@ -323,6 +342,7 @@ export const listNcmSettlementCandidates = async ({
         priceDifferenceSettlement: "NCM_COD_COLLECTION",
         priceDifferenceCodAmount: { gt: 0 },
         replacementStatus: "DELIVERED",
+        ncmPaymentStatus: "COMPLETED",
         replacementDeliveredAt: { gte: range.start, lt: range.endExclusive },
         ncmReplacementOrderId: { not: null },
         ncmSettlementBatchItems: { none: { batch: { status: { not: "REVERSED" } } } },
@@ -330,16 +350,20 @@ export const listNcmSettlementCandidates = async ({
       select: {
         id: true,
         orderId: true,
+        ncmReturnOrderId: true,
         ncmReplacementOrderId: true,
+        ncmPaymentStatus: true,
         replacementDeliveredAt: true,
         priceDifferenceCodAmount: true,
       },
     }),
+    getReturnNcmOrderIds(client, deliveries.map(({ orderId }) => orderId)),
   ]);
   const settlementsByDeliveryId = new Map(settlements.map((settlement) => [settlement.deliveryOrderId, settlement]));
   const candidates = deliveries.flatMap((delivery) => {
     const settlement = settlementsByDeliveryId.get(delivery.id);
     if (!settlement) return [];
+    const returnRecord = returnRecordsByOrderId.get(delivery.orderId);
     const cod = quantizeNprAmount(getSettlementCod(settlement));
     const fee = quantizeNprAmount(getSettlementFee(settlement));
     return [{
@@ -347,6 +371,8 @@ export const listNcmSettlementCandidates = async ({
       candidateType: "DELIVERY_COD",
       deliveryOrderId: delivery.id,
       orderId: delivery.orderId,
+      returnRequestId: returnRecord?.id || null,
+      returnNcmOrderId: returnRecord?.ncmReturnOrderId || null,
       ncmOrderId: delivery.ncmOrderId,
       deliveredAt: delivery.deliveredAt,
       settlementState: settlement.settlementState,
@@ -382,6 +408,9 @@ export const listNcmSettlementCandidates = async ({
       candidateType: "EXCHANGE_COD",
       deliveryOrderId: null,
       orderId: exchange.orderId,
+      exchangeRequestId: exchange.id,
+      returnNcmOrderId: exchange.ncmReturnOrderId,
+      replacementNcmOrderId: exchange.ncmReplacementOrderId,
       ncmOrderId: exchange.ncmReplacementOrderId,
       deliveredAt: exchange.replacementDeliveredAt,
       settlementState: "COD_RECEIVABLE",
@@ -1326,6 +1355,7 @@ export const confirmNcmSettlementBatch = async ({
   settlementIds,
   financialAccountId,
   reference = null,
+  evidenceUrl = null,
   notes = null,
   expectedNetDeposit = null,
   actualNetDeposit = null,
@@ -1349,7 +1379,22 @@ export const confirmNcmSettlementBatch = async ({
     throw fail("Select an active NPR treasury account.", 400, "TREASURY_ACCOUNT_REQUIRED");
   }
   const receiptReference = optionalText(reference, "Bank reference", 191);
+  const evidenceUrlText = optionalText(evidenceUrl, "Bank evidence URL", 2048);
+  if (!evidenceUrlText) {
+    throw fail("A bank evidence URL is required for NCM remittance confirmation.", 400, "NCM_BANK_EVIDENCE_REQUIRED");
+  }
+  try {
+    const evidence = new URL(evidenceUrlText);
+    if (evidence.protocol !== "https:" || evidence.username || evidence.password) {
+      throw new Error("invalid");
+    }
+  } catch {
+    throw fail("Bank evidence must be a valid HTTPS URL.", 400, "NCM_BANK_EVIDENCE_INVALID");
+  }
   const settlementNotes = optionalText(notes, "Settlement notes", 2000);
+  if (!receiptReference) {
+    throw fail("A bank reference is required for NCM remittance confirmation.", 400, "NCM_BANK_REFERENCE_REQUIRED");
+  }
   const expectedDepositText = expectedNetDeposit == null ? null : String(expectedNetDeposit).trim();
   if (expectedDepositText !== null && !/^\d{1,18}(?:\.\d{1,2})?$/.test(expectedDepositText)) {
     throw fail("Expected net deposit must be a positive amount with at most two decimal places.", 400, "INVALID_NET_DEPOSIT");
@@ -1667,6 +1712,7 @@ export const confirmNcmSettlementBatch = async ({
           varianceType: varianceCategory,
           varianceReason: varianceDescription,
           reference: receiptReference,
+          evidenceUrl: evidenceUrlText,
           notes: settlementNotes,
           financialAccountId: account.id,
           journalEntryId: journal.id,

@@ -47,7 +47,7 @@ export const getManufacturerSettlementSummary = async (manufacturerId, { client 
       ? client.accountingDocument.findMany({
           where: {
             party: { is: { partyType: "MANUFACTURER", sourceEntityId: manufacturerId } },
-            sourceType: { in: ["MANUFACTURER_PRODUCTION", "MANUFACTURER_DELIVERY_COGS", "MANUFACTURER_DELIVERY_RETURN"] },
+            sourceType: { in: ["MANUFACTURER_PRODUCTION", "MANUFACTURER_DELIVERY_COGS", "MANUFACTURER_DELIVERY_RETURN", "MANUFACTURER_DAMAGE_CLAIM"] },
             side: { in: ["PAYABLE", "RECEIVABLE"] },
           },
           select: {
@@ -93,7 +93,8 @@ export const getManufacturerSettlementSummary = async (manufacturerId, { client 
     ["MANUFACTURER_PRODUCTION", "MANUFACTURER_DELIVERY_COGS"].includes(document.sourceType)
   );
   const supplierCredits = manufacturerDocuments.filter((document) =>
-    document.side === "RECEIVABLE" && document.sourceType === "MANUFACTURER_DELIVERY_RETURN"
+    document.side === "RECEIVABLE" &&
+    ["MANUFACTURER_DELIVERY_RETURN", "MANUFACTURER_DAMAGE_CLAIM"].includes(document.sourceType)
   );
   const supplierCreditOriginalByReturn = new Map();
   for (const document of supplierCredits) {
@@ -276,10 +277,14 @@ export const allocateManufacturerPaymentToDocuments = async ({
 };
 
 export const reconcileManufacturerLogisticsShipmentPayments = async ({ manufacturerId, client = prisma }) => {
-  const [paidSettlements, shipments] = await Promise.all([
+  const [paidSettlements, partialSettlements, shipments] = await Promise.all([
     client.manufacturerSettlementRequest.aggregate({
       where: { manufacturerId, requestType: "LOGISTICS", status: "PAID" },
       _sum: { amount: true },
+    }),
+    client.manufacturerSettlementRequest.aggregate({
+      where: { manufacturerId, requestType: "LOGISTICS", status: "PARTIALLY_PAID" },
+      _sum: { paidAmount: true },
     }),
     client.stockTransferShipment.findMany({
       where: {
@@ -292,7 +297,8 @@ export const reconcileManufacturerLogisticsShipmentPayments = async ({ manufactu
       select: { id: true, freightCharge: true, freightPaidAmount: true },
     }),
   ]);
-  let remainingPaid = new Prisma.Decimal(String(paidSettlements._sum.amount || 0));
+  let remainingPaid = new Prisma.Decimal(String(paidSettlements._sum.amount || 0))
+    .plus(new Prisma.Decimal(String(partialSettlements._sum.paidAmount || 0)));
   let allocatedPaid = new Prisma.Decimal(0);
 
   for (const shipment of shipments) {

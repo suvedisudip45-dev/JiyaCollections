@@ -127,6 +127,14 @@ export const extractNcmDeliveryCharge = (payload) => {
   return Number.isFinite(charge) && charge >= 0 ? Number(charge.toFixed(2)) : null;
 };
 
+export const extractNcmPaymentStatus = (payload) => {
+  const data = payload?.data && typeof payload.data === "object" ? payload.data : payload;
+  if (!data || typeof data !== "object") return null;
+  const raw = data.payment_status ?? data.paymentStatus ?? data.cod_payment_status ?? data.codPaymentStatus;
+  const status = String(raw || "").trim().toUpperCase();
+  return status || null;
+};
+
 export const extractNcmDeliveryPricing = (payload, { allowGenericDiscount = false } = {}) => {
   const data = payload?.data && typeof payload.data === "object" ? payload.data : payload;
   if (!data || typeof data !== "object") return null;

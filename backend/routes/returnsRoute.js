@@ -60,6 +60,22 @@ import {
   adminReviewExchangePaymentEvidence,
   adminVerifyExchangeNcmReplacement,
 } from "../controllers/orderExchangeController.js";
+import {
+  adminListManufacturerDamageClaims,
+  adminExecuteManufacturerDamageCredit,
+  adminPrepareManufacturerDamageReturn,
+  adminDispatchManufacturerDamageReturn,
+  adminPrepareManufacturerDamageReplacement,
+  adminReviewManufacturerDamageReceiptDiscrepancy,
+  adminApproveManufacturerDamageReceiptWriteOff,
+  adminReviewManufacturerDamageClaim,
+  distributorCreateManufacturerDamageClaim,
+  distributorListManufacturerDamageClaimCandidates,
+  distributorListManufacturerDamageClaims,
+  manufacturerListDamageClaims,
+  manufacturerReceiveDamageReturn,
+  manufacturerRespondToDamageClaim,
+} from "../controllers/manufacturerDamageClaimController.js";
 
 const returnsRouter = express.Router();
 
@@ -80,6 +96,20 @@ returnsRouter.get("/exchange/distributor", authenticate, authorize("distributor:
 returnsRouter.post("/exchange/distributor/:id/process", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorProcessExchangeRequest);
 returnsRouter.post("/exchange/distributor/:id/submit-ncm", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorSubmitNcmExchange);
 returnsRouter.post("/exchange/distributor/:id/payment-evidence", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, ...secureEvidenceUpload("evidence"), distributorSubmitExchangePaymentEvidence);
+returnsRouter.post("/damage-claims/distributor", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorCreateManufacturerDamageClaim);
+returnsRouter.get("/damage-claims/distributor", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorListManufacturerDamageClaims);
+returnsRouter.get("/damage-claims/distributor/candidates", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorListManufacturerDamageClaimCandidates);
+returnsRouter.get("/damage-claims/manufacturer", authenticate, authorize("manufacturer:delivery_return"), setFulfillmentContext, manufacturerListDamageClaims);
+returnsRouter.post("/damage-claims/manufacturer/:id/receive-return", authenticate, authorize("manufacturer:delivery_return"), setFulfillmentContext, manufacturerReceiveDamageReturn);
+returnsRouter.get("/damage-claims/admin", authenticate, authorize("returns:admin_read"), adminListManufacturerDamageClaims);
+returnsRouter.post("/damage-claims/manufacturer/:id/respond", authenticate, authorize("manufacturer:delivery_return"), setFulfillmentContext, manufacturerRespondToDamageClaim);
+returnsRouter.post("/damage-claims/admin/:id/review", authenticate, authorize("returns:admin_review"), adminReviewManufacturerDamageClaim);
+returnsRouter.post("/damage-claims/admin/:id/execute-credit", authenticate, authorize("returns:admin_refund"), adminExecuteManufacturerDamageCredit);
+returnsRouter.post("/damage-claims/admin/:id/prepare-return", authenticate, authorize("returns:admin_review"), adminPrepareManufacturerDamageReturn);
+returnsRouter.post("/damage-claims/admin/:id/prepare-replacement", authenticate, authorize("returns:admin_review"), adminPrepareManufacturerDamageReplacement);
+returnsRouter.post("/damage-claims/admin/:id/dispatch-return", authenticate, authorize("returns:admin_review"), adminDispatchManufacturerDamageReturn);
+returnsRouter.post("/damage-claims/admin/:id/receipt-discrepancies/:discrepancyId/reviews", authenticate, authorize("returns:admin_review"), adminReviewManufacturerDamageReceiptDiscrepancy);
+returnsRouter.post("/damage-claims/admin/:id/receipt-exception/approve-writeoff", authenticate, authorize("returns:admin_review"), adminApproveManufacturerDamageReceiptWriteOff);
 returnsRouter.get("/exchange/admin/order/:orderId", authenticate, authorizeAny("exchange:admin_read", "exchange:admin_create"), adminListExchangeRequests);
 returnsRouter.get("/exchange/admin", authenticate, authorize("exchange:admin_read"), adminListExchangeRequests);
 returnsRouter.post("/exchange/admin", authenticate, authorize("exchange:admin_create"), adminCreateExchangeRequest);

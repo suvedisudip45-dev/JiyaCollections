@@ -24,6 +24,7 @@ import {
   validateAdminProductionPlan,
   validatePostProductionChecklist,
   summarizeManufacturerProductionDashboard,
+  summarizeAcceptedProductionCounts,
   validatePreProductionChecklist,
 } from "../services/manufacturerProductionWorkflowService.js";
 
@@ -943,13 +944,8 @@ export const completeProduction = async (req, res) => {
         JSON.stringify([line.size.toLowerCase(), line.color.toLowerCase()]),
         line,
       ]));
-      let productionQuantity = 0;
-      let damagedQuantity = 0;
-      for (const line of request.lines) {
-        const actual = actualByKey.get(JSON.stringify([line.size.toLowerCase(), line.color.toLowerCase()]));
-        productionQuantity += actual.quantity - actual.damagedQuantity;
-        damagedQuantity += actual.damagedQuantity;
-      }
+      const { producedQuantity, damagedQuantity, goodQuantity: productionQuantity } =
+        summarizeAcceptedProductionCounts(checklist.actualCounts);
       const batchOtherCost = new Prisma.Decimal(String(request.approvedDeliveryCost || 0));
       const unitCogs = new Prisma.Decimal(String(request.approvedUnitCogs));
       const acceptedAt = new Date();
@@ -1095,6 +1091,8 @@ export const completeProduction = async (req, res) => {
           inventoryQuantity: totalQuantity,
           factoryLocationId: factoryLocation.id,
           producedQuantity: productionQuantity,
+          totalProducedQuantity: producedQuantity,
+          goodQuantity: productionQuantity,
           damagedQuantity,
           approvedUnitCogs: unitCogs.toFixed(2),
           approvedVatTreatment: productionCost.vatTreatment,
@@ -1125,8 +1123,11 @@ export const completeProduction = async (req, res) => {
         productId: product.id,
         factoryLocationId: factoryLocation.id,
         producedQuantity: productionQuantity,
+        totalProducedQuantity: producedQuantity,
+        goodQuantity: productionQuantity,
         damagedQuantity,
         productionCogs: productionCogs.toFixed(2),
+        manufacturerPayable: productionCogs.plus(recoverableInputVat).toFixed(2),
       };
     }, { isolationLevel: "Serializable" });
     if (completed.rejected) {
@@ -1138,7 +1139,7 @@ export const completeProduction = async (req, res) => {
     }
     return res.json({
       success: true,
-      message: "Production receipt accepted. Good units and cost layers are recorded; manufacturer payable is recognized when the goods are delivered.",
+      message: "Production receipt accepted. Inventory and the manufacturer payable were recorded for good units only; damaged units are excluded.",
       ...completed,
     });
   } catch (error) {

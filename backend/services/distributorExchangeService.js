@@ -4,6 +4,11 @@ import {
   postNcmExchangeCodReceivable,
   postOrderExchangeAccounting,
 } from "./accountingPostingEngine.js";
+import { extractNcmDeliveryCharge, extractNcmPaymentStatus, getOrder } from "./ncmClient.js";
+import {
+  createReturnExchangeSettlementPayable,
+  postReturnExchangeSettlementAccounting,
+} from "./returnExchangeSettlementService.js";
 import { accrueDistributorServiceCharge } from "./distributorServiceEarningService.js";
 import { releaseMarketingCardExchangeLock } from "./marketingCardRewardSuspensionService.js";
 import { getExchangeCustomerSettlementAmount } from "./exchangeCustomerSettlement.js";
@@ -94,6 +99,10 @@ export const processDistributorExchange = async ({
   accrueServiceCharge = accrueDistributorServiceCharge,
   postExchangeAccounting = postOrderExchangeAccounting,
   postExchangeCod = postNcmExchangeCodReceivable,
+  createLogisticsPayable = createReturnExchangeSettlementPayable,
+  postLogisticsAccounting = postReturnExchangeSettlementAccounting,
+  fetchOrder = getOrder,
+  extractCharge = extractNcmDeliveryCharge,
 }) => {
   const normalizedAction = String(action || "").trim().toUpperCase();
   if (!requestId || !distributorId || !actorId || !["RECEIVE_AND_INSPECT", "DISPATCH", "DELIVER"].includes(normalizedAction)) {
@@ -265,6 +274,48 @@ export const processDistributorExchange = async ({
         throw fail("Receive and inspect the returned item before confirming NCM replacement delivery.", "EXCHANGE_RETURN_NOT_INSPECTED", 409);
       }
       const now = new Date();
+      let settlementRecord = {
+        ...request,
+        ncmReturnCharge: null,
+        ncmReplacementCharge: null,
+        ncmTotalCharge: null,
+      };
+      const [returnDetailResult, replacementDetailResult] = await Promise.allSettled([
+        fetchOrder(request.ncmReturnOrderId),
+        fetchOrder(request.ncmReplacementOrderId),
+      ]);
+      const returnDetail = returnDetailResult.status === "fulfilled" ? returnDetailResult.value : null;
+      const replacementDetail = replacementDetailResult.status === "fulfilled" ? replacementDetailResult.value : null;
+      const returnCharge = returnDetail ? extractCharge(returnDetail.data) : null;
+      const replacementCharge = replacementDetail ? extractCharge(replacementDetail.data) : null;
+      const replacementPaymentStatus = replacementDetail ? extractNcmPaymentStatus(replacementDetail.data) : null;
+      if (replacementPaymentStatus !== "COMPLETED") {
+        throw fail(
+          "NCM has not confirmed COD payment for the replacement waybill. Reconcile the NCM payment status before completing the exchange.",
+          "NCM_EXCHANGE_COD_PAYMENT_NOT_CONFIRMED",
+          409,
+        );
+      }
+      const totalCharge = returnCharge !== null && replacementCharge !== null
+        ? Number((returnCharge + replacementCharge).toFixed(2))
+        : null;
+      if (returnCharge !== null && replacementCharge !== null && totalCharge !== null) {
+        settlementRecord = await tx.orderExchangeRequest.update({
+          where: { id: request.id },
+          data: {
+            ncmReturnCharge: returnCharge,
+            ncmReplacementCharge: replacementCharge,
+            ncmTotalCharge: totalCharge,
+            ncmChargeSource: "NCM_ORDER_DETAIL",
+            ncmPaymentStatus: replacementPaymentStatus,
+          },
+        });
+      } else {
+        settlementRecord = {
+          ...settlementRecord,
+          ncmChargeSource: "NCM_ORDER_DETAIL_UNAVAILABLE",
+        };
+      }
       const updated = await tx.orderExchangeRequest.update({
         where: { id: request.id },
         data: {
@@ -279,6 +330,15 @@ export const processDistributorExchange = async ({
         client: tx,
       });
       await postExchangeAccounting({ exchangeRequest: updated, client: tx });
+      const logisticsPayable = await createLogisticsPayable(tx, settlementRecord, "EXCHANGE");
+      if (logisticsPayable) {
+        await postLogisticsAccounting({
+          operation: "EXCHANGE",
+          requestId: updated.id,
+          payable: logisticsPayable,
+          client: tx,
+        });
+      }
       await releaseMarketingCardExchangeLock({
         client: tx,
         cardId: request.cardId,

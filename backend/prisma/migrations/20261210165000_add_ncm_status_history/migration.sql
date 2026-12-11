@@ -29,3 +29,6 @@ ALTER TABLE `NcmStatusHistory`
     ADD CONSTRAINT `NcmStatusHistory_exchangeRequestId_fkey`
     FOREIGN KEY (`exchangeRequestId`) REFERENCES `OrderExchangeRequest`(`id`)
     ON DELETE CASCADE ON UPDATE CASCADE;
+
+ALTER TABLE `OrderExchangeRequest`
+    ADD COLUMN `ncmChargeSource` VARCHAR(32) NULL;

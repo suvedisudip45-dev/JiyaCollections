@@ -194,3 +194,26 @@ export const validatePostProductionChecklist = (value, requestedLines) => {
   const passed = Object.values(checklist).filter((entry) => typeof entry === "boolean").every(Boolean);
   return { ...checklist, actualCounts, passed };
 };
+
+export const summarizeAcceptedProductionCounts = (actualCounts) => {
+  if (!Array.isArray(actualCounts)) {
+    throw fail("Accepted production counts are required.");
+  }
+  return actualCounts.reduce((totals, line) => {
+    const produced = Number(line?.quantity);
+    const damaged = Number(line?.damagedQuantity ?? 0);
+    if (
+      !Number.isSafeInteger(produced) ||
+      produced < 0 ||
+      !Number.isSafeInteger(damaged) ||
+      damaged < 0 ||
+      damaged > produced
+    ) {
+      throw fail("Produced and damaged quantities must be valid whole numbers.");
+    }
+    totals.producedQuantity += produced;
+    totals.damagedQuantity += damaged;
+    totals.goodQuantity += produced - damaged;
+    return totals;
+  }, { producedQuantity: 0, damagedQuantity: 0, goodQuantity: 0 });
+};

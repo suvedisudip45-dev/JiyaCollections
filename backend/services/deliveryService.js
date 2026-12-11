@@ -8,7 +8,9 @@ import {
   getNcmBranchRows,
   createCodTransferTicket,
   extractNcmDeliveryPricing,
+  extractNcmPaymentStatus,
   getShippingRate,
+  getOrder,
   getOrderStatus,
   requestOrderReturn,
   shippingRateTypeForNcm,
@@ -1791,6 +1793,7 @@ export const reconcileDelivery = async (deliveryId, {
       ncmOrderId: true,
       state: true,
       ncmStatus: true,
+      ncmPaymentStatus: true,
       ncmReconciliationRequired: true,
     },
   });
@@ -1853,6 +1856,26 @@ export const reconcileDelivery = async (deliveryId, {
   }
 
   const timestamp = latestStatus?.timestamp || latestStatus?.added_time || new Date().toISOString();
+  let paymentStatus = delivery.ncmPaymentStatus;
+  if (normalizedStatus.deliveryState === "DELIVERED") {
+    try {
+      const detailResponse = await getOrder(delivery.ncmOrderId);
+      paymentStatus = extractNcmPaymentStatus(detailResponse.data) || paymentStatus;
+    } catch (error) {
+      logger.warn("NCM payment-status lookup failed during delivery reconciliation", {
+        deliveryId: delivery.id,
+        ncmOrderId: delivery.ncmOrderId,
+        errorName: error.name,
+        errorCode: error.code || null,
+      });
+    }
+    if (paymentStatus !== delivery.ncmPaymentStatus) {
+      await prisma.deliveryOrder.update({
+        where: { id: delivery.id },
+        data: { ncmPaymentStatus: paymentStatus },
+      });
+    }
+  }
   if (!status && !event) {
     const reason = lookupError
       ? "NCM status lookup failed and no previously received NCM webhook status was available; Admin review is required."

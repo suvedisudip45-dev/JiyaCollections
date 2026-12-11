@@ -376,6 +376,7 @@ test("dispatch consumes reserved stock without issuing another bill", async (t) 
       deliveryRoute: "NCM",
       status: "INSPECTED",
       inspectedAt: new Date("2026-12-10T10:00:00.000Z"),
+      ncmReturnOrderId: 8122,
       ncmReplacementOrderId: 8123,
       replacementStatus: "DELIVERED",
       replacementDeliveredAt: null,
@@ -408,6 +409,15 @@ test("dispatch consumes reserved stock without issuing another bill", async (t) 
         accountingPostings.push(input);
         return { id: "exchange-journal" };
       },
+      createLogisticsPayable: async () => null,
+      postLogisticsAccounting: async () => null,
+      fetchOrder: async (ncmOrderId) => ({
+        data: {
+          orderid: ncmOrderId,
+          delivery_charge: ncmOrderId === 8123 ? "25.00" : "30.00",
+          payment_status: ncmOrderId === 8123 ? "Completed" : undefined,
+        },
+      }),
     });
 
     assert.equal(result.status, "COMPLETED");
@@ -416,6 +426,43 @@ test("dispatch consumes reserved stock without issuing another bill", async (t) 
     assert.equal(codPostings.length, 1);
     assert.equal(accountingPostings.length, 1);
     assert.equal(codPostings[0].exchangeRequest.replacementDeliveredAt instanceof Date, true);
+  });
+
+  test("assigned distributor cannot confirm NCM exchange delivery before COD payment is completed", async (t) => {
+    const request = {
+      id: "ncm-exchange-unpaid",
+      orderId: "order-ncm-unpaid",
+      distributorId: "dist-1",
+      deliveryRoute: "NCM",
+      status: "INSPECTED",
+      inspectedAt: new Date(),
+      ncmReturnOrderId: 8122,
+      ncmReplacementOrderId: 8123,
+      replacementStatus: "DELIVERED",
+      replacementDeliveredAt: null,
+    };
+    const tx = {
+      orderExchangeRequest: {
+        findFirst: async () => request,
+        update: async () => request,
+      },
+      orderExchangeEvent: { create: async ({ data }) => data },
+    };
+    stubMethod(t, prisma, "$transaction", (callback) => callback(tx));
+
+    await assert.rejects(processDistributorExchange({
+      requestId: request.id,
+      distributorId: "dist-1",
+      actorId: "account-1",
+      action: "DELIVER",
+      fetchOrder: async (ncmOrderId) => ({
+        data: {
+          orderid: ncmOrderId,
+          delivery_charge: "25.00",
+          payment_status: ncmOrderId === 8123 ? "Pending" : "Completed",
+        },
+      }),
+    }), { code: "NCM_EXCHANGE_COD_PAYMENT_NOT_CONFIRMED" });
   });
 
   assert.equal(result.replacementStatus, "DISPATCHED");

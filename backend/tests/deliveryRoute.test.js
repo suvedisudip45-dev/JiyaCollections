@@ -16,3 +16,13 @@ test("delivery routes accept NCM callbacks but expose no Admin webhook simulator
     true,
   );
 });
+
+test("NCM settlement evidence upload uses secure image validation", () => {
+  const route = deliveryRouter.stack
+    .map((layer) => layer.route)
+    .find((entry) => entry?.path === "/admin/settlements/evidence" && entry.methods.post);
+
+  assert.ok(route);
+  assert.equal(route.stack.some(({ handle }) => handle.name === "verifyMagicBytes"), true);
+  assert.equal(route.stack.some(({ handle }) => handle.name === "adminUploadNcmSettlementEvidence"), true);
+});
