@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   normalizeAdminGiftPurchaseInput,
+  validateAdminGiftPurchaseVatApproval,
 } from "../services/adminGiftPurchaseService.js";
 
 test("gift purchase lots allow expiry to be omitted and capitalize landed costs", () => {
@@ -69,5 +70,31 @@ test("gift purchase rejects expiry before purchase and inconsistent invoice VAT"
       lines: [{ giftId: "gift-1", quantity: 1, grossAmount: 10, vatAmount: 1 }],
     }),
     /does not reconcile/
+  );
+});
+
+test("gift VAT approval validates supplier documents and reconciles invoice VAT", () => {
+  const approved = validateAdminGiftPurchaseVatApproval({
+    supplierVatNumber: "123456789",
+    invoiceNumber: "INV-001",
+    invoiceEvidenceUrl: "https://example.test/invoice/INV-001",
+    vatRate: "13",
+    grossAmount: "226",
+    vatAmount: "26",
+  });
+
+  assert.equal(approved.grossAmount.toFixed(2), "226.00");
+  assert.equal(approved.vatAmount.toFixed(2), "26.00");
+  assert.equal(approved.vatRate.toFixed(2), "13.00");
+  assert.throws(
+    () => validateAdminGiftPurchaseVatApproval({
+      supplierVatNumber: "123456789",
+      invoiceNumber: "INV-001",
+      invoiceEvidenceUrl: "https://example.test/invoice/INV-001",
+      vatRate: "13",
+      grossAmount: "226",
+      vatAmount: "25",
+    }),
+    (error) => error.code === "PURCHASE_VAT_AMOUNT_MISMATCH" && error.statusCode === 409
   );
 });

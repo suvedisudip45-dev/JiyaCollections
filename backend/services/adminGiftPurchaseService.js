@@ -158,3 +158,31 @@ export const normalizeAdminGiftPurchaseInput = (input = {}) => {
     })),
   };
 };
+
+export const validateAdminGiftPurchaseVatApproval = ({
+  supplierVatNumber,
+  invoiceNumber,
+  invoiceEvidenceUrl,
+  vatRate,
+  grossAmount,
+  vatAmount,
+}) => {
+  const rate = money(vatRate, "Supplier invoice VAT rate", { positive: true });
+  const gross = money(grossAmount, "Purchase gross amount", { positive: true });
+  const vat = money(vatAmount, "Purchase VAT amount", { positive: true });
+  if (!/^\d{9}$/.test(String(supplierVatNumber || "")) || !String(invoiceNumber || "").trim()) {
+    throw fail("The supplier VAT identity and invoice reference are required for VAT review.", "PURCHASE_VAT_DOCUMENT_INCOMPLETE", 409);
+  }
+  if (!isEvidenceUrl(String(invoiceEvidenceUrl || ""))) {
+    throw fail("Invoice evidence must be an HTTP or HTTPS URL before VAT can be approved.", "PURCHASE_VAT_DOCUMENT_INCOMPLETE", 409);
+  }
+  if (rate.greaterThan(100) || vat.greaterThanOrEqualTo(gross)) {
+    throw fail("The supplier invoice VAT rate or amount is invalid.", "PURCHASE_VAT_AMOUNT_MISMATCH", 409);
+  }
+  const expectedVat = gross.minus(vat).mul(rate).div(100)
+    .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  if (expectedVat.minus(vat).abs().greaterThan("0.02")) {
+    throw fail("The supplier invoice VAT amount does not reconcile.", "PURCHASE_VAT_AMOUNT_MISMATCH", 409);
+  }
+  return { grossAmount: gross, vatAmount: vat, vatRate: rate };
+};
