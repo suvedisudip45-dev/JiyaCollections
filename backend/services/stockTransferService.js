@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { normalizeNcmPackageName } from "./ncmClient.js";
+import { createNcmVendorReference, normalizeNcmPackageName } from "./ncmClient.js";
 
 const fail = (message, code = "INVALID_STOCK_TRANSFER", statusCode = 400) =>
   Object.assign(new Error(message), { code, statusCode });
@@ -225,6 +225,7 @@ export const buildNcmStockTransferPayload = ({ transfer, packageDetails, originB
     packageDetails.deliveryInstruction,
     "No COD collection.",
   ].filter(Boolean).join(" ").slice(0, 500);
+  const referencePrefix = transfer.transferKind === "ADMIN_TO_DISTRIBUTOR" ? "A" : "S";
 
   return {
     name: transfer.distributor.name,
@@ -235,6 +236,7 @@ export const buildNcmStockTransferPayload = ({ transfer, packageDetails, originB
     fbranch: originBranch || transfer.manufacturer?.ncmPickupBranch,
     branch: transfer.distributor.ncmPickupBranch,
     package: normalizeNcmPackageName(packageDetails.packageType),
+    vref_id: createNcmVendorReference(referencePrefix, transfer.id, "ST"),
     instruction,
     delivery_type: "Door2Door",
     weight: String(packageDetails.packageWeight),

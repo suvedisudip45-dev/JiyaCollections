@@ -510,10 +510,11 @@ Shipment states additionally cover booking, dispatch, delivery, discrepancy,
 loss, and cancellation outcomes; exact strings are in the Prisma schema and
 transfer service.
 
-NCM booking follows NCM's documented order-creation contract and omits the
-optional `vref_id` (the full internal transfer ID exceeds NCM's accepted length).
-The confirmed NCM order ID is stored in the dedicated shipment field and mirrored
-to the compatibility external reference. Booking acceptance sets `BOOKED` but
+NCM booking follows NCM's documented order-creation contract and sends a hashed
+13-character `vref_id` derived from the stock transfer ID. Admin-to-distributor
+shipments use an `A...ST` vendor reference prefix; manufacturer/distributor
+shipments use `S...ST`. The confirmed NCM order ID is stored in the dedicated
+shipment field and mirrored to the compatibility external reference. Booking acceptance sets `BOOKED` but
 does not move stock: factory quantity, reservations, and cost layers remain
 reserved until the first pickup/custody webhook. That event atomically moves
 stock to transit exactly once. Carrier delivery is a separate NCM status; the
@@ -523,7 +524,10 @@ quantities through the receipt workflow.
 Manufacturer and distributor shipment views show database-persisted NCM events
 and do not poll the carrier. Only admins can explicitly reconcile using
 `POST /api/stock-transfers/admin/shipments/:shipmentId/ncm-sync`; this can also
-recover a missed pickup event. Only the manufacturer that booked the shipment
+recover a missed pickup event. Reconciliation reads order detail and status
+independently, so a status endpoint failure does not discard a successful detail
+read and vice versa; when both fail, it retains the last saved carrier state.
+Only the manufacturer that booked the shipment
 can request an NCM return through
 `POST /api/stock-transfers/manufacturer/shipments/:shipmentId/ncm-return`.
 A carrier return request/status does not confirm that goods have physically

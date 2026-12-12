@@ -192,11 +192,13 @@ test("NCM stock transfer package details map only to documented fields", () => {
     fbranch: "SANKHU",
     branch: "POKHARA",
     package: "Carton",
+    vref_id: payload.vref_id,
     instruction: "Call on arrival No COD collection.",
     delivery_type: "Door2Door",
     weight: "2.5",
   });
-  assert.equal("vref_id" in payload, false);
+  assert.equal(payload.vref_id.length <= 13, true);
+  assert.match(payload.vref_id, /^S[A-Za-z0-9]+ST$/);
   assert.equal("packageType" in payload, false);
   assert.equal("packageDimensions" in payload, false);
 });
@@ -216,6 +218,27 @@ test("NCM stock transfer payload caps long package types at 50 characters", () =
   });
 
   assert.equal(buildNcmStockTransferPayload({ transfer, packageDetails }).package.length, 50);
+});
+
+test("NCM admin-to-distributor stock transfer payload includes an admin vendor reference", () => {
+  const transfer = {
+    id: "admin-transfer-12345678",
+    transferKind: "ADMIN_TO_DISTRIBUTOR",
+    manufacturer: null,
+    distributor: { name: "Distributor", phone: "9800000000", address: "Pokhara", ncmPickupBranch: "POKHARA" },
+  };
+  const packageDetails = normalizeNcmStockTransferPackageDetails({
+    packageType: "Carton",
+    productType: "Apparel",
+    productDescription: "Bulk clothing",
+    packageWeight: 2,
+    packageDimensions: "40 x 30 x 25 cm",
+  });
+
+  const payload = buildNcmStockTransferPayload({ transfer, packageDetails, originBranch: "KATHMANDU" });
+  assert.equal(payload.fbranch, "KATHMANDU");
+  assert.equal(payload.vref_id.length <= 13, true);
+  assert.match(payload.vref_id, /^A[A-Za-z0-9]+ST$/);
 });
 
 test("NCM stock transfer package details reject missing and out-of-range values", () => {

@@ -57,6 +57,7 @@ import {
 } from "../services/stockTransferService.js";
 import {
   createOrderOnce,
+  getNcmErrorMessage,
   getNcmResponseRejection,
   getOrder,
   getOrderStatus,
@@ -2202,13 +2203,22 @@ export const applyNcmStockTransferWebhook = async ({ payload, ncmId, source = "N
 export const syncNcmStockTransferShipment = async (req, res) => {
   try {
     const { shipment, ncmOrderId } = await loadNcmShipmentForAction(req, { adminOnly: true });
-    const [detailResponse, statusResponse] = await Promise.all([
+    const [detailResult, statusResult] = await Promise.allSettled([
       getOrder(ncmOrderId),
       getOrderStatus(ncmOrderId),
     ]);
+    const detailResponse = detailResult.status === "fulfilled" ? detailResult.value : null;
+    const statusResponse = statusResult.status === "fulfilled" ? statusResult.value : null;
+    if (!detailResponse && !statusResponse) {
+      const detailError = detailResult.reason;
+      throw Object.assign(new Error(getNcmErrorMessage(detailError || statusResult.reason)), {
+        code: detailError?.code || statusResult.reason?.code || "NCM_STATUS_SYNC_FAILED",
+        statusCode: 502,
+      });
+    }
     const ncmStatus = latestNcmStockTransferStatus(statusResponse, detailResponse);
     const ncmStatusHistory = normalizeNcmStockTransferStatusHistory(statusResponse);
-    const detail = detailResponse.data && !Array.isArray(detailResponse.data)
+    const detail = detailResponse?.data && !Array.isArray(detailResponse.data)
       ? detailResponse.data
       : {};
     const deliveryCharge = detail.delivery_charge === undefined || detail.delivery_charge === null
@@ -2291,7 +2301,18 @@ export const syncNcmStockTransferShipment = async (req, res) => {
         data: updateData,
       });
     }, { isolationLevel: "Serializable" });
-    return res.json({ success: true, shipment: updated });
+    const warnings = [];
+    if (!detailResponse) warnings.push("NCM order detail could not be refreshed; status reconciliation continued.");
+    if (!statusResponse) warnings.push("NCM status history could not be refreshed; saved order data was retained.");
+    return res.json({
+      success: true,
+      shipment: updated,
+      ...(warnings.length ? { warnings } : {}),
+      carrierSync: {
+        detailRefreshed: Boolean(detailResponse),
+        statusRefreshed: Boolean(statusResponse),
+      },
+    });
   } catch (error) {
     if ([
       "NCM_ORDER_ID_MISSING",
