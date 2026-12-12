@@ -77,7 +77,7 @@ const Cart = () => {
     : getCartAmount();
 
   return (
-    <div className="border-t pt-14">
+    <div className="cart-page border-t pt-14">
       <div className="text-2xl mb-3">
         <Title text1={"YOUR"} text2={"CART"} />
       </div>

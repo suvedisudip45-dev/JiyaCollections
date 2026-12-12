@@ -110,6 +110,98 @@ test("NCM list returns compact customer and location fields with bounded paginat
   assert.equal(result.pagination.total, 1);
 });
 
+test("NCM records include linked return and exchange waybills with initial orders", async () => {
+  const client = {
+    deliveryOrder: { findMany: async () => [], count: async () => 0 },
+    stockTransferShipment: { findMany: async () => [], count: async () => 0 },
+    customerReturn: {
+      findMany: async () => [{
+        id: "return-1",
+        orderId: "order-1",
+        ncmReturnOrderId: 9001,
+        returnPickupStatus: "Delivered",
+        returnPickupCompletedAt: new Date("2026-10-02T10:00:00Z"),
+        lifecycleStatus: "COMPLETED",
+        returnDate: new Date("2026-10-02T09:00:00Z"),
+        createdAt: new Date("2026-10-02T09:00:00Z"),
+      }],
+    },
+    orderExchangeRequest: {
+      findMany: async () => [{
+        id: "exchange-1",
+        orderId: "order-1",
+        ncmReturnOrderId: 9011,
+        ncmReplacementOrderId: 9012,
+        status: "COMPLETED",
+        returnPickupStatus: "Delivered",
+        returnPickupCompletedAt: new Date("2026-10-02T11:00:00Z"),
+        replacementStatus: "Delivered",
+        replacementDeliveredAt: new Date("2026-10-03T11:00:00Z"),
+        createdAt: new Date("2026-10-02T08:00:00Z"),
+      }],
+    },
+    order: {
+      findMany: async () => [{ id: "order-1", orderReference: "ORD-0001", status: "Delivered" }],
+    },
+    user: { findMany: async () => [] },
+  };
+  const result = await listAdminNcmDeliveries({
+    range: "all",
+    status: "all",
+    page: "1",
+    limit: "20",
+  }, client);
+  const linked = result.deliveries.filter((row) =>
+    ["NCM_RETURN", "NCM_EXCHANGE_RETURN", "NCM_EXCHANGE_REPLACEMENT"].includes(row.recordKind)
+  );
+  assert.equal(linked.length, 3);
+  assert.ok(linked.every((row) => row.initialOrderReference === "ORD-0001"));
+  assert.equal(linked.find((row) => row.recordKind === "NCM_RETURN").ncmOrderId, 9001);
+  assert.equal(linked.find((row) => row.recordKind === "NCM_EXCHANGE_RETURN").ncmOrderId, 9011);
+  assert.equal(linked.find((row) => row.recordKind === "NCM_EXCHANGE_REPLACEMENT").ncmOrderId, 9012);
+});
+
+test("NCM records include stock-transfer shipments as separate logistics records", async () => {
+  const client = {
+    deliveryOrder: {
+      findMany: async () => [],
+      count: async () => 0,
+    },
+    stockTransferShipment: {
+      findMany: async () => [{
+        id: "shipment-1",
+        ncmOrderId: "99887",
+        status: "DELIVERED",
+        ncmStatus: "Delivered",
+        ncmReconciliationRequired: false,
+        ncmReconciliationReason: null,
+        originBranch: "Kathmandu",
+        createdAt: new Date("2026-10-02T10:00:00Z"),
+        deliveredAt: new Date("2026-10-02T11:00:00Z"),
+        stockTransfer: {
+          id: "transfer-1",
+          transferKind: "ADMIN_TO_DISTRIBUTOR",
+          distributor: { id: "dist-1", name: "Hub One", district: "Kathmandu", province: "Bagmati Province" },
+          manufacturer: null,
+        },
+      }],
+      count: async () => 1,
+    },
+    user: { findMany: async () => [] },
+  };
+  const result = await listAdminNcmDeliveries({
+    range: "all",
+    status: "completed",
+    page: "1",
+    limit: "10",
+  }, client);
+  assert.equal(result.deliveries.length, 1);
+  assert.equal(result.deliveries[0].recordKind, "STOCK_TRANSFER");
+  assert.equal(result.deliveries[0].orderId, "transfer-1");
+  assert.equal(result.deliveries[0].ncmOrderId, "99887");
+  assert.equal(result.deliveries[0].transferKind, "ADMIN_TO_DISTRIBUTOR");
+});
+
 test("NCM reconciliation queue includes all flagged records regardless of date range", async () => {
   let findManyArgs;
   const client = {

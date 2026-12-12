@@ -12,6 +12,7 @@ import {
   holdDistributorOrderForDelivery,
   listDistributorNcmOrders,
 } from "../services/distributorNcmService.js";
+import { confirmUndeliveredOrderPhysicalReturn } from "../services/undeliveredOrderReturnService.js";
 
 /**
  * GET /api/distributor/orders/assigned
@@ -66,6 +67,27 @@ export const getDistributorNcmOrders = async (req, res) => {
       success: false,
       code: error.code || "NCM_ORDERS_ERROR",
       message: error.message || "Failed to list NCM orders.",
+    });
+  }
+};
+
+export const confirmDistributorUndeliveredReturn = async (req, res) => {
+  try {
+    const result = await confirmUndeliveredOrderPhysicalReturn({
+      assignmentId: req.params.id,
+      distributorId: req.distributorId || req.auth?.distributorId,
+      result: req.body?.result,
+      evidenceUrl: req.body?.evidenceUrl,
+      notes: req.body?.notes,
+      actorId: req.auth?.accountId || req.auth?.userId || null,
+      actorRole: "DISTRIBUTOR",
+    });
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      code: error.code || "UNDELIVERED_SELF_RETURN_FAILED",
+      message: error.message || "Unable to confirm the undelivered self-return.",
     });
   }
 };

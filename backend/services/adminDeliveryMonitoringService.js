@@ -253,7 +253,7 @@ export const listAdminNcmDeliveries = async (query = {}, client = prisma) => {
       : {}),
   };
 
-  const [records, total] = await Promise.all([
+  const [records, total, stockShipmentRecords, stockShipmentTotal, returnRecords, exchangeRecords] = await Promise.all([
     client.deliveryOrder.findMany({
       where,
       select: {
@@ -285,6 +285,128 @@ export const listAdminNcmDeliveries = async (query = {}, client = prisma) => {
       take: limit,
     }),
     client.deliveryOrder.count({ where }),
+    typeof client.stockTransferShipment?.findMany === "function"
+      ? client.stockTransferShipment.findMany({
+          where: {
+            ncmOrderId: { not: null },
+            ...(search ? {
+              OR: [
+                { ncmOrderId: { contains: search } },
+                { trackingNumber: { contains: search } },
+                { externalReference: { contains: search } },
+                { stockTransfer: { is: { id: { contains: search } } } },
+              ],
+            } : {}),
+            ...(!reconciliationQueue && range ? { createdAt: { gte: range.start, lt: range.endExclusive } } : {}),
+          },
+          select: {
+            id: true,
+            ncmOrderId: true,
+            status: true,
+            ncmStatus: true,
+            ncmReconciliationReason: true,
+            ncmReconciliationRequired: true,
+            originBranch: true,
+            createdAt: true,
+            dispatchedAt: true,
+            deliveredAt: true,
+            stockTransfer: {
+              select: {
+                id: true,
+                transferKind: true,
+                distributor: { select: { id: true, name: true, district: true, province: true } },
+                manufacturer: { select: { id: true, name: true, district: true, province: true } },
+              },
+            },
+          },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          take: 500,
+        })
+      : [],
+    typeof client.stockTransferShipment?.count === "function"
+      ? client.stockTransferShipment.count({
+          where: {
+            ncmOrderId: { not: null },
+            ...(search ? {
+              OR: [
+                { ncmOrderId: { contains: search } },
+                { trackingNumber: { contains: search } },
+                { externalReference: { contains: search } },
+                { stockTransfer: { is: { id: { contains: search } } } },
+              ],
+            } : {}),
+            ...(!reconciliationQueue && range ? { createdAt: { gte: range.start, lt: range.endExclusive } } : {}),
+          },
+        })
+      : 0,
+    typeof client.customerReturn?.findMany === "function"
+      ? client.customerReturn.findMany({
+          where: {
+            ncmReturnOrderId: { not: null },
+            ...(search ? {
+              OR: [
+                { orderId: { contains: search } },
+                { ncmReturnOrderId: Number.isSafeInteger(Number(search)) && Number(search) > 0
+                  ? Number(search)
+                  : -1 },
+              ],
+            } : {}),
+            ...(!reconciliationQueue && range
+              ? { returnPickupCompletedAt: { gte: range.start, lt: range.endExclusive } }
+              : {}),
+          },
+          select: {
+            id: true,
+            orderId: true,
+            ncmReturnOrderId: true,
+            returnPickupStatus: true,
+            returnPickupCompletedAt: true,
+            lifecycleStatus: true,
+            refundStatus: true,
+            returnDate: true,
+            createdAt: true,
+          },
+          orderBy: [{ returnPickupCompletedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
+          take: 500,
+        })
+      : [],
+    typeof client.orderExchangeRequest?.findMany === "function"
+      ? client.orderExchangeRequest.findMany({
+          where: {
+            OR: [
+              { ncmReturnOrderId: { not: null } },
+              { ncmReplacementOrderId: { not: null } },
+            ],
+            ...(search ? {
+              AND: [{
+                OR: [
+                  { orderId: { contains: search } },
+                  { ncmReturnOrderId: Number.isSafeInteger(Number(search)) && Number(search) > 0 ? Number(search) : -1 },
+                  { ncmReplacementOrderId: Number.isSafeInteger(Number(search)) && Number(search) > 0 ? Number(search) : -1 },
+                ],
+              }],
+            } : {}),
+            ...(!reconciliationQueue && range
+              ? { replacementDeliveredAt: { gte: range.start, lt: range.endExclusive } }
+              : {}),
+          },
+          select: {
+            id: true,
+            orderId: true,
+            ncmReturnOrderId: true,
+            ncmReplacementOrderId: true,
+            status: true,
+            returnPickupStatus: true,
+            returnPickupCompletedAt: true,
+            replacementStatus: true,
+            replacementDeliveredAt: true,
+            completedAt: true,
+            createdAt: true,
+          },
+          orderBy: [{ replacementDeliveredAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
+          take: 500,
+        })
+      : [],
   ]);
   const userIds = [...new Set(records.map((record) => record.order.userId).filter(Boolean))];
   const users = userIds.length
@@ -294,16 +416,128 @@ export const listAdminNcmDeliveries = async (query = {}, client = prisma) => {
       })
     : [];
   const usersById = new Map(users.map((user) => [user.id, user]));
+  const linkedOrderIds = [
+    ...new Set([
+      ...returnRecords.map((record) => record.orderId).filter(Boolean),
+      ...exchangeRecords.map((record) => record.orderId).filter(Boolean),
+    ]),
+  ];
+  const linkedOrders = linkedOrderIds.length && typeof client.order?.findMany === "function"
+    ? await client.order.findMany({
+        where: { id: { in: linkedOrderIds } },
+        select: { id: true, orderReference: true, status: true },
+      })
+    : [];
+  const linkedOrdersById = new Map(linkedOrders.map((order) => [order.id, order]));
+  const customerDeliveries = records.map(({ order, ...record }) => ({
+    ...record,
+    recordKind: "CUSTOMER_DELIVERY",
+    customerName: getCustomerName(usersById.get(order.userId)),
+    orderStatus: order.status,
+    orderId: record.orderId,
+    deliveryLocation: getDeliveryLocation(order.address),
+  }));
+  const stockTransferDeliveries = stockShipmentRecords.map((shipment) => {
+    const transfer = shipment.stockTransfer;
+    const counterparty = transfer.transferKind === "ADMIN_TO_DISTRIBUTOR"
+      ? transfer.distributor
+      : transfer.manufacturer || transfer.distributor;
+    return {
+      id: shipment.id,
+      recordKind: "STOCK_TRANSFER",
+      orderId: transfer.id,
+      ncmOrderId: shipment.ncmOrderId,
+      state: shipment.ncmStatus || shipment.status,
+      ncmStatus: shipment.ncmStatus,
+      ncmReconciliationRequired: shipment.ncmReconciliationRequired || false,
+      ncmReconciliationReason: shipment.ncmReconciliationReason || null,
+      originBranchName: shipment.originBranch,
+      destinationBranchName: counterparty?.district || counterparty?.province || null,
+      createdAt: shipment.createdAt,
+      deliveredAt: shipment.deliveredAt,
+      customerName: transfer.transferKind === "ADMIN_TO_DISTRIBUTOR"
+        ? `Distributor hub: ${counterparty?.name || "Unknown"}`
+        : `Manufacturer/ distributor transfer: ${counterparty?.name || "Unknown"}`,
+      orderStatus: shipment.status,
+      deliveryLocation: [counterparty?.district, counterparty?.province].filter(Boolean).join(", ") || shipment.originBranch || "—",
+      transferKind: transfer.transferKind,
+      distributorName: transfer.distributor?.name || null,
+      manufacturerName: transfer.manufacturer?.name || null,
+    };
+  });
+  const returnWaybills = returnRecords.map((record) => {
+    const linkedOrder = linkedOrdersById.get(record.orderId);
+    return {
+      id: `return:${record.id}`,
+      recordKind: "NCM_RETURN",
+      orderId: record.orderId,
+      initialOrderReference: linkedOrder?.orderReference || record.orderId,
+      ncmOrderId: record.ncmReturnOrderId,
+      state: record.returnPickupStatus || record.lifecycleStatus || "NCM_RETURN",
+      ncmStatus: record.returnPickupStatus,
+      ncmReconciliationRequired: false,
+      ncmReconciliationReason: null,
+      createdAt: record.returnPickupCompletedAt || record.createdAt,
+      deliveredAt: record.returnPickupCompletedAt,
+      customerName: "NCM return",
+      orderStatus: linkedOrder?.status || record.lifecycleStatus,
+      deliveryLocation: "Return waybill",
+      returnRequestId: record.id,
+    };
+  });
+  const exchangeWaybills = exchangeRecords.flatMap((record) => {
+    const linkedOrder = linkedOrdersById.get(record.orderId);
+    const rows = [];
+    if (record.ncmReturnOrderId) {
+      rows.push({
+        id: `exchange-return:${record.id}`,
+        recordKind: "NCM_EXCHANGE_RETURN",
+        orderId: record.orderId,
+        initialOrderReference: linkedOrder?.orderReference || record.orderId,
+        ncmOrderId: record.ncmReturnOrderId,
+        state: record.returnPickupStatus || "NCM_EXCHANGE_RETURN",
+        ncmStatus: record.returnPickupStatus,
+        ncmReconciliationRequired: false,
+        ncmReconciliationReason: null,
+        createdAt: record.returnPickupCompletedAt || record.createdAt,
+        deliveredAt: record.returnPickupCompletedAt,
+        customerName: "NCM exchange return",
+        orderStatus: linkedOrder?.status || record.status,
+        deliveryLocation: "Exchange return waybill",
+        exchangeRequestId: record.id,
+      });
+    }
+    if (record.ncmReplacementOrderId) {
+      rows.push({
+        id: `exchange-replacement:${record.id}`,
+        recordKind: "NCM_EXCHANGE_REPLACEMENT",
+        orderId: record.orderId,
+        initialOrderReference: linkedOrder?.orderReference || record.orderId,
+        ncmOrderId: record.ncmReplacementOrderId,
+        state: record.replacementStatus || record.status || "NCM_EXCHANGE_REPLACEMENT",
+        ncmStatus: record.replacementStatus,
+        ncmReconciliationRequired: false,
+        ncmReconciliationReason: null,
+        createdAt: record.replacementDeliveredAt || record.createdAt,
+        deliveredAt: record.replacementDeliveredAt,
+        customerName: "NCM exchange replacement",
+        orderStatus: linkedOrder?.status || record.status,
+        deliveryLocation: "Exchange replacement waybill",
+        exchangeRequestId: record.id,
+      });
+    }
+    return rows;
+  });
+  const combined = [...customerDeliveries, ...stockTransferDeliveries, ...returnWaybills, ...exchangeWaybills]
+    .sort((left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime() ||
+      String(left.id).localeCompare(String(right.id)))
+    .slice((page - 1) * limit, page * limit);
+  const combinedTotal = total + stockShipmentTotal + returnWaybills.length + exchangeWaybills.length;
 
   return {
     success: true,
-    deliveries: records.map(({ order, ...record }) => ({
-      ...record,
-      customerName: getCustomerName(usersById.get(order.userId)),
-      orderStatus: order.status,
-      deliveryLocation: getDeliveryLocation(order.address),
-    })),
-    pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+    deliveries: combined,
+    pagination: { page, limit, total: combinedTotal, pages: Math.ceil(combinedTotal / limit) },
   };
 };
 

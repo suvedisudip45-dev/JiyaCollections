@@ -36,7 +36,7 @@ const ProductRail = ({ eyebrow, title, description, products = [], actionLabel =
             <h2 className="text-balance text-2xl font-bold uppercase leading-tight tracking-[-0.02em] text-white drop-shadow-lg sm:text-4xl lg:text-5xl">
               {promo.bannerTitle}
             </h2>
-            <span className="inline-flex min-h-9 items-center rounded-full bg-white px-5 py-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-[#343434] shadow-lg transition-colors group-hover:bg-[#f0ece4] sm:text-xs">
+            <span className="shop-now-promo inline-flex min-h-9 items-center rounded-full bg-[var(--accent)] px-5 py-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-white shadow-lg transition-colors group-hover:bg-[var(--accent-hover)] sm:text-xs">
               {promo.bannerActionLabel || "Shop now"}
             </span>
           </div>

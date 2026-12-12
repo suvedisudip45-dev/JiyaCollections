@@ -25,6 +25,7 @@ import { requestAccountingActionApproval } from "../services/accountingActionApp
 import { applyNcmStockTransferWebhook } from "./stockTransferController.js";
 import { validateCodTransferBankDetails } from "../services/ncmClient.js";
 import { uploadEvidenceImage } from "../utils/evidenceImageUpload.js";
+import { confirmUndeliveredOrderPhysicalReturn } from "../services/undeliveredOrderReturnService.js";
 
 
 const webhookSecret = process.env.NCM_WEBHOOK_SECRET || "";
@@ -324,6 +325,26 @@ export const adminReconcileDelivery = async (req, res) => {
       success: false,
       code: error.code || "NCM_RECONCILIATION_FAILED",
       message: error.message || "Unable to reconcile this delivery.",
+    });
+  }
+};
+
+export const adminConfirmUndeliveredNcmReturn = async (req, res) => {
+  try {
+    const result = await confirmUndeliveredOrderPhysicalReturn({
+      deliveryId: req.params.id,
+      result: req.body?.result,
+      evidenceUrl: req.body?.evidenceUrl,
+      notes: req.body?.notes,
+      actorId: req.auth?.accountId || req.auth?.userId || null,
+      actorRole: "ADMIN",
+    });
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      code: error.code || "UNDELIVERED_NCM_RETURN_FAILED",
+      message: error.message || "Unable to confirm the undelivered NCM return.",
     });
   }
 };

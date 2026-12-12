@@ -30,6 +30,11 @@ const NcmDeliveryDetails = ({ token, recordId, row, onClose }) => {
   const [branches, setBranches] = useState([]);
   const [ncmPricingForm, setNcmPricingForm] = useState({ chargeBeforeDiscount: "", discountAmount: "0", note: "" });
   const [redirectForm, setRedirectForm] = useState({ name: "", phone: "", address: "", destination: "", cod_charge: "" });
+  const [physicalReturnForm, setPhysicalReturnForm] = useState({
+    result: "RESTOCKABLE",
+    evidenceUrl: "",
+    notes: "",
+  });
 
   const loadDetails = useCallback(async () => {
     setLoading(true);
@@ -125,6 +130,35 @@ const NcmDeliveryDetails = ({ token, recordId, row, onClose }) => {
       await loadDetails();
     } catch (error) {
       toast.error(error.response?.data?.message || error.message || "Reconciliation decision failed.");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const confirmPhysicalReturn = async () => {
+    if (!/^https:\/\//i.test(physicalReturnForm.evidenceUrl.trim())) {
+      toast.error("Provide a valid HTTPS evidence URL.");
+      return;
+    }
+    setBusy("physical-return");
+    try {
+      const response = await axios.post(
+        `${backendUrl}/api/delivery/admin/ncm/${recordId}/confirm-undelivered-return`,
+        {
+          result: physicalReturnForm.result,
+          evidenceUrl: physicalReturnForm.evidenceUrl.trim(),
+          notes: physicalReturnForm.notes.trim(),
+        },
+        { headers: { token } },
+      );
+      if (!response.data?.success) throw new Error(response.data?.message || "Physical return confirmation failed.");
+      toast.success(response.data.replayed
+        ? "This physical return was already recorded."
+        : "Physical undelivered return recorded and inventory reconciled.");
+      setPhysicalReturnForm({ result: "RESTOCKABLE", evidenceUrl: "", notes: "" });
+      await loadDetails();
+    } catch (error) {
+      toast.error(error.response?.data?.message || error.message || "Physical return confirmation failed.");
     } finally {
       setBusy("");
     }
@@ -290,6 +324,57 @@ const NcmDeliveryDetails = ({ token, recordId, row, onClose }) => {
                   Confirm not delivered
                 </button>
               </div>
+            </section>
+          )}
+          {["CUSTOMER_NOT_FOUND", "OUT_FOR_DELIVERY", "IN_TRANSIT", "ARRIVED_AT_DESTINATION", "RETURN_REQUESTED", "RETURNED"].includes(delivery.state) && (
+            <section className="space-y-3 rounded-lg border border-slate-300 bg-slate-50 p-4">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">Undelivered physical return</h3>
+                <p className="mt-1 text-xs text-slate-600">
+                  Confirm this only after the parcel is physically received. Restockable units return to distributor hub stock; damaged units move to damaged quarantine.
+                </p>
+              </div>
+              <div className="grid gap-3 md:grid-cols-3">
+                <label className="text-xs font-medium text-slate-700">
+                  Inspection result
+                  <select
+                    value={physicalReturnForm.result}
+                    onChange={(event) => setPhysicalReturnForm((current) => ({ ...current, result: event.target.value }))}
+                    className={`${inputClass} mt-1`}
+                  >
+                    <option value="RESTOCKABLE">Restockable</option>
+                    <option value="DAMAGED">Damaged</option>
+                  </select>
+                </label>
+                <label className="text-xs font-medium text-slate-700 md:col-span-2">
+                  HTTPS evidence URL
+                  <input
+                    type="url"
+                    value={physicalReturnForm.evidenceUrl}
+                    onChange={(event) => setPhysicalReturnForm((current) => ({ ...current, evidenceUrl: event.target.value }))}
+                    className={`${inputClass} mt-1`}
+                    placeholder="https://..."
+                  />
+                </label>
+              </div>
+              <label className="block text-xs font-medium text-slate-700">
+                Physical receipt / inspection notes
+                <textarea
+                  value={physicalReturnForm.notes}
+                  onChange={(event) => setPhysicalReturnForm((current) => ({ ...current, notes: event.target.value }))}
+                  rows={2}
+                  className={`${inputClass} mt-1`}
+                  placeholder="Record who received it, condition, and package evidence."
+                />
+              </label>
+              <button
+                type="button"
+                onClick={confirmPhysicalReturn}
+                disabled={busy !== "" || !/^https:\/\//i.test(physicalReturnForm.evidenceUrl.trim())}
+                className="rounded-md bg-slate-900 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+              >
+                {busy === "physical-return" ? "Recording..." : "Confirm physical return"}
+              </button>
             </section>
           )}
 

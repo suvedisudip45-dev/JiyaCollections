@@ -33,6 +33,7 @@ import {
   updateSelfDeliveryOrderStatus,
   requestDistributorDeliveryOtp,
   processDistributorOrderReturn,
+  confirmDistributorUndeliveredReturn,
 } from "../controllers/distributorDeliveryController.js";
 import {
   getDistributorStatement,
@@ -433,6 +434,13 @@ distributorRouter.post(
   authorize("distributor:assignments_read"),
   setDistributorContext,
   holdDistributorOrder,
+);
+distributorRouter.post(
+  "/orders/:id/confirm-undelivered-return",
+  authenticate,
+  authorize("distributor:assignments_read"),
+  setDistributorContext,
+  confirmDistributorUndeliveredReturn,
 );
 distributorRouter.post(
   "/orders/:id/self-delivery",

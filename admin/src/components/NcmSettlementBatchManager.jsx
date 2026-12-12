@@ -78,6 +78,7 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
     : "0";
   const hasVariance = compareDecimalStrings(variance, "0") !== 0;
   const hasExchangeCod = selected.some((row) => row.candidateType === "EXCHANGE_COD");
+  const hasStockTransferFreight = selected.some((row) => row.candidateType === "STOCK_TRANSFER_FREIGHT");
   const allCurrentPageSelected = candidates.length > 0 && candidates.every((row) => selectedRows.has(row.id));
   const requestAlreadySent = selected.some((row) => row.candidateType !== "EXCHANGE_COD" && (row.ncmTicketId != null || row.settlementState === "REQUESTED"));
   const bankNameValid = BANK_TEXT_PATTERN.test(bankDetails.bankName.trim()) && bankDetails.bankName.trim().length <= 191;
@@ -140,6 +141,10 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
   }, [startDate, endDate]);
 
   const toggleRow = (row) => {
+    if (row.candidateType === "STOCK_TRANSFER_FREIGHT") {
+      toast.info("Stock-transfer freight is reconciled through stock-transfer freight settlement, not customer COD remittance.");
+      return;
+    }
     setSelectedRows((current) => {
       const next = new Map(current);
       if (next.has(row.id)) next.delete(row.id);
@@ -156,6 +161,7 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
         candidates.forEach((row) => next.delete(row.id));
       } else {
         for (const row of candidates) {
+          if (row.candidateType === "STOCK_TRANSFER_FREIGHT") continue;
           if (next.size >= 100) break;
           next.set(row.id, row);
         }
@@ -380,7 +386,7 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
                 {!loading && candidates.length === 0 && <tr><td colSpan="7" className="px-3 py-8 text-center text-slate-500">No unsettled delivered NCM orders or exchanges in this period.</td></tr>}
                 {!loading && candidates.map((row) => (
                   <tr key={row.id} className={selectedRows.has(row.id) ? "bg-indigo-50/60" : ""}>
-                    <td className="px-3 py-3"><input type="checkbox" checked={selectedRows.has(row.id)} onChange={() => toggleRow(row)} aria-label={`Select order ${row.orderId}`} /></td>
+                    <td className="px-3 py-3"><input type="checkbox" checked={selectedRows.has(row.id)} disabled={row.candidateType === "STOCK_TRANSFER_FREIGHT"} onChange={() => toggleRow(row)} aria-label={`Select order ${row.orderId}`} /></td>
                     <td className="whitespace-nowrap px-3 py-3 text-xs">{formatDeliveredAt(row.deliveredAt)}</td>
                     <td className="px-3 py-3 font-mono text-xs">
                       <span>Order #{row.orderId}</span>
@@ -396,6 +402,14 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
                           <span className="mt-1 block text-slate-500">NCM #{row.ncmOrderId}</span>
                           {row.returnRequestId && (
                             <span className="block text-slate-500">Return request #{row.returnRequestId} · Return NCM #{row.returnNcmOrderId || "—"}</span>
+                          )}
+                          {row.candidateType === "STOCK_TRANSFER_FREIGHT" && (
+                            <>
+                              <span className="ml-1 rounded bg-amber-100 px-1 py-0.5 font-sans text-[10px] text-amber-800">Stock transfer freight</span>
+                              <span className="mt-1 block text-slate-500">Transfer #{row.stockTransferId}</span>
+                              <span className="block text-slate-500">{row.distributorName || row.manufacturerName ? `${row.distributorName ? `Distributor: ${row.distributorName}` : ""}${row.distributorName && row.manufacturerName ? " · " : ""}${row.manufacturerName ? `Manufacturer: ${row.manufacturerName}` : ""}` : "NCM logistics payable"}</span>
+                              <span className="mt-1 block text-slate-500">NCM #{row.ncmOrderId}</span>
+                            </>
                           )}
                         </>
                       )}

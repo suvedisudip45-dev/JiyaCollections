@@ -360,7 +360,7 @@ const ReviewSection = ({ productId, productName, onStatsUpdate }) => {
   };
 
   return (
-    <div className="w-full mt-6">
+    <div className="review-section w-full mt-6">
       {/* Ratings Summary Card */}
       <div className="bg-gradient-to-br from-slate-50 to-gray-100 border border-gray-200/80 rounded-2xl p-6 sm:p-8 shadow-sm">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-8 items-center">
@@ -660,9 +660,9 @@ const ReviewSection = ({ productId, productName, onStatsUpdate }) => {
       {/* Write / Edit Review Modal */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
-          <div className="bg-white rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl border border-gray-100 animate-scaleUp">
+          <div className="review-modal bg-white rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl border border-gray-100 animate-scaleUp">
             {/* Modal Header */}
-            <div className="bg-gray-900 text-white px-6 py-4 flex items-center justify-between">
+            <div className="review-modal-header bg-gray-900 text-white px-6 py-4 flex items-center justify-between">
               <div>
                 <h3 className="text-lg font-bold">
                   {userStatus.hasReviewed ? "Update Your Review" : "Write a Customer Review"}

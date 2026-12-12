@@ -13,6 +13,7 @@ import {
   adminReconcileActive,
   adminReconcileDelivery,
   adminResolveNcmDeliveryReconciliation,
+  adminConfirmUndeliveredNcmReturn,
   adminResolveNcmHandoff,
   getCustomerDelivery,
   getDelivery,
@@ -127,6 +128,7 @@ deliveryRouter.get("/admin/logs", authenticate, authorize("delivery:logs_read"),
 deliveryRouter.get("/admin/:id", authenticate, authorize("delivery:admin_detail"), getDelivery);
 deliveryRouter.post("/admin/:id/reconcile", authenticate, authorize("delivery:reconcile"), adminReconcileDelivery);
 deliveryRouter.post("/admin/:id/resolve-ncm-status", authenticate, authorize("delivery:reconcile"), adminResolveNcmDeliveryReconciliation);
+deliveryRouter.post("/admin/ncm/:id/confirm-undelivered-return", authenticate, authorize("delivery:reconcile"), adminConfirmUndeliveredNcmReturn);
 deliveryRouter.post("/admin/:id/resolve-ncm-handoff", authenticate, authorize("delivery:ncm_handoff_recover"), adminResolveNcmHandoff);
 deliveryRouter.post("/admin/reconcile-active", authenticate, authorize("delivery:reconcile"), adminReconcileActive);
 

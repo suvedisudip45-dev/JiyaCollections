@@ -602,7 +602,7 @@ const Product = () => {
       pageType="product"
       structuredData={productStructuredData}
     />
-    <div className="min-w-0 pt-4 pb-20 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 animate-fade-in">
+    <div className="product-detail-page min-w-0 pt-4 pb-20 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 animate-fade-in">
       {/* --- Breadcrumbs --- */}
       <nav
         aria-label="Breadcrumb"
@@ -1222,7 +1222,7 @@ const Product = () => {
                     ? "bg-stone-200 text-gray-400 cursor-not-allowed shadow-none border border-stone-300"
                     : isAddedAnimation
                       ? "bg-status-success-text text-white shadow-sm"
-                      : "bg-[var(--ink)] text-white hover:bg-[var(--accent)] hover:shadow-lift"
+                      : "bg-[var(--ink)] text-[var(--paper)] hover:bg-[var(--accent)] hover:text-[#161714] dark:bg-[var(--accent)] dark:text-[#161714] dark:hover:bg-[var(--accent-hover)] dark:hover:text-[#161714] hover:shadow-lift"
                 }`}
               >
                 {isAddedAnimation ? (
@@ -1244,7 +1244,7 @@ const Product = () => {
               <button
                 type="button"
                 onClick={handleBuyNow}
-                className="w-full py-3.5 px-6 rounded-2xl font-bold text-xs uppercase tracking-wider border-2 border-black text-black bg-white hover:bg-black hover:text-white transition-all duration-200 cursor-pointer flex items-center justify-center gap-2 active:scale-[0.98]"
+                className="buy-now-button w-full py-3.5 px-6 rounded-2xl font-bold text-xs uppercase tracking-wider border-2 border-black text-black bg-white hover:bg-black hover:text-white transition-all duration-200 cursor-pointer flex items-center justify-center gap-2 active:scale-[0.98]"
               >
                 <Zap size={16} fill="currentColor" />
                 <span>Buy Now with 1-Click</span>

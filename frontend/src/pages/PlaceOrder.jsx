@@ -875,7 +875,7 @@ const PlaceOrder = () => {
     <>
       <form
         onSubmit={onSubmitHandler}
-        className="flex flex-col lg:flex-row justify-between gap-8 pt-5 sm:pt-10 min-h-[80vh] border-t"
+        className="place-order-page flex flex-col lg:flex-row justify-between gap-8 pt-5 sm:pt-10 min-h-[80vh] border-t"
       >
         {/* --- Left Side: Delivery Address --- */}
         <div className="flex flex-col gap-4 w-full lg:max-w-[560px]">

@@ -332,6 +332,39 @@ test("NCM settlement candidates are date-filtered and paginated for manual selec
   assert.deepEqual(result.pagination, { page: 2, limit: 1, total: 2, pages: 2 });
 });
 
+test("NCM settlement candidates include stock-transfer freight as a logistics payable, not COD", async () => {
+  const result = await listNcmSettlementCandidates({
+    startDate: "2026-10-01",
+    endDate: "2026-10-02",
+  }, {
+    deliveryOrder: { findMany: async () => [] },
+    deliveryFinancialSettlement: { findMany: async () => [] },
+    orderExchangeRequest: { findMany: async () => [] },
+    stockTransferShipment: {
+      findMany: async () => [{
+        id: "shipment-1",
+        stockTransferId: "transfer-1",
+        ncmOrderId: "99887",
+        deliveredAt: new Date("2026-10-02T10:00:00Z"),
+        freightCharge: "300.00",
+        freightPaidAmount: "0.00",
+        freightSettlementStatus: "PENDING_ADMIN_SETTLEMENT",
+        stockTransfer: {
+          transferKind: "ADMIN_TO_DISTRIBUTOR",
+          distributor: { id: "dist-1", name: "Hub One" },
+          manufacturer: null,
+        },
+      }],
+    },
+    accountingDocument: { findMany: async () => [] },
+    customerReturn: { findMany: async () => [] },
+  });
+  assert.equal(result.candidates.length, 1);
+  assert.equal(result.candidates[0].candidateType, "STOCK_TRANSFER_FREIGHT");
+  assert.equal(result.candidates[0].codAmount, "0.00");
+  assert.equal(result.candidates[0].carrierFee, "300.00");
+});
+
 test("NCM settlement candidates include delivered exchange COD receivables by replacement waybill", async () => {
   const exchangeDate = new Date("2026-10-02T10:00:00Z");
   const result = await listNcmSettlementCandidates({
