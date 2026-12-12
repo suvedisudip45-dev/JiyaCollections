@@ -563,22 +563,38 @@ filter for direct carrier tracking and return-request review.
 
 ### Admin Hub purchase and distributor custody flow
 
-Admin records a goods-only supplier purchase from **Admin Hub Goods**. Each
-purchase line identifies a published product SKU and quantity, gross purchase
-cost per unit, and (when applicable) VAT per unit. The form multiplies both by
-quantity before recording line totals, purchase totals, and cost layers. Admin records the supplier, invoice
-evidence, purchase date, and an optional full/partial Treasury payment; any
-unpaid balance becomes a supplier payable. Purchase receipt, cost layers, cash
-movement, payable/subledger records, and journals are atomic. Gift purchasing
-and gift transfers are intentionally outside this goods workflow.
+Admin records a supplier purchase from **Admin Hub Goods**. Each purchase line
+identifies a non-deleted catalog product SKU (published or unpublished) and
+quantity, gross purchase cost per unit, and (when applicable) VAT per unit.
+The form multiplies by quantity before recording line totals and cost layers.
+Non-VAT inbound freight/customs included on that same supplier bill can be
+entered as landed cost; it is allocated across lines by net goods cost and
+capitalized in inventory. It is included in the supplier bill total, upfront
+payment, and payable.
+Separately billed carrier/customs invoices can be recorded against an existing
+purchase. Base freight adjusts COGS for consumed units and inventory for
+remaining/transferred units. Carrier VAT is held for review before input VAT
+recognition or rejection.
+Admin records supplier, invoice evidence, purchase date, and an optional
+full/partial Treasury payment; any unpaid balance becomes a supplier payable.
+Purchase receipt, cost layers, cash movement, payable/subledger records, and
+journals are atomic. A supplier/invoice reference can be recorded only once
+across Admin goods and gift purchases, whether or not it carries VAT. Gift
+purchasing and gift transfers are intentionally
+outside this goods workflow.
 
 Without a VAT bill, purchased stock is received directly into Admin Hub
 inventory. With a VAT bill, stock remains unavailable in a separate VAT review
 location until Admin reviews the supplier identity, invoice, and VAT amount.
+Available Admin Hub balances are included in the admin multi-hub inventory
+monitor; VAT-review-held stock is excluded until it is released.
 Approval recognizes input VAT only when the supplier and buyer VAT checks pass;
 rejection retains the gross purchase cost and releases the stock without an
 input-VAT claim. Admin updates product description, price, and other selling
 details separately in Product Catalog.
+Purchasing an unpublished product is allowed, but it cannot be requested for
+transfer until it is published. Invoice references are checked against prior
+Admin goods and gift purchases regardless of their VAT-review status.
 
 Distributors can request available Admin Hub SKUs through the same
 `GET /api/stock-transfers/catalog` and `POST /api/stock-transfers/requests`
@@ -586,13 +602,22 @@ workflow used for factory stock. Admin may adjust requested SKU quantities
 before approving. Approved Admin Hub requests skip manufacturer preparation
 checks and are dispatched by Admin, either through a local carrier (delivery
 expense plus a supplier bill/payable that can be settled through Payables) or
-NCM (active origin branch selected per shipment). Admin Hub transfers are
+NCM (active origin branch selected per shipment; actual freight is accrued
+after confirmed delivery). Admin Hub transfers are
 consignment custody movements: they do not create wholesale revenue or a
 distributor receivable. The distributor records the normal shipment receipt;
 those goods then enter the existing sellable inventory and direct-sale/
 fulfillment flows, where the purchase cost is relieved to COGS without creating
 a second manufacturer payable. NCM Admin Hub bookings use the shared
 `createOrderOnce` path. This is separate from the later gift-transfer workflow.
+Local Admin Hub freight is expensed and accrued as a payable at dispatch. For an
+NCM Admin Hub shipment, the actual carrier charge is expensed and accrued only
+after confirmed delivery; a later change to an already-posted charge requires
+reconciliation rather than silently changing the payable. When a receipt
+reports missing Admin Hub units, the movement retains dispatched cost-layer
+provenance, records the cost on the open discrepancy, and posts the inventory
+write-off to the inventory-loss account. Damaged goods remain costed in the
+quarantine location pending their separate inspection/resolution.
 
 ### Step 2: See available factory or Admin Hub stock and request it
 

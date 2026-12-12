@@ -194,9 +194,41 @@ Factory-to-distributor delivery and other logistics are intended as overhead, no
 
 ### Dashboard COGS is not one calculation
 
-`backend/services/financialDashboardCosting.js`, used by the finance analytics dashboard, prefers order item cost allocations and production cost layers, falls back to approved legacy manufacturer inventory costs, and ultimately can fall back to product cost. It reports direct COGS separately from delivery/other overhead.
+The finance analytics dashboard's reported gross profit, EBITDA, and profit-before-tax metrics now use `getPostedFinanceSnapshot` and posted journal entries. Its operational product-cost detail, shipment detail, break-even, ROI, and live balance-sheet estimates remain separately labeled estimates; do not combine those estimate fields to recreate reported profitability.
 
-Other report and legacy paths calculate COGS differently. For example, `postSalesOrderAccounting` uses product `costPrice`; a legacy financial statements calculation also aggregates product `costPrice` for orders and divides by 1.13. Those approaches can disagree with batch cost-layer COGS. Future work should identify the intended authoritative report rather than assuming all dashboard cards read the same posting or cost source.
+Other report and legacy paths calculate COGS differently. For example, `postSalesOrderAccounting` uses product `costPrice`; the legacy finance statements response explicitly identifies its calculations as `OPERATIONAL_ESTIMATE_NOT_POSTED_GL`. Use the accounting statements/posted journal report as the authoritative P&L, and retain the operational response only as an estimate.
+
+### Admin Hub purchases and distributor custody
+
+Admin goods purchase accounting debits inventory for the goods gross amount
+plus non-VAT landed freight/customs recorded on the same supplier bill, and credits
+Treasury payment and/or supplier AP. The landed amount is allocated across
+purchase lines by net goods cost and capitalized in each line's inventory cost
+layer. A separately billed carrier invoice and a separately recoverable VAT
+claim on inbound freight are not represented by the Admin Goods field. VAT
+approval for a supplier goods bill debits input VAT 1150 and credits inventory
+1140; until review, the goods remain in a pending-VAT location.
+
+Separate carrier freight and customs invoices can be recorded against an existing
+Admin goods purchase. The bill is posted with the purchase cost-layer true-up:
+the cost allocated to consumed units adjusts COGS (5100), while the cost for
+remaining or transferred units is capitalized into inventory (1140). This
+supports freight received after some units were sold. VAT-bearing carrier bills
+remain in PENDING_REVIEW; approval posts input VAT (1150) and removes freight VAT
+from COGS/inventory according to the same consumed-versus-inventory split,
+while rejection keeps it in gross freight cost.
+
+Admin Hub to distributor movement is consignment custody, not a sale:
+dispatch/receipt create no wholesale revenue or distributor receivable. Local
+Admin Hub freight is expensed at dispatch and accrued to supplier AP. For NCM,
+the actual charge is expensed and accrued only after confirmed delivery; a
+changed amount after posting is held for explicit reconciliation. AP settlement
+clears the liability and updates shipment settlement status without re-expensing
+freight. Good, damaged, and missing receipt dispositions preserve dispatched
+cost-layer provenance. Missing Admin Hub stock debits inventory-loss expense
+5500 and credits inventory 1140 at receipt, while the related discrepancy stays
+open for responsibility review; damaged stock remains costed in quarantine
+until its separate inspection/resolution.
 
 ## 5. Manufacturer payables, logistics and settlements
 

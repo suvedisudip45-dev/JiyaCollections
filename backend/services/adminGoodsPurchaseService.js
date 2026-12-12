@@ -80,16 +80,36 @@ export const normalizeAdminGoodsPurchaseInput = (input = {}) => {
       quantity,
       grossAmount,
       vatAmount,
+      landedCostAmount: new Prisma.Decimal(0),
     };
   });
   const grossAmount = lines.reduce((total, line) => total.plus(line.grossAmount), new Prisma.Decimal(0))
     .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   const vatAmount = lines.reduce((total, line) => total.plus(line.vatAmount), new Prisma.Decimal(0))
     .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  const landedCostAmount = decimalAmount(input.landedCostAmount ?? 0, "Inbound freight and customs cost");
+  const totalGoodsNet = lines.reduce(
+    (total, line) => total.plus(line.grossAmount.minus(line.vatAmount)),
+    new Prisma.Decimal(0),
+  );
+  if (landedCostAmount.greaterThan(0)) {
+    let remainingLandedCost = landedCostAmount;
+    lines.forEach((line, index) => {
+      const proportional = landedCostAmount
+        .mul(line.grossAmount.minus(line.vatAmount))
+        .div(totalGoodsNet)
+        .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      const allocated = index === lines.length - 1
+        ? remainingLandedCost
+        : Prisma.Decimal.min(remainingLandedCost, proportional);
+      line.landedCostAmount = allocated;
+      remainingLandedCost = remainingLandedCost.minus(allocated);
+    });
+  }
   const vatBill = input.vatBill === true;
   let vatRate = null;
   let supplierVatNumber = String(input.supplierVatNumber || "").trim();
-  let invoiceNumber = String(input.invoiceNumber || "").trim();
+  let invoiceNumber = String(input.invoiceNumber || "").trim().replace(/\s+/g, " ");
   let invoiceEvidenceUrl = String(input.invoiceEvidenceUrl || "").trim();
 
   if (!vatBill && !vatAmount.isZero()) {
@@ -119,8 +139,9 @@ export const normalizeAdminGoodsPurchaseInput = (input = {}) => {
   }
 
   const paidAmount = decimalAmount(input.paidAmount ?? 0, "Paid amount");
-  if (paidAmount.greaterThan(grossAmount)) {
-    throw fail("Paid amount cannot exceed the gross purchase amount.");
+  const totalAmount = grossAmount.plus(landedCostAmount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  if (paidAmount.greaterThan(totalAmount)) {
+    throw fail("Paid amount cannot exceed the total purchase cost.");
   }
   const paidFromAccountId = String(input.paidFromAccountId || "").trim() || null;
   if (paidAmount.greaterThan(0) && !paidFromAccountId) {
@@ -138,11 +159,18 @@ export const normalizeAdminGoodsPurchaseInput = (input = {}) => {
     vatAmount,
     vatRate,
     grossAmount,
+    landedCostAmount,
+    totalAmount,
     paidAmount,
-    payableAmount: grossAmount.minus(paidAmount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
+    payableAmount: totalAmount.minus(paidAmount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
     paidFromAccountId: paidAmount.greaterThan(0) ? paidFromAccountId : null,
     vatStatus: vatBill ? "PENDING_REVIEW" : "NOT_CLAIMED",
-    lines,
+    lines: lines.map((line) => ({
+      ...line,
+      unitCogs: line.grossAmount.plus(line.landedCostAmount)
+        .div(line.quantity)
+        .toDecimalPlaces(14, Prisma.Decimal.ROUND_HALF_UP),
+    })),
   };
 };
 

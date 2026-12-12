@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import test from "node:test";
 import bcrypt from "bcryptjs";
 
 import { prisma } from "../config/db.js";
+import { getPasswordEncryptionKey } from "../utils/passwordEncryption.js";
 import {
   registerDistributor,
   resolveManufacturerDistributorOrigin,
@@ -51,6 +53,35 @@ const responseRecorder = () => {
       },
     },
     result: () => result,
+  };
+};
+
+const passwordKeyPair = crypto.generateKeyPairSync("rsa", {
+  modulusLength: 3072,
+  publicKeyEncoding: { type: "spki", format: "pem" },
+  privateKeyEncoding: { type: "pkcs8", format: "pem" },
+});
+const passwordEncryptionEnv = { PASSWORD_ENCRYPTION_PRIVATE_KEY: passwordKeyPair.privateKey };
+const passwordEncryptionPublicKey = getPasswordEncryptionKey({ env: passwordEncryptionEnv });
+const createPasswordEnvelope = (plaintext, purpose) => {
+  const key = crypto.randomBytes(32);
+  const iv = crypto.randomBytes(12);
+  const aad = Buffer.from(`password-envelope:v1:${purpose}:${passwordEncryptionPublicKey.keyId}`, "utf8");
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv, { authTagLength: 16 });
+  cipher.setAAD(aad);
+  const ciphertext = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final(), cipher.getAuthTag()]);
+  const encryptedKey = crypto.publicEncrypt({
+    key: passwordKeyPair.publicKey,
+    padding: crypto.constants.RSA_PKCS1_OAEP_PADDING,
+    oaepHash: "sha256",
+  }, key);
+  return {
+    version: 1,
+    keyId: passwordEncryptionPublicKey.keyId,
+    purpose,
+    encryptedKey: encryptedKey.toString("base64"),
+    iv: iv.toString("base64"),
+    ciphertext: ciphertext.toString("base64"),
   };
 };
 
@@ -226,30 +257,41 @@ test("distributor registration persists manufacturer-equivalent location and pic
   }));
 
   const recorder = responseRecorder();
-  await registerDistributor({
-    body: {
-      name: "Hub One",
-      email: "hub@example.com",
-      password: "securepass",
-      phone: "9841234567",
-      province: "Bagmati Province",
-      district: "Kathmandu",
-      city: "Kathmandu",
-      ncmPickupBranch: "Kathmandu",
-      street: "Balaju",
-      landmark: "Warehouse Gate",
-      address: "Full business address",
-      pickupAddress: "Courier pickup address",
-      pickupContactName: "Contact Person",
-      pickupContactPhone: "9801234567",
-      pickupWindow: "10 AM - 5 PM",
-      returnInstructions: "Call before return",
-      contractStartDate: "2026-10-01",
-      contractExpiryDate: "2027-10-01",
-    },
-  }, recorder.res);
+  const previousPrivateKey = process.env.PASSWORD_ENCRYPTION_PRIVATE_KEY;
+  const previousPrivateKeyFile = process.env.PASSWORD_ENCRYPTION_PRIVATE_KEY_FILE;
+  process.env.PASSWORD_ENCRYPTION_PRIVATE_KEY = passwordKeyPair.privateKey;
+  process.env.PASSWORD_ENCRYPTION_PRIVATE_KEY_FILE = "";
+  try {
+    await registerDistributor({
+      body: {
+        name: "Hub One",
+        email: "hub@example.com",
+        passwordEnvelope: createPasswordEnvelope("Securepass9!", "DISTRIBUTOR_SIGNUP"),
+        phone: "9841234567",
+        province: "Bagmati Province",
+        district: "Kathmandu",
+        city: "Kathmandu",
+        ncmPickupBranch: "Kathmandu",
+        street: "Balaju",
+        landmark: "Warehouse Gate",
+        address: "Full business address",
+        pickupAddress: "Courier pickup address",
+        pickupContactName: "Contact Person",
+        pickupContactPhone: "9801234567",
+        pickupWindow: "10 AM - 5 PM",
+        returnInstructions: "Call before return",
+        contractStartDate: "2026-10-01",
+        contractExpiryDate: "2027-10-01",
+      },
+    }, recorder.res);
+  } finally {
+    if (previousPrivateKey === undefined) delete process.env.PASSWORD_ENCRYPTION_PRIVATE_KEY;
+    else process.env.PASSWORD_ENCRYPTION_PRIVATE_KEY = previousPrivateKey;
+    if (previousPrivateKeyFile === undefined) delete process.env.PASSWORD_ENCRYPTION_PRIVATE_KEY_FILE;
+    else process.env.PASSWORD_ENCRYPTION_PRIVATE_KEY_FILE = previousPrivateKeyFile;
+  }
 
-  assert.equal(recorder.result().status, 201);
+  assert.equal(recorder.result().status, 201, JSON.stringify(recorder.result()));
   assert.equal(calls.distributor.province, "Bagmati Province");
   assert.equal(calls.distributor.district, "Kathmandu");
   assert.equal(calls.distributor.street, "Balaju");

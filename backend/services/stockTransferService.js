@@ -959,6 +959,30 @@ export const planReceivedCostLayerAllocations = (layers, quantity, alreadyReceiv
   return { allocations, uncostedQuantity: remaining };
 };
 
+export const planTransferReceiptCostAllocations = (layers, quantities, previouslyAccountedQuantity = 0) => {
+  const accountedQuantity = Number(previouslyAccountedQuantity);
+  if (!Number.isSafeInteger(accountedQuantity) || accountedQuantity < 0) {
+    throw fail("Previously received transfer quantities must be non-negative whole numbers.", "INVALID_COST_LAYER", 409);
+  }
+  let offset = accountedQuantity;
+  const plans = {};
+  for (const movementType of ["good", "damaged", "missing"]) {
+    const quantity = Number(quantities?.[movementType] || 0);
+    if (!Number.isSafeInteger(quantity) || quantity < 0) {
+      throw fail("Receipt movement quantities must be non-negative whole numbers.", "INVALID_COST_LAYER", 409);
+    }
+    plans[movementType] = planReceivedCostLayerAllocations(layers, quantity, offset);
+    offset += quantity;
+  }
+  return plans;
+};
+
+export const shouldAccrueAdminNcmTransferFreight = ({ transferKind, ncmStatus, deliveryCharge }) =>
+  transferKind === "ADMIN_TO_DISTRIBUTOR" &&
+  String(ncmStatus || "").trim().toLowerCase() === "delivered" &&
+  deliveryCharge !== null &&
+  deliveryCharge !== undefined;
+
 export const deriveTransferStatus = ({ lines, shipmentLines }) => {
   const hasDispatched = lines.some((line) => Number(line.dispatchedQuantity || 0) > 0);
   const hasPendingBooking = lines.some((line) => Number(line.reservedShipmentQuantity || 0) > 0);

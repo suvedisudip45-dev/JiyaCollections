@@ -5,7 +5,9 @@ import { recordSystemAudit } from "../services/auditService.js";
 import { applyInventoryMovement, ensureInventoryLocation, normalizeSkuOption } from "../services/inventoryLedgerService.js";
 import { buildManufacturerStockMovements } from "../services/manufacturerInventoryAudit.js";
 import { syncProductStock } from "../services/stockSyncService.js";
+import { ensureAccountingParty } from "../services/accountingPartyService.js";
 import {
+  postJournalEntry,
   postDirectExpenseAccounting,
   postManufacturerLogisticsAccounting,
 } from "../services/accountingPostingEngine.js";
@@ -43,6 +45,8 @@ import {
   normalizeLocalFreightContactPhone,
   planCostLayerAllocations,
   planReceivedCostLayerAllocations,
+  planTransferReceiptCostAllocations,
+  shouldAccrueAdminNcmTransferFreight,
   normalizeDispatchRequestLines,
   assertDispatchAvailability,
   planCanonicalTransferDispatch,
@@ -616,6 +620,209 @@ const receiveCostedTransferStock = async (tx, {
   if (remainingGood !== 0) {
     throw fail("Accepted-good receipt quantities could not be matched to the shipment cost layers.", "COST_LAYER_RECEIPT_MISMATCH", 409);
   }
+};
+
+const receiveTransferReceiptMovements = async (tx, {
+  shipmentLine,
+  inventorySkuId,
+  sourceLocationId,
+  destinationLocations,
+  receiptId,
+  quantities,
+  previouslyAccountedQuantity,
+  actorId,
+  actorRole,
+  computeMissingCost = false,
+  fallbackUnitCost = 0,
+}) => {
+  const layerRows = await tx.stockTransferShipmentLineCostLayer.findMany({
+    where: { shipmentLineId: shipmentLine.id, status: "DISPATCHED" },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: {
+      costLayerId: true,
+      quantity: true,
+      costLayer: { select: { unitCogs: true } },
+    },
+  });
+  const plans = planTransferReceiptCostAllocations(
+    layerRows,
+    quantities,
+    previouslyAccountedQuantity,
+  );
+  const layerById = new Map(layerRows.map((layer) => [layer.costLayerId, layer]));
+  let missingCost = new Prisma.Decimal(0);
+  const movementSettings = {
+    good: {
+      movementType: "TRANSFER_RECEIPT",
+      destinationLocationId: destinationLocations.good,
+      reason: "Accepted-good units received at distributor location.",
+    },
+    damaged: {
+      movementType: "DAMAGE",
+      destinationLocationId: destinationLocations.damaged,
+      reason: "Distributor reported damaged units during receipt.",
+    },
+    missing: {
+      movementType: "LOSS",
+      destinationLocationId: destinationLocations.missing,
+      reason: "Distributor reported missing units during receipt.",
+    },
+  };
+  for (const movementType of ["good", "damaged", "missing"]) {
+    const plan = plans[movementType];
+    const settings = movementSettings[movementType];
+    const movements = [
+      ...plan.allocations.map((allocation) => ({
+        ...allocation,
+        productionCostLayerId: allocation.costLayerId,
+        suffix: `layer:${allocation.costLayerId}`,
+      })),
+      ...(plan.uncostedQuantity > 0 ? [{
+        quantity: plan.uncostedQuantity,
+        productionCostLayerId: null,
+        suffix: "uncosted",
+      }] : []),
+    ];
+    for (const movement of movements) {
+      await applyInventoryMovement(tx, {
+        inventorySkuId,
+        sourceLocationId,
+        destinationLocationId: settings.destinationLocationId,
+        quantity: movement.quantity,
+        movementType: settings.movementType,
+        referenceType: "STOCK_TRANSFER_RECEIPT",
+        referenceId: receiptId,
+        productionCostLayerId: movement.productionCostLayerId,
+        idempotencyKey: `stock-transfer:${receiptId}:${shipmentLine.id}:${movementType}:${movement.suffix}`,
+        actorId,
+        actorRole,
+        reason: settings.reason,
+      });
+      if (computeMissingCost && movementType === "missing") {
+        const layer = movement.productionCostLayerId
+          ? layerById.get(movement.productionCostLayerId)
+          : null;
+        const rawUnitCost = movement.productionCostLayerId
+          ? layer?.costLayer?.unitCogs
+          : fallbackUnitCost;
+        if (rawUnitCost === null || rawUnitCost === undefined) {
+          throw fail(
+            "Missing Admin Hub units need a positive dispatched-layer cost or SKU cost fallback before receipt can be posted.",
+            "MISSING_STOCK_COST_UNAVAILABLE",
+            409,
+          );
+        }
+        const unitCost = new Prisma.Decimal(String(rawUnitCost));
+        if (!unitCost.isFinite() || !unitCost.isPositive()) {
+          throw fail(
+            "Missing Admin Hub units need a positive dispatched-layer cost or SKU cost fallback before receipt can be posted.",
+            "MISSING_STOCK_COST_UNAVAILABLE",
+            409,
+          );
+        }
+        missingCost = missingCost.plus(unitCost.mul(movement.quantity));
+      }
+    }
+  }
+  return { missingCost: missingCost.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP) };
+};
+
+const accrueAdminNcmTransferFreight = async (tx, { shipment, amount, actorId }) => {
+  const freightAmount = new Prisma.Decimal(String(amount))
+    .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  const sourceType = "ADMIN_STOCK_TRANSFER_NCM_FREIGHT";
+  const [bill, payable] = await Promise.all([
+    tx.accountingDocument.findFirst({
+      where: { sourceType, sourceId: shipment.id, side: "PAYABLE", documentType: "BILL" },
+      select: { id: true, originalAmount: true },
+    }),
+    tx.accountPayable.findFirst({
+      where: { referenceType: sourceType, referenceId: shipment.id },
+      select: { id: true, totalAmount: true, paidAmount: true, remainingBalance: true, status: true },
+    }),
+  ]);
+  if (bill || payable) {
+    if (!bill || !payable ||
+        !new Prisma.Decimal(String(bill.originalAmount)).equals(freightAmount) ||
+        !new Prisma.Decimal(String(payable.totalAmount)).equals(freightAmount)) {
+      throw fail(
+        "The confirmed NCM freight differs from an existing payable; reconcile the carrier charge before changing it.",
+        "NCM_FREIGHT_RECONCILIATION_REQUIRED",
+        409,
+      );
+    }
+    return tx.stockTransferShipment.update({
+      where: { id: shipment.id },
+      data: { freightCharge: freightAmount },
+    });
+  }
+  if (freightAmount.isZero()) {
+    return tx.stockTransferShipment.update({
+      where: { id: shipment.id },
+      data: { freightCharge: freightAmount, freightSettlementStatus: "NOT_APPLICABLE" },
+    });
+  }
+
+  const carrierParty = await ensureAccountingParty({
+    partyType: "CARRIER",
+    sourceEntityId: "NCM",
+    displayName: "Nepal Can Move (NCM)",
+    legalName: "Nepal Can Move",
+  }, { client: tx });
+  const transactionDate = shipment.deliveredAt || new Date();
+  const journal = await postDirectExpenseAccounting({
+    expenseId: shipment.id,
+    category: "DELIVERY",
+    title: `Admin Hub NCM freight for stock transfer ${shipment.stockTransferId}`,
+    amount: freightAmount,
+    paidAmount: 0,
+    payableAmount: freightAmount,
+    idempotencyKey: `${sourceType}:${shipment.id}`,
+    referenceNumber: `ADMIN-NCM-FREIGHT-${shipment.id.slice(-10)}`,
+    payeeName: "Nepal Can Move (NCM)",
+    accountingPartyId: carrierParty.id,
+    transactionDate,
+    client: tx,
+    throwOnError: true,
+  });
+  if (!journal?.id) throw fail("Confirmed NCM freight accounting could not be posted.", "NCM_FREIGHT_ACCOUNTING_FAILED", 409);
+
+  await createAccountingDocument({
+    documentType: "BILL",
+    documentNumber: `ADMIN-NCM-FREIGHT-${shipment.id}`,
+    partyId: carrierParty.id,
+    side: "PAYABLE",
+    sourceType,
+    sourceId: shipment.id,
+    issueDate: transactionDate,
+    amount: freightAmount,
+    notes: `Actual NCM freight confirmed after delivery for Admin Hub stock transfer ${shipment.stockTransferId}.`,
+    idempotencyKey: `${sourceType}:BILL:${shipment.id}`,
+  }, { client: tx });
+  await tx.accountPayable.create({
+    data: {
+      accountingPartyId: carrierParty.id,
+      title: `NCM freight for stock transfer ${shipment.stockTransferId.slice(-8)}`,
+      payeeName: "Nepal Can Move (NCM)",
+      category: "SUPPLIER_INVOICE",
+      referenceType: sourceType,
+      referenceId: shipment.id,
+      totalAmount: freightAmount,
+      paidAmount: 0,
+      remainingBalance: freightAmount,
+      status: "UNPAID",
+      priority: "MEDIUM",
+      notes: `Actual NCM delivery freight accrued after confirmation; journal ${journal.journalNumber}.`,
+    },
+  });
+  return tx.stockTransferShipment.update({
+    where: { id: shipment.id },
+    data: {
+      freightCharge: freightAmount,
+      freightPaidAmount: 0,
+      freightSettlementStatus: "PENDING_ADMIN_SETTLEMENT",
+    },
+  });
 };
 
 const releaseNcmReservations = async (tx, transfer, shipment, actorId) => {
@@ -2009,22 +2216,49 @@ export const syncNcmStockTransferShipment = async (req, res) => {
         source: "ADMIN_RECONCILIATION",
       });
     }
-    const updated = await prisma.stockTransferShipment.update({
-      where: { id: shipment.id },
-      data: {
+    const updated = await prisma.$transaction(async (tx) => {
+      const currentShipment = await tx.stockTransferShipment.findUnique({
+        where: { id: shipment.id },
+        include: { stockTransfer: { select: { transferKind: true } } },
+      });
+      if (!currentShipment) throw fail("NCM shipment not found.", "SHIPMENT_NOT_FOUND", 404);
+      const isAdminHubTransfer = currentShipment.stockTransfer?.transferKind === "ADMIN_TO_DISTRIBUTOR";
+      const accrueConfirmedFreight = shouldAccrueAdminNcmTransferFreight({
+        transferKind: currentShipment.stockTransfer?.transferKind,
+        ncmStatus: currentShipment.ncmStatus,
+        deliveryCharge,
+      });
+      const updateData = {
         ...(detail.payment_status ? { ncmPaymentStatus: String(detail.payment_status).slice(0, 64) } : {}),
-        ...(deliveryCharge === null ? {} : {
-          freightCharge: new Prisma.Decimal(deliveryCharge).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
-        }),
         ...(detail.vendor_return === true && ["PENDING", "UNKNOWN"].includes(current.ncmReturnStatus)
           ? { ncmReturnStatus: "REQUESTED" }
           : {}),
         ncmLastSyncedAt: new Date(),
-      },
-    });
+      };
+      if (accrueConfirmedFreight) {
+        await accrueAdminNcmTransferFreight(tx, {
+          shipment: currentShipment,
+          amount: deliveryCharge,
+          actorId: req.auth?.accountId || "ADMIN",
+        });
+      } else if (!isAdminHubTransfer && deliveryCharge !== null) {
+        updateData.freightCharge = new Prisma.Decimal(deliveryCharge)
+          .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      }
+      return tx.stockTransferShipment.update({
+        where: { id: shipment.id },
+        data: updateData,
+      });
+    }, { isolationLevel: "Serializable" });
     return res.json({ success: true, shipment: updated });
   } catch (error) {
-    if (error.code === "NCM_ORDER_ID_MISSING" || error.code === "SHIPMENT_NOT_FOUND" || error.code === "NCM_INVALID_RATE") {
+    if ([
+      "NCM_ORDER_ID_MISSING",
+      "SHIPMENT_NOT_FOUND",
+      "NCM_INVALID_RATE",
+      "NCM_FREIGHT_RECONCILIATION_REQUIRED",
+      "NCM_FREIGHT_ACCOUNTING_FAILED",
+    ].includes(error.code)) {
       return respondError(res, error, "syncNcmStockTransferShipment");
     }
     console.error("syncNcmStockTransferShipment error:", error);
@@ -2428,7 +2662,13 @@ export const receiveStockTransferShipment = async (req, res) => {
           },
           lines: {
             include: {
-              stockTransferLine: { include: { inventorySku: true } },
+              stockTransferLine: {
+                include: {
+                  inventorySku: {
+                    include: { product: { select: { costPrice: true } } },
+                  },
+                },
+              },
               receiptLines: true,
             },
           },
@@ -2492,55 +2732,37 @@ export const receiveStockTransferShipment = async (req, res) => {
         distributorId: req.distributorId,
         name: `Lost stock ${shipment.stockTransfer.distributor.name}`,
       });
+      let adminHubMissingLoss = new Prisma.Decimal(0);
       for (const receiptLine of receipt.lines) {
         const shipmentLine = shipment.lines.find((line) => line.id === receiptLine.shipmentLineId);
+        if (!shipmentLine) throw fail("Receipt line lost its shipment reference.", "SHIPMENT_LINE_NOT_FOUND", 409);
         const inventorySkuId = shipmentLine.stockTransferLine.inventorySkuId;
-        if (receiptLine.goodQuantity) {
-          const alreadyReceivedGood = shipmentLine.receiptLines.reduce((sum, priorReceiptLine) =>
-            sum + priorReceiptLine.goodQuantity, 0);
-          await receiveCostedTransferStock(tx, {
-            shipmentLine,
-            inventorySkuId,
-            sourceLocationId: transitLocation.id,
-            destinationLocationId: shipment.stockTransfer.destinationLocationId,
-            goodQuantity: receiptLine.goodQuantity,
-            alreadyReceivedGood,
-            receiptId: receipt.id,
-            idempotencyPrefix: `stock-transfer:${receipt.id}:${shipmentLine.id}:good`,
-            actorId: req.auth.accountId,
-            actorRole: "DISTRIBUTOR",
-            reason: "Accepted-good units received at distributor location.",
-          });
-        }
-        if (receiptLine.damagedQuantity) {
-          await applyInventoryMovement(tx, {
-            inventorySkuId,
-            sourceLocationId: transitLocation.id,
-            destinationLocationId: damageLocation.id,
-            quantity: receiptLine.damagedQuantity,
-            movementType: "DAMAGE",
-            referenceType: "STOCK_TRANSFER_RECEIPT",
-            referenceId: receipt.id,
-            idempotencyKey: `stock-transfer:${receipt.id}:${shipmentLine.id}:damaged`,
-            actorId: req.auth.accountId,
-            actorRole: "DISTRIBUTOR",
-            reason: `Distributor reported ${receiptLine.damageType.toLowerCase()} during bulk receipt.`,
-          });
-        }
-        if (receiptLine.missingQuantity) {
-          await applyInventoryMovement(tx, {
-            inventorySkuId,
-            sourceLocationId: transitLocation.id,
-            destinationLocationId: lostLocation.id,
-            quantity: receiptLine.missingQuantity,
-            movementType: "LOSS",
-            referenceType: "STOCK_TRANSFER_RECEIPT",
-            referenceId: receipt.id,
-            idempotencyKey: `stock-transfer:${receipt.id}:${shipmentLine.id}:missing`,
-            actorId: req.auth.accountId,
-            actorRole: "DISTRIBUTOR",
-            reason: "Distributor reported missing units during bulk receipt.",
-          });
+        const previouslyAccountedQuantity = shipmentLine.receiptLines.reduce((sum, priorReceiptLine) =>
+          sum + priorReceiptLine.goodQuantity + priorReceiptLine.damagedQuantity + priorReceiptLine.missingQuantity, 0);
+        const isAdminHubTransfer = shipment.stockTransfer.transferKind === "ADMIN_TO_DISTRIBUTOR";
+        const receiptCost = await receiveTransferReceiptMovements(tx, {
+          shipmentLine,
+          inventorySkuId,
+          sourceLocationId: transitLocation.id,
+          destinationLocations: {
+            good: shipment.stockTransfer.destinationLocationId,
+            damaged: damageLocation.id,
+            missing: lostLocation.id,
+          },
+          receiptId: receipt.id,
+          quantities: {
+            good: receiptLine.goodQuantity,
+            damaged: receiptLine.damagedQuantity,
+            missing: receiptLine.missingQuantity,
+          },
+          previouslyAccountedQuantity,
+          actorId: req.auth.accountId,
+          actorRole: "DISTRIBUTOR",
+          computeMissingCost: isAdminHubTransfer && receiptLine.missingQuantity > 0,
+          fallbackUnitCost: shipmentLine.stockTransferLine.inventorySku.product?.costPrice || 0,
+        });
+        if (isAdminHubTransfer && receiptLine.missingQuantity > 0) {
+          adminHubMissingLoss = adminHubMissingLoss.plus(receiptCost.missingCost);
         }
         const transferLine = shipmentLine.stockTransferLine;
         if (receiptLine.damagedQuantity) {
@@ -2577,11 +2799,40 @@ export const receiveStockTransferShipment = async (req, res) => {
               reportedBy: req.auth.accountId,
               reportedByRole: "DISTRIBUTOR",
               evidence: receiptLine.evidence === null ? Prisma.DbNull : receiptLine.evidence,
+              ...(shipment.stockTransfer.transferKind === "ADMIN_TO_DISTRIBUTOR"
+                ? { platformLossAmount: receiptCost.missingCost }
+                : {}),
               details: receiptLine.note,
             },
           });
         }
         if (!transferLine) throw fail("Receipt line lost its transfer reference.", "TRANSFER_LINE_NOT_FOUND", 409);
+      }
+      if (adminHubMissingLoss.greaterThan(0)) {
+        await postJournalEntry({
+          transactionDate: receipt.receivedAt,
+          sourceType: "ADMIN_STOCK_TRANSFER_MISSING_RECEIPT_LOSS",
+          sourceId: receipt.id,
+          idempotencyKey: `ADMIN_STOCK_TRANSFER_MISSING_RECEIPT_LOSS:${receipt.id}`,
+          referenceNumber: receipt.id.slice(-12),
+          description: `Write off Admin Hub stock reported missing on transfer ${shipment.stockTransferId}.`,
+          createdBy: req.auth.accountId,
+          lines: [
+            {
+              accountCode: "5500",
+              debit: adminHubMissingLoss,
+              credit: 0,
+              description: "Admin Hub stock loss reported at distributor receipt.",
+            },
+            {
+              mappingKey: "INVENTORY",
+              debit: 0,
+              credit: adminHubMissingLoss,
+              description: "Remove missing goods from Admin Hub inventory asset.",
+            },
+          ],
+          client: tx,
+        });
       }
       const receivedProductIds = new Set(shipment.lines.map((line) =>
         line.stockTransferLine.inventorySku.productId

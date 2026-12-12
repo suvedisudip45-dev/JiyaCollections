@@ -212,7 +212,7 @@ test("NCM webhook variations normalize and resolve all supported identifiers", (
     "Pokhara Branch"
   );
   assert.equal(normalizeDeliveryStatus("not delivered").deliveryState, "NEEDS_RECONCILIATION");
-  assert.equal(normalizeDeliveryStatus("undelivered").deliveryState, "CUSTOMER_NOT_FOUND");
+  assert.equal(normalizeDeliveryStatus("undelivered").deliveryState, "NEEDS_RECONCILIATION");
   assert.equal(normalizeDeliveryStatus("delivery incomplete").deliveryState, "NEEDS_RECONCILIATION");
   assert.equal(normalizeDeliveryStatus("Not delivered", "delivery_completed").deliveryState, "NEEDS_RECONCILIATION");
   assert.equal(normalizeDeliveryStatus("Delivered", "order_return").deliveryState, "NEEDS_RECONCILIATION");

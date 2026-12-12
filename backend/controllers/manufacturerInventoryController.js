@@ -444,9 +444,9 @@ const getAllInventory = async (req, res) => {
         l.id AS locationId,
         l.name AS locationName,
         l.kind AS hubType,
-        COALESCE(m.id, d.id) AS hubId,
-        COALESCE(m.name, d.name) AS hubName,
-        COALESCE(m.city, d.city) AS hubCity,
+        COALESCE(m.id, d.id, CASE WHEN l.kind = 'ADMIN_HUB' THEN l.id END) AS hubId,
+        COALESCE(m.name, d.name, CASE WHEN l.kind = 'ADMIN_HUB' THEN l.name END) AS hubName,
+        COALESCE(m.city, d.city, CASE WHEN l.kind = 'ADMIN_HUB' THEN 'Admin Hub' END) AS hubCity,
         SUM(b.quantityOnHand) AS quantity,
         SUM(b.reservedQuantity) AS reservedQty
       FROM InventoryBalance b
@@ -460,6 +460,8 @@ const getAllInventory = async (req, res) => {
           (l.kind = 'FACTORY' AND m.isActive = 1)
           OR
           (l.kind = 'DISTRIBUTOR' AND d.isActive = 1 AND d.status = 'ACTIVE')
+          OR
+          l.kind = 'ADMIN_HUB'
         )
       GROUP BY
         s.productId,

@@ -100,7 +100,7 @@ export const normalizeAdminGiftPurchaseInput = (input = {}) => {
 
   const vatBill = input.vatBill === true;
   let supplierVatNumber = String(input.supplierVatNumber || "").trim().replace(/\s+/g, "");
-  const invoiceNumber = String(input.invoiceNumber || "").trim();
+  const invoiceNumber = String(input.invoiceNumber || "").trim().replace(/\s+/g, " ");
   const invoiceEvidenceUrl = String(input.invoiceEvidenceUrl || "").trim();
   let vatRate = null;
   if (!vatBill && !vatAmount.isZero()) {

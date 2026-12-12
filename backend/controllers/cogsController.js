@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 
 // Helper to parse categories
@@ -20,7 +21,7 @@ const parseCategories = (val) => {
 // ─── GET FULL COGS & MANUFACTURER PROFIT MARGIN OVERVIEW ────────────────────
 const getCOGSOverview = async (req, res) => {
   try {
-    const [products, manufacturerInventories, manufacturers] = await Promise.all([
+    const [products, manufacturerInventories, manufacturers, adminGoodsCostLayers] = await Promise.all([
       prisma.product.findMany({
         orderBy: { date: "desc" },
       }),
@@ -42,7 +43,25 @@ const getCOGSOverview = async (req, res) => {
         where: { isActive: true },
         select: { id: true, name: true, city: true, qualityRating: true },
       }),
+      prisma.manufacturerInventoryCostLayer.findMany({
+        where: {
+          adminGoodsPurchaseLineId: { not: null },
+          producedQuantity: { gt: 0 },
+        },
+        select: { productId: true, producedQuantity: true, unitCogs: true },
+      }),
     ]);
+
+    const adminPurchaseCostByProduct = new Map();
+    adminGoodsCostLayers.forEach((layer) => {
+      const current = adminPurchaseCostByProduct.get(layer.productId) || {
+        purchasedUnits: 0,
+        totalCost: new Prisma.Decimal(0),
+      };
+      current.purchasedUnits += layer.producedQuantity;
+      current.totalCost = current.totalCost.plus(layer.unitCogs.mul(layer.producedQuantity));
+      adminPurchaseCostByProduct.set(layer.productId, current);
+    });
 
     // Group inventory by Product
     const productMfgMap = {};
@@ -122,6 +141,13 @@ const getCOGSOverview = async (req, res) => {
 
       const totalPhysicalStock = mfgList.reduce((sum, m) => sum + (m.quantity || 0), 0);
       const totalAvailableStock = mfgList.reduce((sum, m) => sum + (m.availableQty || 0), 0);
+      const adminPurchaseCost = adminPurchaseCostByProduct.get(product.id);
+      const avgAdminPurchaseCost = adminPurchaseCost?.purchasedUnits
+        ? adminPurchaseCost.totalCost
+          .div(adminPurchaseCost.purchasedUnits)
+          .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
+          .toNumber()
+        : 0;
 
       return {
         id: product.id,
@@ -136,6 +162,11 @@ const getCOGSOverview = async (req, res) => {
         variants: typeof product.variants === "string" ? JSON.parse(product.variants) : product.variants,
         totalPhysicalStock,
         totalAvailableStock,
+        adminPurchaseUnits: adminPurchaseCost?.purchasedUnits || 0,
+        totalAdminPurchaseCost: adminPurchaseCost
+          ? adminPurchaseCost.totalCost.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber()
+          : 0,
+        avgAdminPurchaseCost,
         manufacturerPricing,
         hubsCount: manufacturerPricing.length,
         avgAgreedCost: Math.round(avgAgreedCost * 100) / 100,

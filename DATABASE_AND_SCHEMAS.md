@@ -390,16 +390,20 @@ Bulk distributor replenishment uses a separate `StockTransfer` lifecycle:
 | Model | Core fields | Notes |
 | --- | --- | --- |
 | `StockTransfer` | optional customer-return or exchange request ID, `transferKind`, optional manufacturer/distributor profile IDs, source/destination locations, status, request/review actor and timestamps, five manufacturer preparation-check booleans, preparation actor/time | `ADMIN_TO_DISTRIBUTOR` requests use Admin Hub stock and skip manufacturer preparation; dispatch changes custody without recognizing wholesale revenue or distributor receivable. Manufacturer transfers and exchange custody workflows remain separate. |
-| `StockTransferLine` | transfer/SKU IDs, requested/approved/dispatched/reserved quantities | Admin approval is bounded by the request and current available factory balance. |
-| `StockTransferShipment` | booking mode, optional `originBranch`, carrier/contact phone/tracking, dedicated `ncmOrderId`, NCM package type/product/weight/dimensions/instructions/fragility/packaging notes, freight charge/paid amount/settlement status, NCM status/history/payment/sync/event and return-request fields, status/timestamps | Supports NCM, local freight, and direct `SELF_STORE` delivery. Admin Hub NCM transfers choose an active origin branch per shipment and use the shared NCM order-creation function. Local Admin Hub freight posts delivery expense and carrier payable; NCM fees remain platform carrier obligations. Local manufacturer freight remains a manufacturer payable. NCM package details are persisted for the audit trail; type and dimensions are serialized into NCM's documented `package` string rather than sent as unsupported request fields. Own-store shipments carry zero freight and are immediately received into the distributor ledger location. NCM booking reserves stock until pickup/custody is confirmed; carrier delivery remains separate from receipt/inventory state. |
+| `StockTransferLine` | transfer/SKU IDs, requested/approved/dispatched/reserved quantities | Admin approval is bounded by the request and current available source balance. |
+| `StockTransferShipment` | booking mode, optional `originBranch`, carrier/contact phone/tracking, dedicated `ncmOrderId`, NCM package type/product/weight/dimensions/instructions/fragility/packaging notes, freight charge/paid amount/settlement status, NCM status/history/payment/sync/event and return-request fields, status/timestamps | Supports NCM, local freight, and direct `SELF_STORE` delivery. Admin Hub NCM transfers choose an active origin branch per shipment and use the shared NCM order-creation function. Local Admin Hub freight posts delivery expense and carrier payable at dispatch; actual NCM Admin Hub freight is expensed and accrued as a payable only after confirmed delivery, and later charge changes require reconciliation. Payable settlements update the shipment's paid amount/status. Local manufacturer freight remains a manufacturer payable. NCM package details are persisted for the audit trail; type and dimensions are serialized into NCM's documented `package` string rather than sent as unsupported request fields. Own-store shipments carry zero freight and are immediately received into the distributor ledger location. NCM booking reserves stock until pickup/custody is confirmed; carrier delivery remains separate from receipt/inventory state. |
 | `StockTransferShipmentEvent` | shipment ID, unique provider-event key, source, event type/status, sanitized payload, provider occurrence and receive timestamps | Durable, idempotent NCM booking/status timeline; event insertion and first custody inventory movement commit in the same transaction. |
-| `StockTransferReceipt` / `StockTransferReceiptLine` | shipment, receiver/time, good/damaged/missing quantities | Self-store delivery records an idempotent all-good receipt in the same transaction as its ledger movements. |
+| `StockTransferReceipt` / `StockTransferReceiptLine` | shipment, receiver/time, good/damaged/missing quantities | Each receipt disposition is mapped sequentially to dispatched cost layers. Missing Admin Hub units retain cost provenance and post a debit to inventory-loss expense and a credit to inventory in the same transaction; the discrepancy remains open for responsibility review. Damaged units remain costed in quarantine until separately inspected/resolved. Self-store delivery records an idempotent all-good receipt in the same transaction as its ledger movements. |
 | `ManufacturerDamageClaim` / `ManufacturerDamageClaimLine` | request key/hash, distributor/manufacturer, source return or exchange, separate distributor/manufacturer evidence, manufacturer proposal, Admin decision, unit-cost snapshot, source discrepancy, accounting references, optional physical-return and replacement transfers, receipt idempotency/evidence/per-SKU counts, receipt reconciliation decision/evidence | Claims can only include open damaged discrepancies in the distributor's active `DAMAGED` location and linked customer-return/exchange custody. Manufacturer response and Admin review evidence/timestamps remain separate. Admin-approved credits post a source-linked supplier credit once; physical return preparation is not a carrier booking, dispatch uses canonical stock-transfer ledger references, and manufacturer receipt records per-SKU counts. Approved replacements create a separate `MANUFACTURER_REPLACEMENT` stock transfer, require sufficient available factory stock, and close only after distributor receipt is complete. |
 
 Admin goods purchasing records supplier, invoice, product/SKU quantities, gross
-cost, optional VAT evidence, upfront Treasury payment, and remaining supplier
-payable in `AdminGoodsPurchase` and `AdminGoodsPurchaseLine`. Purchase receipt,
-cash outflow, journal, accounting document, and payable are posted atomically.
+cost, landed cost, optional VAT evidence, upfront Treasury payment, and remaining
+supplier payable in `AdminGoodsPurchase` and `AdminGoodsPurchaseLine`. Header
+and line `landedCostAmount` values record non-VAT inbound freight/customs
+included on the same supplier bill; line allocations are proportional to net
+goods cost and included in the unit inventory cost. Separately billed freight
+and a separate recoverable freight-VAT claim are not represented by this field.
+Purchase receipt, cash outflow, journal, accounting document, and payable are posted atomically.
 Purchases with VAT bills enter `ADMIN_HUB_PENDING_VAT`; input VAT is not
 recognized and the stock is not requestable until an Admin review approves or
 rejects the evidence. Approval reclassifies inventory cost to recoverable input
@@ -409,8 +413,9 @@ cost capitalized. Both decisions release goods into the normal `ADMIN_HUB`.
 Admin-to-distributor movements are consignment/custody transfers: dispatch
 creates no wholesale revenue or distributor receivable, and later distributor
 sales use the existing sales/COGS accounting path. Local Admin Hub freight is
-posted as delivery expense and carrier payable; NCM fees remain platform carrier
-payables and use the shared NCM booking flow.
+posted as delivery expense and carrier payable at dispatch; actual NCM freight
+is posted as delivery expense and carrier payable only after confirmed delivery,
+using the shared NCM booking flow.
 
 Every shipment requires saved passing manufacturer checks for product availability,
 quality, requested color, requested size, and packaging. Self-store eligibility

@@ -1,5 +1,5 @@
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
   previewFeatures = ["metrics"]
 }
 
@@ -40,15 +40,15 @@ model AuthAccount {
   distributorProfile      Distributor?
   marketingPartnerProfile MarketingPartner?
 
-  otpChallenges            OtpChallenge[]
-  adminTwoFactorChallenges AdminTwoFactorChallenge[]
-  auditLogs                AuthAuditLog[]
-  sessions                 AuthSession[]
-  roleMappings             AuthAccountRoleMapping[]
-  portalNotifications      PortalNotification[]
+  otpChallenges               OtpChallenge[]
+  adminTwoFactorChallenges    AdminTwoFactorChallenge[]
+  auditLogs                   AuthAuditLog[]
+  sessions                    AuthSession[]
+  roleMappings                AuthAccountRoleMapping[]
+  portalNotifications         PortalNotification[]
   storefrontAnnouncementReads StorefrontAnnouncementRead[]
-  accessManagementEvents   AccessManagementAuditLog[] @relation("AccessManagementActor")
-  accessManagementTargets  AccessManagementAuditLog[] @relation("AccessManagementTarget")
+  accessManagementEvents      AccessManagementAuditLog[]   @relation("AccessManagementActor")
+  accessManagementTargets     AccessManagementAuditLog[]   @relation("AccessManagementTarget")
 
   @@index([email])
   @@index([phone])
@@ -322,22 +322,22 @@ model PortalNotification {
 }
 
 model StorefrontAnnouncement {
-  id        String                      @id @default(uuid()) @db.VarChar(36)
-  productId String                      @unique @db.VarChar(191)
-  title     String                      @db.VarChar(160)
-  message   String                      @db.VarChar(500)
-  createdAt DateTime                    @default(now())
+  id        String                       @id @default(uuid()) @db.VarChar(36)
+  productId String                       @unique @db.VarChar(191)
+  title     String                       @db.VarChar(160)
+  message   String                       @db.VarChar(500)
+  createdAt DateTime                     @default(now())
   reads     StorefrontAnnouncementRead[]
 
   @@index([createdAt, id])
 }
 
 model StorefrontAnnouncementRead {
-  announcementId     String                @db.VarChar(36)
-  recipientAccountId String                @db.VarChar(191)
-  readAt              DateTime              @default(now())
-  announcement        StorefrontAnnouncement @relation(fields: [announcementId], references: [id], onDelete: Cascade)
-  recipient           AuthAccount           @relation(fields: [recipientAccountId], references: [id], onDelete: Cascade)
+  announcementId     String                 @db.VarChar(36)
+  recipientAccountId String                 @db.VarChar(191)
+  readAt             DateTime               @default(now())
+  announcement       StorefrontAnnouncement @relation(fields: [announcementId], references: [id], onDelete: Cascade)
+  recipient          AuthAccount            @relation(fields: [recipientAccountId], references: [id], onDelete: Cascade)
 
   @@id([announcementId, recipientAccountId])
   @@index([recipientAccountId, announcementId])
@@ -645,37 +645,37 @@ model Product {
 }
 
 model StorefrontCollection {
-  id                    String                      @id @default(uuid())
-  name                  String                      @db.VarChar(191)
-  slug                  String                      @unique @db.VarChar(191)
-  type                  String                      @default("CURATED") @db.VarChar(24) // CURATED | COLLABORATION | HANDMADE
-  description           String?                     @db.Text
-  cardImage             String?                     @db.Text
-  bannerImage           String?                     @db.Text
-  isFeatured            Boolean                     @default(false)
-  isPublished           Boolean                     @default(false)
-  sortOrder             Int                         @default(0)
-  startsAt              DateTime?
-  endsAt                DateTime?
-  rightsHolderName      String?                     @db.VarChar(191)
-  rightsReference       String?                     @db.VarChar(191)
-  rightsApprovedAt      DateTime?
-  rightsValidUntil      DateTime?
-  createdAt             DateTime                    @default(now())
-  updatedAt             DateTime                    @updatedAt
-  products              StorefrontCollectionProduct[]
+  id               String                        @id @default(uuid())
+  name             String                        @db.VarChar(191)
+  slug             String                        @unique @db.VarChar(191)
+  type             String                        @default("CURATED") @db.VarChar(24) // CURATED | COLLABORATION | HANDMADE
+  description      String?                       @db.Text
+  cardImage        String?                       @db.Text
+  bannerImage      String?                       @db.Text
+  isFeatured       Boolean                       @default(false)
+  isPublished      Boolean                       @default(false)
+  sortOrder        Int                           @default(0)
+  startsAt         DateTime?
+  endsAt           DateTime?
+  rightsHolderName String?                       @db.VarChar(191)
+  rightsReference  String?                       @db.VarChar(191)
+  rightsApprovedAt DateTime?
+  rightsValidUntil DateTime?
+  createdAt        DateTime                      @default(now())
+  updatedAt        DateTime                      @updatedAt
+  products         StorefrontCollectionProduct[]
 
   @@index([isPublished, isFeatured, sortOrder])
   @@index([type, isPublished])
 }
 
 model StorefrontCollectionProduct {
-  collectionId String              @db.VarChar(191)
-  productId    String              @db.VarChar(191)
-  sortOrder    Int                 @default(0)
-  createdAt    DateTime            @default(now())
+  collectionId String               @db.VarChar(191)
+  productId    String               @db.VarChar(191)
+  sortOrder    Int                  @default(0)
+  createdAt    DateTime             @default(now())
   collection   StorefrontCollection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
-  product      Product             @relation(fields: [productId], references: [id], onDelete: Cascade)
+  product      Product              @relation(fields: [productId], references: [id], onDelete: Cascade)
 
   @@id([collectionId, productId])
   @@index([productId, sortOrder])
@@ -797,37 +797,37 @@ model Order {
 }
 
 model OrderPriceAdjustment {
-  id            String   @id @default(uuid())
-  orderId       String
-  idempotencyKey String  @unique @db.VarChar(191)
-  kind          String   @db.VarChar(16) // DISCOUNT | INCREASE
-  amount        Decimal  @db.Decimal(20, 2)
-  reason        String   @db.VarChar(500)
-  previousTotal Decimal  @db.Decimal(20, 2)
-  adjustedTotal Decimal  @db.Decimal(20, 2)
-  createdBy     String   @db.VarChar(191)
-  createdAt     DateTime @default(now())
-  order         Order    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  id             String   @id @default(uuid())
+  orderId        String
+  idempotencyKey String   @unique @db.VarChar(191)
+  kind           String   @db.VarChar(16) // DISCOUNT | INCREASE
+  amount         Decimal  @db.Decimal(20, 2)
+  reason         String   @db.VarChar(500)
+  previousTotal  Decimal  @db.Decimal(20, 2)
+  adjustedTotal  Decimal  @db.Decimal(20, 2)
+  createdBy      String   @db.VarChar(191)
+  createdAt      DateTime @default(now())
+  order          Order    @relation(fields: [orderId], references: [id], onDelete: Restrict)
 
   @@index([orderId, createdAt])
 }
 
 model OrderAdminPaymentReceipt {
-  id                        String   @id @default(uuid())
-  orderId                   String   @unique
-  idempotencyKey            String   @unique @db.VarChar(191)
-  amount                    Decimal  @db.Decimal(20, 2)
-  tenderMethod              String   @db.VarChar(32) // CASH | BANK_TRANSFER | QR_PAYMENT
-  externalPaymentReference  String   @db.VarChar(191)
-  financialAccountId        String   @db.VarChar(191)
-  cashTransactionId         String   @unique @db.VarChar(191)
-  journalEntryId            String   @unique @db.VarChar(191)
-  applicationJournalEntryId String?  @unique @db.VarChar(191)
-  accountingDocumentId      String?  @db.VarChar(191)
-  receivedByAccountId       String   @db.VarChar(191)
-  receivedAt                DateTime @default(now())
+  id                        String    @id @default(uuid())
+  orderId                   String    @unique
+  idempotencyKey            String    @unique @db.VarChar(191)
+  amount                    Decimal   @db.Decimal(20, 2)
+  tenderMethod              String    @db.VarChar(32) // CASH | BANK_TRANSFER | QR_PAYMENT
+  externalPaymentReference  String    @db.VarChar(191)
+  financialAccountId        String    @db.VarChar(191)
+  cashTransactionId         String    @unique @db.VarChar(191)
+  journalEntryId            String    @unique @db.VarChar(191)
+  applicationJournalEntryId String?   @unique @db.VarChar(191)
+  accountingDocumentId      String?   @db.VarChar(191)
+  receivedByAccountId       String    @db.VarChar(191)
+  receivedAt                DateTime  @default(now())
   appliedAt                 DateTime?
-  order                     Order    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  order                     Order     @relation(fields: [orderId], references: [id], onDelete: Restrict)
 
   @@index([receivedAt])
 }
@@ -998,34 +998,34 @@ model GiftCatalog {
 }
 
 model AdminGiftPurchase {
-  id                    String                   @id @default(uuid())
-  idempotencyKey        String?                  @unique @db.VarChar(191)
+  id                     String                  @id @default(uuid())
+  idempotencyKey         String?                 @unique @db.VarChar(191)
   idempotencyRequestHash String?                 @db.VarChar(64)
-  supplierName          String                   @db.VarChar(191)
-  supplierVatNumber     String?                  @db.VarChar(9)
-  invoiceNumber         String?                  @db.VarChar(191)
-  invoiceEvidenceUrl    String?                  @db.VarChar(5000)
-  purchaseDate          DateTime                 @default(now())
-  vatBill               Boolean                  @default(false)
-  vatAmount             Decimal                  @default(0) @db.Decimal(20, 2)
-  vatRate               Decimal?                 @db.Decimal(5, 2)
-  grossAmount           Decimal                  @db.Decimal(20, 2)
-  landedCostAmount      Decimal                  @default(0) @db.Decimal(20, 2)
-  paidAmount            Decimal                  @default(0) @db.Decimal(20, 2)
-  payableAmount         Decimal                  @default(0) @db.Decimal(20, 2)
-  vatStatus             String                   @default("NOT_CLAIMED") @db.VarChar(24)
-  vatReviewedAt         DateTime?
-  vatReviewedBy         String?                  @db.VarChar(191)
-  vatReviewReason       String?                  @db.Text
-  vatJournalEntryId     String?                  @db.VarChar(191)
-  journalEntryId        String?                  @db.VarChar(191)
-  payableId             String?                  @db.VarChar(191)
-  paidFromAccountId     String?
-  createdBy             String?                  @db.VarChar(191)
-  createdAt             DateTime                 @default(now())
-  updatedAt             DateTime                 @updatedAt
-  paidFromAccount       FinancialAccount?        @relation(fields: [paidFromAccountId], references: [id], onDelete: Restrict)
-  lines                 AdminGiftPurchaseLine[]
+  supplierName           String                  @db.VarChar(191)
+  supplierVatNumber      String?                 @db.VarChar(9)
+  invoiceNumber          String?                 @db.VarChar(191)
+  invoiceEvidenceUrl     String?                 @db.VarChar(5000)
+  purchaseDate           DateTime                @default(now())
+  vatBill                Boolean                 @default(false)
+  vatAmount              Decimal                 @default(0) @db.Decimal(20, 2)
+  vatRate                Decimal?                @db.Decimal(5, 2)
+  grossAmount            Decimal                 @db.Decimal(20, 2)
+  landedCostAmount       Decimal                 @default(0) @db.Decimal(20, 2)
+  paidAmount             Decimal                 @default(0) @db.Decimal(20, 2)
+  payableAmount          Decimal                 @default(0) @db.Decimal(20, 2)
+  vatStatus              String                  @default("NOT_CLAIMED") @db.VarChar(24)
+  vatReviewedAt          DateTime?
+  vatReviewedBy          String?                 @db.VarChar(191)
+  vatReviewReason        String?                 @db.Text
+  vatJournalEntryId      String?                 @db.VarChar(191)
+  journalEntryId         String?                 @db.VarChar(191)
+  payableId              String?                 @db.VarChar(191)
+  paidFromAccountId      String?
+  createdBy              String?                 @db.VarChar(191)
+  createdAt              DateTime                @default(now())
+  updatedAt              DateTime                @updatedAt
+  paidFromAccount        FinancialAccount?       @relation(fields: [paidFromAccountId], references: [id], onDelete: Restrict)
+  lines                  AdminGiftPurchaseLine[]
 
   @@index([purchaseDate])
   @@index([vatStatus, createdAt])
@@ -1057,39 +1057,39 @@ model AdminGiftPurchaseLine {
 }
 
 model AdminGiftMovementLog {
-  id             String               @id @default(uuid())
+  id             String                @id @default(uuid())
   purchaseLineId String
   giftId         String
-  movementType   String               @db.VarChar(32)
+  movementType   String                @db.VarChar(32)
   quantity       Int
-  referenceId    String?              @db.VarChar(191)
-  notes          String?              @db.Text
-  actorId        String?              @db.VarChar(191)
-  createdAt      DateTime             @default(now())
+  referenceId    String?               @db.VarChar(191)
+  notes          String?               @db.Text
+  actorId        String?               @db.VarChar(191)
+  createdAt      DateTime              @default(now())
   purchaseLine   AdminGiftPurchaseLine @relation(fields: [purchaseLineId], references: [id], onDelete: Restrict)
-  gift           GiftCatalog          @relation(fields: [giftId], references: [id], onDelete: Restrict)
+  gift           GiftCatalog           @relation(fields: [giftId], references: [id], onDelete: Restrict)
 
   @@index([purchaseLineId, createdAt])
   @@index([giftId, createdAt])
 }
 
 model GiftInventoryWriteOff {
-  id                       String                    @id @default(uuid())
-  giftId                   String
-  adminGiftPurchaseLineId  String?
+  id                         String                    @id @default(uuid())
+  giftId                     String
+  adminGiftPurchaseLineId    String?
   distributorGiftInventoryId String?
-  writeOffType             String                    @db.VarChar(24)
-  quantity                 Int
-  unitCost                 Decimal                   @db.Decimal(20, 8)
-  amount                   Decimal                   @db.Decimal(20, 2)
-  evidenceReference        String                    @db.VarChar(500)
-  reason                   String                    @db.Text
-  journalEntryId           String?                   @db.VarChar(191)
-  approvedBy               String?                   @db.VarChar(191)
-  createdAt                DateTime                  @default(now())
-  gift                     GiftCatalog               @relation(fields: [giftId], references: [id], onDelete: Restrict)
-  adminGiftPurchaseLine    AdminGiftPurchaseLine?    @relation(fields: [adminGiftPurchaseLineId], references: [id], onDelete: Restrict)
-  distributorGiftInventory DistributorGiftInventory? @relation(fields: [distributorGiftInventoryId], references: [id], onDelete: Restrict)
+  writeOffType               String                    @db.VarChar(24)
+  quantity                   Int
+  unitCost                   Decimal                   @db.Decimal(20, 8)
+  amount                     Decimal                   @db.Decimal(20, 2)
+  evidenceReference          String                    @db.VarChar(500)
+  reason                     String                    @db.Text
+  journalEntryId             String?                   @db.VarChar(191)
+  approvedBy                 String?                   @db.VarChar(191)
+  createdAt                  DateTime                  @default(now())
+  gift                       GiftCatalog               @relation(fields: [giftId], references: [id], onDelete: Restrict)
+  adminGiftPurchaseLine      AdminGiftPurchaseLine?    @relation(fields: [adminGiftPurchaseLineId], references: [id], onDelete: Restrict)
+  distributorGiftInventory   DistributorGiftInventory? @relation(fields: [distributorGiftInventoryId], references: [id], onDelete: Restrict)
 
   @@index([giftId, createdAt])
   @@index([adminGiftPurchaseLineId, createdAt])
@@ -1132,27 +1132,27 @@ model GiftMovementLog {
 }
 
 model DistributorGiftInventory {
-  id                 String                  @id @default(uuid())
-  distributorId      String
-  giftId             String
-  quantitySent       Int                     @default(0)
-  quantityAvailable  Int                     @default(0)
-  quantityReserved   Int                     @default(0)
-  receivedQuantity   Int?
-  quantityMissing    Int                     @default(0)
-  quantityDamaged    Int                     @default(0)
-  quantityExpired    Int                     @default(0)
+  id                      String                  @id @default(uuid())
+  distributorId           String
+  giftId                  String
+  quantitySent            Int                     @default(0)
+  quantityAvailable       Int                     @default(0)
+  quantityReserved        Int                     @default(0)
+  receivedQuantity        Int?
+  quantityMissing         Int                     @default(0)
+  quantityDamaged         Int                     @default(0)
+  quantityExpired         Int                     @default(0)
   adminGiftPurchaseLineId String?
-  status             String                  @default("PENDING_ACCEPTANCE") // PENDING_ACCEPTANCE | ACCEPTED | REJECTED
-  notes              String?                 @db.Text
-  createdAt          DateTime                @default(now())
-  updatedAt          DateTime                @updatedAt
-  distributor        Distributor             @relation(fields: [distributorId], references: [id], onDelete: Cascade)
-  gift               GiftCatalog             @relation(fields: [giftId], references: [id], onDelete: Cascade)
-  adminGiftPurchaseLine AdminGiftPurchaseLine? @relation(fields: [adminGiftPurchaseLineId], references: [id], onDelete: Restrict)
-  assignedOrders     Order[]                 @relation("DistributorGiftInventoryOrders")
-  rewardEntitlements GiftRewardEntitlement[]
-  writeOffs          GiftInventoryWriteOff[]
+  status                  String                  @default("PENDING_ACCEPTANCE") // PENDING_ACCEPTANCE | ACCEPTED | REJECTED
+  notes                   String?                 @db.Text
+  createdAt               DateTime                @default(now())
+  updatedAt               DateTime                @updatedAt
+  distributor             Distributor             @relation(fields: [distributorId], references: [id], onDelete: Cascade)
+  gift                    GiftCatalog             @relation(fields: [giftId], references: [id], onDelete: Cascade)
+  adminGiftPurchaseLine   AdminGiftPurchaseLine?  @relation(fields: [adminGiftPurchaseLineId], references: [id], onDelete: Restrict)
+  assignedOrders          Order[]                 @relation("DistributorGiftInventoryOrders")
+  rewardEntitlements      GiftRewardEntitlement[]
+  writeOffs               GiftInventoryWriteOff[]
 
   @@index([distributorId, status])
   @@index([giftId, status])
@@ -1321,6 +1321,7 @@ model FinancialAccount {
   ncmVarianceResolutions        NcmSettlementVarianceResolution[]
   treasuryReconciliations       TreasuryReconciliation[]
   adminGoodsPurchases           AdminGoodsPurchase[]
+  adminGoodsInboundFreightBills AdminGoodsInboundFreightBill[]      @relation("AdminGoodsInboundFreightPayment")
   adminGiftPurchases            AdminGiftPurchase[]
 
   @@index([accountingAccountId])
@@ -1351,7 +1352,7 @@ model CashTransaction {
   distributorBalanceSettlement DistributorBalanceSettlement?
   ncmVarianceResolutions       NcmSettlementVarianceResolution[]
   receiptAllocations           AccountingAllocation[]
-  treasuryReconciliationLines TreasuryReconciliationLine[]
+  treasuryReconciliationLines  TreasuryReconciliationLine[]
   createdAt                    DateTime                          @default(now())
 
   @@index([date])
@@ -1394,9 +1395,9 @@ model TreasuryReconciliationLine {
   reference                String?                @db.VarChar(191)
   amount                   Decimal                @db.Decimal(20, 2)
   runningBalance           Decimal?               @db.Decimal(20, 2)
-  matchedCashTransactionId String?                 @db.VarChar(191)
-  matchedCashTransaction   CashTransaction?        @relation(fields: [matchedCashTransactionId], references: [id], onDelete: SetNull)
-  matchMethod              String?                 @db.VarChar(16) // AUTO, MANUAL
+  matchedCashTransactionId String?                @db.VarChar(191)
+  matchedCashTransaction   CashTransaction?       @relation(fields: [matchedCashTransactionId], references: [id], onDelete: SetNull)
+  matchMethod              String?                @db.VarChar(16) // AUTO, MANUAL
   createdAt                DateTime               @default(now())
 
   @@unique([reconciliationId, lineNumber], map: "TreasuryReconLine_reconciliation_line_key")
@@ -1434,82 +1435,82 @@ model FinancialPayout {
 }
 
 model FixedAsset {
-  id                      String    @id @default(uuid())
-  assetName               String
-  assetTag                String    @unique
-  category                String // COMPUTERS_IT, FURNITURE_FIXTURES, VEHICLES, MACHINERY_EQUIPMENT, LEASEHOLD_IMPROVEMENTS
-  vendorName              String?   @default("") // Whom purchased from
-  invoiceNumber           String?   @default("")
-  purchaseDate            DateTime
-  availableForUseDate     DateTime  @default(now())
-  depreciationOpeningDate DateTime  @default(now())
-  purchaseCost            Float
-  salvageValue            Float     @default(0)
-  usefulLifeMonths        Int       @default(60)
-  depreciationMethod      String    @default("WRITTEN_DOWN_VALUE_SLAB") // STRAIGHT_LINE, WRITTEN_DOWN_VALUE_SLAB
-  depreciationRate        Float     @default(25) // Annual % (e.g. 25 for IT, 20 for Vehicles)
-  bookDepreciationMethod  String    @default("STRAIGHT_LINE") @db.VarChar(32)
-  bookDepreciationRate    Float     @default(25)
-  accumulatedDepreciation Float     @default(0)
-  currentBookValue        Float
-  taxAccumulatedDepreciation Float  @default(0)
-  taxWrittenDownValue     Float     @default(0)
-  paidFromAccountId       String?
-  paidAmount              Float     @default(0)
-  payableAmount           Float     @default(0)
-  payableId               String?
-  status                  String    @default("ACTIVE") // ACTIVE, DAMAGED, WRITTEN_OFF, SOLD, DISPOSED
-  damageNotes             String?   @db.Text
-  disposalDate            DateTime?
-  disposalAmount          Float?    @default(0)
-  scrapLossAmount         Float?    @default(0)
-  createdAt               DateTime  @default(now())
-  updatedAt               DateTime  @updatedAt
-  depreciationEntries    FixedAssetDepreciationEntry[]
+  id                         String                        @id @default(uuid())
+  assetName                  String
+  assetTag                   String                        @unique
+  category                   String // COMPUTERS_IT, FURNITURE_FIXTURES, VEHICLES, MACHINERY_EQUIPMENT, LEASEHOLD_IMPROVEMENTS
+  vendorName                 String?                       @default("") // Whom purchased from
+  invoiceNumber              String?                       @default("")
+  purchaseDate               DateTime
+  availableForUseDate        DateTime                      @default(now())
+  depreciationOpeningDate    DateTime                      @default(now())
+  purchaseCost               Float
+  salvageValue               Float                         @default(0)
+  usefulLifeMonths           Int                           @default(60)
+  depreciationMethod         String                        @default("WRITTEN_DOWN_VALUE_SLAB") // STRAIGHT_LINE, WRITTEN_DOWN_VALUE_SLAB
+  depreciationRate           Float                         @default(25) // Annual % (e.g. 25 for IT, 20 for Vehicles)
+  bookDepreciationMethod     String                        @default("STRAIGHT_LINE") @db.VarChar(32)
+  bookDepreciationRate       Float                         @default(25)
+  accumulatedDepreciation    Float                         @default(0)
+  currentBookValue           Float
+  taxAccumulatedDepreciation Float                         @default(0)
+  taxWrittenDownValue        Float                         @default(0)
+  paidFromAccountId          String?
+  paidAmount                 Float                         @default(0)
+  payableAmount              Float                         @default(0)
+  payableId                  String?
+  status                     String                        @default("ACTIVE") // ACTIVE, DAMAGED, WRITTEN_OFF, SOLD, DISPOSED
+  damageNotes                String?                       @db.Text
+  disposalDate               DateTime?
+  disposalAmount             Float?                        @default(0)
+  scrapLossAmount            Float?                        @default(0)
+  createdAt                  DateTime                      @default(now())
+  updatedAt                  DateTime                      @updatedAt
+  depreciationEntries        FixedAssetDepreciationEntry[]
 }
 
 model FixedAssetDepreciationRun {
-  id                           String                        @id @default(uuid())
-  periodName                   String                        @unique @db.VarChar(16)
-  periodStart                  DateTime
-  periodEnd                    DateTime
-  status                       String                        @default("POSTED") @db.VarChar(16) // POSTED | COMPLETED
-  financialDepreciationTotal   Decimal                       @default(0) @db.Decimal(20, 2)
-  taxDepreciationTotal         Decimal                       @default(0) @db.Decimal(20, 2)
-  journalEntryId               String?                       @unique
-  journalEntry                 JournalEntry?                 @relation(fields: [journalEntryId], references: [id], onDelete: Restrict)
-  previewHash                  String                        @db.VarChar(64)
-  createdByAccountId           String?                       @db.VarChar(191)
-  createdAt                    DateTime                      @default(now())
-  postedAt                     DateTime                      @default(now())
-  entries                      FixedAssetDepreciationEntry[]
+  id                         String                        @id @default(uuid())
+  periodName                 String                        @unique @db.VarChar(16)
+  periodStart                DateTime
+  periodEnd                  DateTime
+  status                     String                        @default("POSTED") @db.VarChar(16) // POSTED | COMPLETED
+  financialDepreciationTotal Decimal                       @default(0) @db.Decimal(20, 2)
+  taxDepreciationTotal       Decimal                       @default(0) @db.Decimal(20, 2)
+  journalEntryId             String?                       @unique
+  journalEntry               JournalEntry?                 @relation(fields: [journalEntryId], references: [id], onDelete: Restrict)
+  previewHash                String                        @db.VarChar(64)
+  createdByAccountId         String?                       @db.VarChar(191)
+  createdAt                  DateTime                      @default(now())
+  postedAt                   DateTime                      @default(now())
+  entries                    FixedAssetDepreciationEntry[]
 
   @@index([periodStart, periodEnd])
 }
 
 model FixedAssetDepreciationEntry {
-  id                              String                       @id @default(uuid())
-  fixedAssetId                    String
-  fixedAsset                      FixedAsset                   @relation(fields: [fixedAssetId], references: [id], onDelete: Restrict)
-  runId                           String?
-  run                             FixedAssetDepreciationRun?   @relation(fields: [runId], references: [id], onDelete: Restrict)
-  periodName                      String                       @db.VarChar(32)
-  periodStart                     DateTime
-  periodEnd                       DateTime
-  entryType                       String                       @db.VarChar(24) // OPENING_BALANCE | DEPRECIATION
-  bookType                        String                       @db.VarChar(16) // FINANCIAL | TAX
-  openingCostBasis                Decimal                      @db.Decimal(20, 2)
-  openingAccumulatedDepreciation  Decimal                      @db.Decimal(20, 2)
-  openingNetBookValue             Decimal                      @db.Decimal(20, 2)
-  depreciationAmount              Decimal                      @default(0) @db.Decimal(20, 2)
-  closingAccumulatedDepreciation  Decimal                      @db.Decimal(20, 2)
-  closingNetBookValue             Decimal                      @db.Decimal(20, 2)
-  methodSnapshot                  String                       @db.VarChar(32)
-  rateSnapshot                    Decimal?                     @db.Decimal(8, 4)
-  usefulLifeMonthsSnapshot        Int?
-  residualValueSnapshot           Decimal?                     @db.Decimal(20, 2)
-  depreciationDays                Int                          @default(0)
-  createdAt                       DateTime                     @default(now())
+  id                             String                     @id @default(uuid())
+  fixedAssetId                   String
+  fixedAsset                     FixedAsset                 @relation(fields: [fixedAssetId], references: [id], onDelete: Restrict)
+  runId                          String?
+  run                            FixedAssetDepreciationRun? @relation(fields: [runId], references: [id], onDelete: Restrict)
+  periodName                     String                     @db.VarChar(32)
+  periodStart                    DateTime
+  periodEnd                      DateTime
+  entryType                      String                     @db.VarChar(24) // OPENING_BALANCE | DEPRECIATION
+  bookType                       String                     @db.VarChar(16) // FINANCIAL | TAX
+  openingCostBasis               Decimal                    @db.Decimal(20, 2)
+  openingAccumulatedDepreciation Decimal                    @db.Decimal(20, 2)
+  openingNetBookValue            Decimal                    @db.Decimal(20, 2)
+  depreciationAmount             Decimal                    @default(0) @db.Decimal(20, 2)
+  closingAccumulatedDepreciation Decimal                    @db.Decimal(20, 2)
+  closingNetBookValue            Decimal                    @db.Decimal(20, 2)
+  methodSnapshot                 String                     @db.VarChar(32)
+  rateSnapshot                   Decimal?                   @db.Decimal(8, 4)
+  usefulLifeMonthsSnapshot       Int?
+  residualValueSnapshot          Decimal?                   @db.Decimal(20, 2)
+  depreciationDays               Int                        @default(0)
+  createdAt                      DateTime                   @default(now())
 
   @@unique([fixedAssetId, bookType, periodName])
   @@index([runId, periodName])
@@ -1740,8 +1741,8 @@ model OrderExchangeRequest {
   returnItemHoldAt                 DateTime?
   ncmSubmissionAttemptedAt         DateTime?
   ncmSubmissionError               String?                    @db.Text
-  ncmReplacementVerificationStatus String?                     @db.VarChar(32)
-  ncmPaymentStatus                 String?                     @db.VarChar(64)
+  ncmReplacementVerificationStatus String?                    @db.VarChar(32)
+  ncmPaymentStatus                 String?                    @db.VarChar(64)
   returnPickupStatus               String?                    @db.VarChar(64)
   returnPickupCompletedAt          DateTime?
   replacementStatus                String?                    @db.VarChar(64)
@@ -1762,7 +1763,7 @@ model OrderExchangeRequest {
   ncmStatusHistory                 NcmStatusHistory[]
   distributorCashEvents            DistributorCashEvent[]
   ncmSettlementBatchItems          NcmSettlementBatchItem[]
-  convertedReturn                  CustomerReturn?             @relation("ExchangeConvertedReturn")
+  convertedReturn                  CustomerReturn?            @relation("ExchangeConvertedReturn")
   damageClaims                     ManufacturerDamageClaim[]
   stockTransfers                   StockTransfer[]
 
@@ -1834,20 +1835,20 @@ model ReturnExchangeNcmAttempt {
 }
 
 model NcmStatusHistory {
-  id                String               @id @default(uuid())
-  eventKey          String               @unique @db.VarChar(191)
+  id                String                @id @default(uuid())
+  eventKey          String                @unique @db.VarChar(191)
   ncmOrderId        Int
-  contextType       String               @db.VarChar(32) // CUSTOMER_RETURN | ORDER_EXCHANGE
-  leg               String               @db.VarChar(32) // RETURN | REPLACEMENT
-  source            String               @db.VarChar(32) // NCM_WEBHOOK | NCM_POLL
+  contextType       String                @db.VarChar(32) // CUSTOMER_RETURN | ORDER_EXCHANGE
+  leg               String                @db.VarChar(32) // RETURN | REPLACEMENT
+  source            String                @db.VarChar(32) // NCM_WEBHOOK | NCM_POLL
   status            String?
   event             String?
   occurredAt        DateTime?
   rawJson           Json
   customerReturnId  String?
   exchangeRequestId String?
-  createdAt         DateTime             @default(now())
-  customerReturn    CustomerReturn?      @relation(fields: [customerReturnId], references: [id], onDelete: Cascade)
+  createdAt         DateTime              @default(now())
+  customerReturn    CustomerReturn?       @relation(fields: [customerReturnId], references: [id], onDelete: Cascade)
   exchangeRequest   OrderExchangeRequest? @relation(fields: [exchangeRequestId], references: [id], onDelete: Cascade)
 
   @@index([ncmOrderId, occurredAt])
@@ -3531,45 +3532,45 @@ model InventoryLedgerEntry {
 }
 
 model StockTransfer {
-  id                    String                          @id @default(uuid())
-  customerReturnId      String?                         @unique
+  id                     String                          @id @default(uuid())
+  customerReturnId       String?                         @unique
   exchangeRequestId      String?
-  manufacturerId        String?
-  distributorId         String
+  manufacturerId         String?
+  distributorId          String
   transferKind           String                          @default("FACTORY_TO_DISTRIBUTOR") // FACTORY_TO_DISTRIBUTOR | ADMIN_TO_DISTRIBUTOR | PEER_DISTRIBUTOR | MANUFACTURER_DAMAGE_RETURN | MANUFACTURER_REPLACEMENT
-  sourceDistributorId   String?
-  sourceLocationId      String
-  destinationLocationId String
-  status                String                          @default("PENDING_ADMIN_APPROVAL") // PENDING_ADMIN_APPROVAL | APPROVED | REJECTED | IN_TRANSIT | PARTIALLY_RECEIVED | RECEIVED | DISCREPANCY | CANCELLED
-  requestedByAccountId  String?
-  requestedAt           DateTime                        @default(now())
-  reviewedByAccountId   String?
-  reviewedAt            DateTime?
-  adminNote             String?                         @db.Text
-  availabilityPassed    Boolean                         @default(false)
-  qualityPassed         Boolean                         @default(false)
-  colorPassed           Boolean                         @default(false)
-  sizePassed            Boolean                         @default(false)
-  packagingPassed       Boolean                         @default(false)
-  preparedByAccountId   String?
-  preparedAt            DateTime?
-  dispatchedAt          DateTime?
-  completedAt           DateTime?
-  createdAt             DateTime                        @default(now())
-  updatedAt             DateTime                        @updatedAt
-  manufacturer          Manufacturer?                   @relation(fields: [manufacturerId], references: [id], onDelete: Restrict)
-  customerReturn        CustomerReturn?                  @relation(fields: [customerReturnId], references: [id], onDelete: Restrict)
-  exchangeRequest       OrderExchangeRequest?            @relation(fields: [exchangeRequestId], references: [id], onDelete: Restrict)
-  distributor           Distributor                     @relation("TransferDestinationDistributor", fields: [distributorId], references: [id], onDelete: Restrict)
-  sourceDistributor     Distributor?                    @relation("TransferSourceDistributor", fields: [sourceDistributorId], references: [id], onDelete: Restrict)
-  sourceLocation        InventoryLocation               @relation("TransferSourceLocation", fields: [sourceLocationId], references: [id], onDelete: Restrict)
-  destinationLocation   InventoryLocation               @relation("TransferDestinationLocation", fields: [destinationLocationId], references: [id], onDelete: Restrict)
-  lines                 StockTransferLine[]
-  shipments             StockTransferShipment[]
-  discrepancies         InventoryDiscrepancy[]
-  custodyEvents         PeerStockTransferCustodyEvent[]
-  damageClaim           ManufacturerDamageClaim?
-  replacementDamageClaim ManufacturerDamageClaim? @relation("ReplacementDamageClaim")
+  sourceDistributorId    String?
+  sourceLocationId       String
+  destinationLocationId  String
+  status                 String                          @default("PENDING_ADMIN_APPROVAL") // PENDING_ADMIN_APPROVAL | APPROVED | REJECTED | IN_TRANSIT | PARTIALLY_RECEIVED | RECEIVED | DISCREPANCY | CANCELLED
+  requestedByAccountId   String?
+  requestedAt            DateTime                        @default(now())
+  reviewedByAccountId    String?
+  reviewedAt             DateTime?
+  adminNote              String?                         @db.Text
+  availabilityPassed     Boolean                         @default(false)
+  qualityPassed          Boolean                         @default(false)
+  colorPassed            Boolean                         @default(false)
+  sizePassed             Boolean                         @default(false)
+  packagingPassed        Boolean                         @default(false)
+  preparedByAccountId    String?
+  preparedAt             DateTime?
+  dispatchedAt           DateTime?
+  completedAt            DateTime?
+  createdAt              DateTime                        @default(now())
+  updatedAt              DateTime                        @updatedAt
+  manufacturer           Manufacturer?                   @relation(fields: [manufacturerId], references: [id], onDelete: Restrict)
+  customerReturn         CustomerReturn?                 @relation(fields: [customerReturnId], references: [id], onDelete: Restrict)
+  exchangeRequest        OrderExchangeRequest?           @relation(fields: [exchangeRequestId], references: [id], onDelete: Restrict)
+  distributor            Distributor                     @relation("TransferDestinationDistributor", fields: [distributorId], references: [id], onDelete: Restrict)
+  sourceDistributor      Distributor?                    @relation("TransferSourceDistributor", fields: [sourceDistributorId], references: [id], onDelete: Restrict)
+  sourceLocation         InventoryLocation               @relation("TransferSourceLocation", fields: [sourceLocationId], references: [id], onDelete: Restrict)
+  destinationLocation    InventoryLocation               @relation("TransferDestinationLocation", fields: [destinationLocationId], references: [id], onDelete: Restrict)
+  lines                  StockTransferLine[]
+  shipments              StockTransferShipment[]
+  discrepancies          InventoryDiscrepancy[]
+  custodyEvents          PeerStockTransferCustodyEvent[]
+  damageClaim            ManufacturerDamageClaim?
+  replacementDamageClaim ManufacturerDamageClaim?        @relation("ReplacementDamageClaim")
 
   @@index([manufacturerId, status, requestedAt])
   @@index([distributorId, status, requestedAt])
@@ -3801,53 +3802,53 @@ model InventoryDiscrepancyReview {
 }
 
 model ManufacturerDamageClaim {
-  id                   String                        @id @default(uuid())
-  requestKey           String                        @unique @db.VarChar(191)
-  requestHash          String                        @db.Char(64)
-  distributorId        String
-  manufacturerId       String
-  customerReturnId     String?
-  exchangeRequestId    String?
-  status               String                        @default("DRAFT") @db.VarChar(32) // DRAFT | SUBMITTED | MANUFACTURER_RESPONDED | CREDIT_APPROVED | CREDIT_POSTED | REPLACEMENT_APPROVED | REPAIR_APPROVED | PHYSICAL_RETURN_REQUIRED | SHIPPED | RECEIPT_EXCEPTION | CLOSED | REJECTED
-  resolutionType       String?                       @db.VarChar(32) // CREDIT | REPLACEMENT | REPAIR | PHYSICAL_RETURN | NONE
-  reason               String                        @db.Text
-  evidence             Json?
-  manufacturerEvidence Json?
-  adminDecision        String?                       @db.Text
-  totalClaimAmount     Decimal                       @default(0) @db.Decimal(20, 2)
-  accountingJournalEntryId String?                    @db.VarChar(191)
-  accountingDocumentId String?                        @db.VarChar(191)
-  stockTransferId      String?                        @unique
-  replacementStockTransferId String?                  @unique
-  receiptRequestKey    String?                        @unique @db.VarChar(191)
-  receiptRequestHash   String?                        @db.Char(64)
-  manufacturerReceiptQuantity Int?
-  manufacturerReceiptLines Json?
-  manufacturerReceiptEvidence Json?
-  manufacturerReceiptNotes String?                    @db.Text
-  manufacturerReceivedAt DateTime?
-  receiptReconciliationRequestKey String?              @unique @db.VarChar(191)
-  receiptReconciliationRequestHash String?             @db.Char(64)
-  receiptReconciliationDecision String?                @db.VarChar(32)
-  receiptReconciliationNotes String?                   @db.Text
-  receiptReconciliationEvidence Json?
-  receiptReconciledBy String?                          @db.VarChar(191)
-  receiptReconciledAt DateTime?
-  manufacturerDecision String?                       @db.Text
-  submittedAt          DateTime?
-  manufacturerRespondedAt DateTime?
-  adminReviewedAt      DateTime?
-  decidedAt            DateTime?
-  closedAt             DateTime?
-  createdAt            DateTime                      @default(now())
-  updatedAt            DateTime                      @updatedAt
-  distributor          Distributor                   @relation(fields: [distributorId], references: [id], onDelete: Restrict)
-  manufacturer         Manufacturer                  @relation(fields: [manufacturerId], references: [id], onDelete: Restrict)
-  customerReturn       CustomerReturn?               @relation(fields: [customerReturnId], references: [id], onDelete: Restrict)
-  exchangeRequest      OrderExchangeRequest?         @relation(fields: [exchangeRequestId], references: [id], onDelete: Restrict)
-  stockTransfer        StockTransfer?                @relation(fields: [stockTransferId], references: [id], onDelete: Restrict)
-  replacementStockTransfer StockTransfer?            @relation("ReplacementDamageClaim", fields: [replacementStockTransferId], references: [id], onDelete: Restrict)
-  lines                ManufacturerDamageClaimLine[]
+  id                               String                        @id @default(uuid())
+  requestKey                       String                        @unique @db.VarChar(191)
+  requestHash                      String                        @db.Char(64)
+  distributorId                    String
+  manufacturerId                   String
+  customerReturnId                 String?
+  exchangeRequestId                String?
+  status                           String                        @default("DRAFT") @db.VarChar(32) // DRAFT | SUBMITTED | MANUFACTURER_RESPONDED | CREDIT_APPROVED | CREDIT_POSTED | REPLACEMENT_APPROVED | REPAIR_APPROVED | PHYSICAL_RETURN_REQUIRED | SHIPPED | RECEIPT_EXCEPTION | CLOSED | REJECTED
+  resolutionType                   String?                       @db.VarChar(32) // CREDIT | REPLACEMENT | REPAIR | PHYSICAL_RETURN | NONE
+  reason                           String                        @db.Text
+  evidence                         Json?
+  manufacturerEvidence             Json?
+  adminDecision                    String?                       @db.Text
+  totalClaimAmount                 Decimal                       @default(0) @db.Decimal(20, 2)
+  accountingJournalEntryId         String?                       @db.VarChar(191)
+  accountingDocumentId             String?                       @db.VarChar(191)
+  stockTransferId                  String?                       @unique
+  replacementStockTransferId       String?                       @unique
+  receiptRequestKey                String?                       @unique @db.VarChar(191)
+  receiptRequestHash               String?                       @db.Char(64)
+  manufacturerReceiptQuantity      Int?
+  manufacturerReceiptLines         Json?
+  manufacturerReceiptEvidence      Json?
+  manufacturerReceiptNotes         String?                       @db.Text
+  manufacturerReceivedAt           DateTime?
+  receiptReconciliationRequestKey  String?                       @unique @db.VarChar(191)
+  receiptReconciliationRequestHash String?                       @db.Char(64)
+  receiptReconciliationDecision    String?                       @db.VarChar(32)
+  receiptReconciliationNotes       String?                       @db.Text
+  receiptReconciliationEvidence    Json?
+  receiptReconciledBy              String?                       @db.VarChar(191)
+  receiptReconciledAt              DateTime?
+  manufacturerDecision             String?                       @db.Text
+  submittedAt                      DateTime?
+  manufacturerRespondedAt          DateTime?
+  adminReviewedAt                  DateTime?
+  decidedAt                        DateTime?
+  closedAt                         DateTime?
+  createdAt                        DateTime                      @default(now())
+  updatedAt                        DateTime                      @updatedAt
+  distributor                      Distributor                   @relation(fields: [distributorId], references: [id], onDelete: Restrict)
+  manufacturer                     Manufacturer                  @relation(fields: [manufacturerId], references: [id], onDelete: Restrict)
+  customerReturn                   CustomerReturn?               @relation(fields: [customerReturnId], references: [id], onDelete: Restrict)
+  exchangeRequest                  OrderExchangeRequest?         @relation(fields: [exchangeRequestId], references: [id], onDelete: Restrict)
+  stockTransfer                    StockTransfer?                @relation(fields: [stockTransferId], references: [id], onDelete: Restrict)
+  replacementStockTransfer         StockTransfer?                @relation("ReplacementDamageClaim", fields: [replacementStockTransferId], references: [id], onDelete: Restrict)
+  lines                            ManufacturerDamageClaimLine[]
 
   @@index([distributorId, status, createdAt])
   @@index([manufacturerId, status, createdAt])
@@ -3856,19 +3857,19 @@ model ManufacturerDamageClaim {
 }
 
 model ManufacturerDamageClaimLine {
-  id                    String                  @id @default(uuid())
-  claimId               String
-  discrepancyId         String                  @unique
-  inventorySkuId        String
-  quantity              Int
-  unitCost              Decimal                 @db.Decimal(20, 2)
-  claimAmount           Decimal                 @db.Decimal(20, 2)
-  damageType            String                  @db.VarChar(64)
-  evidence              Json?
-  createdAt             DateTime                @default(now())
-  claim                 ManufacturerDamageClaim @relation(fields: [claimId], references: [id], onDelete: Cascade)
-  discrepancy           InventoryDiscrepancy    @relation(fields: [discrepancyId], references: [id], onDelete: Restrict)
-  inventorySku          InventorySku            @relation(fields: [inventorySkuId], references: [id], onDelete: Restrict)
+  id             String                  @id @default(uuid())
+  claimId        String
+  discrepancyId  String                  @unique
+  inventorySkuId String
+  quantity       Int
+  unitCost       Decimal                 @db.Decimal(20, 2)
+  claimAmount    Decimal                 @db.Decimal(20, 2)
+  damageType     String                  @db.VarChar(64)
+  evidence       Json?
+  createdAt      DateTime                @default(now())
+  claim          ManufacturerDamageClaim @relation(fields: [claimId], references: [id], onDelete: Cascade)
+  discrepancy    InventoryDiscrepancy    @relation(fields: [discrepancyId], references: [id], onDelete: Restrict)
+  inventorySku   InventorySku            @relation(fields: [inventorySkuId], references: [id], onDelete: Restrict)
 
   @@index([claimId])
   @@index([inventorySkuId])
@@ -4048,33 +4049,33 @@ model MarketingPartner {
 }
 
 model MarketingCampaign {
-  id                  String                       @id @default(uuid())
+  id                  String                         @id @default(uuid())
   marketingPartnerId  String?
-  isOwnStore          Boolean                      @default(false)
-  maxScansPerCustomer Int                          @default(1)
+  isOwnStore          Boolean                        @default(false)
+  maxScansPerCustomer Int                            @default(1)
   name                String
-  description         String?                      @db.Text
-  targetScopeType     String                       @default("NATIONWIDE") // NATIONWIDE | PROVINCE | DISTRICT
-  targetProvince      String?                      @db.VarChar(120)
-  targetDistrict      String?                      @db.VarChar(120)
-  benefitConfig       Json                         @default("[]")
-  requestedQuantity   Int                          @default(0)
-  generatedQuantity   Int                          @default(0)
-  status              String                       @default("ACTIVE") // DRAFT | ACTIVE | PAUSED | EXPIRED | CANCELLED
+  description         String?                        @db.Text
+  targetScopeType     String                         @default("NATIONWIDE") // NATIONWIDE | PROVINCE | DISTRICT
+  targetProvince      String?                        @db.VarChar(120)
+  targetDistrict      String?                        @db.VarChar(120)
+  benefitConfig       Json                           @default("[]")
+  requestedQuantity   Int                            @default(0)
+  generatedQuantity   Int                            @default(0)
+  status              String                         @default("ACTIVE") // DRAFT | ACTIVE | PAUSED | EXPIRED | CANCELLED
   startsAt            DateTime?
   endsAt              DateTime?
   cardExpiresAt       DateTime? // Cards can be redeemed until this date (must be >= endsAt + 1 day)
-  targetCategories    Json                         @default("[]") // Array of clothing category names/IDs e.g. ["Women Dresses", "Hoodies"]
-  minOrderValue       Float                        @default(0) // Cart total threshold for smart card allocation
-  cpaRate             Float                        @default(0) // Platform commission or CPA fee per verified redemption
-  adMediaType         String?                      @default("NONE") // NONE | IMAGE | VIDEO
-  adMediaUrl          String?                      @db.Text
-  adHeadline          String?                      @db.VarChar(255)
-  adDescription       String?                      @db.Text
-  adExternalLink      String?                      @db.VarChar(255)
-  createdAt           DateTime                     @default(now())
-  updatedAt           DateTime                     @updatedAt
-  marketingPartner    MarketingPartner?            @relation(fields: [marketingPartnerId], references: [id], onDelete: Restrict)
+  targetCategories    Json                           @default("[]") // Array of clothing category names/IDs e.g. ["Women Dresses", "Hoodies"]
+  minOrderValue       Float                          @default(0) // Cart total threshold for smart card allocation
+  cpaRate             Float                          @default(0) // Platform commission or CPA fee per verified redemption
+  adMediaType         String?                        @default("NONE") // NONE | IMAGE | VIDEO
+  adMediaUrl          String?                        @db.Text
+  adHeadline          String?                        @db.VarChar(255)
+  adDescription       String?                        @db.Text
+  adExternalLink      String?                        @db.VarChar(255)
+  createdAt           DateTime                       @default(now())
+  updatedAt           DateTime                       @updatedAt
+  marketingPartner    MarketingPartner?              @relation(fields: [marketingPartnerId], references: [id], onDelete: Restrict)
   batches             MarketingCardBatch[]
   cards               MarketingCard[]
   benefits            MarketingBenefit[]
@@ -4639,54 +4640,97 @@ model ManufacturerInventoryCostLayer {
 }
 
 model AdminGoodsPurchase {
-  id                 String                   @id @default(uuid())
-  idempotencyKey     String?                  @unique @db.VarChar(191)
-  idempotencyRequestHash String?               @db.VarChar(64)
-  supplierName       String                   @db.VarChar(191)
-  supplierVatNumber  String?                  @db.VarChar(9)
-  invoiceNumber      String?                  @db.VarChar(191)
-  invoiceEvidenceUrl String?                  @db.VarChar(5000)
-  purchaseDate       DateTime                 @default(now())
-  vatBill            Boolean                  @default(false)
-  vatAmount          Decimal                  @default(0) @db.Decimal(20, 2)
-  vatRate            Decimal?                 @db.Decimal(5, 2)
-  grossAmount        Decimal                  @db.Decimal(20, 2)
-  paidAmount         Decimal                  @default(0) @db.Decimal(20, 2)
-  payableAmount      Decimal                  @default(0) @db.Decimal(20, 2)
-  vatStatus          String                   @default("NOT_CLAIMED") @db.VarChar(24) // NOT_CLAIMED | PENDING_REVIEW | VERIFIED | REJECTED
-  vatReviewedAt      DateTime?
-  vatReviewedBy      String?                  @db.VarChar(191)
-  vatReviewReason    String?                  @db.Text
-  vatJournalEntryId  String?                  @db.VarChar(191)
-  journalEntryId     String?                  @db.VarChar(191)
-  payableId          String?                  @db.VarChar(191)
-  paidFromAccountId  String?
-  stockLocationId    String
-  createdBy          String?                  @db.VarChar(191)
-  createdAt          DateTime                 @default(now())
-  updatedAt          DateTime                 @updatedAt
-  paidFromAccount    FinancialAccount?        @relation(fields: [paidFromAccountId], references: [id], onDelete: Restrict)
-  stockLocation      InventoryLocation        @relation("AdminGoodsPurchaseStockLocation", fields: [stockLocationId], references: [id], onDelete: Restrict)
-  lines              AdminGoodsPurchaseLine[]
+  id                     String                         @id @default(uuid())
+  idempotencyKey         String?                        @unique @db.VarChar(191)
+  idempotencyRequestHash String?                        @db.VarChar(64)
+  supplierName           String                         @db.VarChar(191)
+  supplierVatNumber      String?                        @db.VarChar(9)
+  invoiceNumber          String?                        @db.VarChar(191)
+  invoiceEvidenceUrl     String?                        @db.VarChar(5000)
+  purchaseDate           DateTime                       @default(now())
+  vatBill                Boolean                        @default(false)
+  vatAmount              Decimal                        @default(0) @db.Decimal(20, 2)
+  vatRate                Decimal?                       @db.Decimal(5, 2)
+  grossAmount            Decimal                        @db.Decimal(20, 2)
+  landedCostAmount       Decimal                        @default(0) @db.Decimal(20, 2)
+  paidAmount             Decimal                        @default(0) @db.Decimal(20, 2)
+  payableAmount          Decimal                        @default(0) @db.Decimal(20, 2)
+  vatStatus              String                         @default("NOT_CLAIMED") @db.VarChar(24) // NOT_CLAIMED | PENDING_REVIEW | VERIFIED | REJECTED
+  vatReviewedAt          DateTime?
+  vatReviewedBy          String?                        @db.VarChar(191)
+  vatReviewReason        String?                        @db.Text
+  vatJournalEntryId      String?                        @db.VarChar(191)
+  journalEntryId         String?                        @db.VarChar(191)
+  payableId              String?                        @db.VarChar(191)
+  paidFromAccountId      String?
+  stockLocationId        String
+  createdBy              String?                        @db.VarChar(191)
+  createdAt              DateTime                       @default(now())
+  updatedAt              DateTime                       @updatedAt
+  paidFromAccount        FinancialAccount?              @relation(fields: [paidFromAccountId], references: [id], onDelete: Restrict)
+  stockLocation          InventoryLocation              @relation("AdminGoodsPurchaseStockLocation", fields: [stockLocationId], references: [id], onDelete: Restrict)
+  lines                  AdminGoodsPurchaseLine[]
+  inboundFreightBills    AdminGoodsInboundFreightBill[]
 
   @@index([purchaseDate])
   @@index([vatStatus, createdAt])
   @@index([supplierVatNumber, invoiceNumber])
 }
 
+model AdminGoodsInboundFreightBill {
+  id                     String             @id @default(uuid())
+  purchaseId             String
+  idempotencyKey         String             @unique @db.VarChar(191)
+  idempotencyRequestHash String             @db.VarChar(64)
+  carrierName            String             @db.VarChar(191)
+  supplierVatNumber      String?            @db.VarChar(9)
+  invoiceNumber          String             @db.VarChar(191)
+  invoiceEvidenceUrl     String             @db.VarChar(5000)
+  billDate               DateTime
+  vatBill                Boolean            @default(false)
+  freightAmount          Decimal            @db.Decimal(20, 2)
+  vatAmount              Decimal            @default(0) @db.Decimal(20, 2)
+  vatRate                Decimal            @default(0) @db.Decimal(5, 2)
+  grossAmount            Decimal            @db.Decimal(20, 2)
+  paidAmount             Decimal            @default(0) @db.Decimal(20, 2)
+  payableAmount          Decimal            @db.Decimal(20, 2)
+  consumedFreightAmount  Decimal            @default(0) @db.Decimal(20, 2)
+  inventoryFreightAmount Decimal            @default(0) @db.Decimal(20, 2)
+  consumedVatAmount      Decimal            @default(0) @db.Decimal(20, 2)
+  inventoryVatAmount     Decimal            @default(0) @db.Decimal(20, 2)
+  paidFromAccountId      String?
+  vatStatus              String             @default("PENDING_REVIEW") @db.VarChar(24)
+  vatReviewedAt          DateTime?
+  vatReviewedBy          String?            @db.VarChar(191)
+  vatReviewReason        String?            @db.Text
+  vatJournalEntryId      String?            @db.VarChar(191)
+  journalEntryId         String?
+  payableId              String?
+  createdBy              String?            @db.VarChar(191)
+  createdAt              DateTime           @default(now())
+  updatedAt              DateTime           @updatedAt
+  purchase               AdminGoodsPurchase @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  paidFromAccount        FinancialAccount?  @relation("AdminGoodsInboundFreightPayment", fields: [paidFromAccountId], references: [id], onDelete: Restrict)
+
+  @@index([purchaseId, billDate])
+  @@index([supplierVatNumber, invoiceNumber])
+  @@index([vatStatus, createdAt])
+}
+
 model AdminGoodsPurchaseLine {
-  id             String                          @id @default(uuid())
-  purchaseId     String
-  productId      String
-  inventorySkuId String
-  quantity       Int
-  grossAmount    Decimal                         @db.Decimal(20, 2)
-  vatAmount      Decimal                         @default(0) @db.Decimal(20, 2)
-  createdAt      DateTime                        @default(now())
-  purchase       AdminGoodsPurchase              @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
-  product        Product                         @relation(fields: [productId], references: [id], onDelete: Restrict)
-  inventorySku   InventorySku                    @relation(fields: [inventorySkuId], references: [id], onDelete: Restrict)
-  costLayer      ManufacturerInventoryCostLayer?
+  id               String                          @id @default(uuid())
+  purchaseId       String
+  productId        String
+  inventorySkuId   String
+  quantity         Int
+  grossAmount      Decimal                         @db.Decimal(20, 2)
+  vatAmount        Decimal                         @default(0) @db.Decimal(20, 2)
+  landedCostAmount Decimal                         @default(0) @db.Decimal(20, 2)
+  createdAt        DateTime                        @default(now())
+  purchase         AdminGoodsPurchase              @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  product          Product                         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  inventorySku     InventorySku                    @relation(fields: [inventorySkuId], references: [id], onDelete: Restrict)
+  costLayer        ManufacturerInventoryCostLayer?
 
   @@unique([purchaseId, inventorySkuId])
   @@index([productId, inventorySkuId])

@@ -218,6 +218,7 @@ const FinanceDashboard = ({ token }) => {
               ["Output VAT payable", postedVat.outputVat],
               ["Input VAT receivable", postedVat.inputVat],
               ["Inventory (GL)", postedBalanceSheet.inventory],
+              ["Accounts payable (GL)", postedBalanceSheet.accountsPayable],
               ["COD receivable (GL)", postedBalanceSheet.codReceivable],
               ["Manufacturer payable (GL)", postedBalanceSheet.manufacturerPayable],
               ["Carrier payable (GL)", postedBalanceSheet.carrierPayable],
@@ -237,9 +238,9 @@ const FinanceDashboard = ({ token }) => {
         className="flex flex-wrap items-start justify-between gap-4 rounded-xl border border-amber-200 bg-amber-50 p-4"
       >
         <div>
-          <h2 className="text-sm font-bold text-amber-950">Operational metrics below are estimates, not posted GL</h2>
+          <h2 className="text-sm font-bold text-amber-950">Operational planning metrics below are estimates</h2>
           <p className="mt-1 max-w-4xl text-xs text-amber-900">
-            ROI, profitability, break-even, and net-worth figures use operational records and may differ from posted journal totals.
+            Profitability and financial statements above use posted journals. ROI, break-even, and net-worth figures below use operational records and may differ from the ledger.
             Activity metrics use the selected BS period; the asset and liability snapshot reflects current operational balances.
           </p>
         </div>
@@ -316,7 +317,7 @@ const FinanceDashboard = ({ token }) => {
             </span>
           </div>
           <p className="text-[11px] text-slate-400 mt-2">
-            After Opex &amp; Depreciation
+            Posted ledger, before income tax
           </p>
         </div>
 
@@ -458,7 +459,7 @@ const FinanceDashboard = ({ token }) => {
         <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
           {[
             { label: "Product COGS", value: costs.directCOGS, style: "bg-blue-50 border-blue-100 text-blue-900", details: [{ category: "Product COGS", entries: costDetails.productCOGS }] },
-            { label: "Manufacturer-to-distributor logistics", value: costs.deliveryAndOtherOverheads, style: "bg-amber-50 border-amber-100 text-amber-900", details: [{ category: "Manufacturer-to-distributor logistics", entries: costDetails.deliveryAndOtherOverheads }] },
+            { label: "Stock-transfer logistics", value: costs.deliveryAndOtherOverheads, style: "bg-amber-50 border-amber-100 text-amber-900", details: [{ category: "Stock-transfer logistics", entries: costDetails.deliveryAndOtherOverheads }] },
             { label: "Fixed overhead", value: costs.fixedOverheads, style: "bg-slate-50 border-slate-100 text-slate-800", details: [{ category: "Fixed overhead", entries: costDetails.fixedOverheads }] },
             { label: "Marketing", value: costs.marketingSpend, style: "bg-violet-50 border-violet-100 text-violet-900", details: [{ category: "Marketing", entries: costDetails.marketingSpend }] },
             {
@@ -466,7 +467,7 @@ const FinanceDashboard = ({ token }) => {
               value: costs.totalOperatingExpenses,
               style: "bg-rose-50 border-rose-100 text-rose-900",
               details: [
-                { category: "Manufacturer-to-distributor logistics", entries: costDetails.deliveryAndOtherOverheads },
+                { category: "Stock-transfer logistics", entries: costDetails.deliveryAndOtherOverheads },
                 { category: "Fixed overhead", entries: costDetails.fixedOverheads },
                 { category: "Marketing", entries: costDetails.marketingSpend },
               ],

@@ -20,7 +20,6 @@ test("normalizeDeliveryStatus correctly maps courier 'Customer Not Found' and 'U
     "customer unreachable",
     "customer not reachable",
     "delivery attempt failed",
-    "undelivered",
     "phone unreachable",
     "phone switched off",
     "door closed",
@@ -39,7 +38,8 @@ test("normalizeDeliveryStatus correctly maps courier 'Customer Not Found' and 'U
   }
 
   assert.equal(STATUS_MAP["Customer Not Found"], "CUSTOMER_NOT_FOUND");
-  assert.equal(STATUS_MAP["Undelivered"], "CUSTOMER_NOT_FOUND");
+  assert.equal(normalizeDeliveryStatus("undelivered").deliveryState, "NEEDS_RECONCILIATION");
+  assert.equal(STATUS_MAP["Undelivered"], undefined);
 });
 
 test("validateSelfDeliveryTransition supports Customer Not Found and subsequent re-attempt delivery", () => {

@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normalizeAdminGoodsPurchaseInput } from "../services/adminGoodsPurchaseService.js";
+import {
+  normalizeAdminGoodsPurchaseInput,
+} from "../services/adminGoodsPurchaseService.js";
+import { isDuplicateAdminPurchaseInvoice } from "../services/adminPurchaseInvoiceService.js";
+import { normalizeAdminGoodsInboundFreightInput } from "../services/adminGoodsInboundFreightService.js";
 
 const basePurchase = (overrides = {}) => ({
   supplierName: "Supplier Ltd",
@@ -30,6 +34,7 @@ test("admin goods purchase supports partial payment and validates supplier VAT m
   assert.equal(purchase.grossAmount.toFixed(2), "1130.00");
   assert.equal(purchase.paidAmount.toFixed(2), "300.00");
   assert.equal(purchase.payableAmount.toFixed(2), "830.00");
+  assert.equal(purchase.totalAmount.toFixed(2), "1130.00");
   assert.equal(purchase.vatStatus, "PENDING_REVIEW");
   assert.throws(
     () => normalizeAdminGoodsPurchaseInput(basePurchase({
@@ -37,6 +42,49 @@ test("admin goods purchase supports partial payment and validates supplier VAT m
     })),
     (error) => error.code === "PURCHASE_VAT_AMOUNT_MISMATCH",
   );
+});
+
+test("admin goods landed costs are allocated on net goods value and included in inventory and payable totals", () => {
+  const purchase = normalizeAdminGoodsPurchaseInput(basePurchase({
+    landedCostAmount: "150",
+    lines: [
+      { ...basePurchase().lines[0], inventorySkuId: "sku-1", productId: "product-1", quantity: 10 },
+      {
+        productId: "product-2",
+        inventorySkuId: "sku-2",
+        size: "L",
+        color: "Black",
+        quantity: 5,
+        grossAmount: "565",
+        vatAmount: "65",
+      },
+    ],
+  }));
+
+  assert.equal(purchase.totalAmount.toFixed(2), "1845.00");
+  assert.equal(purchase.payableAmount.toFixed(2), "1545.00");
+  assert.equal(purchase.lines[0].landedCostAmount.toFixed(2), "100.00");
+  assert.equal(purchase.lines[1].landedCostAmount.toFixed(2), "50.00");
+  assert.equal(purchase.lines[0].unitCogs.toFixed(2), "123.00");
+  assert.equal(purchase.lines[1].unitCogs.toFixed(2), "123.00");
+});
+
+test("Admin purchase invoice matching includes non-VAT invoices and normalizes invoice references", () => {
+  const existing = {
+    supplierName: "Supplier Ltd",
+    supplierVatNumber: null,
+    invoiceNumber: "inv 001",
+  };
+  assert.equal(isDuplicateAdminPurchaseInvoice(existing, {
+    supplierName: " supplier   ltd ",
+    supplierVatNumber: null,
+    invoiceNumber: "INV 001",
+  }), true);
+  assert.equal(isDuplicateAdminPurchaseInvoice(existing, {
+    supplierName: "Another Supplier",
+    supplierVatNumber: null,
+    invoiceNumber: "INV 001",
+  }), false);
 });
 
 test("admin goods purchase without a VAT bill cannot claim line VAT", () => {
@@ -61,5 +109,32 @@ test("admin goods purchase requires distinct SKU lines and upfront payment sourc
   assert.throws(
     () => normalizeAdminGoodsPurchaseInput(basePurchase({ paidAmount: "10", paidFromAccountId: "" })),
     /Select a Treasury account/,
+  );
+});
+
+test("separate carrier freight VAT is reconciled and payment cannot exceed the bill", () => {
+  const freight = normalizeAdminGoodsInboundFreightInput({
+    carrierName: "Carrier Ltd",
+    invoiceNumber: "FR-001",
+    invoiceEvidenceUrl: "https://example.test/freight/1",
+    billDate: new Date(Date.now() - 1000).toISOString(),
+    vatBill: true,
+    supplierVatNumber: "987654321",
+    freightAmount: "1000",
+    vatAmount: "130",
+    vatRate: "13",
+    paidAmount: "300",
+    paidFromAccountId: "treasury-1",
+  });
+  assert.equal(freight.grossAmount.toFixed(2), "1130.00");
+  assert.equal(freight.payableAmount.toFixed(2), "830.00");
+  assert.throws(
+    () => normalizeAdminGoodsInboundFreightInput({
+      ...freight,
+      freightAmount: "1000",
+      vatAmount: "100",
+      vatRate: "13",
+    }),
+    (error) => error.code === "FREIGHT_VAT_AMOUNT_MISMATCH",
   );
 });
