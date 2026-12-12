@@ -129,7 +129,7 @@ const respondError = (res, error, action) => {
   return res.status(error.statusCode || 500).json({
     success: false,
     message: error.statusCode ? error.message : "The stock transfer operation could not be completed.",
-    ...(error.code ? { code: error.code } : {}),
+    ...(error.code ? { code: String(error.code) } : {}),
   });
 };
 
@@ -2929,20 +2929,22 @@ export const receiveStockTransferShipment = async (req, res) => {
           },
         });
       }
-      await createPortalNotificationForProfile(tx, {
-        profileType: "manufacturer",
-        profileId: shipment.stockTransfer.manufacturerId,
-        recipientRole: "MANUFACTURER",
-        category: hasDiscrepancy ? "INVENTORY_DISCREPANCY" : "STOCK_TRANSFER",
-        title: hasDiscrepancy ? "Distributor reported a stock discrepancy" : "Distributor confirmed stock receipt",
-        message: hasDiscrepancy
-          ? `The receipt for stock transfer ${shipment.stockTransferId} includes damaged or missing units.`
-          : `The distributor recorded receipt of stock transfer ${shipment.stockTransferId}.`,
-        href: `/bulk-transfers/${encodeURIComponent(shipment.stockTransferId)}`,
-        entityType: hasDiscrepancy ? "InventoryDiscrepancy" : "StockTransferReceipt",
-        entityId: receipt.id,
-        dedupeKey: `STOCK_TRANSFER_RECEIPT:${receipt.id}:MANUFACTURER`,
-      });
+      if (shipment.stockTransfer.manufacturerId) {
+        await createPortalNotificationForProfile(tx, {
+          profileType: "manufacturer",
+          profileId: shipment.stockTransfer.manufacturerId,
+          recipientRole: "MANUFACTURER",
+          category: hasDiscrepancy ? "INVENTORY_DISCREPANCY" : "STOCK_TRANSFER",
+          title: hasDiscrepancy ? "Distributor reported a stock discrepancy" : "Distributor confirmed stock receipt",
+          message: hasDiscrepancy
+            ? `The receipt for stock transfer ${shipment.stockTransferId} includes damaged or missing units.`
+            : `The distributor recorded receipt of stock transfer ${shipment.stockTransferId}.`,
+          href: `/bulk-transfers/${encodeURIComponent(shipment.stockTransferId)}`,
+          entityType: hasDiscrepancy ? "InventoryDiscrepancy" : "StockTransferReceipt",
+          entityId: receipt.id,
+          dedupeKey: `STOCK_TRANSFER_RECEIPT:${receipt.id}:MANUFACTURER`,
+        });
+      }
       if (hasDiscrepancy) {
         await createAdminPortalNotifications(tx, {
           category: "INVENTORY_DISCREPANCY",
