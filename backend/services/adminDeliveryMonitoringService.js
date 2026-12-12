@@ -313,7 +313,7 @@ export const listAdminNcmDeliveries = async (query = {}, client = prisma) => {
                 id: true,
                 transferKind: true,
                 distributor: { select: { id: true, name: true, district: true, province: true } },
-                manufacturer: { select: { id: true, name: true, district: true, province: true } },
+                manufacturer: { select: { id: true, name: true, city: true, ncmPickupBranch: true } },
               },
             },
           },
@@ -450,14 +450,18 @@ export const listAdminNcmDeliveries = async (query = {}, client = prisma) => {
       ncmReconciliationRequired: false,
       ncmReconciliationReason: null,
       originBranchName: shipment.originBranch,
-      destinationBranchName: counterparty?.district || counterparty?.province || null,
+      destinationBranchName: transfer.manufacturer
+        ? transfer.manufacturer.ncmPickupBranch || transfer.manufacturer.city || null
+        : counterparty?.district || counterparty?.province || null,
       createdAt: shipment.createdAt,
       deliveredAt: shipment.deliveredAt,
       customerName: transfer.transferKind === "ADMIN_TO_DISTRIBUTOR"
         ? `Distributor hub: ${counterparty?.name || "Unknown"}`
         : `Manufacturer/ distributor transfer: ${counterparty?.name || "Unknown"}`,
       orderStatus: shipment.status,
-      deliveryLocation: [counterparty?.district, counterparty?.province].filter(Boolean).join(", ") || shipment.originBranch || "—",
+      deliveryLocation: transfer.manufacturer
+        ? [transfer.manufacturer.ncmPickupBranch, transfer.manufacturer.city].filter(Boolean).join(", ") || shipment.originBranch || "—"
+        : [counterparty?.district, counterparty?.province].filter(Boolean).join(", ") || shipment.originBranch || "—",
       transferKind: transfer.transferKind,
       distributorName: transfer.distributor?.name || null,
       manufacturerName: transfer.manufacturer?.name || null,
