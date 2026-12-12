@@ -15,6 +15,7 @@
     "delivery:ncm-reconcile": "node scripts/reconcileNcmDeliveries.js",
     "returns-exchanges:ncm-reconcile": "node scripts/reconcileNcmReturnExchange.js",
     "check:migrations": "node scripts/checkMigrationFiles.js",
+    "db:diagnose:stock-transfers": "node scripts/diagnoseStockTransferSchema.js",
     "worker:notifications": "node notificationWorker.js",
     "start": "node server.js",
     "dev": "nodemon server.js",
