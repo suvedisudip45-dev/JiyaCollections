@@ -115,6 +115,17 @@ const transferInclude = {
 
 const respondError = (res, error, action) => {
   console.error(`${action} error:`, error);
+  if (error?.code === "P2022" || error?.code === "P2021") {
+    const column = error?.meta?.column || error?.meta?.column_name || null;
+    const table = error?.meta?.table || null;
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      code: error.code,
+      message: "The database schema does not match the deployed backend. Apply the pending Prisma migrations and regenerate the Prisma client.",
+      ...(column ? { missingColumn: String(column) } : {}),
+      ...(table ? { missingTable: String(table) } : {}),
+    });
+  }
   return res.status(error.statusCode || 500).json({
     success: false,
     message: error.statusCode ? error.message : "The stock transfer operation could not be completed.",
@@ -142,6 +153,35 @@ const assertPreparationComplete = (transfer) => {
 };
 
 const requestKeyFor = (req) => clean(req.get?.("Idempotency-Key") || req.body?.idempotencyKey);
+
+const assertStockTransferRequestSchema = async (tx) => {
+  await tx.stockTransfer.findMany({
+    take: 1,
+    select: {
+      id: true,
+      manufacturerId: true,
+      transferKind: true,
+      sourceDistributorId: true,
+      customerReturnId: true,
+      exchangeRequestId: true,
+      sourceLocationId: true,
+      destinationLocationId: true,
+      status: true,
+    },
+  });
+  await tx.stockTransferLine.findMany({
+    take: 1,
+    select: {
+      id: true,
+      stockTransferId: true,
+      inventorySkuId: true,
+      requestedQuantity: true,
+      approvedQuantity: true,
+      dispatchedQuantity: true,
+      reservedShipmentQuantity: true,
+    },
+  });
+};
 
 const resolveStockRequestLines = async (tx, lines) => {
   if (!Array.isArray(lines) || lines.length < 1 || lines.length > 100) {
@@ -1037,6 +1077,7 @@ export const createStockTransferRequest = async (req, res) => {
     if (!manufacturerId || manufacturerId.length > 191) throw fail("Select a valid manufacturer.");
     const fromAdminHub = manufacturerId === "ADMIN_HUB";
     const transfer = await prisma.$transaction(async (tx) => {
+      await assertStockTransferRequestSchema(tx);
       await ensureActiveDistributor(tx, req.distributorId);
       const requestedLines = await resolveStockRequestLines(tx, req.body?.lines);
       const manufacturer = fromAdminHub ? null : await tx.manufacturer.findFirst({

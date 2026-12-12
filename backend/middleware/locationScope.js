@@ -1,5 +1,6 @@
 import { prisma } from "../config/db.js";
 import { recordSystemAudit } from "../services/auditService.js";
+import { ensureInventoryLocation } from "../services/inventoryLedgerService.js";
 
 const LOCATION_ID_PATTERN = /^[A-Za-z0-9._:-]{1,191}$/;
 
@@ -156,22 +157,24 @@ export const createRequireLocationAccess = ({
 };
 
 export const requireDistributorInventoryLocation = createRequireLocationAccess({
-  resolveLocation: (req) => prisma.inventoryLocation.findFirst({
-    where: {
-      kind: "DISTRIBUTOR",
-      distributorId: req.distributorId,
-      inventoryOwner: "PLATFORM",
-      isActive: true,
-    },
-    select: {
-      id: true,
-      kind: true,
-      inventoryOwner: true,
-      manufacturerId: true,
-      distributorId: true,
-      isActive: true,
-    },
-  }),
+  resolveLocation: async (req) => {
+    if (!req.distributorId) return null;
+    return prisma.$transaction(async (tx) => {
+      const location = await ensureInventoryLocation(tx, {
+        kind: "DISTRIBUTOR",
+        distributorId: req.distributorId,
+        name: `Distributor ${req.distributorId.slice(-8)}`,
+      });
+      if (!location.isActive) {
+        await tx.inventoryLocation.update({
+          where: { id: location.id },
+          data: { isActive: true },
+        });
+        location.isActive = true;
+      }
+      return location;
+    });
+  },
 });
 
 export const createRequireManufacturerTransferSourceLocation = ({
