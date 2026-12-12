@@ -34,6 +34,7 @@ const REQUIRED_COLUMNS = {
     "bookingMode",
     "bookingIdempotencyKey",
     "deliveryContactPhone",
+    "originBranch",
     "freightCharge",
     "freightPaidAmount",
     "freightSettlementStatus",
