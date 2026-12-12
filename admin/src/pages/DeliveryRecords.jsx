@@ -240,7 +240,15 @@ const DeliveryRecords = ({ token, mode }) => {
                   <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-600">{formatDate(isNcm ? row.createdAt : row.createdAt)}</td>
                   <td className="px-4 py-3">
                     <div className="font-medium text-slate-800">{row.customerName || "Customer"}</div>
-                    <div className="text-xs text-slate-400">Placed by customer</div>
+                    <div className="text-xs text-slate-400">
+                      {row.recordKind === "NCM_RETURN"
+                        ? "Linked return waybill"
+                        : row.recordKind === "NCM_EXCHANGE_RETURN"
+                          ? "Linked exchange return"
+                          : row.recordKind === "NCM_EXCHANGE_REPLACEMENT"
+                            ? "Linked exchange replacement"
+                            : "Placed by customer"}
+                    </div>
                   </td>
                   <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-600">{formatDate(row.deliveredAt)}</td>
                   <td className="px-4 py-3">
@@ -248,7 +256,14 @@ const DeliveryRecords = ({ token, mode }) => {
                       {isNcm && row.ncmReconciliationRequired ? "Needs reconciliation" : isNcm ? row.ncmStatus || row.state : row.status}
                     </span>
                   </td>
-                  <td className="px-4 py-3 font-mono text-xs text-slate-600">{row.orderId}</td>
+                  <td className="px-4 py-3 font-mono text-xs text-slate-600">
+                    {row.initialOrderReference || row.orderId}
+                    {["NCM_RETURN", "NCM_EXCHANGE_RETURN", "NCM_EXCHANGE_REPLACEMENT"].includes(row.recordKind) && (
+                      <span className="mt-1 block rounded bg-rose-50 px-1.5 py-0.5 text-[10px] text-rose-700">
+                        Initial order
+                      </span>
+                    )}
+                  </td>
                   <td className="px-4 py-3 text-xs text-slate-600">
                     {isNcm ? row.ncmOrderId || "Not booked" : (
                       <span>
@@ -266,8 +281,20 @@ const DeliveryRecords = ({ token, mode }) => {
                     {row.deliveryLocation || "—"}
                   </td>
                   <td className="px-4 py-3 text-right">
-                    {isNcm && row.recordKind === "STOCK_TRANSFER" ? (
-                      <span className="rounded-full bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-700">Stock transfer</span>
+                    {isNcm && ["STOCK_TRANSFER", "NCM_RETURN", "NCM_EXCHANGE_RETURN", "NCM_EXCHANGE_REPLACEMENT"].includes(row.recordKind) ? (
+                      <span className={`rounded-full px-2 py-1 text-[11px] font-semibold ${
+                        row.recordKind === "STOCK_TRANSFER"
+                          ? "bg-amber-50 text-amber-700"
+                          : "bg-rose-50 text-rose-700"
+                      }`}>
+                        {row.recordKind === "STOCK_TRANSFER"
+                          ? "Stock transfer"
+                          : row.recordKind === "NCM_RETURN"
+                            ? "Return"
+                            : row.recordKind === "NCM_EXCHANGE_RETURN"
+                              ? "Exchange return"
+                              : "Exchange replacement"}
+                      </span>
                     ) : (
                       <button type="button" onClick={() => setSelected({ id: isNcm ? row.id : row.assignmentId, row })} className="rounded-md px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50">
                         View details
