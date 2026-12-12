@@ -66,7 +66,6 @@ export const STATUS_MAP = {
   "Sent for Delivery": "OUT_FOR_DELIVERY",
   "Customer Not Found": "CUSTOMER_NOT_FOUND",
   "Delivery Attempt Failed": "CUSTOMER_NOT_FOUND",
-  Undelivered: "CUSTOMER_NOT_FOUND",
   Dispatched: "IN_TRANSIT",
   "In Transit": "IN_TRANSIT",
   Arrived: "ARRIVED_AT_DESTINATION",

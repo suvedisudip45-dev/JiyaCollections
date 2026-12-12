@@ -3,10 +3,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import { toast } from "react-toastify";
 import { backendUrl } from "../App";
-import { compareDecimalStrings, multiplyDecimalStringByInteger } from "../utils/decimalDisplay";
+import {
+  addDecimalStrings,
+  compareDecimalStrings,
+  multiplyDecimalStringByInteger,
+  subtractDecimalStrings,
+} from "../utils/decimalDisplay";
 
 const requestKey = () => globalThis.crypto?.randomUUID?.() || `goods-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 const money = (value) => Number(value || 0).toLocaleString("en-NP", { maximumFractionDigits: 2 });
+const calculationAmount = (value) => {
+  const amount = String(value ?? "0").trim();
+  if (!/^\d+(?:\.\d{0,2})?$/.test(amount)) return "0";
+  return amount.endsWith(".") ? `${amount}0` : amount;
+};
 const emptyLine = () => ({ productId: "", variantKey: "", quantity: "1", grossAmount: "", vatAmount: "" });
 
 const AdminGoods = ({ token }) => {
@@ -23,11 +33,14 @@ const AdminGoods = ({ token }) => {
   const [supplierVatNumber, setSupplierVatNumber] = useState("");
   const [invoiceEvidenceUrl, setInvoiceEvidenceUrl] = useState("");
   const [vatRate, setVatRate] = useState("");
+  const [landedCostAmount, setLandedCostAmount] = useState("0");
   const [paidAmount, setPaidAmount] = useState("0");
   const [paidFromAccountId, setPaidFromAccountId] = useState("");
   const [draftLine, setDraftLine] = useState(emptyLine());
   const [lines, setLines] = useState([]);
   const [reviewReasons, setReviewReasons] = useState({});
+  const [freightForms, setFreightForms] = useState({});
+  const [submittingFreightId, setSubmittingFreightId] = useState("");
   const purchaseIdempotencyKey = useRef("");
 
   const selectedProduct = products.find((product) => product.id === draftLine.productId);
@@ -35,14 +48,19 @@ const AdminGoods = ({ token }) => {
     `${variant.size}|${variant.color}` === draftLine.variantKey
   ));
   const grossTotal = useMemo(() => lines.reduce(
-    (sum, line) => sum + Number(line.grossAmount || 0),
-    0,
+    (sum, line) => addDecimalStrings(sum, line.grossAmount || "0"),
+    "0",
   ), [lines]);
   const vatTotal = useMemo(() => lines.reduce(
-    (sum, line) => sum + Number(line.vatAmount || 0),
-    0,
+    (sum, line) => addDecimalStrings(sum, line.vatAmount || "0"),
+    "0",
   ), [lines]);
-  const remainingPayable = Math.max(0, grossTotal - Number(paidAmount || 0));
+  const landedCostForCalculation = calculationAmount(landedCostAmount);
+  const paidForCalculation = calculationAmount(paidAmount);
+  const totalPurchaseCost = addDecimalStrings(grossTotal, landedCostForCalculation);
+  const remainingPayable = compareDecimalStrings(totalPurchaseCost, paidForCalculation) > 0
+    ? subtractDecimalStrings(totalPurchaseCost, paidForCalculation)
+    : "0";
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -110,12 +128,17 @@ const AdminGoods = ({ token }) => {
       toast.error("Enter a supplier and add at least one product variant.");
       return;
     }
-    const paid = Number(paidAmount || 0);
-    if (!Number.isFinite(paid) || paid < 0 || paid > grossTotal || (paid > 0 && !paidFromAccountId)) {
+    const paid = String(paidAmount || "0").trim();
+    const landedCost = String(landedCostAmount || "0").trim();
+    const validMoney = /^\d+(?:\.\d{1,2})?$/;
+    if (!validMoney.test(landedCost) || !validMoney.test(paid) ||
+        compareDecimalStrings(paid, totalPurchaseCost) > 0 ||
+        (compareDecimalStrings(paid, "0") > 0 && !paidFromAccountId)) {
       toast.error("Enter a valid upfront payment and select its Treasury account.");
       return;
     }
-    if (vatBill && (!supplierVatNumber || !invoiceNumber || !invoiceEvidenceUrl || !vatRate || vatTotal <= 0)) {
+    if (vatBill && (!supplierVatNumber || !invoiceNumber || !invoiceEvidenceUrl || !vatRate ||
+        compareDecimalStrings(vatTotal, "0") <= 0)) {
       toast.error("A VAT bill requires its supplier VAT number, invoice reference, evidence URL, rate, and line VAT amounts.");
       return;
     }
@@ -130,8 +153,9 @@ const AdminGoods = ({ token }) => {
         supplierVatNumber: supplierVatNumber.trim(),
         invoiceEvidenceUrl: invoiceEvidenceUrl.trim(),
         vatRate: vatBill ? vatRate : null,
-        paidAmount: paid.toFixed(2),
-        paidFromAccountId: paid > 0 ? paidFromAccountId : null,
+        landedCostAmount: landedCost,
+        paidAmount: paid,
+        paidFromAccountId: compareDecimalStrings(paid, "0") > 0 ? paidFromAccountId : null,
         lines: lines.map((line) => ({
           productId: line.productId,
           inventorySkuId: line.inventorySkuId,
@@ -154,6 +178,7 @@ const AdminGoods = ({ token }) => {
       setSupplierVatNumber("");
       setInvoiceEvidenceUrl("");
       setVatRate("");
+      setLandedCostAmount("0");
       setPaidAmount("0");
       setPaidFromAccountId("");
       setLines([]);
@@ -165,6 +190,84 @@ const AdminGoods = ({ token }) => {
       await loadData();
     } finally {
       setSaving(false);
+    }
+  };
+
+  const updateFreightForm = (purchaseId, field, value) => {
+    setFreightForms((current) => ({
+      ...current,
+      [purchaseId]: {
+        carrierName: "",
+        invoiceNumber: "",
+        invoiceEvidenceUrl: "",
+        billDate: new Date().toISOString().slice(0, 10),
+        vatBill: false,
+        supplierVatNumber: "",
+        freightAmount: "",
+        vatAmount: "0",
+        vatRate: "",
+        paidAmount: "0",
+        paidFromAccountId: "",
+        ...current[purchaseId],
+        [field]: value,
+      },
+    }));
+  };
+
+  const submitFreightBill = async (purchase) => {
+    const form = freightForms[purchase.id] || {};
+    if (!form.carrierName?.trim() || !form.invoiceNumber?.trim() || !form.invoiceEvidenceUrl?.trim() ||
+        !form.freightAmount || !form.billDate ||
+        (form.vatBill && (!form.supplierVatNumber || !form.vatRate || compareDecimalStrings(form.vatAmount || "0", "0") <= 0)) ||
+        (compareDecimalStrings(form.paidAmount || "0", "0") > 0 && !form.paidFromAccountId)) {
+      toast.error("Complete the carrier invoice, evidence, freight amount, VAT fields, and Treasury payment.");
+      return;
+    }
+    setSubmittingFreightId(purchase.id);
+    try {
+      await axios.post(`${backendUrl}/api/admin-goods/purchases/${purchase.id}/freight-bills`, {
+        carrierName: form.carrierName.trim(),
+        invoiceNumber: form.invoiceNumber.trim(),
+        invoiceEvidenceUrl: form.invoiceEvidenceUrl.trim(),
+        billDate: form.billDate,
+        vatBill: form.vatBill,
+        supplierVatNumber: form.vatBill ? form.supplierVatNumber.trim() : "",
+        freightAmount: form.freightAmount,
+        vatAmount: form.vatBill ? form.vatAmount : "0",
+        vatRate: form.vatBill ? form.vatRate : "0",
+        paidAmount: form.paidAmount || "0",
+        paidFromAccountId: compareDecimalStrings(form.paidAmount || "0", "0") > 0 ? form.paidFromAccountId : null,
+      }, { headers: { token, "Idempotency-Key": requestKey() } });
+      toast.success("Freight bill, cost true-up, payable, and accounting posted.");
+      setFreightForms((current) => ({ ...current, [purchase.id]: undefined }));
+      await loadData();
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Could not record the freight bill.");
+    } finally {
+      setSubmittingFreightId("");
+    }
+  };
+
+  const reviewFreightVat = async (bill, decision) => {
+    const reason = String(reviewReasons[`freight-${bill.id}`] || "").trim();
+    if (reason.length < 3) {
+      toast.error("Enter a freight VAT review reason of at least 3 characters.");
+      return;
+    }
+    setReviewingId(bill.id);
+    try {
+      await axios.patch(`${backendUrl}/api/admin-goods/freight-bills/${bill.id}/vat-review`, {
+        decision,
+        reason,
+      }, { headers: { token } });
+      toast.success(decision === "APPROVE"
+        ? "Freight input VAT verified and costs adjusted."
+        : "Freight VAT rejected; gross freight cost retained.");
+      await loadData();
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Could not review the freight VAT bill.");
+    } finally {
+      setReviewingId("");
     }
   };
 
@@ -196,10 +299,10 @@ const AdminGoods = ({ token }) => {
       <header className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <h1 className="text-xl font-semibold text-slate-900">Admin Hub goods purchasing</h1>
         <p className="mt-1 text-sm text-slate-600">
-          Record goods-only purchases, inventory cost, upfront Treasury payment, and any supplier payable. Gift purchasing and transfers will be added as a separate flow later.
+          Record goods purchases, capitalized inbound costs, upfront Treasury payment, and any supplier payable. Gift purchasing and transfers use separate workflows.
         </p>
         <p className="mt-2 text-xs text-slate-500">
-          Catalog descriptions and selling details remain managed in <a className="font-semibold text-blue-700 underline" href="/list">Product Catalog</a>. A VAT-bill purchase is held out of transferable stock until its invoice is reviewed.
+          Catalog descriptions and selling details remain managed in <a className="font-semibold text-blue-700 underline" href="/list">Product Catalog</a>. Unpublished products can be purchased but cannot be transferred until published. A VAT-bill purchase is held out of transferable stock until its invoice is reviewed.
         </p>
       </header>
 
@@ -227,7 +330,7 @@ const AdminGoods = ({ token }) => {
               Catalog product
               <select value={draftLine.productId} onChange={(event) => setDraftLine({ ...emptyLine(), productId: event.target.value })} required className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
                 <option value="">Select product</option>
-                {products.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}
+                {products.map((product) => <option key={product.id} value={product.id}>{product.name}{product.published ? "" : " · unpublished"}</option>)}
               </select>
             </label>
             <label className="text-xs font-medium text-slate-600 md:col-span-1">
@@ -299,9 +402,12 @@ const AdminGoods = ({ token }) => {
           </div>
         )}
 
-        <div className="grid gap-3 md:grid-cols-3">
+        <div className="grid gap-3 md:grid-cols-4">
+          <label className="text-sm font-medium text-slate-700">Inbound freight / customs (NPR)
+            <input type="number" min="0" step="0.01" value={landedCostAmount} onChange={(event) => setLandedCostAmount(event.target.value)} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2" />
+          </label>
           <label className="text-sm font-medium text-slate-700">Upfront payment (NPR)
-            <input type="number" min="0" max={grossTotal || undefined} step="0.01" value={paidAmount} onChange={(event) => setPaidAmount(event.target.value)} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2" />
+            <input type="number" min="0" max={Number(totalPurchaseCost) || undefined} step="0.01" value={paidAmount} onChange={(event) => setPaidAmount(event.target.value)} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2" />
           </label>
           <label className="text-sm font-medium text-slate-700">Paid from Treasury
             <select value={paidFromAccountId} onChange={(event) => setPaidFromAccountId(event.target.value)} disabled={Number(paidAmount) <= 0} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 disabled:bg-slate-50">
@@ -309,12 +415,15 @@ const AdminGoods = ({ token }) => {
               {treasuryAccounts.map((account) => <option key={account.id} value={account.id}>{account.accountName} · available Rs {money(Number(account.currentBalance) - Number(account.reservedBalance))}</option>)}
             </select>
           </label>
-          <div className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
+          <div className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700 md:col-span-2">
             <p>Gross purchase: <strong>Rs {money(grossTotal)}</strong></p>
+            <p>Landed cost: <strong>Rs {money(landedCostForCalculation)}</strong></p>
+            <p>Total purchase cost: <strong>Rs {money(totalPurchaseCost)}</strong></p>
             <p>Input VAT pending: <strong>Rs {money(vatTotal)}</strong></p>
             <p>Remaining payable: <strong>Rs {money(remainingPayable)}</strong></p>
           </div>
         </div>
+        <p className="text-xs text-slate-500">Landed cost is allocated across variants by net goods cost and capitalized in inventory. Enter only non-VAT landed costs included on this supplier bill; separately billed freight or freight VAT is not supported here.</p>
         <button type="submit" disabled={saving || loading || !lines.length} className="rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">
           {saving ? "Recording..." : "Receive goods and post purchase"}
         </button>
@@ -330,7 +439,7 @@ const AdminGoods = ({ token }) => {
               <div>
                 <h3 className="font-semibold text-slate-900">{purchase.supplierName} · {purchase.invoiceNumber || purchase.id.slice(-8)}</h3>
                 <p className="mt-1 text-xs text-slate-500">{new Date(purchase.purchaseDate).toLocaleDateString()} · {purchase.lines.length} SKU lines · {purchase.stockLocation?.kind?.replaceAll("_", " ")}</p>
-                <p className="mt-1 text-sm text-slate-700">Gross Rs {money(purchase.grossAmount)} · paid Rs {money(purchase.paidAmount)} · payable Rs {money(purchase.payableAmount)}</p>
+                <p className="mt-1 text-sm text-slate-700">Goods Rs {money(purchase.grossAmount)} · landed Rs {money(purchase.landedCostAmount)} · total Rs {money(Number(purchase.grossAmount) + Number(purchase.landedCostAmount))} · paid Rs {money(purchase.paidAmount)} · payable Rs {money(purchase.payableAmount)}</p>
                 {purchase.journalEntryId && <p className="text-xs text-slate-500">Journal: {purchase.journalEntryId}</p>}
               </div>
               <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${purchase.vatStatus === "PENDING_REVIEW" ? "bg-amber-100 text-amber-900" : purchase.vatStatus === "VERIFIED" ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-700"}`}>
@@ -344,6 +453,54 @@ const AdminGoods = ({ token }) => {
                 <button type="button" disabled={reviewingId === purchase.id} onClick={() => reviewVat(purchase, "REJECT")} className="rounded-lg border border-rose-300 px-3 py-2 text-sm font-semibold text-rose-700 disabled:opacity-50">Reject claim</button>
               </div>
             )}
+            <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <h4 className="text-sm font-semibold text-slate-800">Separate carrier freight / customs bill</h4>
+              <p className="mt-1 text-xs text-slate-500">Supports a bill received after goods; base freight adjusts consumed COGS and remaining/transferred inventory, with an audit trail.</p>
+              <div className="mt-3 grid gap-2 md:grid-cols-4">
+                {["carrierName", "invoiceNumber", "invoiceEvidenceUrl", "freightAmount"].map((field) => (
+                  <input
+                    key={field}
+                    type={field === "freightAmount" ? "number" : "text"}
+                    min={field === "freightAmount" ? "0.01" : undefined}
+                    step={field === "freightAmount" ? "0.01" : undefined}
+                    value={freightForms[purchase.id]?.[field] || ""}
+                    onChange={(event) => updateFreightForm(purchase.id, field, event.target.value)}
+                    placeholder={{ carrierName: "Carrier", invoiceNumber: "Carrier invoice", invoiceEvidenceUrl: "Evidence URL", freightAmount: "Freight amount" }[field]}
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                ))}
+                <input type="date" value={freightForms[purchase.id]?.billDate || new Date().toISOString().slice(0, 10)} onChange={(event) => updateFreightForm(purchase.id, "billDate", event.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                <label className="flex items-center gap-2 text-sm text-slate-700">
+                  <input type="checkbox" checked={Boolean(freightForms[purchase.id]?.vatBill)} onChange={(event) => updateFreightForm(purchase.id, "vatBill", event.target.checked)} />
+                  VAT bill
+                </label>
+                {freightForms[purchase.id]?.vatBill && (
+                  <>
+                    <input inputMode="numeric" maxLength={9} value={freightForms[purchase.id]?.supplierVatNumber || ""} onChange={(event) => updateFreightForm(purchase.id, "supplierVatNumber", event.target.value)} placeholder="Carrier 9-digit VAT" className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                    <input type="number" min="0.01" step="0.01" value={freightForms[purchase.id]?.vatRate || ""} onChange={(event) => updateFreightForm(purchase.id, "vatRate", event.target.value)} placeholder="VAT rate %" className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                    <input type="number" min="0" step="0.01" value={freightForms[purchase.id]?.vatAmount || "0"} onChange={(event) => updateFreightForm(purchase.id, "vatAmount", event.target.value)} placeholder="VAT amount" className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                  </>
+                )}
+                <input type="number" min="0" step="0.01" value={freightForms[purchase.id]?.paidAmount || "0"} onChange={(event) => updateFreightForm(purchase.id, "paidAmount", event.target.value)} placeholder="Upfront payment" className="rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                <select value={freightForms[purchase.id]?.paidFromAccountId || ""} onChange={(event) => updateFreightForm(purchase.id, "paidFromAccountId", event.target.value)} disabled={compareDecimalStrings(freightForms[purchase.id]?.paidAmount || "0", "0") <= 0} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
+                  <option value="">Paid from Treasury</option>
+                  {treasuryAccounts.map((account) => <option key={account.id} value={account.id}>{account.accountName}</option>)}
+                </select>
+                <button type="button" disabled={submittingFreightId === purchase.id} onClick={() => submitFreightBill(purchase)} className="rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">{submittingFreightId === purchase.id ? "Posting..." : "Record freight bill"}</button>
+              </div>
+              {(purchase.inboundFreightBills || []).map((bill) => (
+                <div key={bill.id} className="mt-3 rounded-md border border-slate-200 bg-white p-3 text-xs text-slate-600">
+                  <p>{bill.carrierName} · {bill.invoiceNumber} · Rs {money(bill.grossAmount)} · VAT {bill.vatStatus.replaceAll("_", " ")}</p>
+                  {bill.vatStatus === "PENDING_REVIEW" && (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <input value={reviewReasons[`freight-${bill.id}`] || ""} onChange={(event) => setReviewReasons((current) => ({ ...current, [`freight-${bill.id}`]: event.target.value }))} placeholder="Freight VAT review reason" className="min-w-60 flex-1 rounded-lg border border-slate-300 px-2 py-1.5" />
+                      <button type="button" onClick={() => reviewFreightVat(bill, "APPROVE")} className="rounded-md bg-emerald-700 px-2 py-1.5 font-semibold text-white">Verify</button>
+                      <button type="button" onClick={() => reviewFreightVat(bill, "REJECT")} className="rounded-md border border-rose-300 px-2 py-1.5 font-semibold text-rose-700">Reject</button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
           </article>
         ))}
       </section>

@@ -4,7 +4,10 @@ import { createNotificationInTransaction } from "../notifications/notificationSe
 import { loadNotificationConfig } from "../notifications/config.js";
 import { encryptNotificationText } from "../utils/secureNotificationPayload.js";
 import { accountingDecimal, quantizeNprAmount } from "./accountingDecimal.js";
-import { pricingSnapshotAmounts } from "./checkoutPricingService.js";
+import {
+  effectiveOrderPricingSnapshot,
+  pricingSnapshotAmounts,
+} from "./checkoutPricingService.js";
 import { generateSecureOtp, loadOtpConfig } from "./otpService.js";
 import { TOO_MANY_REQUESTS_MESSAGE } from "../utils/rateLimitMessage.js";
 
@@ -30,10 +33,11 @@ const parseAddress = (address) => {
 
 export const formatCollectionAmount = (order) => {
   try {
-    const amount = accountingDecimal(
-      pricingSnapshotAmounts(order).finalPayableTotal,
-      "Order amount",
-    );
+    const amounts = pricingSnapshotAmounts(order);
+    const finalPayableTotal = accountingDecimal(amounts.finalPayableTotal, "Order amount");
+    const amount = effectiveOrderPricingSnapshot(order)
+      ? finalPayableTotal
+      : finalPayableTotal.plus(accountingDecimal(amounts.deliveryFee || "0", "Delivery fee"));
     if (amount.isNegative()) {
       throw fail("The order collection amount is invalid.", 409, "INVALID_COLLECTION_AMOUNT");
     }

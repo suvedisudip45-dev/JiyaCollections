@@ -18,6 +18,34 @@ const resolveUnitAmount = (snapshot, acceptedRate, legacyFallback = 0) =>
   asAmount(snapshot) || asAmount(acceptedRate) || asAmount(legacyFallback);
 
 const roundMoney = (value) => Number(value.toFixed(2));
+const finiteAmount = (value) => {
+  const amount = Number(value);
+  return Number.isFinite(amount) ? amount : 0;
+};
+
+export const calculatePostedProfitability = (postedAccounting = {}) => {
+  const income = postedAccounting.incomeStatement || {};
+  const netRevenue = finiteAmount(income.netRevenue);
+  const grossProfit = finiteAmount(income.grossProfit);
+  const netProfitBeforeTax = finiteAmount(income.netProfitBeforeTax);
+  const grossProfitMargin = netRevenue > 0 ? Number(((grossProfit / netRevenue) * 100).toFixed(1)) : 0;
+  const netProfitMargin = netRevenue > 0 ? Number(((netProfitBeforeTax / netRevenue) * 100).toFixed(1)) : 0;
+  const operatingProfitEBITDA = netProfitBeforeTax +
+    finiteAmount(income.depreciationExpense) +
+    finiteAmount(income.fixedAssetDisposalLoss) +
+    finiteAmount(income.loanInterestExpense) +
+    finiteAmount(income.bankCharges) -
+    finiteAmount(income.otherIncome);
+
+  return {
+    basis: postedAccounting.basis || "POSTED_JOURNALS",
+    grossProfit,
+    grossProfitMargin,
+    operatingProfitEBITDA: roundMoney(operatingProfitEBITDA),
+    netProfitBeforeTax,
+    netProfitMargin,
+  };
+};
 
 export const calculateFinancialDashboardRevenue = ({ orders = [], customerReturns = [] } = {}) => {
   const grossRevenueIncVat = orders.reduce((total, order) => total + Number(order.amount || 0), 0);
@@ -226,11 +254,12 @@ export const calculateInventoryValuationAtCost = ({
 export const calculateManufacturerLogisticsExpenseDetails = ({ shipments = [] } = {}) => {
   const seen = new Set();
   const details = shipments.flatMap((shipment) => {
+    const isAdminNcmFreight = shipment?.accountingSource === "ADMIN_STOCK_TRANSFER_NCM_FREIGHT";
     if (
       !shipment?.id ||
       seen.has(shipment.id) ||
       !shipment.dispatchedAt ||
-      String(shipment.bookingMode || "").toUpperCase() !== "MANUAL"
+      (!isAdminNcmFreight && String(shipment.bookingMode || "").toUpperCase() !== "MANUAL")
     ) return [];
     seen.add(shipment.id);
 
@@ -240,17 +269,19 @@ export const calculateManufacturerLogisticsExpenseDetails = ({ shipments = [] } 
       id: shipment.id,
       date: shipment.dispatchedAt || null,
       transferId: shipment.stockTransferId || shipment.stockTransfer?.id || null,
-      title: "Transportation and logistics - manufacturer to distributor",
-      category: "LOCAL_MANUFACTURER_TO_DISTRIBUTOR",
+      title: isAdminNcmFreight
+        ? "Admin Hub NCM stock-transfer freight"
+        : "Transportation and logistics - manufacturer to distributor",
+      category: isAdminNcmFreight ? "ADMIN_NCM_STOCK_TRANSFER" : "LOCAL_MANUFACTURER_TO_DISTRIBUTOR",
       amount: roundMoney(amount),
       paidAmount: roundMoney(Math.min(amount, asAmount(shipment.freightPaidAmount))),
       outstandingAmount: roundMoney(Math.max(0, amount - Math.min(amount, asAmount(shipment.freightPaidAmount)))),
-      vendorName: shipment.deliveryPartner || "Local delivery company not recorded",
+      vendorName: isAdminNcmFreight ? "Nepal Can Move (NCM)" : shipment.deliveryPartner || "Local delivery company not recorded",
       trackingNumber: shipment.trackingNumber || shipment.externalReference || null,
       manufacturerName: shipment.stockTransfer?.manufacturer?.name || null,
       distributorName: shipment.stockTransfer?.distributor?.name || null,
       paymentStatus: shipment.freightSettlementStatus || null,
-      source: "Dispatched local stock-transfer shipment",
+      source: isAdminNcmFreight ? "Confirmed NCM delivery bill" : "Dispatched local stock-transfer shipment",
     }];
   });
 

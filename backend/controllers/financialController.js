@@ -20,6 +20,7 @@ import {
   runFixedAssetDepreciationBatch,
 } from "../services/fixedAssetDepreciationService.js";
 import {
+  calculatePostedProfitability,
   calculateFinancialDashboardRevenue,
   calculateFinancialDashboardProductCosts,
   calculateInventoryValuationAtCost,
@@ -566,6 +567,7 @@ export const getFinancialAnalyticsDashboard = async (req, res) => {
       payables,
       receivables,
       localLogisticsShipments,
+      ncmFreightBills,
     ] = await Promise.all([
       prisma.order.findMany({
         where: {
@@ -627,7 +629,52 @@ export const getFinancialAnalyticsDashboard = async (req, res) => {
           },
         },
       }),
+      prisma.accountingDocument.findMany({
+        where: {
+          sourceType: "ADMIN_STOCK_TRANSFER_NCM_FREIGHT",
+          side: "PAYABLE",
+          documentType: "BILL",
+          issueDate: { gte: startDate, lte: endDate },
+        },
+        select: { sourceId: true, originalAmount: true, issueDate: true },
+      }),
     ]);
+    const ncmFreightShipmentIds = [...new Set(ncmFreightBills.map((bill) => bill.sourceId).filter(Boolean))];
+    const ncmFreightShipments = ncmFreightShipmentIds.length
+      ? await prisma.stockTransferShipment.findMany({
+        where: { id: { in: ncmFreightShipmentIds } },
+        select: {
+          id: true,
+          stockTransferId: true,
+          trackingNumber: true,
+          externalReference: true,
+          freightSettlementStatus: true,
+          freightPaidAmount: true,
+          stockTransfer: {
+            select: {
+              id: true,
+              manufacturer: { select: { name: true } },
+              distributor: { select: { name: true } },
+            },
+          },
+        },
+      })
+      : [];
+    const ncmFreightShipmentsById = new Map(ncmFreightShipments.map((shipment) => [shipment.id, shipment]));
+    const confirmedNcmFreightShipments = ncmFreightBills.map((bill) => {
+      const shipment = ncmFreightShipmentsById.get(bill.sourceId) || {};
+      return {
+        ...shipment,
+        id: bill.sourceId,
+        bookingMode: "NCM",
+        accountingSource: "ADMIN_STOCK_TRANSFER_NCM_FREIGHT",
+        freightCharge: bill.originalAmount,
+        dispatchedAt: bill.issueDate,
+        deliveryPartner: "Nepal Can Move (NCM)",
+        freightSettlementStatus: shipment.freightSettlementStatus || "PENDING_ADMIN_SETTLEMENT",
+        freightPaidAmount: shipment.freightPaidAmount || 0,
+      };
+    });
 
     const orderedProductIds = [...new Set(orders.flatMap((order) =>
       parseOrderItems(order.items)
@@ -677,7 +724,7 @@ export const getFinancialAnalyticsDashboard = async (req, res) => {
       products,
     });
     const localLogisticsExpenses = calculateManufacturerLogisticsExpenseDetails({
-      shipments: localLogisticsShipments,
+      shipments: [...localLogisticsShipments, ...confirmedNcmFreightShipments],
     });
     const periodDirectCOGS = productCosts.directCOGS;
     const deliveryAndOtherOverheads = localLogisticsExpenses.total;
@@ -755,15 +802,14 @@ export const getFinancialAnalyticsDashboard = async (req, res) => {
       }
     });
 
-    // Profitability Metrics
-    // Gross Profit = Net Taxable Revenue - Net Taxable COGS
-    const grossProfit = Number((taxableRevenue - recognizedProductCOGS).toFixed(2));
-    const grossProfitMargin = taxableRevenue > 0 ? Number(((grossProfit / taxableRevenue) * 100).toFixed(1)) : 0;
-    
-    // Net Operating Profit (EBITDA) = Gross Profit - Operating Expenses
-    const operatingProfitEBITDA = Number((grossProfit - totalOperatingExpenses).toFixed(2));
-    const netProfitBeforeTax = Number((operatingProfitEBITDA - monthlyDepreciation - damagedAssetLoss).toFixed(2));
-    const netProfitMargin = taxableRevenue > 0 ? Number(((netProfitBeforeTax / taxableRevenue) * 100).toFixed(1)) : 0;
+    const profitability = calculatePostedProfitability(postedAccounting);
+    const {
+      grossProfit,
+      grossProfitMargin,
+      operatingProfitEBITDA,
+      netProfitBeforeTax,
+      netProfitMargin,
+    } = profitability;
 
     // Break-even Analysis (BEP)
     const totalContributionMargin = Math.max(0, taxableRevenue - totalVariableCosts);
@@ -834,6 +880,8 @@ export const getFinancialAnalyticsDashboard = async (req, res) => {
         },
         costsAndExpenses: {
           directCOGS: periodDirectCOGS,
+          directCOGSBasis: "OPERATIONAL_COST_LAYER_ESTIMATE",
+          reportedCOGS: Number(postedAccounting.incomeStatement.totalCogs || 0),
           deliveryAndOtherOverheads,
           details: {
             productCOGS: productCosts.details.productCOGS,
@@ -854,6 +902,7 @@ export const getFinancialAnalyticsDashboard = async (req, res) => {
           damagedAssetLoss,
         },
         profitability: {
+          basis: profitability.basis,
           grossProfit,
           grossProfitMargin,
           operatingProfitEBITDA,
@@ -4319,6 +4368,33 @@ const finalizeAccountPayablePayout = async (tx, payout, actorId) => {
   if (claimed.count !== 1) {
     throw Object.assign(new Error("Payable changed during payout confirmation."), { statusCode: 409, code: "PAYABLE_CONCURRENCY_CONFLICT" });
   }
+  if (["ADMIN_STOCK_TRANSFER_FREIGHT", "ADMIN_STOCK_TRANSFER_NCM_FREIGHT"].includes(payable.referenceType)) {
+    const shipment = await tx.stockTransferShipment.findUnique({
+      where: { id: payable.referenceId },
+      select: { id: true, freightCharge: true },
+    });
+    if (!shipment || shipment.freightCharge === null) {
+      throw Object.assign(new Error("The stock-transfer freight record linked to this payable is missing."), {
+        statusCode: 409,
+        code: "STOCK_TRANSFER_FREIGHT_LINK_MISSING",
+      });
+    }
+    const freightCharge = new Prisma.Decimal(String(shipment.freightCharge));
+    const settledFreightAmount = nextStatus === "SETTLED"
+      ? freightCharge
+      : Prisma.Decimal.min(nextPaid, freightCharge);
+    await tx.stockTransferShipment.update({
+      where: { id: shipment.id },
+      data: {
+        freightPaidAmount: settledFreightAmount,
+        freightSettlementStatus: nextStatus === "SETTLED"
+          ? "SETTLED"
+          : nextPaid.greaterThan(0)
+            ? "PARTIALLY_SETTLED"
+            : "PENDING_ADMIN_SETTLEMENT",
+      },
+    });
+  }
   await tx.cashTransaction.create({
     data: {
       idempotencyKey: payout.idempotencyKey,
@@ -4351,6 +4427,7 @@ const finalizeAccountPayablePayout = async (tx, payout, actorId) => {
       ["ADMIN_GOODS_PURCHASE", "ADMIN_GOODS_PURCHASE"],
       ["ADMIN_GIFT_PURCHASE", "ADMIN_GIFT_PURCHASE"],
       ["ADMIN_STOCK_TRANSFER_FREIGHT", "ADMIN_STOCK_TRANSFER_FREIGHT"],
+      ["ADMIN_STOCK_TRANSFER_NCM_FREIGHT", "ADMIN_STOCK_TRANSFER_NCM_FREIGHT"],
       ["EXPENSE", "OPERATING_EXPENSE"],
     ]);
     const billSourceType = billSourceTypeByReferenceType.get(payable.referenceType) || "OPERATING_EXPENSE";

@@ -5,6 +5,8 @@ import {
   listAdminGoodsPurchases,
   listAdminGoodsTreasuryAccounts,
   reviewAdminGoodsPurchaseVat,
+  createAdminGoodsInboundFreightBill,
+  reviewAdminGoodsInboundFreightVat,
 } from "../controllers/adminGoodsController.js";
 import { authenticate, authorize } from "../middleware/unifiedAuth.js";
 
@@ -55,6 +57,21 @@ adminGoodsRouter.patch(
   requireAdminRole,
   authorize("finance:tax_configure"),
   reviewAdminGoodsPurchaseVat,
+);
+adminGoodsRouter.post(
+  "/purchases/:id/freight-bills",
+  authenticate,
+  requireAdminRole,
+  authorize("finance:payable_create"),
+  authorize("transfer:admin_review"),
+  createAdminGoodsInboundFreightBill,
+);
+adminGoodsRouter.patch(
+  "/freight-bills/:billId/vat-review",
+  authenticate,
+  requireAdminRole,
+  authorize("finance:tax_configure"),
+  reviewAdminGoodsInboundFreightVat,
 );
 
 export default adminGoodsRouter;

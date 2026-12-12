@@ -11,6 +11,7 @@ import {
   normalizeAdminGiftPurchaseInput,
   validateAdminGiftPurchaseVatApproval,
 } from "../services/adminGiftPurchaseService.js";
+import { isDuplicateAdminPurchaseInvoice } from "../services/adminPurchaseInvoiceService.js";
 
 const errorResponse = (res, error, action) => {
   console.error(`${action} error:`, error);
@@ -171,21 +172,22 @@ export const createAdminGiftPurchase = async (req, res) => {
         return { purchase: replay, replayed: true };
       }
 
-      if (normalized.vatBill) {
-        const [goodsInvoice, giftInvoice] = await Promise.all([
-          tx.adminGoodsPurchase.findFirst({
-            where: { supplierVatNumber: normalized.supplierVatNumber, invoiceNumber: normalized.invoiceNumber, vatStatus: { in: ["PENDING_REVIEW", "VERIFIED"] } },
-            select: { id: true },
+      if (normalized.invoiceNumber) {
+        const [goodsInvoices, giftInvoices] = await Promise.all([
+          tx.adminGoodsPurchase.findMany({
+            where: { invoiceNumber: normalized.invoiceNumber },
+            select: { id: true, invoiceNumber: true, supplierName: true, supplierVatNumber: true },
           }),
-          tx.adminGiftPurchase.findFirst({
-            where: { supplierVatNumber: normalized.supplierVatNumber, invoiceNumber: normalized.invoiceNumber, vatStatus: { in: ["PENDING_REVIEW", "VERIFIED"] } },
-            select: { id: true },
+          tx.adminGiftPurchase.findMany({
+            where: { invoiceNumber: normalized.invoiceNumber },
+            select: { id: true, invoiceNumber: true, supplierName: true, supplierVatNumber: true },
           }),
         ]);
-        if (goodsInvoice || giftInvoice) {
-          throw Object.assign(new Error("This supplier VAT number and invoice reference are already recorded."), {
+        if ([...goodsInvoices, ...giftInvoices]
+          .some((existing) => isDuplicateAdminPurchaseInvoice(existing, normalized))) {
+          throw Object.assign(new Error("This supplier and invoice reference are already recorded for an Admin purchase."), {
             statusCode: 409,
-            code: "DUPLICATE_PURCHASE_VAT_INVOICE",
+            code: "DUPLICATE_PURCHASE_INVOICE",
           });
         }
       }
@@ -479,20 +481,21 @@ export const reviewAdminGiftPurchaseVat = async (req, res) => {
             code: "BUYER_NOT_VAT_REGISTERED_ON_PURCHASE_DATE",
           });
         }
-        const [goodsInvoice, giftInvoice] = await Promise.all([
-          tx.adminGoodsPurchase.findFirst({
-            where: { id: { not: current.id }, supplierVatNumber: current.supplierVatNumber, invoiceNumber: current.invoiceNumber, vatStatus: { in: ["PENDING_REVIEW", "VERIFIED"] } },
-            select: { id: true },
+        const [goodsInvoices, giftInvoices] = await Promise.all([
+          tx.adminGoodsPurchase.findMany({
+            where: { invoiceNumber: current.invoiceNumber },
+            select: { id: true, invoiceNumber: true, supplierName: true, supplierVatNumber: true },
           }),
-          tx.adminGiftPurchase.findFirst({
-            where: { id: { not: current.id }, supplierVatNumber: current.supplierVatNumber, invoiceNumber: current.invoiceNumber, vatStatus: { in: ["PENDING_REVIEW", "VERIFIED"] } },
-            select: { id: true },
+          tx.adminGiftPurchase.findMany({
+            where: { invoiceNumber: current.invoiceNumber, id: { not: current.id } },
+            select: { id: true, invoiceNumber: true, supplierName: true, supplierVatNumber: true },
           }),
         ]);
-        if (goodsInvoice || giftInvoice) {
-          throw Object.assign(new Error("This supplier VAT number and invoice reference are already recorded."), {
+        if ([...goodsInvoices, ...giftInvoices]
+          .some((existing) => isDuplicateAdminPurchaseInvoice(existing, current))) {
+          throw Object.assign(new Error("This supplier and invoice reference are already recorded for an Admin purchase."), {
             statusCode: 409,
-            code: "DUPLICATE_PURCHASE_VAT_INVOICE",
+            code: "DUPLICATE_PURCHASE_INVOICE",
           });
         }
         const journal = await postJournalEntry({

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  calculatePostedProfitability,
   calculateFinancialDashboardRevenue,
   calculateAllocatedProductionOverhead,
   calculateFinancialDashboardProductCosts,
@@ -9,6 +10,42 @@ import {
   calculateProductFixedOverheadPerSoldUnit,
   countPurchaseTransactions,
 } from "../services/financialDashboardCosting.js";
+
+test("reported dashboard profitability uses posted journals, not operational cost estimates", () => {
+  assert.deepEqual(calculatePostedProfitability({
+    basis: "POSTED_JOURNALS",
+    incomeStatement: {
+      netRevenue: 1000,
+      totalCogs: 650,
+      grossProfit: 350,
+      totalOperatingExpenses: 120,
+      depreciationExpense: 20,
+      fixedAssetDisposalLoss: 5,
+      otherIncome: 10,
+      loanInterestExpense: 15,
+      bankCharges: 2,
+      netProfitBeforeTax: 188,
+    },
+  }), {
+    basis: "POSTED_JOURNALS",
+    grossProfit: 350,
+    grossProfitMargin: 35,
+    operatingProfitEBITDA: 220,
+    netProfitBeforeTax: 188,
+    netProfitMargin: 18.8,
+  });
+  assert.deepEqual(calculatePostedProfitability({
+    basis: "POSTED_JOURNALS",
+    incomeStatement: { netRevenue: 0, grossProfit: -10, netProfitBeforeTax: -10 },
+  }), {
+    basis: "POSTED_JOURNALS",
+    grossProfit: -10,
+    grossProfitMargin: 0,
+    operatingProfitEBITDA: -10,
+    netProfitBeforeTax: -10,
+    netProfitMargin: 0,
+  });
+});
 
 test("dashboard revenue subtracts completed customer refunds from gross period revenue", () => {
   assert.deepEqual(calculateFinancialDashboardRevenue({
@@ -261,6 +298,36 @@ test("local manufacturer-to-distributor freight is counted once per dispatched s
     paymentStatus: null,
     source: "Dispatched local stock-transfer shipment",
   }]);
+});
+
+test("Admin NCM freight detail requires an actual confirmed-delivery bill", () => {
+  const result = calculateManufacturerLogisticsExpenseDetails({
+    shipments: [
+      {
+        id: "ncm-unconfirmed",
+        bookingMode: "NCM",
+        dispatchedAt: new Date("2025-10-15T10:00:00Z"),
+        freightCharge: "700.00",
+      },
+      {
+        id: "ncm-confirmed",
+        bookingMode: "NCM",
+        accountingSource: "ADMIN_STOCK_TRANSFER_NCM_FREIGHT",
+        dispatchedAt: new Date("2025-10-15T10:00:00Z"),
+        freightCharge: "500.00",
+        freightPaidAmount: "200.00",
+        stockTransferId: "transfer-1",
+        stockTransfer: { distributor: { name: "Distributor One" } },
+      },
+    ],
+  });
+
+  assert.equal(result.total, 500);
+  assert.equal(result.details.length, 1);
+  assert.equal(result.details[0].category, "ADMIN_NCM_STOCK_TRANSFER");
+  assert.equal(result.details[0].paidAmount, 200);
+  assert.equal(result.details[0].outstandingAmount, 300);
+  assert.equal(result.details[0].vendorName, "Nepal Can Move (NCM)");
 });
 
 test("inventory valuation uses on-hand platform balances and layer COGS without double counting transfers", () => {

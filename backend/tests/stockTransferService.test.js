@@ -24,6 +24,8 @@ import {
   normalizeLocalFreightContactPhone,
   planCostLayerAllocations,
   planReceivedCostLayerAllocations,
+  planTransferReceiptCostAllocations,
+  shouldAccrueAdminNcmTransferFreight,
   remainingApprovedQuantity,
   validateTransferRequestAvailability,
   normalizeDispatchRequestLines,
@@ -973,6 +975,54 @@ test("partial distributor receipts map accepted units to dispatched cost layers 
   assert.deepEqual(planReceivedCostLayerAllocations(layers, 1), {
     allocations: [{ costLayerId: "layer-1", quantity: 1 }],
     uncostedQuantity: 0,
+  });
+
+  test("good, damaged, and missing receipts retain their sequential dispatched cost-layer provenance", () => {
+    const layers = [
+      { costLayerId: "layer-1", quantity: 2 },
+      { costLayerId: "layer-2", quantity: 3 },
+    ];
+    assert.deepEqual(planTransferReceiptCostAllocations(layers, {
+      good: 1,
+      damaged: 1,
+      missing: 1,
+    }), {
+      good: { allocations: [{ costLayerId: "layer-1", quantity: 1 }], uncostedQuantity: 0 },
+      damaged: { allocations: [{ costLayerId: "layer-1", quantity: 1 }], uncostedQuantity: 0 },
+      missing: { allocations: [{ costLayerId: "layer-2", quantity: 1 }], uncostedQuantity: 0 },
+    });
+
+    test("Admin NCM freight accrues only for an actual charge after confirmed delivery", () => {
+      assert.equal(shouldAccrueAdminNcmTransferFreight({
+        transferKind: "ADMIN_TO_DISTRIBUTOR",
+        ncmStatus: "Delivered",
+        deliveryCharge: 0,
+      }), true);
+      assert.equal(shouldAccrueAdminNcmTransferFreight({
+        transferKind: "ADMIN_TO_DISTRIBUTOR",
+        ncmStatus: "IN_TRANSIT",
+        deliveryCharge: 500,
+      }), false);
+      assert.equal(shouldAccrueAdminNcmTransferFreight({
+        transferKind: "MANUFACTURER_TO_DISTRIBUTOR",
+        ncmStatus: "DELIVERED",
+        deliveryCharge: 500,
+      }), false);
+      assert.equal(shouldAccrueAdminNcmTransferFreight({
+        transferKind: "ADMIN_TO_DISTRIBUTOR",
+        ncmStatus: "DELIVERED",
+        deliveryCharge: null,
+      }), false);
+    });
+    assert.deepEqual(planTransferReceiptCostAllocations(layers, {
+      good: 1,
+      damaged: 0,
+      missing: 0,
+    }, 3), {
+      good: { allocations: [{ costLayerId: "layer-2", quantity: 1 }], uncostedQuantity: 0 },
+      damaged: { allocations: [], uncostedQuantity: 0 },
+      missing: { allocations: [], uncostedQuantity: 0 },
+    });
   });
   assert.deepEqual(planReceivedCostLayerAllocations(layers, 2, 1), {
     allocations: [

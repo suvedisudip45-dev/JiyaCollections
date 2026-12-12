@@ -129,7 +129,7 @@ const CogsCalculator = ({ token }) => {
     if (marginFilter === "HEALTHY") return p.avgMarginPercentage >= 45;
     if (marginFilter === "MODERATE") return p.avgMarginPercentage >= 25 && p.avgMarginPercentage < 45;
     if (marginFilter === "LOW") return p.avgMarginPercentage > 0 && p.avgMarginPercentage < 25;
-    if (marginFilter === "UNSET") return p.avgAgreedCost === 0;
+    if (marginFilter === "UNSET") return p.avgAgreedCost === 0 && p.avgAdminPurchaseCost === 0;
 
     return true;
   });
@@ -141,10 +141,10 @@ const CogsCalculator = ({ token }) => {
         <div>
           <h1 className="text-xl sm:text-2xl font-black text-slate-900 flex items-center gap-2">
             <DollarSign className="w-6 h-6 text-emerald-600" />
-            Manufacturer Supply Cost Quotes &amp; Indicative Margins
+            Supply Costs, Purchase COGS &amp; Indicative Margins
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Compares proposed or approved manufacturer supply costs with catalog selling prices. These are indicative price margins, not posted COGS, realized profit, or inventory valuation.
+            Manufacturer quotes and actual Admin Hub purchase costs are shown separately. Purchase cost is weighted per unit from recorded cost layers; indicative margins are not posted COGS or realized profit.
           </p>
         </div>
 
@@ -394,6 +394,22 @@ const CogsCalculator = ({ token }) => {
                             <span className="font-bold text-slate-700 text-sm">
                               {hasAgreedCost ? `${currency}${product.avgAgreedCost}` : "Pending"}
                             </span>
+                          </div>
+
+                          <div title="Weighted-average unit cost from Admin Hub purchase cost layers">
+                            <span className="text-slate-400 block text-[10px] uppercase font-bold">
+                              Actual Purchase Cost / Unit
+                            </span>
+                            <span className="font-bold text-indigo-700 text-sm">
+                              {product.avgAdminPurchaseCost > 0
+                                ? `${currency}${product.avgAdminPurchaseCost.toFixed(2)}`
+                                : "—"}
+                            </span>
+                            {product.adminPurchaseUnits > 0 && (
+                              <span className="block text-[9px] text-slate-400">
+                                {currency}{product.totalAdminPurchaseCost.toLocaleString()} recorded across {product.adminPurchaseUnits} units
+                              </span>
+                            )}
                           </div>
 
                           {/* Profit Margin Amount */}

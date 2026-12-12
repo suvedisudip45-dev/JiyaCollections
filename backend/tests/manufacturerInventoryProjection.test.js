@@ -94,13 +94,14 @@ test('buildAdminInventoryItem does not report negative available stock for incon
   assert.equal(result.availableQty, 0);
 });
 
-test('getAllInventory returns per-SKU ledger rows for manufacturer and distributor hubs', async (t) => {
+test('getAllInventory returns per-SKU ledger rows for manufacturer, distributor, and Admin Hub locations', async (t) => {
   stubMethod(t, prisma, '$queryRaw', async (query) => {
     assert.match(query.sql, /InventoryBalance/);
     assert.match(query.sql, /InventoryLocation/);
     assert.match(query.sql, /InventorySku/);
     assert.match(query.sql, /DISTRIBUTOR/);
     assert.match(query.sql, /FACTORY/);
+    assert.match(query.sql, /ADMIN_HUB/);
     assert.doesNotMatch(query.sql, /ManufacturerInventory/);
     return [
       {
@@ -133,6 +134,21 @@ test('getAllInventory returns per-SKU ledger rows for manufacturer and distribut
         quantity: 6n,
         reservedQty: 1n,
       },
+      {
+        productId: 'product_1',
+        inventorySkuId: 'sku_admin',
+        skuCode: 'TEE-M-BLK',
+        size: 'M',
+        color: 'Black',
+        locationId: 'location_admin',
+        locationName: 'Admin Hub',
+        hubType: 'ADMIN_HUB',
+        hubId: 'location_admin',
+        hubName: 'Admin Hub',
+        hubCity: 'Admin Hub',
+        quantity: 9n,
+        reservedQty: 0n,
+      },
     ];
   });
   stubMethod(t, prisma.product, 'findMany', async () => [{
@@ -147,9 +163,10 @@ test('getAllInventory returns per-SKU ledger rows for manufacturer and distribut
   await getAllInventory({}, response);
 
   assert.equal(response.body.success, true);
-  assert.equal(response.body.inventory.length, 2);
+  assert.equal(response.body.inventory.length, 3);
   const factoryStock = response.body.inventory.find(({ hub }) => hub.type === 'FACTORY');
   const distributorStock = response.body.inventory.find(({ hub }) => hub.type === 'DISTRIBUTOR');
+  const adminHubStock = response.body.inventory.find(({ hub }) => hub.type === 'ADMIN_HUB');
   assert.equal(factoryStock.quantity, 15);
   assert.equal(factoryStock.reservedQty, 4);
   assert.equal(factoryStock.availableQty, 11);
@@ -158,4 +175,8 @@ test('getAllInventory returns per-SKU ledger rows for manufacturer and distribut
   assert.equal(distributorStock.reservedQty, 1);
   assert.equal(distributorStock.availableQty, 5);
   assert.equal(distributorStock.hub.name, 'Distributor One');
+  assert.equal(adminHubStock.quantity, 9);
+  assert.equal(adminHubStock.reservedQty, 0);
+  assert.equal(adminHubStock.availableQty, 9);
+  assert.equal(adminHubStock.hub.name, 'Admin Hub');
 });

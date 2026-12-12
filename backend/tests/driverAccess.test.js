@@ -578,6 +578,8 @@ test("driver multipart COD confirmation is normalized before the canonical deliv
     order: {
       findUnique: async () => ({
         id: assignment.orderId,
+        amount: 100,
+        deliveryFee: 0,
         paymentMethod: "COD",
         payment: false,
         items: "[]",

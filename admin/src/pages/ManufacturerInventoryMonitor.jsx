@@ -112,7 +112,7 @@ const ManufacturerInventoryMonitor = ({ token }) => {
             Canonical Inventory Ledger by Hub
           </h1>
           <p className="text-xs text-slate-500">
-            On-hand and reserved balances at active factory and distributor locations. Ledger quantities are not independent physical counts or a valuation.
+            On-hand and reserved balances at active factory, distributor, and Admin Hub locations. Ledger quantities are not independent physical counts or a valuation.
           </p>
         </div>
 
@@ -283,7 +283,7 @@ const ManufacturerInventoryMonitor = ({ token }) => {
                     <div className="mt-4 pt-4 border-t border-slate-100 bg-slate-50/80 rounded-xl p-4">
                       <h5 className="text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-2 flex items-center gap-1.5">
                         <Building2 className="w-3.5 h-3.5 text-slate-600" />
-                        Manufacturer and Distributor Inventory by SKU
+                        Manufacturer, Distributor, and Admin Hub Inventory by SKU
                       </h5>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
@@ -295,7 +295,11 @@ const ManufacturerInventoryMonitor = ({ token }) => {
                             <div className="flex items-center justify-between font-bold text-slate-900">
                               <span>{hub.name}</span>
                               <span className="text-[11px] text-emerald-600 font-semibold">
-                                {hub.type === "FACTORY" ? "Manufacturer" : "Distributor"}
+                                {hub.type === "FACTORY"
+                                  ? "Manufacturer"
+                                  : hub.type === "DISTRIBUTOR"
+                                    ? "Distributor"
+                                    : "Admin Hub"}
                               </span>
                             </div>
                             <p className="text-[11px] text-slate-500">{hub.city || hub.locationName}</p>
