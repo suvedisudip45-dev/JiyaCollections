@@ -110,6 +110,47 @@ test("NCM list returns compact customer and location fields with bounded paginat
   assert.equal(result.pagination.total, 1);
 });
 
+test("NCM records include stock-transfer shipments as separate logistics records", async () => {
+  const client = {
+    deliveryOrder: {
+      findMany: async () => [],
+      count: async () => 0,
+    },
+    stockTransferShipment: {
+      findMany: async () => [{
+        id: "shipment-1",
+        ncmOrderId: "99887",
+        status: "DELIVERED",
+        ncmStatus: "Delivered",
+        ncmReconciliationRequired: false,
+        ncmReconciliationReason: null,
+        originBranch: "Kathmandu",
+        createdAt: new Date("2026-10-02T10:00:00Z"),
+        deliveredAt: new Date("2026-10-02T11:00:00Z"),
+        stockTransfer: {
+          id: "transfer-1",
+          transferKind: "ADMIN_TO_DISTRIBUTOR",
+          distributor: { id: "dist-1", name: "Hub One", district: "Kathmandu", province: "Bagmati Province" },
+          manufacturer: null,
+        },
+      }],
+      count: async () => 1,
+    },
+    user: { findMany: async () => [] },
+  };
+  const result = await listAdminNcmDeliveries({
+    range: "all",
+    status: "completed",
+    page: "1",
+    limit: "10",
+  }, client);
+  assert.equal(result.deliveries.length, 1);
+  assert.equal(result.deliveries[0].recordKind, "STOCK_TRANSFER");
+  assert.equal(result.deliveries[0].orderId, "transfer-1");
+  assert.equal(result.deliveries[0].ncmOrderId, "99887");
+  assert.equal(result.deliveries[0].transferKind, "ADMIN_TO_DISTRIBUTOR");
+});
+
 test("NCM reconciliation queue includes all flagged records regardless of date range", async () => {
   let findManyArgs;
   const client = {

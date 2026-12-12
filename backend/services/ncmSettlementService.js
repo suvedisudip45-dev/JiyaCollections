@@ -43,11 +43,18 @@ const normalizeIds = (settlementIds) => {
 };
 
 const EXCHANGE_CANDIDATE_PREFIX = "exchange-cod:";
+const STOCK_TRANSFER_CANDIDATE_PREFIX = "stock-transfer-freight:";
 const splitSettlementIds = (ids) => ({
-  settlementIds: ids.filter((id) => !id.startsWith(EXCHANGE_CANDIDATE_PREFIX)),
+  settlementIds: ids.filter((id) =>
+    !id.startsWith(EXCHANGE_CANDIDATE_PREFIX) &&
+    !id.startsWith(STOCK_TRANSFER_CANDIDATE_PREFIX)
+  ),
   exchangeIds: ids
     .filter((id) => id.startsWith(EXCHANGE_CANDIDATE_PREFIX))
     .map((id) => id.slice(EXCHANGE_CANDIDATE_PREFIX.length)),
+  stockTransferShipmentIds: ids
+    .filter((id) => id.startsWith(STOCK_TRANSFER_CANDIDATE_PREFIX))
+    .map((id) => id.slice(STOCK_TRANSFER_CANDIDATE_PREFIX.length)),
 });
 
 const getNcmSettlementPeriod = (startDate, endDate) =>
@@ -214,7 +221,14 @@ export const validateNcmSettlementSelection = async ({
 } = {}, client = prisma) => {
   const ids = normalizeIds(settlementIds);
   const period = getNcmSettlementPeriod(startDate, endDate);
-  const { settlementIds: regularIds, exchangeIds } = splitSettlementIds(ids);
+  const { settlementIds: regularIds, exchangeIds, stockTransferShipmentIds } = splitSettlementIds(ids);
+  if (stockTransferShipmentIds.length) {
+    throw fail(
+      "Stock-transfer carrier freight is a logistics payable, not a customer COD remittance. Reconcile it in stock-transfer freight settlement.",
+      409,
+      "STOCK_TRANSFER_FREIGHT_NOT_COD",
+    );
+  }
   const [settlements, exchangeRecords] = await Promise.all([
     getSelectedNcmSettlementRecords(regularIds, period, client),
     getNcmExchangeCodRecords(exchangeIds, period, client, { strict: true }),
@@ -328,7 +342,7 @@ export const listNcmSettlementCandidates = async ({
     orderBy: [{ deliveredAt: "desc" }, { id: "desc" }],
   });
   const deliveryIds = deliveries.map(({ id }) => id);
-  const [settlements, exchangeRequests, returnRecordsByOrderId] = await Promise.all([
+  const [settlements, exchangeRequests, returnRecordsByOrderId, stockShipments] = await Promise.all([
     client.deliveryFinancialSettlement.findMany({
     where: {
       deliveryOrderId: { in: deliveryIds },
@@ -358,6 +372,32 @@ export const listNcmSettlementCandidates = async ({
       },
     }),
     getReturnNcmOrderIds(client, deliveries.map(({ orderId }) => orderId)),
+    typeof client.stockTransferShipment?.findMany === "function"
+      ? client.stockTransferShipment.findMany({
+          where: {
+            ncmOrderId: { not: null },
+            deliveredAt: { gte: range.start, lt: range.endExclusive },
+            freightSettlementStatus: { not: "SETTLED" },
+          },
+          select: {
+            id: true,
+            stockTransferId: true,
+            ncmOrderId: true,
+            deliveredAt: true,
+            freightCharge: true,
+            freightPaidAmount: true,
+            freightSettlementStatus: true,
+            stockTransfer: {
+              select: {
+                transferKind: true,
+                distributor: { select: { id: true, name: true } },
+                manufacturer: { select: { id: true, name: true } },
+              },
+            },
+          },
+          orderBy: [{ deliveredAt: "desc" }, { id: "desc" }],
+        })
+      : [],
   ]);
   const settlementsByDeliveryId = new Map(settlements.map((settlement) => [settlement.deliveryOrderId, settlement]));
   const candidates = deliveries.flatMap((delivery) => {
@@ -382,6 +422,31 @@ export const listNcmSettlementCandidates = async ({
       calculatedNetDeposit: quantizeNprAmount(subtractDecimals(cod, fee)).toFixed(2),
     }];
   });
+  for (const shipment of stockShipments) {
+    const freight = quantizeNprAmount(accountingDecimal(String(shipment.freightCharge ?? 0)));
+    const paid = quantizeNprAmount(accountingDecimal(String(shipment.freightPaidAmount ?? 0)));
+    const outstanding = quantizeNprAmount(Prisma.Decimal.max(freight.minus(paid), 0));
+    if (outstanding.isZero()) continue;
+    const transfer = shipment.stockTransfer;
+    candidates.push({
+      id: `${STOCK_TRANSFER_CANDIDATE_PREFIX}${shipment.id}`,
+      candidateType: "STOCK_TRANSFER_FREIGHT",
+      deliveryOrderId: null,
+      stockTransferId: shipment.stockTransferId,
+      shipmentId: shipment.id,
+      orderId: shipment.stockTransferId,
+      ncmOrderId: shipment.ncmOrderId,
+      deliveredAt: shipment.deliveredAt,
+      settlementState: shipment.freightSettlementStatus,
+      ncmTicketId: null,
+      codAmount: "0.00",
+      carrierFee: outstanding.toFixed(2),
+      calculatedNetDeposit: "0.00",
+      transferKind: transfer?.transferKind || null,
+      distributorName: transfer?.distributor?.name || null,
+      manufacturerName: transfer?.manufacturer?.name || null,
+    });
+  }
   const exchangeDocuments = exchangeRequests.length
     ? await client.accountingDocument.findMany({
       where: {

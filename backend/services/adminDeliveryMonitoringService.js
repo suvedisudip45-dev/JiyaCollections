@@ -253,7 +253,7 @@ export const listAdminNcmDeliveries = async (query = {}, client = prisma) => {
       : {}),
   };
 
-  const [records, total] = await Promise.all([
+  const [records, total, stockShipmentRecords, stockShipmentTotal] = await Promise.all([
     client.deliveryOrder.findMany({
       where,
       select: {
@@ -285,6 +285,60 @@ export const listAdminNcmDeliveries = async (query = {}, client = prisma) => {
       take: limit,
     }),
     client.deliveryOrder.count({ where }),
+    typeof client.stockTransferShipment?.findMany === "function"
+      ? client.stockTransferShipment.findMany({
+          where: {
+            ncmOrderId: { not: null },
+            ...(search ? {
+              OR: [
+                { ncmOrderId: { contains: search } },
+                { trackingNumber: { contains: search } },
+                { externalReference: { contains: search } },
+                { stockTransfer: { is: { id: { contains: search } } } },
+              ],
+            } : {}),
+            ...(!reconciliationQueue && range ? { createdAt: { gte: range.start, lt: range.endExclusive } } : {}),
+          },
+          select: {
+            id: true,
+            ncmOrderId: true,
+            status: true,
+            ncmStatus: true,
+            ncmReconciliationReason: true,
+            ncmReconciliationRequired: true,
+            originBranch: true,
+            createdAt: true,
+            dispatchedAt: true,
+            deliveredAt: true,
+            stockTransfer: {
+              select: {
+                id: true,
+                transferKind: true,
+                distributor: { select: { id: true, name: true, district: true, province: true } },
+                manufacturer: { select: { id: true, name: true, district: true, province: true } },
+              },
+            },
+          },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          take: 500,
+        })
+      : [],
+    typeof client.stockTransferShipment?.count === "function"
+      ? client.stockTransferShipment.count({
+          where: {
+            ncmOrderId: { not: null },
+            ...(search ? {
+              OR: [
+                { ncmOrderId: { contains: search } },
+                { trackingNumber: { contains: search } },
+                { externalReference: { contains: search } },
+                { stockTransfer: { is: { id: { contains: search } } } },
+              ],
+            } : {}),
+            ...(!reconciliationQueue && range ? { createdAt: { gte: range.start, lt: range.endExclusive } } : {}),
+          },
+        })
+      : 0,
   ]);
   const userIds = [...new Set(records.map((record) => record.order.userId).filter(Boolean))];
   const users = userIds.length
@@ -294,16 +348,52 @@ export const listAdminNcmDeliveries = async (query = {}, client = prisma) => {
       })
     : [];
   const usersById = new Map(users.map((user) => [user.id, user]));
+  const customerDeliveries = records.map(({ order, ...record }) => ({
+    ...record,
+    recordKind: "CUSTOMER_DELIVERY",
+    customerName: getCustomerName(usersById.get(order.userId)),
+    orderStatus: order.status,
+    orderId: record.orderId,
+    deliveryLocation: getDeliveryLocation(order.address),
+  }));
+  const stockTransferDeliveries = stockShipmentRecords.map((shipment) => {
+    const transfer = shipment.stockTransfer;
+    const counterparty = transfer.transferKind === "ADMIN_TO_DISTRIBUTOR"
+      ? transfer.distributor
+      : transfer.manufacturer || transfer.distributor;
+    return {
+      id: shipment.id,
+      recordKind: "STOCK_TRANSFER",
+      orderId: transfer.id,
+      ncmOrderId: shipment.ncmOrderId,
+      state: shipment.ncmStatus || shipment.status,
+      ncmStatus: shipment.ncmStatus,
+      ncmReconciliationRequired: shipment.ncmReconciliationRequired || false,
+      ncmReconciliationReason: shipment.ncmReconciliationReason || null,
+      originBranchName: shipment.originBranch,
+      destinationBranchName: counterparty?.district || counterparty?.province || null,
+      createdAt: shipment.createdAt,
+      deliveredAt: shipment.deliveredAt,
+      customerName: transfer.transferKind === "ADMIN_TO_DISTRIBUTOR"
+        ? `Distributor hub: ${counterparty?.name || "Unknown"}`
+        : `Manufacturer/ distributor transfer: ${counterparty?.name || "Unknown"}`,
+      orderStatus: shipment.status,
+      deliveryLocation: [counterparty?.district, counterparty?.province].filter(Boolean).join(", ") || shipment.originBranch || "—",
+      transferKind: transfer.transferKind,
+      distributorName: transfer.distributor?.name || null,
+      manufacturerName: transfer.manufacturer?.name || null,
+    };
+  });
+  const combined = [...customerDeliveries, ...stockTransferDeliveries]
+    .sort((left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime() ||
+      String(left.id).localeCompare(String(right.id)))
+    .slice((page - 1) * limit, page * limit);
+  const combinedTotal = total + stockShipmentTotal;
 
   return {
     success: true,
-    deliveries: records.map(({ order, ...record }) => ({
-      ...record,
-      customerName: getCustomerName(usersById.get(order.userId)),
-      orderStatus: order.status,
-      deliveryLocation: getDeliveryLocation(order.address),
-    })),
-    pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+    deliveries: combined,
+    pagination: { page, limit, total: combinedTotal, pages: Math.ceil(combinedTotal / limit) },
   };
 };
 

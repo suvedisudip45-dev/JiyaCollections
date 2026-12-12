@@ -149,7 +149,7 @@ const DeliveryRecords = ({ token, mode }) => {
 
       {isNcm && (
         <div className="rounded-lg border border-blue-100 bg-blue-50 px-4 py-3 text-sm text-blue-800">
-          The supplied NCM API docs do not define a carrier-wide date-range order or payable/receivable ledger endpoint. This list covers locally linked orders; use order details to compare known NCM IDs.
+          This list includes local customer deliveries and NCM stock-transfer shipments between Admin/manufacturer/distributor hubs. Use the recorded NCM ID and transfer details for reconciliation.
         </div>
       )}
 
@@ -266,9 +266,13 @@ const DeliveryRecords = ({ token, mode }) => {
                     {row.deliveryLocation || "—"}
                   </td>
                   <td className="px-4 py-3 text-right">
-                    <button type="button" onClick={() => setSelected({ id: isNcm ? row.id : row.assignmentId, row })} className="rounded-md px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50">
-                      View details
-                    </button>
+                    {isNcm && row.recordKind === "STOCK_TRANSFER" ? (
+                      <span className="rounded-full bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-700">Stock transfer</span>
+                    ) : (
+                      <button type="button" onClick={() => setSelected({ id: isNcm ? row.id : row.assignmentId, row })} className="rounded-md px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50">
+                        View details
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}
