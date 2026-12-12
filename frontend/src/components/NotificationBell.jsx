@@ -247,7 +247,9 @@ const NotificationBell = () => {
                 key={notification.id}
                 onClick={() => void openNotification(notification)}
                 className={`block w-full border-b border-[var(--line)] px-4 py-3 text-left transition hover:bg-[var(--paper)] ${
-                  notification.isRead ? "bg-[var(--white)]" : "bg-sky-50"
+                  notification.isRead
+                    ? "bg-[var(--white)]"
+                    : "notification-unread bg-[color:color-mix(in_srgb,var(--accent)_10%,var(--white))]"
                 }`}
               >
                 <span className="flex items-start justify-between gap-3">

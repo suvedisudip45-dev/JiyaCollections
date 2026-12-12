@@ -10,8 +10,8 @@ const TermsAndConditionsModal = ({ isOpen, onClose, onAccept }) => {
 
   return (
     <div className="fixed inset-0 z-50 flex animate-fadeIn items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-2xl border border-gray-100 bg-white shadow-2xl">
-        <div className="flex flex-shrink-0 items-center justify-between rounded-t-2xl bg-gray-900 px-6 py-4 text-white">
+      <div className="terms-modal flex max-h-[85vh] w-full max-w-2xl flex-col rounded-2xl border border-gray-100 bg-white shadow-2xl">
+        <div className="terms-modal-header flex flex-shrink-0 items-center justify-between rounded-t-2xl bg-gray-900 px-6 py-4 text-white">
           <div>
             <h3 className="text-lg font-bold">{terms?.title || "Terms & Conditions"}</h3>
             {terms?.subtitle && <p className="text-xs text-gray-300">{terms.subtitle}</p>}
@@ -28,7 +28,7 @@ const TermsAndConditionsModal = ({ isOpen, onClose, onAccept }) => {
           </button>
         </div>
 
-        <div className="space-y-4 overflow-y-auto p-6 text-xs font-normal leading-relaxed text-gray-600">
+        <div className="terms-modal-content space-y-4 overflow-y-auto p-6 text-xs font-normal leading-relaxed text-gray-600">
           {terms?.notice && (
             <div className="whitespace-pre-wrap rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
               <strong>Important Notice:</strong> {terms.notice}
@@ -44,7 +44,7 @@ const TermsAndConditionsModal = ({ isOpen, onClose, onAccept }) => {
           ))}
         </div>
 
-        <div className="flex flex-shrink-0 items-center justify-end gap-3 rounded-b-2xl border-t border-gray-200 bg-gray-50 px-6 py-4">
+        <div className="terms-modal-footer flex flex-shrink-0 items-center justify-end gap-3 rounded-b-2xl border-t border-gray-200 bg-gray-50 px-6 py-4">
           <button
             type="button"
             onClick={onClose}

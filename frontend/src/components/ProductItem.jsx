@@ -189,7 +189,7 @@ const ProductItem = ({
             type="button"
             onClick={handleQuickAddClick}
             aria-label={`Add ${name} to cart`}
-            className={`absolute inset-x-0 bottom-0 z-20 hidden min-h-10 items-center justify-center bg-[var(--ink)] px-3 text-xs font-bold uppercase tracking-wide text-white shadow-sm transition-[opacity,transform] duration-700 ease-out hover:bg-[var(--accent)] focus-visible:translate-y-0 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] sm:flex ${
+            className={`absolute inset-x-0 bottom-0 z-20 hidden min-h-10 items-center justify-center bg-[#d85b3f] px-3 text-xs font-bold uppercase tracking-wide text-white shadow-sm transition-[opacity,transform] duration-700 ease-out hover:bg-[#c24e34] focus-visible:translate-y-0 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#d85b3f] sm:flex ${
               isImageHovered ? "translate-y-0 opacity-100" : "translate-y-full opacity-0"
             }`}
           >

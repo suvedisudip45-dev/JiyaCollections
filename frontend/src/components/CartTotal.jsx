@@ -52,7 +52,7 @@ const CartTotal = ({
   const grandTotal = roundOrderTotal(Math.max(0, subtotal === 0 ? 0 : subtotal + numericShipping - loyaltyDiscount - cardDiscount));
 
   return (
-    <div className="w-full rounded-sm border border-[var(--line)] bg-white p-5 sm:p-6">
+    <div className="cart-total w-full rounded-sm border border-[var(--line)] bg-white p-5 sm:p-6">
       <div className="text-2xl">
         <Title text1={"CART"} text2={"TOTALS"} />
       </div>

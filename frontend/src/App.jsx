@@ -40,7 +40,7 @@ const FeatureRoute = ({ enabled, children }) => {
 };
 
 const App = () => {
-  const { platformFeatures } = useContext(ShopContext);
+  const { platformFeatures, theme } = useContext(ShopContext);
   const location = useLocation();
   const { pathname } = location;
 
@@ -69,7 +69,12 @@ const App = () => {
           noindex
         />
       )}
-      <ToastContainer />
+      <ToastContainer
+        theme={theme}
+        toastClassName="storefront-toast"
+        progressClassName="storefront-toast-progress"
+        closeButtonClassName="storefront-toast-close"
+      />
       <Navbar />
       <SearchBar />
       <main className="storefront-main">
