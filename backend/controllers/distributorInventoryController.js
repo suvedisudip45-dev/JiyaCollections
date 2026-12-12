@@ -27,15 +27,37 @@ const responseError = (res, error, action = "decreaseDistributorInventory", fall
   });
 };
 
-const getDistributorInventoryLocations = (distributorId) => prisma.inventoryLocation.findMany({
-  where: {
-    kind: { in: ["DISTRIBUTOR", "DAMAGED"] },
-    distributorId,
-    inventoryOwner: "PLATFORM",
-    isActive: true,
-  },
-  select: { id: true, kind: true },
-});
+const getDistributorInventoryLocations = async (distributorId) => {
+  const locations = await prisma.inventoryLocation.findMany({
+    where: {
+      kind: { in: ["DISTRIBUTOR", "DAMAGED"] },
+      distributorId,
+      inventoryOwner: "PLATFORM",
+      isActive: true,
+    },
+    select: { id: true, kind: true },
+  });
+  if (!locations.some((location) => location.kind === "DISTRIBUTOR")) {
+    return prisma.$transaction(async (tx) => {
+      await ensureInventoryLocation(tx, {
+        kind: "DISTRIBUTOR",
+        distributorId,
+        name: `Distributor ${distributorId.slice(-8)}`,
+      });
+      const ensuredLocations = await tx.inventoryLocation.findMany({
+        where: {
+          kind: { in: ["DISTRIBUTOR", "DAMAGED"] },
+          distributorId,
+          inventoryOwner: "PLATFORM",
+          isActive: true,
+        },
+        select: { id: true, kind: true },
+      });
+      return ensuredLocations;
+    });
+  }
+  return locations;
+};
 
 const inventoryQuantities = (balances, locations) => {
   const hubLocationIds = new Set(locations.filter((location) => location.kind === "DISTRIBUTOR").map((location) => location.id));
