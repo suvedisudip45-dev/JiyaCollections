@@ -286,7 +286,7 @@ export const listAdminNcmDeliveries = async (query = {}, client = prisma) => {
     }),
     client.deliveryOrder.count({ where }),
     typeof client.stockTransferShipment?.findMany === "function"
-      ? client.stockTransferShipment.findMany({
+      ? (reconciliationQueue ? [] : client.stockTransferShipment.findMany({
           where: {
             ncmOrderId: { not: null },
             ...(search ? {
@@ -304,8 +304,6 @@ export const listAdminNcmDeliveries = async (query = {}, client = prisma) => {
             ncmOrderId: true,
             status: true,
             ncmStatus: true,
-            ncmReconciliationReason: true,
-            ncmReconciliationRequired: true,
             originBranch: true,
             createdAt: true,
             dispatchedAt: true,
@@ -321,10 +319,10 @@ export const listAdminNcmDeliveries = async (query = {}, client = prisma) => {
           },
           orderBy: [{ createdAt: "desc" }, { id: "desc" }],
           take: 500,
-        })
+        }))
       : [],
     typeof client.stockTransferShipment?.count === "function"
-      ? client.stockTransferShipment.count({
+      ? (reconciliationQueue ? 0 : client.stockTransferShipment.count({
           where: {
             ncmOrderId: { not: null },
             ...(search ? {
@@ -337,7 +335,7 @@ export const listAdminNcmDeliveries = async (query = {}, client = prisma) => {
             } : {}),
             ...(!reconciliationQueue && range ? { createdAt: { gte: range.start, lt: range.endExclusive } } : {}),
           },
-        })
+        }))
       : 0,
     typeof client.customerReturn?.findMany === "function"
       ? client.customerReturn.findMany({
@@ -449,8 +447,8 @@ export const listAdminNcmDeliveries = async (query = {}, client = prisma) => {
       ncmOrderId: shipment.ncmOrderId,
       state: shipment.ncmStatus || shipment.status,
       ncmStatus: shipment.ncmStatus,
-      ncmReconciliationRequired: shipment.ncmReconciliationRequired || false,
-      ncmReconciliationReason: shipment.ncmReconciliationReason || null,
+      ncmReconciliationRequired: false,
+      ncmReconciliationReason: null,
       originBranchName: shipment.originBranch,
       destinationBranchName: counterparty?.district || counterparty?.province || null,
       createdAt: shipment.createdAt,
