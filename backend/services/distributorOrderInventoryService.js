@@ -45,6 +45,7 @@ export const consumeDistributorOrderInventory = async ({
   orderId,
   distributorId,
   assignmentId,
+  fulfillmentAttemptId = null,
   items,
   directSale = false,
   actorId = null,
@@ -81,6 +82,11 @@ export const consumeDistributorOrderInventory = async ({
       throw new Error(`Distributor inventory SKU is missing or inactive for product ${productId}.`);
     }
 
+    const fulfillmentKeyPrefix = directSale
+      ? `DIRECT_DISTRIBUTOR_ORDER:${orderId}:${sku.id}:`
+      : fulfillmentAttemptId
+        ? `ORDER_FULFILLMENT:${assignmentId}:ATTEMPT:${fulfillmentAttemptId}:${sku.id}:`
+        : `ORDER_FULFILLMENT:${assignmentId}:${sku.id}:`;
     const priorMovements = await tx.inventoryLedgerEntry.findMany({
       where: {
         inventorySkuId: sku.id,
@@ -88,9 +94,7 @@ export const consumeDistributorOrderInventory = async ({
         referenceId: orderId,
         movementType: "FULFILLMENT",
         idempotencyKey: {
-          startsWith: directSale
-            ? `DIRECT_DISTRIBUTOR_ORDER:${orderId}:${sku.id}:`
-            : `ORDER_FULFILLMENT:${assignmentId}:${sku.id}:`,
+          startsWith: fulfillmentKeyPrefix,
         },
       },
       include: {
@@ -154,7 +158,9 @@ export const consumeDistributorOrderInventory = async ({
       if (!consumeQuantity) continue;
       const idempotencyKey = directSale
         ? `DIRECT_DISTRIBUTOR_ORDER:${orderId}:${sku.id}:${balance.locationId}`
-        : `ORDER_FULFILLMENT:${assignmentId}:${sku.id}:${balance.locationId}`;
+        : fulfillmentAttemptId
+          ? `ORDER_FULFILLMENT:${assignmentId}:ATTEMPT:${fulfillmentAttemptId}:${sku.id}:${balance.locationId}`
+          : `ORDER_FULFILLMENT:${assignmentId}:${sku.id}:${balance.locationId}`;
       if (balance.quantityOnHand < consumeQuantity) {
         throw new Error(directSale
           ? "Available distributor stock is below the direct sale quantity."

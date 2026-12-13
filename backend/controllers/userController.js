@@ -153,7 +153,13 @@ const registerUser = async (req, res) => {
     // Checking user already exists or not
     const exists = await prisma.user.findUnique({ where: { email: cleanEmail } });
     if (exists) {
-      return res.json({ success: false, message: "User already exists with this email" });
+      return res.status(409).json({
+        success: false,
+        code: exists.accountId ? "EMAIL_ALREADY_REGISTERED" : "CUSTOMER_PROFILE_EXISTS",
+        message: exists.accountId
+          ? "An account already exists for this email. Please log in instead."
+          : "A customer profile already exists for this email. Please continue with the existing customer account setup.",
+      });
     }
 
     // Validating email format
@@ -177,14 +183,23 @@ const registerUser = async (req, res) => {
       select: { email: true, phone: true },
     });
     if (existingAccount) {
+      if (existingAccount.email === cleanEmail) {
+        return res.status(409).json({
+          success: false,
+          code: "EMAIL_ALREADY_REGISTERED",
+          message: "An account already exists for this email. Please log in instead.",
+        });
+      }
       if (existingAccount.phone === normalizedPhone) {
         return res.status(409).json({
+          code: "CUSTOMER_PHONE_ALREADY_IN_USE",
           success: false,
           message: "This mobile number is already registered. Please use a different number or sign in to your existing account.",
         });
       }
       return res.status(409).json({
         success: false,
+        code: "EMAIL_ALREADY_REGISTERED",
         message: "An account with this email already exists. Please sign in or use a different email address.",
       });
     }
@@ -299,7 +314,13 @@ const registerUser = async (req, res) => {
         : target.includes("email")
           ? "An account with this email already exists. Please sign in or use a different email address."
           : "An account with these details already exists. Please check your email and mobile number.";
-      return res.status(409).json({ success: false, message });
+      return res.status(409).json({
+        success: false,
+        code: target.includes("email") ? "EMAIL_ALREADY_REGISTERED" : "CUSTOMER_ACCOUNT_ALREADY_EXISTS",
+        message: target.includes("email")
+          ? "An account already exists for this email. Please log in instead."
+          : message,
+      });
     }
     if (error.status === 400 || error.status === 409) {
       return res.status(error.status).json({
@@ -810,6 +831,90 @@ const getUserProfile = async (req, res) => {
   }
 };
 
+const updateCustomerContact = async (req, res) => {
+  const normalizedPhone = normalizePhoneNumber(req.body?.phone);
+  if (!isValidMobileNumber(normalizedPhone)) {
+    return res.status(400).json({
+      success: false,
+      code: "INVALID_CUSTOMER_PHONE",
+      message: "Please enter a valid mobile number starting with 98 or 97.",
+    });
+  }
+
+  try {
+    const profile = await prisma.user.findUnique({
+      where: { accountId: req.auth.accountId },
+      select: { id: true },
+    });
+    if (!profile) {
+      return res.status(404).json({
+        success: false,
+        code: "CUSTOMER_PROFILE_NOT_FOUND",
+        message: "Customer profile not found.",
+      });
+    }
+
+    const phoneVariants = [normalizedPhone, `977${normalizedPhone}`, `+977${normalizedPhone}`];
+    const [existingAccount, existingCustomer] = await Promise.all([
+      prisma.authAccount.findFirst({
+        where: { phone: { in: phoneVariants } },
+        select: { id: true },
+      }),
+      prisma.user.findFirst({
+        where: {
+          id: { not: profile.id },
+          OR: [
+            { phone: { in: phoneVariants } },
+            { socialCustomerPhone: { in: phoneVariants } },
+          ],
+        },
+        select: { id: true },
+      }),
+    ]);
+    if ((existingAccount && existingAccount.id !== req.auth.accountId) || existingCustomer) {
+      return res.status(409).json({
+        success: false,
+        code: "CUSTOMER_PHONE_ALREADY_IN_USE",
+        message: "This mobile number is already associated with another account.",
+      });
+    }
+
+    const updatedUser = await prisma.$transaction(async (tx) => {
+      await tx.authAccount.update({
+        where: { id: req.auth.accountId },
+        data: { phone: normalizedPhone },
+      });
+      return tx.user.update({
+        where: { id: profile.id },
+        data: {
+          phone: normalizedPhone,
+          socialCustomerPhone: normalizedPhone,
+        },
+      });
+    });
+
+    return res.json({
+      success: true,
+      message: "Contact number saved successfully.",
+      phone: updatedUser.phone,
+    });
+  } catch (error) {
+    if (error.code === "P2002") {
+      return res.status(409).json({
+        success: false,
+        code: "CUSTOMER_PHONE_ALREADY_IN_USE",
+        message: "This mobile number is already associated with another account.",
+      });
+    }
+    console.error("Customer contact update failed:", error);
+    return res.status(500).json({
+      success: false,
+      code: "CUSTOMER_CONTACT_UPDATE_FAILED",
+      message: "Unable to save your contact number right now. Please try again.",
+    });
+  }
+};
+
 // Route for saving user address
 const saveUserAddress = async (req, res) => {
   try {
@@ -991,6 +1096,7 @@ export {
   loginUser,
   registerUser,
   getUserProfile,
+  updateCustomerContact,
   updateUserProfile,
   changePassword,
   saveUserAddress,

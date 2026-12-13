@@ -201,6 +201,19 @@ textarea:focus-visible {
   color: #161714 !important;
 }
 
+[data-theme="dark"] .product-detail-page button.product-variant-option[aria-pressed="true"] {
+  border-color: #e16d52 !important;
+  background-color: #f2efe8 !important;
+  color: #171916 !important;
+}
+
+[data-theme="dark"] .product-detail-page button.product-variant-option.product-variant-sold-out:not([aria-pressed="true"]) {
+  border-color: #575950 !important;
+  background-color: #20221d !important;
+  color: #d0ccc2 !important;
+  opacity: 1 !important;
+}
+
 [data-theme="dark"] .review-section input,
 [data-theme="dark"] .review-section textarea,
 [data-theme="dark"] .review-section select,
@@ -342,6 +355,386 @@ textarea:focus-visible {
 
 [data-theme="dark"] .login-page hr {
   background-color: #464940 !important;
+}
+
+.login-page.google-registration-page {
+  max-width: 34rem;
+  margin-top: clamp(1.75rem, 6vh, 4rem);
+  gap: 1.35rem;
+  padding: clamp(1.25rem, 4vw, 2.25rem);
+  border-color: #e8e2d7;
+  border-radius: 1.5rem;
+  background:
+    radial-gradient(ellipse at 100% 0%, rgba(216, 91, 63, 0.08), transparent 38%),
+    linear-gradient(145deg, #fffefa 0%, #f7f5ef 100%);
+  box-shadow: 0 28px 80px rgba(44, 36, 25, 0.12);
+}
+
+.google-registration-heading {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.google-registration-eyebrow,
+.google-registration-label {
+  margin: 0;
+  color: #9a5945;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+}
+
+.google-registration-heading h1 {
+  margin: 0;
+  color: var(--ink);
+  font-size: clamp(1.8rem, 5vw, 2.35rem);
+  line-height: 1.12;
+  letter-spacing: -0.035em;
+}
+
+.google-registration-heading > p:last-child {
+  margin: 0;
+  max-width: 34rem;
+  color: var(--muted);
+  font-size: 0.88rem;
+  line-height: 1.65;
+}
+
+.google-registration-panel {
+  display: grid;
+  gap: 1.15rem;
+  padding: 1.15rem;
+  border: 1px solid #e8e2d7;
+  border-radius: 1.15rem;
+  background: rgba(255, 255, 255, 0.78);
+}
+
+.google-registration-account {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  min-width: 0;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.google-registration-avatar {
+  display: grid;
+  width: 2.85rem;
+  height: 2.85rem;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid rgba(216, 91, 63, 0.25);
+  border-radius: 50%;
+  background: linear-gradient(145deg, #f8e9df, #f0d7c8);
+  color: #7d3828;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+
+.google-registration-label {
+  margin-bottom: 0.2rem;
+  font-size: 0.58rem;
+  letter-spacing: 0.13em;
+}
+
+.google-registration-email {
+  overflow: hidden;
+  margin: 0;
+  color: var(--ink);
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.google-registration-verified {
+  display: grid;
+  width: 1.6rem;
+  height: 1.6rem;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(55, 116, 88, 0.12);
+  color: #377458;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.google-registration-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+  padding: 0.85rem 0.9rem;
+  border: 1px solid rgba(181, 133, 60, 0.24);
+  border-left: 3px solid #bd914a;
+  border-radius: 0.8rem;
+  background: #faf5e9;
+  color: #60491e;
+}
+
+.google-registration-notice > span {
+  display: grid;
+  width: 1.25rem;
+  height: 1.25rem;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(189, 145, 74, 0.16);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.google-registration-notice p {
+  margin: 0;
+  font-size: 0.76rem;
+  line-height: 1.55;
+}
+
+.google-registration-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem 0.85rem;
+}
+
+.google-registration-field {
+  display: grid;
+  min-width: 0;
+  gap: 0.45rem;
+}
+
+.google-registration-field > label {
+  color: var(--ink);
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.google-registration-field > label span,
+.google-registration-hint {
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 400;
+}
+
+.google-registration-input {
+  width: 100%;
+  min-height: 3rem;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid #dcd7cd;
+  border-radius: 0.78rem;
+  background: #fffefa;
+  color: var(--ink);
+  font-size: 0.86rem;
+  outline: none;
+  transition: border-color 160ms ease, box-shadow 160ms ease, background 160ms ease;
+}
+
+.google-registration-input::placeholder {
+  color: #969188;
+  opacity: 1;
+}
+
+.google-registration-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(216, 91, 63, 0.14);
+}
+
+.google-registration-hint {
+  margin: -0.1rem 0 0;
+  line-height: 1.45;
+}
+
+.google-registration-back {
+  justify-self: start;
+  padding: 0.2rem 0;
+  color: var(--muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+  transition: color 160ms ease;
+}
+
+.google-registration-back:hover {
+  color: var(--accent);
+}
+
+.google-registration-terms {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.google-registration-submit {
+  min-height: 3.2rem;
+  margin-top: 0;
+  border: 1px solid var(--accent);
+  border-radius: 0.85rem;
+  background: linear-gradient(135deg, #d85b3f, #c94f35) !important;
+  box-shadow: 0 10px 24px rgba(181, 69, 45, 0.2);
+  color: #fffefa !important;
+  font-size: 0.9rem;
+  letter-spacing: 0.01em;
+  transition: transform 160ms ease, box-shadow 160ms ease, background 160ms ease;
+}
+
+.google-registration-submit:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background: linear-gradient(135deg, #c94f35, #b9432b) !important;
+  box-shadow: 0 14px 28px rgba(181, 69, 45, 0.28);
+}
+
+[data-theme="dark"] .login-page.google-registration-page {
+  border-color: #3a3d35;
+  background:
+    radial-gradient(ellipse at 100% 0%, rgba(225, 109, 82, 0.12), transparent 38%),
+    linear-gradient(145deg, #1d201b 0%, #171916 100%);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.48);
+}
+
+[data-theme="dark"] .login-page.google-registration-page .google-registration-panel {
+  border-color: #3a3d35;
+  background: rgba(28, 31, 26, 0.82);
+}
+
+[data-theme="dark"] .google-registration-account {
+  border-color: #393c34;
+}
+
+[data-theme="dark"] .google-registration-avatar {
+  border-color: rgba(225, 109, 82, 0.28);
+  background: linear-gradient(145deg, #3c2923, #30231e);
+  color: #f0a08a;
+}
+
+[data-theme="dark"] .google-registration-verified {
+  background: rgba(113, 179, 144, 0.14);
+  color: #91d2aa;
+}
+
+[data-theme="dark"] .google-registration-notice {
+  border-color: rgba(208, 171, 100, 0.2);
+  border-left-color: #c4a05f;
+  background: rgba(94, 72, 31, 0.2);
+  color: #e4d1a7;
+}
+
+[data-theme="dark"] .google-registration-notice > span {
+  background: rgba(208, 171, 100, 0.15);
+}
+
+[data-theme="dark"] .login-page.google-registration-page .google-registration-input {
+  border-color: #41443c !important;
+  background: #151713 !important;
+  color: #f2efe8 !important;
+}
+
+[data-theme="dark"] .login-page.google-registration-page .google-registration-input:focus {
+  border-color: #e16d52 !important;
+  box-shadow: 0 0 0 3px rgba(225, 109, 82, 0.18) !important;
+}
+
+[data-theme="dark"] .login-page.google-registration-page .google-registration-input::placeholder {
+  color: #939188 !important;
+}
+
+[data-theme="dark"] .google-registration-submit {
+  border-color: #e16d52 !important;
+  background: linear-gradient(135deg, #e16d52, #ce5a40) !important;
+  color: #171916 !important;
+}
+
+[data-theme="dark"] .google-registration-submit:hover:not(:disabled) {
+  background: linear-gradient(135deg, #ef8066, #df6a50) !important;
+}
+
+@media (max-width: 480px) {
+  .google-registration-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .login-page.google-registration-page {
+    width: calc(100% - 1.5rem);
+    max-width: none;
+    margin-top: 1rem;
+    margin-bottom: 1.25rem;
+    gap: 1rem;
+    padding: 1.1rem;
+    border-radius: 1.2rem;
+  }
+
+  .google-registration-heading {
+    gap: 0.4rem;
+  }
+
+  .google-registration-heading h1 {
+    font-size: clamp(1.7rem, 7vw, 2rem);
+  }
+
+  .google-registration-heading > p:last-child {
+    font-size: 0.82rem;
+    line-height: 1.55;
+  }
+
+  .google-registration-panel {
+    gap: 0.9rem;
+    padding: 0.95rem;
+    border-radius: 1rem;
+  }
+
+  .google-registration-fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.8rem;
+  }
+
+  .google-registration-account {
+    gap: 0.7rem;
+    padding-bottom: 0.85rem;
+  }
+
+  .google-registration-avatar {
+    width: 2.6rem;
+    height: 2.6rem;
+  }
+
+  .google-registration-input {
+    min-height: 3.15rem;
+  }
+
+  .google-registration-back {
+    min-height: 2.75rem;
+  }
+
+  .google-registration-terms {
+    align-items: flex-start;
+    font-size: 0.72rem;
+  }
+
+  .google-registration-submit {
+    min-height: 3.35rem;
+  }
+}
+
+@media (max-width: 360px) {
+  .login-page.google-registration-page {
+    width: calc(100% - 1rem);
+    padding: 0.9rem;
+    border-radius: 1rem;
+  }
+
+  .google-registration-panel {
+    padding: 0.8rem;
+  }
+
+  .google-registration-eyebrow {
+    font-size: 0.58rem;
+    letter-spacing: 0.11em;
+  }
+
+  .google-registration-heading h1 {
+    font-size: 1.65rem;
+  }
 }
 
 /* Register + Terms & Conditions: explicit dark surfaces and readable typography */

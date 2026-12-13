@@ -68,7 +68,8 @@ export const STANDARD_CHART_OF_ACCOUNTS = [
   { accountCode: "1165", accountName: "VAT Tax Prepayments / Credits", accountType: "ASSET", normalBalance: "DEBIT", isSystemAccount: true, parentCode: "1100" },
   { accountCode: "1170", accountName: "NCM COD Receivable", accountType: "ASSET", normalBalance: "DEBIT", isSystemAccount: true, parentCode: "1100" },
   { accountCode: "1180", accountName: "Payment Gateway Clearing", accountType: "ASSET", normalBalance: "DEBIT", isSystemAccount: true, parentCode: "1100" },
-  { accountCode: "1190", accountName: "Distributor COD Receivable", accountType: "ASSET", normalBalance: "DEBIT", isSystemAccount: true, parentCode: "1100" },
+  { accountCode: "1190", accountName: "Distributor Receivable", accountType: "ASSET", normalBalance: "DEBIT", isSystemAccount: true, parentCode: "1100" },
+  { accountCode: "1195", accountName: "Distributor Damage & Loss Receivable", accountType: "ASSET", normalBalance: "DEBIT", isSystemAccount: true, parentCode: "1100" },
   { accountCode: "1500", accountName: "Non-Current & Fixed Assets", accountType: "ASSET", normalBalance: "DEBIT", isSystemAccount: true, parentCode: "1000" },
   { accountCode: "1510", accountName: "Computers & IT Equipment", accountType: "ASSET", normalBalance: "DEBIT", isSystemAccount: true, parentCode: "1500" },
   { accountCode: "1520", accountName: "Furniture & Store Fixtures", accountType: "ASSET", normalBalance: "DEBIT", isSystemAccount: true, parentCode: "1500" },
@@ -89,6 +90,7 @@ export const STANDARD_CHART_OF_ACCOUNTS = [
   { accountCode: "2185", accountName: "NCM Remittance Variance Suspense", accountType: "LIABILITY", normalBalance: "CREDIT", isSystemAccount: true, parentCode: "2100" },
   { accountCode: "2186", accountName: "NCM Exchange COD Clearing", accountType: "LIABILITY", normalBalance: "CREDIT", isSystemAccount: true, parentCode: "2100" },
   { accountCode: "2190", accountName: "Distributor Payable (Control)", accountType: "LIABILITY", normalBalance: "CREDIT", isSystemAccount: true, parentCode: "2100" },
+  { accountCode: "2191", accountName: "Distributor Security Deposits (Liability)", accountType: "LIABILITY", normalBalance: "CREDIT", isSystemAccount: true, parentCode: "2100" },
   { accountCode: "2500", accountName: "Non-Current Liabilities & Debt", accountType: "LIABILITY", normalBalance: "CREDIT", isSystemAccount: true, parentCode: "2000" },
   { accountCode: "2510", accountName: "Bank Term Loans & Credit Facilities", accountType: "LIABILITY", normalBalance: "CREDIT", isSystemAccount: true, parentCode: "2500" },
 
@@ -127,6 +129,8 @@ export const STANDARD_CHART_OF_ACCOUNTS = [
   { accountCode: "6430", accountName: "Delivery & Carrier Expense", accountType: "EXPENSE", normalBalance: "DEBIT", isSystemAccount: true, parentCode: "6000" },
   { accountCode: "6440", accountName: "Distributor Stock Transfer Compensation Expense", accountType: "EXPENSE", normalBalance: "DEBIT", isSystemAccount: true, parentCode: "6000" },
   { accountCode: "6450", accountName: "Distributor Hub Counter Sale Expense", accountType: "EXPENSE", normalBalance: "DEBIT", isSystemAccount: true, parentCode: "6000" },
+  { accountCode: "6460", accountName: "Distributor Sales Commission Expense", accountType: "EXPENSE", normalBalance: "DEBIT", isSystemAccount: true, parentCode: "6000" },
+  { accountCode: "6470", accountName: "Distributor Salary Expense", accountType: "EXPENSE", normalBalance: "DEBIT", isSystemAccount: true, parentCode: "6000" },
   { accountCode: "6500", accountName: "Software & Technology Tools", accountType: "EXPENSE", normalBalance: "DEBIT", isSystemAccount: true, parentCode: "6000" },
   { accountCode: "6600", accountName: "Fixed Asset Depreciation Expense", accountType: "EXPENSE", normalBalance: "DEBIT", isSystemAccount: true, parentCode: "6000" },
   { accountCode: "6700", accountName: "Miscellaneous Operating Expenses", accountType: "EXPENSE", normalBalance: "DEBIT", isSystemAccount: true, parentCode: "6000" },
@@ -148,6 +152,8 @@ export const STANDARD_ACCOUNT_MAPPINGS = [
   { mappingKey: "NCM_COD_RECEIVABLE", accountCode: "1170" },
   { mappingKey: "PAYMENT_GATEWAY_CLEARING", accountCode: "1180" },
   { mappingKey: "DISTRIBUTOR_COD_RECEIVABLE", accountCode: "1190" },
+  { mappingKey: "DISTRIBUTOR_HUB_SALE_RECEIVABLE", accountCode: "1190" },
+  { mappingKey: "DISTRIBUTOR_DAMAGE_RECEIVABLE", accountCode: "1195" },
   { mappingKey: "AP_CONTROL", accountCode: "2110" },
   { mappingKey: "OUTPUT_VAT_PAYABLE", accountCode: "2120" },
   { mappingKey: "MANUFACTURER_PAYABLE", accountCode: "2160" },
@@ -155,18 +161,22 @@ export const STANDARD_ACCOUNT_MAPPINGS = [
   { mappingKey: "NCM_CARRIER_PAYABLE", accountCode: "2180" },
   { mappingKey: "NCM_REMITTANCE_VARIANCE_PAYABLE", accountCode: "2185" },
   { mappingKey: "DISTRIBUTOR_PAYABLE", accountCode: "2190" },
+  { mappingKey: "DISTRIBUTOR_DEPOSIT_LIABILITY", accountCode: "2191" },
   { mappingKey: "PRODUCT_SALES_REVENUE", accountCode: "4100" },
   { mappingKey: "DELIVERY_REVENUE", accountCode: "4200" },
   { mappingKey: "COLLABORATION_FEE_REVENUE", accountCode: "4300" },
   { mappingKey: "SALES_RETURNS", accountCode: "4500" },
   { mappingKey: "SALES_DISCOUNTS", accountCode: "4600" },
   { mappingKey: "COGS", accountCode: "5100" },
+  { mappingKey: "INVENTORY_DAMAGE_LOSS", accountCode: "5500" },
   { mappingKey: "MANUFACTURER_COMMISSION_EXPENSE", accountCode: "6410" },
   { mappingKey: "MARKETING_PARTNER_CPA_EXPENSE", accountCode: "6420" },
   { mappingKey: "DELIVERY_EXPENSE", accountCode: "6430" },
   { mappingKey: "DISTRIBUTOR_NCM_TRANSFER_EXPENSE", accountCode: "6440" },
   { mappingKey: "DISTRIBUTOR_STOCK_TRANSFER_EXPENSE", accountCode: "6440" },
   { mappingKey: "DISTRIBUTOR_COUNTER_SALE_EXPENSE", accountCode: "6450" },
+  { mappingKey: "DISTRIBUTOR_COMMISSION_EXPENSE", accountCode: "6460" },
+  { mappingKey: "DISTRIBUTOR_SALARY_EXPENSE", accountCode: "6470" },
 ];
 
 export const ensureStandardAccountMappings = async (client = prisma) => {
@@ -826,6 +836,8 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
   const client = opts.client || prisma;
   const order = orderOrParams.order || orderOrParams;
   const deliveryOrder = orderOrParams.deliveryOrder || opts.deliveryOrder || null;
+  const fulfillmentAttempt = orderOrParams.fulfillmentAttempt || opts.fulfillmentAttempt || null;
+  const saleSourceId = fulfillmentAttempt?.id || order?.id;
   if (!order || !order.id) return null;
 
   const acceptedPricing = effectiveOrderPricingSnapshot(order);
@@ -884,6 +896,8 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
   const saleChannel = classifySaleChannel(order);
   const isDirectDistributorSale = saleChannel === "DISTRIBUTOR_DIRECT";
   const isDirectManufacturerSale = saleChannel === "MANUFACTURER_DIRECT";
+  const isHubVisitSale = isDirectDistributorSale &&
+    String(order.directOrderType || "").toUpperCase() === "HUB_VISIT";
   const isSelfFulfilledDirectSale = isDirectDistributorSale || isDirectManufacturerSale;
   const manufacturerCosts = new Map();
   let directLegacyInventoryCogs = accountingDecimal("0");
@@ -988,7 +1002,12 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
       if (legacyQty.greaterThan(0)) {
         const costs = getManufacturerCosts(manufacturerId);
         const directLegacyUnitCost = item.legacyInventoryUnitCogs ?? item.costPrice;
-        if (isDirectDistributorSale && directLegacyUnitCost !== undefined && directLegacyUnitCost !== null) {
+        if (isDirectDistributorSale) {
+          if (directLegacyUnitCost === undefined || directLegacyUnitCost === null || directLegacyUnitCost === "") {
+            throw Object.assign(new Error("Direct distributor fulfillment is missing auditable inventory COGS."), {
+              code: "DELIVERED_SALE_COST_INVALID",
+            });
+          }
           const directUnitCost = accountingDecimal(String(directLegacyUnitCost), "Legacy inventory unit COGS");
           if (directUnitCost.isNegative()) {
             throw Object.assign(new Error("Delivered sale contains a negative legacy inventory unit COGS."), {
@@ -1016,7 +1035,12 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
       }
       const costs = getManufacturerCosts(manufacturerId);
       const directLegacyUnitCost = item.legacyInventoryUnitCogs ?? item.costPrice;
-      if (isDirectDistributorSale && directLegacyUnitCost !== undefined && directLegacyUnitCost !== null) {
+      if (isDirectDistributorSale) {
+        if (directLegacyUnitCost === undefined || directLegacyUnitCost === null || directLegacyUnitCost === "") {
+          throw Object.assign(new Error("Direct distributor fulfillment is missing auditable inventory COGS."), {
+            code: "DELIVERED_SALE_COST_INVALID",
+          });
+        }
         const directUnitCost = accountingDecimal(String(directLegacyUnitCost), "Legacy inventory unit COGS");
         if (directUnitCost.isNegative()) {
           throw Object.assign(new Error("Delivered sale contains a negative legacy inventory unit COGS."), {
@@ -1077,14 +1101,16 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
   const collectionDistributorId = isCod && !isDirectManufacturerSale
     ? String(order.collectionDistributorId || "").trim()
     : "";
-  const tenderMappingKey = isSelfFulfilledDirectSale
-    ? "CUSTOMER_RECEIVABLE_CONTROL"
+  const tenderMappingKey = isHubVisitSale
+    ? "DISTRIBUTOR_HUB_SALE_RECEIVABLE"
+    : isSelfFulfilledDirectSale
+      ? "CUSTOMER_RECEIVABLE_CONTROL"
     : isCod
       ? collectionDistributorId ? "DISTRIBUTOR_COD_RECEIVABLE" : "NCM_COD_RECEIVABLE"
       : "CUSTOMER_RECEIVABLE_CONTROL";
 
   let customerParty = null;
-  if (order.userId) {
+  if (order.userId && !isHubVisitSale) {
     customerParty = await ensureAccountingParty({
       partyType: "CUSTOMER",
       sourceEntityId: order.userId,
@@ -1093,8 +1119,23 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
   }
 
   let collectionDistributorParty = null;
+  let hubSaleDistributorParty = null;
   let ncmParty = null;
-  if (collectionDistributorId) {
+  if (isHubVisitSale) {
+    if (!order.distributorId) {
+      throw new Error("Distributor for hub-sale receivable was not found.");
+    }
+    const distributor = await client.distributor.findUnique({
+      where: { id: order.distributorId },
+      select: { id: true, name: true },
+    });
+    if (!distributor) throw new Error("Distributor for hub-sale receivable was not found.");
+    hubSaleDistributorParty = await ensureAccountingParty({
+      partyType: "DISTRIBUTOR",
+      sourceEntityId: distributor.id,
+      displayName: distributor.name || `Distributor (${distributor.id.slice(-6)})`,
+    }, { client });
+  } else if (collectionDistributorId) {
     const distributor = await client.distributor.findUnique({
       where: { id: collectionDistributorId },
       select: { id: true, name: true },
@@ -1133,19 +1174,21 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
       mappingKey: tenderMappingKey,
       debit: grossAmount,
       credit: 0,
-      description: isCod
+      description: isHubVisitSale
+        ? `Distributor receivable for hub sale #${order.id.slice(-6)}`
+        : isCod
         ? `COD receivable for delivered Order #${order.id.slice(-6)}`
         : `Customer receivable for delivered Order #${order.id.slice(-6)}`,
-      customerId: collectionDistributorParty || ncmParty ? null : order.userId,
-      accountingPartyId: collectionDistributorParty?.id || ncmParty?.id || customerParty?.id,
+      customerId: collectionDistributorParty || hubSaleDistributorParty || ncmParty ? null : order.userId,
+      accountingPartyId: hubSaleDistributorParty?.id || collectionDistributorParty?.id || ncmParty?.id || customerParty?.id,
     },
     {
       mappingKey: "PRODUCT_SALES_REVENUE",
       debit: 0,
       credit: productTaxable,
       description: `Sales Revenue ex-VAT for Order #${order.id.slice(-6)}`,
-      customerId: order.userId,
-      accountingPartyId: customerParty?.id,
+      customerId: isHubVisitSale ? null : order.userId,
+      accountingPartyId: isHubVisitSale ? null : customerParty?.id,
     },
     {
       mappingKey: "OUTPUT_VAT_PAYABLE",
@@ -1161,7 +1204,7 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
       debit: 0,
       credit: deliveryTaxable,
       description: `Delivery Revenue ex-VAT for Order #${order.id.slice(-6)}`,
-      customerId: order.userId,
+      customerId: isHubVisitSale ? null : order.userId,
     });
   }
 
@@ -1240,8 +1283,8 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
   return await postJournalEntry({
     transactionDate: new Date(transactionDate),
     sourceType: "DELIVERY_SALE",
-    sourceId: order.id,
-    idempotencyKey: `DELIVERY_SALE:${order.id}`,
+    sourceId: saleSourceId,
+    idempotencyKey: `DELIVERY_SALE:${saleSourceId}`,
     referenceNumber: `ORD-${order.id.slice(-6)}`,
     description: `Delivered sale, revenue, VAT, and manufacturer COGS for Order #${order.id.slice(-6)}`,
     lines,
@@ -1250,19 +1293,34 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
       if (collectionDistributorParty || ncmParty) {
         await createAccountingDocument({
           documentType: "INVOICE",
-          documentNumber: collectionDistributorParty ? `DCO-${order.id}` : `NCM-COD-${order.id}`,
+          documentNumber: collectionDistributorParty
+            ? `DCO-${saleSourceId}`
+            : `NCM-COD-${saleSourceId}`,
           partyId: collectionDistributorParty?.id || ncmParty.id,
           side: "RECEIVABLE",
           sourceType: collectionDistributorParty ? "DISTRIBUTOR_COD_SALE" : "NCM_COD_SALE",
-          sourceId: order.id,
+          sourceId: saleSourceId,
           amount: grossAmount,
           issueDate: transactionDate,
           idempotencyKey: collectionDistributorParty
-            ? `DISTRIBUTOR_COD_SALE:${order.id}`
-            : `NCM_COD_SALE:${order.id}`,
+            ? `DISTRIBUTOR_COD_SALE:${saleSourceId}`
+            : `NCM_COD_SALE:${saleSourceId}`,
           notes: collectionDistributorParty
             ? `COD collected by distributor for delivered order ${order.id}.`
             : `COD collected by NCM for delivered order ${order.id}.`,
+        }, { client: tx });
+      } else if (isHubVisitSale) {
+        await createAccountingDocument({
+          documentType: "INVOICE",
+          documentNumber: `DISTRIBUTOR-HUB-${order.id}`,
+          partyId: hubSaleDistributorParty.id,
+          side: "RECEIVABLE",
+          sourceType: "DISTRIBUTOR_HUB_SALE",
+          sourceId: order.id,
+          amount: grossAmount,
+          issueDate: transactionDate,
+          idempotencyKey: `DISTRIBUTOR_HUB_SALE:${order.id}`,
+          notes: `Distributor receivable for hub sale ${order.id}; customer tender is not recorded.`,
         }, { client: tx });
       } else if (tenderMappingKey === "CUSTOMER_RECEIVABLE_CONTROL") {
         if (!customerParty?.id) {
@@ -1299,7 +1357,7 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
           .plus(costs.legacyGrossCogs)
           .plus(costs.legacyDeliveryOverhead);
         if (!amount.greaterThan(0)) continue;
-        const key = `MANUFACTURER_DELIVERY_COGS:${order.id}:${costs.manufacturerId}`;
+        const key = `MANUFACTURER_DELIVERY_COGS:${saleSourceId}:${costs.manufacturerId}`;
         const documentHash = crypto.createHash("sha256").update(key).digest("hex").slice(0, 24).toUpperCase();
         await createAccountingDocument({
           documentType: "BILL",
@@ -1307,7 +1365,7 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
           partyId: costs.party.id,
           side: "PAYABLE",
           sourceType: "MANUFACTURER_DELIVERY_COGS",
-          sourceId: order.id,
+          sourceId: saleSourceId,
           amount,
           issueDate: transactionDate,
           idempotencyKey: key,
@@ -1341,7 +1399,8 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
         error.statusCode = 409;
         throw error;
       }
-      const paperBillIssued = paperBillAssignment?.paperBillStatus === "ISSUED" &&
+      const paperBillIssued = !fulfillmentAttempt &&
+        paperBillAssignment?.paperBillStatus === "ISSUED" &&
         Boolean(paperBillAssignment.paperBillNumber);
       const registrationDocumentType = sellerTaxTreatment.taxStatus === "VAT_REGISTERED"
         ? "VAT_TAX_INVOICE"
@@ -1354,11 +1413,19 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
       const paperBillTypeMismatch = paperBillIssued &&
         paperBillAssignment.paperBillDocumentType !== registrationDocumentType;
       const internalOnly = sellerTaxTreatment.taxStatus === "UNREGISTERED" && !paperBillIssued;
+      const invoiceIdempotencyKey = fulfillmentAttempt
+        ? `SALES_INVOICE_ATTEMPT:${fulfillmentAttempt.id}`
+        : `SALES_INVOICE_ORDER:${order.id}`;
+      const attemptDocumentSuffix = fulfillmentAttempt
+        ? `-A${fulfillmentAttempt.attemptNumber}`
+        : "";
       await tx.salesInvoice.upsert({
-        where: { orderId: order.id },
+        where: { idempotencyKey: invoiceIdempotencyKey },
         create: {
           orderId: order.id,
-          documentNumber: `SYS-${order.orderReference || order.id}`,
+          idempotencyKey: invoiceIdempotencyKey,
+          ...(fulfillmentAttempt ? { fulfillmentAttemptId: fulfillmentAttempt.id } : {}),
+          documentNumber: `SYS-${order.orderReference || order.id}${attemptDocumentSuffix}`,
           documentType: expectedDocumentType,
           issueChannel: internalOnly ? "INTERNAL" : "PAPER",
           status: internalOnly
@@ -2551,6 +2618,105 @@ export const postDistributorReturnInventoryAccounting = async ({
   });
 };
 
+export const postDistributorHubSaleReturnAccounting = async ({
+  returnRecord,
+  client = prisma,
+} = {}) => {
+  if (!returnRecord?.id || !returnRecord.orderId) {
+    throw new Error("Hub-sale return accounting requires a persisted return and order.");
+  }
+  const order = await client.order.findUnique({
+    where: { id: returnRecord.orderId },
+    select: { id: true, orderType: true, directOrderType: true, distributorId: true },
+  });
+  if (
+    order?.orderType !== "DIRECT_DISTRIBUTOR" ||
+    String(order.directOrderType || "").toUpperCase() !== "HUB_VISIT"
+  ) return null;
+  if (!order.distributorId || order.distributorId !== returnRecord.distributorId) {
+    throw new Error("Hub-sale return does not match the original distributor.");
+  }
+
+  const refundAmount = new Prisma.Decimal(String(
+    returnRecord.approvedRefundAmount ?? returnRecord.totalRefundAmount ?? 0,
+  )).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  if (!refundAmount.isFinite() || refundAmount.isNegative()) {
+    throw new Error("Hub-sale return refund amount must be non-negative.");
+  }
+  if (refundAmount.isZero()) return null;
+
+  const vat = new Prisma.Decimal(String(returnRecord.vatRefunded || 0))
+    .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  if (!vat.isFinite() || vat.isNegative() || vat.greaterThan(refundAmount)) {
+    throw new Error("Hub-sale return VAT credit exceeds its approved refund amount.");
+  }
+  const salesReturn = refundAmount.minus(vat);
+  const distributor = await client.distributor.findUnique({
+    where: { id: order.distributorId },
+    select: { id: true, name: true },
+  });
+  if (!distributor) throw new Error("Distributor for hub-sale return accounting was not found.");
+  const party = await ensureAccountingParty({
+    partyType: "DISTRIBUTOR",
+    sourceEntityId: distributor.id,
+    displayName: distributor.name || `Distributor (${distributor.id.slice(-6)})`,
+  }, { client });
+  const transactionDate = returnRecord.inspectedAt || new Date();
+  const lines = [
+    ...(salesReturn.greaterThan(0) ? [{
+      mappingKey: "SALES_RETURNS",
+      debit: salesReturn,
+      credit: 0,
+      description: `Reverse hub-sale revenue for return ${returnRecord.id}`,
+    }] : []),
+    ...(vat.greaterThan(0) ? [{
+      mappingKey: "OUTPUT_VAT_PAYABLE",
+      debit: vat,
+      credit: 0,
+      description: `Reverse output VAT for hub-sale return ${returnRecord.id}`,
+    }] : []),
+    {
+      mappingKey: "DISTRIBUTOR_HUB_SALE_RECEIVABLE",
+      debit: 0,
+      credit: refundAmount,
+      description: `Reduce distributor receivable for returned hub sale ${order.id}`,
+      accountingPartyId: party.id,
+    },
+  ];
+  const journal = await postJournalEntry({
+    transactionDate,
+    sourceType: "DISTRIBUTOR_HUB_SALE_RETURN",
+    sourceId: returnRecord.id,
+    idempotencyKey: `DISTRIBUTOR_HUB_SALE_RETURN:${returnRecord.id}`,
+    referenceNumber: `DIST-HUB-RETURN-${String(returnRecord.id).slice(-8)}`,
+    description: `Hub-sale return and distributor receivable credit for ${order.id}`,
+    lines,
+    client,
+  });
+  const creditNote = await createAccountingDocument({
+    documentType: "CREDIT_NOTE",
+    documentNumber: `DISTRIBUTOR-HUB-RETURN-${returnRecord.id}`,
+    partyId: party.id,
+    side: "RECEIVABLE",
+    sourceType: "DISTRIBUTOR_HUB_SALE_RETURN",
+    sourceId: returnRecord.id,
+    issueDate: transactionDate,
+    amount: refundAmount,
+    idempotencyKey: `DISTRIBUTOR_HUB_SALE_RETURN:${returnRecord.id}:CREDIT_NOTE`,
+    notes: `Credit distributor receivable for hub-sale return ${returnRecord.id}.`,
+  }, { client });
+  await recordSalesInvoiceReturnAdjustment({
+    client,
+    orderId: order.id,
+    returnId: returnRecord.id,
+    totalRefund: refundAmount,
+    vat,
+    journalNumber: journal.journalNumber || journal.id,
+    occurredAt: transactionDate,
+  });
+  return { journalEntry: journal, creditNote };
+};
+
 const recordSalesInvoiceReturnAdjustment = async ({
   client,
   orderId,
@@ -2560,9 +2726,11 @@ const recordSalesInvoiceReturnAdjustment = async ({
   journalNumber,
   occurredAt,
 }) => {
-  if (!orderId || !client.salesInvoice?.findUnique || !client.salesInvoiceAdjustment?.upsert) return;
-  const invoice = await client.salesInvoice.findUnique({
+  const findInvoice = client.salesInvoice?.findFirst || client.salesInvoice?.findUnique;
+  if (!orderId || !findInvoice || !client.salesInvoiceAdjustment?.upsert) return;
+  const invoice = await findInvoice({
     where: { orderId },
+    orderBy: [{ taxPoint: "desc" }, { createdAt: "desc" }],
     select: { id: true, status: true, totalAmount: true },
   });
   if (!invoice) return;

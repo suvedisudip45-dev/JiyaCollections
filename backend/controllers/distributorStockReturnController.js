@@ -1,4 +1,5 @@
 import {
+  applyDistributorStockReturnDisposition,
   createDistributorStockReturnCollection,
   createDistributorStockReturn,
   getDistributorStockReturnAuditReport,
@@ -179,5 +180,27 @@ export const inspectDistributorStockReturn = async (req, res) => {
     });
   } catch (error) {
     return sendError(res, error, "inspectDistributorStockReturn");
+  }
+};
+
+export const applyDistributorStockReturnDispositionController = async (req, res) => {
+  try {
+    const result = await applyDistributorStockReturnDisposition({
+      distributorId: req.params.id,
+      stockReturnId: req.params.returnId,
+      collectionId: req.params.collectionId,
+      lines: req.body?.lines,
+      idempotencyKey: req.get("Idempotency-Key"),
+      actor: actorFromRequest(req),
+    });
+    return res.status(result.replayed ? 200 : 201).json({
+      success: true,
+      message: result.replayed
+        ? "Warehouse disposition already applied."
+        : "Disposition applied; eligible units moved to sellable Admin inventory and all others remain quarantined.",
+      ...result,
+    });
+  } catch (error) {
+    return sendError(res, error, "applyDistributorStockReturnDisposition");
   }
 };

@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   deriveReturnStatus,
   normalizeCollectionLines,
+  normalizeReturnDispositionLines,
   normalizeReturnInspectionLines,
   normalizeReceiptLines,
   normalizeDistributorStockReturnLines,
@@ -223,6 +224,33 @@ test("warehouse inspection allocates all received units to a recorded recommenda
       conditionNotes: "This must not authorize disposal.",
     }], collectionLines),
     { code: "INVALID_RETURN_INSPECTION_LINES" },
+  );
+});
+
+test("final return disposition only releases explicitly restock-reviewed goods", () => {
+  const inspectionLines = [
+    { id: "inspect-a", recommendedDisposition: "RESTOCK_REVIEW", quantity: 2 },
+    { id: "inspect-b", recommendedDisposition: "REPAIR_REVIEW", quantity: 1 },
+  ];
+  assert.deepEqual(normalizeReturnDispositionLines([
+    { inspectionLineId: "inspect-b", finalDisposition: "REMAIN_QUARANTINED" },
+    { inspectionLineId: "inspect-a", finalDisposition: "RESTOCKED" },
+  ], inspectionLines), [
+    { inspectionLineId: "inspect-a", finalDisposition: "RESTOCKED" },
+    { inspectionLineId: "inspect-b", finalDisposition: "REMAIN_QUARANTINED" },
+  ]);
+  assert.throws(
+    () => normalizeReturnDispositionLines([
+      { inspectionLineId: "inspect-a", finalDisposition: "RESTOCKED" },
+      { inspectionLineId: "inspect-b", finalDisposition: "RESTOCKED" },
+    ], inspectionLines),
+    { code: "INVALID_RETURN_DISPOSITION_LINES" },
+  );
+  assert.throws(
+    () => normalizeReturnDispositionLines([
+      { inspectionLineId: "inspect-a", finalDisposition: "RESTOCKED" },
+    ], inspectionLines),
+    { code: "INVALID_RETURN_DISPOSITION_LINES" },
   );
 });
 

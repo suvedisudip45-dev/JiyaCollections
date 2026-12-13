@@ -3,7 +3,7 @@ import { prisma } from "../config/db.js";
 const STOCK_SYNC_PAGE_SIZE = 100;
 const STOCK_SYNC_CONCURRENCY = 4;
 
-const normalizeVariantKey = (size, color) =>
+export const normalizeVariantKey = (size, color) =>
   JSON.stringify([
     String(size || "Standard").trim().replace(/\s+/g, " ").toLowerCase(),
     String(color || "Standard").trim().replace(/\s+/g, " ").toLowerCase(),

@@ -17,6 +17,149 @@ const fail = (message, statusCode = 400, code = "DISTRIBUTOR_CASH_ERROR") => {
   return error;
 };
 
+const DISTRIBUTOR_RECEIVABLE_SOURCE_TYPES = [
+  "DISTRIBUTOR_COD_SALE",
+  "DISTRIBUTOR_HUB_SALE",
+  "DISTRIBUTOR_HUB_SALE_RETURN",
+];
+
+const sumDocumentBalances = (documents) => documents.reduce(
+  (sum, document) => {
+    const amount = new Prisma.Decimal(String(document.remainingAmount));
+    return document.documentType === "CREDIT_NOTE" ? sum.minus(amount) : sum.plus(amount);
+  },
+  new Prisma.Decimal(0),
+);
+
+export const buildDistributorSettlementAllocationPlan = ({
+  receivableDocuments = [],
+  payableDocuments = [],
+  offsetAmount,
+  cashAmount,
+  direction,
+} = {}) => {
+  const plan = [];
+  const allocate = (documents, side, allocationType, amount) => {
+    let remaining = new Prisma.Decimal(String(amount || 0));
+    for (const document of documents) {
+      if (remaining.isZero()) break;
+      if (document.documentType === "CREDIT_NOTE") continue;
+      const available = new Prisma.Decimal(String(document.remainingAmount || 0));
+      const allocated = Prisma.Decimal.min(remaining, available);
+      if (allocated.greaterThan(0)) {
+        plan.push({
+          side,
+          allocationType,
+          documentId: document.id,
+          documentNumber: document.documentNumber || null,
+          sourceType: document.sourceType || null,
+          sourceId: document.sourceId || null,
+          documentType: document.documentType || null,
+          amount: allocated.toFixed(2),
+        });
+        remaining = remaining.minus(allocated);
+      }
+    }
+    if (remaining.greaterThan(0)) {
+      throw fail(
+        `Open ${side.toLowerCase()} documents cannot cover the planned ${allocationType.toLowerCase()} allocation.`,
+        409,
+        "SETTLEMENT_ALLOCATION_INCOMPLETE",
+      );
+    }
+  };
+  const afterOffset = (documents, side) => {
+    const offsetByDocument = new Map(
+      plan
+        .filter((entry) => entry.side === side && entry.allocationType === "OFFSET")
+        .map((entry) => [entry.documentId, new Prisma.Decimal(entry.amount)]),
+    );
+    return documents.map((document) => ({
+      ...document,
+      remainingAmount: new Prisma.Decimal(String(document.remainingAmount || 0))
+        .minus(offsetByDocument.get(document.id) || 0)
+        .toFixed(2),
+    })).filter((document) => new Prisma.Decimal(document.remainingAmount).greaterThan(0));
+  };
+  const offset = new Prisma.Decimal(String(offsetAmount || 0));
+  const cash = new Prisma.Decimal(String(cashAmount || 0));
+  if (offset.greaterThan(0)) {
+    allocate(receivableDocuments, "RECEIVABLE", "OFFSET", offset);
+    allocate(payableDocuments, "PAYABLE", "OFFSET", offset);
+  }
+  if (cash.greaterThan(0)) {
+    if (direction === "COMPANY_COLLECTS") {
+      allocate(afterOffset(receivableDocuments, "RECEIVABLE"), "RECEIVABLE", "CASH", cash);
+    } else if (direction === "COMPANY_PAYS") {
+      allocate(afterOffset(payableDocuments, "PAYABLE"), "PAYABLE", "CASH", cash);
+    } else {
+      throw fail("Cash allocation requires a settlement direction.", 409, "INVALID_SETTLEMENT_DIRECTION");
+    }
+  }
+  return plan;
+};
+
+const sumDocumentAllocations = (allocations, documentIds) => {
+  const includedDocumentIds = new Set(documentIds);
+  const allocationsById = new Map(allocations.map((allocation) => [allocation.id, allocation]));
+  const totals = new Map();
+  for (const allocation of allocations) {
+    const isReversal = allocation.allocationType === "REVERSAL";
+    const original = isReversal ? allocationsById.get(allocation.reversesAllocationId) : null;
+    const documentId = original?.documentId || allocation.documentId;
+    if (!includedDocumentIds.has(documentId)) continue;
+
+    const total = totals.get(documentId) || {
+      applied: new Prisma.Decimal(0),
+      cash: new Prisma.Decimal(0),
+    };
+    const amount = new Prisma.Decimal(String(allocation.amount));
+    const sign = isReversal ? -1 : 1;
+    const originalType = original?.allocationType || allocation.allocationType;
+    total.applied = total.applied.plus(amount.times(sign));
+    if (originalType !== "OFFSET") {
+      total.cash = total.cash.plus(amount.times(sign));
+    }
+    totals.set(documentId, total);
+  }
+  return totals;
+};
+
+const sumCashAllocationsBy = (allocations, documentIds, groupingKey) => {
+  const includedDocumentIds = new Set(documentIds);
+  const allocationsById = new Map(allocations.map((allocation) => [allocation.id, allocation]));
+  const totals = new Map();
+  for (const allocation of allocations) {
+    const isReversal = allocation.allocationType === "REVERSAL";
+    const original = isReversal ? allocationsById.get(allocation.reversesAllocationId) : null;
+    const documentId = original?.documentId || allocation.documentId;
+    if (!includedDocumentIds.has(documentId)) continue;
+    const originalType = original?.allocationType || allocation.allocationType;
+    if (originalType === "OFFSET") continue;
+    const groupingId = original?.[groupingKey] || allocation[groupingKey];
+    if (!groupingId) continue;
+    const amount = new Prisma.Decimal(String(allocation.amount));
+    const sign = isReversal ? -1 : 1;
+    totals.set(groupingId, (totals.get(groupingId) || new Prisma.Decimal(0)).plus(amount.times(sign)));
+  }
+  return totals;
+};
+
+const loadDocumentAllocations = async (client, documentIds) => {
+  const ids = [...new Set(documentIds.filter(Boolean))];
+  if (!ids.length) return [];
+  return client.accountingAllocation.findMany({
+    where: { documentId: { in: ids } },
+    select: {
+      id: true,
+      documentId: true,
+      amount: true,
+      allocationType: true,
+      reversesAllocationId: true,
+    },
+  });
+};
+
 const parseMoney = (value) => {
   if (typeof value !== "string" || !/^\d{1,18}(?:\.\d{1,2})?$/.test(value.trim())) {
     throw fail("Amount must be positive with no more than two decimal places.", 400, "INVALID_AMOUNT");
@@ -60,25 +203,26 @@ const ensureDistributorParty = async (tx, distributorId) => {
 };
 
 const getDistributorReceivableBalance = async (tx, partyId) => {
-  const result = await tx.accountingDocument.aggregate({
+  const documents = await tx.accountingDocument.findMany({
     where: {
       partyId,
       side: "RECEIVABLE",
-      sourceType: "DISTRIBUTOR_COD_SALE",
+      sourceType: { in: DISTRIBUTOR_RECEIVABLE_SOURCE_TYPES },
       status: { in: ["OPEN", "PARTIALLY_PAID"] },
     },
-    _sum: { remainingAmount: true },
+    select: { documentType: true, remainingAmount: true },
   });
-  return new Prisma.Decimal(String(result._sum.remainingAmount || 0));
+  return sumDocumentBalances(documents);
 };
 
 const getAvailableCollectedFunds = async (tx, distributorId, receivableDocuments = []) => {
+  const codDocumentIds = receivableDocuments.map((document) => document.id).filter(Boolean);
   const sourceIds = [...new Set(receivableDocuments.flatMap((document) => [
     document.id,
     document.sourceId,
   ]).filter((value) => typeof value === "string" && value.trim()))];
   if (!sourceIds.length) return new Prisma.Decimal(0);
-  const [collectionResult, remittanceResult, settlementResult] = await Promise.all([
+  const [collectionResult, pendingRemittanceResult, allocations] = await Promise.all([
     tx.distributorCashEvent.aggregate({
       where: {
         distributorId,
@@ -92,19 +236,21 @@ const getAvailableCollectedFunds = async (tx, distributorId, receivableDocuments
       _sum: { amount: true },
     }),
     tx.distributorRemittanceBatch.aggregate({
-      where: { distributorId, status: { in: ["PENDING_REVIEW", "VERIFIED"] } },
+      where: { distributorId, status: "PENDING_REVIEW" },
       _sum: { amount: true },
     }),
-    tx.distributorBalanceSettlement.aggregate({
-      where: { distributorId, direction: "COMPANY_COLLECTS", status: "POSTED" },
-      _sum: { cashAmount: true },
-    }),
+    loadDocumentAllocations(tx, codDocumentIds),
   ]);
-  const alreadyRemitted = new Prisma.Decimal(String(remittanceResult._sum.amount || 0))
-    .plus(new Prisma.Decimal(String(settlementResult._sum.cashAmount || 0)));
+  const appliedByDocument = sumDocumentAllocations(allocations, codDocumentIds);
+  const alreadyApplied = [...appliedByDocument.values()].reduce(
+    (sum, total) => sum.plus(total.applied),
+    new Prisma.Decimal(0),
+  );
+  const pendingRemittance = new Prisma.Decimal(String(pendingRemittanceResult._sum.amount || 0));
   return Prisma.Decimal.max(
     new Prisma.Decimal(String(collectionResult._sum.amount || 0))
-      .minus(alreadyRemitted),
+      .minus(alreadyApplied)
+      .minus(pendingRemittance),
     0,
   );
 };
@@ -135,7 +281,7 @@ export const getDistributorCashPosition = async ({ distributorId, client = prism
   }
 
   const [
-    receivableResult,
+    receivableDocuments,
     pendingResult,
     payableResult,
     collectionResult,
@@ -143,9 +289,14 @@ export const getDistributorCashPosition = async ({ distributorId, client = prism
     verifiedRemittanceResult,
     settlementResult,
   ] = await Promise.all([
-    client.accountingDocument.aggregate({
-      where: { partyId: party.id, side: "RECEIVABLE", sourceType: "DISTRIBUTOR_COD_SALE", status: { in: ["OPEN", "PARTIALLY_PAID"] } },
-      _sum: { remainingAmount: true },
+    client.accountingDocument.findMany({
+      where: {
+        partyId: party.id,
+        side: "RECEIVABLE",
+        sourceType: { in: DISTRIBUTOR_RECEIVABLE_SOURCE_TYPES },
+        status: { in: ["OPEN", "PARTIALLY_PAID"] },
+      },
+      select: { id: true, sourceId: true, sourceType: true, documentType: true, remainingAmount: true },
     }),
     client.distributorRemittanceBatch.aggregate({
       where: { distributorId, status: "PENDING_REVIEW" },
@@ -172,7 +323,7 @@ export const getDistributorCashPosition = async ({ distributorId, client = prism
       _sum: { cashAmount: true },
     }),
   ]);
-  const outstanding = new Prisma.Decimal(String(receivableResult._sum.remainingAmount || 0));
+  const outstanding = sumDocumentBalances(receivableDocuments);
   const pending = new Prisma.Decimal(String(pendingResult._sum.amount || 0));
   const refundPayable = new Prisma.Decimal(String(payableResult._sum.remainingAmount || 0));
   const verifiedCustomerCollections = new Prisma.Decimal(String(collectionResult._sum.amount || 0));
@@ -182,7 +333,26 @@ export const getDistributorCashPosition = async ({ distributorId, client = prism
   const companyReceiptRecorded = new Prisma.Decimal(String(verifiedRemittanceResult._sum.amount || 0))
     .plus(settledCompanyReceipts);
   const availableReceivable = Prisma.Decimal.max(outstanding.minus(pending), 0);
-  const cashHeldByDistributor = Prisma.Decimal.max(verifiedCustomerCollections.minus(remittedOrPending), 0);
+  const hubSaleReceivable = sumDocumentBalances(receivableDocuments.filter((document) =>
+    ["DISTRIBUTOR_HUB_SALE", "DISTRIBUTOR_HUB_SALE_RETURN"].includes(document.sourceType),
+  ));
+  const allCodDocuments = await client.accountingDocument.findMany({
+    where: {
+      partyId: party.id,
+      side: "RECEIVABLE",
+      sourceType: "DISTRIBUTOR_COD_SALE",
+    },
+    select: { id: true },
+  });
+  const codDocumentIds = allCodDocuments.map((document) => document.id);
+  const codAllocations = await loadDocumentAllocations(client, codDocumentIds);
+  const codApplied = [...sumDocumentAllocations(codAllocations, codDocumentIds).values()]
+    .reduce((sum, total) => sum.plus(total.applied), new Prisma.Decimal(0));
+  const cashHeldByDistributor = Prisma.Decimal.max(
+    verifiedCustomerCollections.minus(codApplied).minus(pending),
+    0,
+  )
+    .plus(Prisma.Decimal.max(hubSaleReceivable, 0));
   const availableToRemit = Prisma.Decimal.min(availableReceivable, cashHeldByDistributor);
   return {
     outstandingReceivable: outstanding.toFixed(2),
@@ -218,13 +388,18 @@ export const getDistributorCashPositions = async ({ distributorIds = [], client 
     }]));
   }
   const partyIdToDistributorId = new Map(parties.map((party) => [party.id, party.sourceEntityId]));
-  const [documentBalances, remittanceBatches, collectionEvents, companySettlements] = await Promise.all([
+  const [documentBalances, remittanceBatches, collectionEvents, companySettlements, codDocuments] = await Promise.all([
     client.accountingDocument.groupBy({
-      by: ["partyId", "side", "sourceType"],
+      by: ["partyId", "side", "sourceType", "documentType"],
       where: {
         partyId: { in: parties.map((party) => party.id) },
         status: { in: ["OPEN", "PARTIALLY_PAID"] },
-        sourceType: { in: ["DISTRIBUTOR_COD_SALE", "DISTRIBUTOR_CUSTOMER_REFUND"] },
+        sourceType: {
+          in: [
+            ...DISTRIBUTOR_RECEIVABLE_SOURCE_TYPES,
+            "DISTRIBUTOR_CUSTOMER_REFUND",
+          ],
+        },
       },
       _sum: { remainingAmount: true },
     }),
@@ -251,9 +426,36 @@ export const getDistributorCashPositions = async ({ distributorIds = [], client 
       },
       _sum: { cashAmount: true },
     }),
+    client.accountingDocument.findMany({
+      where: {
+        partyId: { in: parties.map((party) => party.id) },
+        side: "RECEIVABLE",
+        sourceType: "DISTRIBUTOR_COD_SALE",
+      },
+      select: { id: true, partyId: true },
+    }),
   ]);
+  const codAllocations = await loadDocumentAllocations(client, codDocuments.map((document) => document.id));
+  const codAppliedByDocument = sumDocumentAllocations(
+    codAllocations,
+    codDocuments.map((document) => document.id),
+  );
+  const codDocumentToDistributorId = new Map(codDocuments.map((document) => [
+    document.id,
+    partyIdToDistributorId.get(document.partyId),
+  ]));
+  const codAppliedByDistributor = new Map();
+  for (const [documentId, total] of codAppliedByDocument) {
+    const distributorId = codDocumentToDistributorId.get(documentId);
+    if (!distributorId) continue;
+    codAppliedByDistributor.set(
+      distributorId,
+      (codAppliedByDistributor.get(distributorId) || new Prisma.Decimal(0)).plus(total.applied),
+    );
+  }
   const balances = new Map(ids.map((id) => [id, {
     outstanding: new Prisma.Decimal(0),
+    hubReceivable: new Prisma.Decimal(0),
     refund: new Prisma.Decimal(0),
     pending: new Prisma.Decimal(0),
     collected: new Prisma.Decimal(0),
@@ -265,8 +467,12 @@ export const getDistributorCashPositions = async ({ distributorIds = [], client 
     const balance = balances.get(distributorId);
     if (!balance) continue;
     const amount = new Prisma.Decimal(String(document._sum.remainingAmount || 0));
-    if (document.side === "RECEIVABLE" && document.sourceType === "DISTRIBUTOR_COD_SALE") {
-      balance.outstanding = balance.outstanding.plus(amount);
+    if (document.side === "RECEIVABLE" && DISTRIBUTOR_RECEIVABLE_SOURCE_TYPES.includes(document.sourceType)) {
+      const signedAmount = document.documentType === "CREDIT_NOTE" ? amount.negated() : amount;
+      balance.outstanding = balance.outstanding.plus(signedAmount);
+      if (["DISTRIBUTOR_HUB_SALE", "DISTRIBUTOR_HUB_SALE_RETURN"].includes(document.sourceType)) {
+        balance.hubReceivable = balance.hubReceivable.plus(signedAmount);
+      }
     } else if (document.side === "PAYABLE" && document.sourceType === "DISTRIBUTOR_CUSTOMER_REFUND") {
       balance.refund = balance.refund.plus(amount);
     }
@@ -294,7 +500,9 @@ export const getDistributorCashPositions = async ({ distributorIds = [], client 
   }
   return new Map([...balances].map(([id, balance]) => {
     const availableReceivable = Prisma.Decimal.max(balance.outstanding.minus(balance.pending), 0);
-    const cashHeldByDistributor = Prisma.Decimal.max(balance.collected.minus(balance.remittedOrPending), 0);
+    const codApplied = codAppliedByDistributor.get(id) || new Prisma.Decimal(0);
+    const cashHeldByDistributor = Prisma.Decimal.max(balance.collected.minus(codApplied).minus(balance.pending), 0)
+      .plus(Prisma.Decimal.max(balance.hubReceivable, 0));
     const available = Prisma.Decimal.min(availableReceivable, cashHeldByDistributor);
     return [id, {
       outstandingReceivable: balance.outstanding.toFixed(2),
@@ -308,6 +516,214 @@ export const getDistributorCashPositions = async ({ distributorIds = [], client 
       availableToOffset: Prisma.Decimal.min(availableReceivable, balance.refund).toFixed(2),
     }];
   }));
+};
+
+export const getDistributorCodEvidenceReport = async ({ distributorId, client = prisma } = {}) => {
+  if (!distributorId) throw fail("Distributor ID is required.");
+  const party = await client.accountingParty.findUnique({
+    where: {
+      partyType_sourceEntityId: {
+        partyType: "DISTRIBUTOR",
+        sourceEntityId: distributorId,
+      },
+    },
+    select: { id: true },
+  });
+  if (!party) {
+    return {
+      grossCod: "0.00",
+      collectedCod: "0.00",
+      pendingRemittance: "0.00",
+      verifiedRemittance: "0.00",
+      rejectedRemittance: "0.00",
+      openCodReceivable: "0.00",
+      collectedButUnremitted: "0.00",
+      treasuryReceiptRecorded: "0.00",
+      offsetApplied: "0.00",
+      variance: "0.00",
+      status: "NO_COD_ACTIVITY",
+      remittances: [],
+    };
+  }
+
+  const [documents, collectionEvents, remittances, settlements] = await Promise.all([
+    client.accountingDocument.findMany({
+      where: {
+        partyId: party.id,
+        side: "RECEIVABLE",
+        sourceType: "DISTRIBUTOR_COD_SALE",
+      },
+      orderBy: [{ issueDate: "asc" }, { createdAt: "asc" }],
+      select: {
+        id: true,
+        sourceId: true,
+        documentNumber: true,
+        originalAmount: true,
+        allocatedAmount: true,
+        remainingAmount: true,
+        status: true,
+        issueDate: true,
+      },
+    }),
+    client.distributorCashEvent.findMany({
+      where: {
+        distributorId,
+        eventType: "CUSTOMER_COLLECTION",
+        status: { in: ["VERIFIED", "POSTED"] },
+      },
+      orderBy: [{ occurredAt: "desc" }, { id: "desc" }],
+      select: {
+        id: true,
+        orderId: true,
+        amount: true,
+        status: true,
+        externalReference: true,
+        evidenceUrl: true,
+        occurredAt: true,
+        journalEntryId: true,
+        accountingDocumentId: true,
+      },
+    }),
+    client.distributorRemittanceBatch.findMany({
+      where: { distributorId },
+      orderBy: [{ receivedAt: "desc" }, { id: "desc" }],
+      take: 100,
+      select: {
+        id: true,
+        amount: true,
+        receivedAt: true,
+        reference: true,
+        evidenceUrl: true,
+        status: true,
+        reviewedAt: true,
+        reviewNotes: true,
+        financialAccountId: true,
+        financialAccount: { select: { id: true, accountName: true, accountType: true } },
+        events: {
+          where: { eventType: "COMPANY_REMITTANCE" },
+          take: 1,
+          select: { id: true, status: true, journalEntryId: true, cashTransactionId: true, accountingDocumentId: true },
+        },
+      },
+    }),
+    client.distributorBalanceSettlement.findMany({
+      where: {
+        distributorId,
+        direction: "COMPANY_COLLECTS",
+        status: "POSTED",
+      },
+      orderBy: [{ postedAt: "desc" }, { id: "desc" }],
+      take: 100,
+      select: {
+        id: true,
+        cashAmount: true,
+        offsetAmount: true,
+        reference: true,
+        journalEntryId: true,
+        cashTransactionId: true,
+        postedAt: true,
+      },
+    }),
+  ]);
+
+  const codDocumentIds = documents.map((document) => document.id).filter(Boolean);
+  const settlementIds = settlements.map((settlement) => settlement.id);
+  const allocations = codDocumentIds.length || settlementIds.length
+    ? await client.accountingAllocation.findMany({
+      where: {
+        OR: [
+          ...(codDocumentIds.length ? [{ documentId: { in: codDocumentIds } }] : []),
+          ...(settlementIds.length ? [{ settlementBatchId: { in: settlementIds } }] : []),
+        ],
+      },
+      select: {
+        id: true,
+        documentId: true,
+        amount: true,
+        allocationType: true,
+        reversesAllocationId: true,
+        journalEntryId: true,
+        settlementBatchId: true,
+      },
+    })
+    : [];
+  const allocationsByDocument = sumDocumentAllocations(allocations, codDocumentIds);
+  const codApplied = [...allocationsByDocument.values()].reduce(
+    (sum, total) => sum.plus(total.applied),
+    new Prisma.Decimal(0),
+  );
+  const codCashApplied = [...allocationsByDocument.values()].reduce(
+    (sum, total) => sum.plus(total.cash),
+    new Prisma.Decimal(0),
+  );
+  const cashByJournal = sumCashAllocationsBy(allocations, codDocumentIds, "journalEntryId");
+  const cashBySettlement = sumCashAllocationsBy(allocations, codDocumentIds, "settlementBatchId");
+  const grossCod = documents.reduce(
+    (sum, document) => sum.plus(new Prisma.Decimal(String(document.originalAmount || 0))),
+    new Prisma.Decimal(0),
+  );
+  const openCodReceivable = documents.reduce(
+    (sum, document) => sum.plus(new Prisma.Decimal(String(document.remainingAmount || 0))),
+    new Prisma.Decimal(0),
+  );
+  const codSourceIds = new Set(documents.flatMap((document) => [document.id, document.sourceId]));
+  const codCollectionEvents = collectionEvents.filter((event) =>
+    codSourceIds.has(event.orderId) || codSourceIds.has(event.accountingDocumentId),
+  );
+  const collectedCod = codCollectionEvents.reduce(
+    (sum, event) => sum.plus(new Prisma.Decimal(String(event.amount || 0))),
+    new Prisma.Decimal(0),
+  );
+  const pendingRemittance = remittances
+    .filter((batch) => batch.status === "PENDING_REVIEW")
+    .reduce((sum, batch) => sum.plus(new Prisma.Decimal(String(batch.amount || 0))), new Prisma.Decimal(0));
+  const verifiedRemittance = remittances
+    .filter((batch) => batch.status === "VERIFIED")
+    .reduce((sum, batch) => {
+      const journalEntryId = batch.events?.[0]?.journalEntryId;
+      return sum.plus(journalEntryId ? (cashByJournal.get(journalEntryId) || new Prisma.Decimal(0)) : 0);
+    }, new Prisma.Decimal(0));
+  const rejectedRemittance = remittances
+    .filter((batch) => batch.status === "REJECTED")
+    .reduce((sum, batch) => sum.plus(new Prisma.Decimal(String(batch.amount || 0))), new Prisma.Decimal(0));
+  const settlementReceipt = settlements.reduce(
+    (sum, settlement) => sum.plus(cashBySettlement.get(settlement.id) || new Prisma.Decimal(0)),
+    new Prisma.Decimal(0),
+  );
+  const treasuryReceiptRecorded = codCashApplied;
+  const offsetApplied = codApplied.minus(codCashApplied);
+  const collectedButUnremitted = Prisma.Decimal.max(
+    collectedCod.minus(pendingRemittance).minus(codApplied),
+    0,
+  );
+  const variance = collectedButUnremitted.minus(openCodReceivable);
+
+  const status = pendingRemittance.greaterThan(0)
+    ? "PENDING_REMITTANCE_REVIEW"
+    : variance.abs().greaterThan(0)
+      ? "REQUIRES_RECONCILIATION"
+      : grossCod.greaterThan(0)
+        ? "RECONCILED"
+        : "NO_COD_ACTIVITY";
+
+  return {
+    grossCod: grossCod.toFixed(2),
+    collectedCod: collectedCod.toFixed(2),
+    pendingRemittance: pendingRemittance.toFixed(2),
+    verifiedRemittance: verifiedRemittance.toFixed(2),
+    rejectedRemittance: rejectedRemittance.toFixed(2),
+    offsetApplied: offsetApplied.toFixed(2),
+    openCodReceivable: openCodReceivable.toFixed(2),
+    collectedButUnremitted: collectedButUnremitted.toFixed(2),
+    treasuryReceiptRecorded: treasuryReceiptRecorded.toFixed(2),
+    settlementReceipt: settlementReceipt.toFixed(2),
+    variance: variance.toFixed(2),
+    status,
+    codDocuments: documents,
+    collectionEvents,
+    remittances,
+    settlements,
+  };
 };
 
 export const listDistributorSettlementOffsets = async ({ distributorId, take = 50, client = prisma } = {}) => {
@@ -366,15 +782,15 @@ export const netDistributorRefundPayable = async ({
       }
 
       const { party } = await ensureDistributorParty(tx, distributorId);
-      const [receivableResult, payableResult, pendingResult] = await Promise.all([
-        tx.accountingDocument.aggregate({
+      const [receivableDocuments, payableResult, pendingResult] = await Promise.all([
+        tx.accountingDocument.findMany({
           where: {
             partyId: party.id,
             side: "RECEIVABLE",
-            sourceType: "DISTRIBUTOR_COD_SALE",
+            sourceType: { in: DISTRIBUTOR_RECEIVABLE_SOURCE_TYPES },
             status: { in: ["OPEN", "PARTIALLY_PAID"] },
           },
-          _sum: { remainingAmount: true },
+          select: { documentType: true, remainingAmount: true },
         }),
         tx.accountingDocument.aggregate({
           where: {
@@ -390,7 +806,7 @@ export const netDistributorRefundPayable = async ({
           _sum: { amount: true },
         }),
       ]);
-      const receivable = new Prisma.Decimal(String(receivableResult._sum.remainingAmount || 0));
+      const receivable = sumDocumentBalances(receivableDocuments);
       const payable = new Prisma.Decimal(String(payableResult._sum.remainingAmount || 0));
       const pendingRemittance = new Prisma.Decimal(String(pendingResult._sum.amount || 0));
       const availableReceivable = Prisma.Decimal.max(receivable.minus(pendingRemittance), 0);
@@ -409,7 +825,7 @@ export const netDistributorRefundPayable = async ({
         sourceId: normalizedKey,
         idempotencyKey: journalKey,
         referenceNumber: `NET-${distributorId.slice(-8)}`,
-        description: `Admin-approved offset of distributor COD receivable and refund payable`,
+        description: `Admin-approved offset of distributor receivable and refund payable`,
         createdBy: reviewerAccountId || "admin",
         lines: [
           {
@@ -424,7 +840,7 @@ export const netDistributorRefundPayable = async ({
             debit: 0,
             credit: offsetAmount.toNumber(),
             accountingPartyId: party.id,
-            description: "Apply distributor COD receivable against approved refund payable",
+            description: "Apply distributor receivable against approved refund payable",
           },
         ],
       }, { client: tx });
@@ -436,7 +852,7 @@ export const netDistributorRefundPayable = async ({
           side: "RECEIVABLE",
           amount: offsetAmount,
           journalEntryId: journal.id,
-          sourceTypes: ["DISTRIBUTOR_COD_SALE"],
+          sourceTypes: ["DISTRIBUTOR_COD_SALE", "DISTRIBUTOR_HUB_SALE"],
           notes: `Admin-approved offset against distributor refund payable. ${reviewNotes || ""}`.trim(),
           idempotencyKey: `${offsetKey}:AR`,
         }, { client: tx }),
@@ -446,7 +862,7 @@ export const netDistributorRefundPayable = async ({
           amount: offsetAmount,
           journalEntryId: journal.id,
           sourceTypes: ["DISTRIBUTOR_CUSTOMER_REFUND"],
-          notes: `Admin-approved offset against distributor COD receivable. ${reviewNotes || ""}`.trim(),
+          notes: `Admin-approved offset against distributor receivable. ${reviewNotes || ""}`.trim(),
           idempotencyKey: `${offsetKey}:AP`,
         }, { client: tx }),
       ]);
@@ -789,16 +1205,21 @@ export const submitDistributorRemittance = async ({
         where: {
           partyId: party.id,
           side: "RECEIVABLE",
-          sourceType: "DISTRIBUTOR_COD_SALE",
+          sourceType: { in: DISTRIBUTOR_RECEIVABLE_SOURCE_TYPES },
           status: { in: ["OPEN", "PARTIALLY_PAID"] },
           remainingAmount: { gt: 0 },
         },
-        select: { id: true, sourceId: true },
+        select: { id: true, sourceId: true, sourceType: true, documentType: true, remainingAmount: true },
       });
-      const availableCollected = await getAvailableCollectedFunds(tx, distributorId, receivableDocuments);
-      if (decAmount.greaterThan(availableCollected)) {
+      const codDocuments = receivableDocuments.filter((document) => document.sourceType === "DISTRIBUTOR_COD_SALE");
+      const hubSaleBalance = sumDocumentBalances(receivableDocuments.filter((document) =>
+        ["DISTRIBUTOR_HUB_SALE", "DISTRIBUTOR_HUB_SALE_RETURN"].includes(document.sourceType),
+      ));
+      const availableCollected = await getAvailableCollectedFunds(tx, distributorId, codDocuments);
+      const availableForRemittance = availableCollected.plus(Prisma.Decimal.max(hubSaleBalance, 0));
+      if (decAmount.greaterThan(availableForRemittance)) {
         throw fail(
-          `Remittance exceeds verified, unremitted customer collections of NPR ${availableCollected.toFixed(2)}.`,
+          `Remittance exceeds verified COD collections and open hub-sale receivables of NPR ${availableForRemittance.toFixed(2)}.`,
           409,
           "REMITTANCE_EXCEEDS_COLLECTED_FUNDS",
         );
@@ -971,7 +1392,7 @@ export const reviewDistributorRemittance = async ({
       const batchAmount = new Prisma.Decimal(String(batch.amount));
       const receivableBalance = await getDistributorReceivableBalance(tx, party.id);
       if (batchAmount.greaterThan(receivableBalance)) {
-        throw fail("Verified remittance exceeds the distributor's open COD receivable.", 409, "REMITTANCE_EXCEEDS_RECEIVABLE");
+        throw fail("Verified remittance exceeds the distributor's open receivable.", 409, "REMITTANCE_EXCEEDS_RECEIVABLE");
       }
 
       const bankLine = account.accountingAccountId
@@ -983,18 +1404,18 @@ export const reviewDistributorRemittance = async ({
         sourceId: batch.id,
         idempotencyKey: `DISTRIBUTOR_REMITTANCE:${batch.id}`,
         referenceNumber: batch.reference || batch.id,
-        description: `Verified COD remittance from ${distributor.name}`,
+        description: `Verified distributor remittance from ${distributor.name}`,
         lines: [
           {
             ...bankLine,
-            description: `Bank receipt for distributor COD remittance ${batch.id}`,
+            description: `Bank receipt for distributor remittance ${batch.id}`,
           },
           {
             mappingKey: "DISTRIBUTOR_COD_RECEIVABLE",
             debit: 0,
             credit: batchAmount,
             accountingPartyId: party.id,
-            description: `Clear distributor COD receivable for remittance ${batch.id}`,
+            description: `Clear distributor receivable for remittance ${batch.id}`,
           },
         ],
         client: tx,
@@ -1005,9 +1426,9 @@ export const reviewDistributorRemittance = async ({
         side: "RECEIVABLE",
         amount: batchAmount,
         journalEntryId: journal.id,
-        sourceTypes: ["DISTRIBUTOR_COD_SALE"],
+        sourceTypes: ["DISTRIBUTOR_COD_SALE", "DISTRIBUTOR_HUB_SALE"],
         idempotencyKey: `DISTRIBUTOR_REMITTANCE:${batch.id}`,
-        notes: `Apply verified distributor COD remittance ${batch.id}.`,
+        notes: `Apply verified distributor remittance ${batch.id}.`,
       }, { client: tx });
       if (!allocation.unallocatedAmount.equals(0)) {
         throw fail("Remittance could not be fully allocated to distributor receivables.", 409, "REMITTANCE_ALLOCATION_INCOMPLETE");
@@ -1015,19 +1436,19 @@ export const reviewDistributorRemittance = async ({
 
       await tx.financialAccount.update({
         where: { id: account.id },
-        data: { currentBalance: { increment: batchAmount.toNumber() } },
+        data: { currentBalance: { increment: batchAmount } },
       });
       const cashTransaction = await tx.cashTransaction.create({
         data: {
           idempotencyKey: `DISTRIBUTOR_REMITTANCE:${batch.id}`,
-          amount: batchAmount.toNumber(),
+          amount: batchAmount,
           type: "INFLOW",
           toAccountId: account.id,
           category: "SALES",
           partyName: distributor.name,
           invoiceNumber: batch.reference || "",
           referenceId: batch.id,
-          description: `Verified distributor COD remittance ${batch.id}`,
+          description: `Verified distributor remittance ${batch.id}`,
         },
       });
       const claimed = await tx.distributorRemittanceBatch.updateMany({
@@ -1143,14 +1564,6 @@ const listLegacyDistributorLogisticsPayables = async (client, distributorId) => 
     remainingBalance: new Prisma.Decimal(String(payable.remainingBalance)).toFixed(2),
   }));
 };
-
-const sumDocumentBalances = (documents) => documents.reduce(
-  (sum, document) => {
-    const amount = new Prisma.Decimal(String(document.remainingAmount));
-    return document.documentType === "CREDIT_NOTE" ? sum.minus(amount) : sum.plus(amount);
-  },
-  new Prisma.Decimal(0),
-);
 
 export const getDistributorUnifiedSettlementPosition = async ({
   distributorId,
@@ -1315,6 +1728,7 @@ export const postDistributorBalanceSettlement = async ({
   transferConfirmed = false,
   idempotencyKey,
   notes,
+  allocationPlan = null,
   adminAccountId = null,
   actorContext = {},
   client = prisma,
@@ -1408,7 +1822,7 @@ export const postDistributorBalanceSettlement = async ({
       const pendingAmount = new Prisma.Decimal(String(pendingRemittance._sum.amount || 0));
       if (pendingAmount.greaterThan(0)) {
         throw fail(
-          "Review or reject pending COD remittances before creating a net settlement.",
+          "Review or reject pending distributor remittances before creating a net settlement.",
           409,
           "PENDING_REMITTANCE_REVIEW",
         );
@@ -1478,21 +1892,74 @@ export const postDistributorBalanceSettlement = async ({
           ? "COMPANY_PAYS"
           : "OFFSET_ONLY";
       if (direction === "COMPANY_COLLECTS" && cash.greaterThan(0)) {
-        if (receivableDocuments.some((document) => document.sourceType !== "DISTRIBUTOR_COD_SALE")) {
+        if (receivableDocuments.some((document) =>
+          !DISTRIBUTOR_RECEIVABLE_SOURCE_TYPES.includes(document.sourceType)
+        )) {
           throw fail(
-            "Cash collection is blocked because the distributor balance includes receivable sources without a verified COD collection linkage.",
+            "Cash collection is blocked because the distributor balance includes unsupported receivable sources.",
             409,
             "UNSUPPORTED_COLLECTION_SOURCE",
           );
         }
-        const availableCollected = await getAvailableCollectedFunds(tx, distributorId, receivableDocuments);
-        if (cash.greaterThan(availableCollected)) {
+        const codDocuments = receivableDocuments.filter((document) => document.sourceType === "DISTRIBUTOR_COD_SALE");
+        const hubSaleBalance = sumDocumentBalances(receivableDocuments.filter((document) =>
+          ["DISTRIBUTOR_HUB_SALE", "DISTRIBUTOR_HUB_SALE_RETURN"].includes(document.sourceType),
+        ));
+        const availableCollected = await getAvailableCollectedFunds(tx, distributorId, codDocuments);
+        const availableForCollection = availableCollected.plus(Prisma.Decimal.max(hubSaleBalance, 0));
+        if (cash.greaterThan(availableForCollection)) {
           throw fail(
-            `Cash collection exceeds verified, unremitted customer collections of NPR ${availableCollected.toFixed(2)}.`,
+            `Cash collection exceeds verified COD collections and open hub-sale receivables of NPR ${availableForCollection.toFixed(2)}.`,
             409,
             "SETTLEMENT_EXCEEDS_VERIFIED_COLLECTIONS",
           );
         }
+      }
+      const settlementAllocationPlan = allocationPlan || buildDistributorSettlementAllocationPlan({
+        receivableDocuments,
+        payableDocuments,
+        offsetAmount,
+        cashAmount: cash,
+        direction,
+      });
+      const requiredAllocations = [
+        { side: "RECEIVABLE", allocationType: "OFFSET", amount: offsetAmount },
+        { side: "PAYABLE", allocationType: "OFFSET", amount: offsetAmount },
+        ...(direction === "COMPANY_COLLECTS"
+          ? [{ side: "RECEIVABLE", allocationType: "CASH", amount: cash }]
+          : direction === "COMPANY_PAYS"
+            ? [{ side: "PAYABLE", allocationType: "CASH", amount: cash }]
+            : []),
+      ];
+      const normalizedPlan = Array.isArray(settlementAllocationPlan)
+        ? settlementAllocationPlan.map((entry) => ({
+            side: String(entry?.side || "").toUpperCase(),
+            allocationType: String(entry?.allocationType || "").toUpperCase(),
+            documentId: String(entry?.documentId || "").trim(),
+            amount: new Prisma.Decimal(String(entry?.amount || 0)),
+          }))
+        : [];
+      if (normalizedPlan.some((entry) =>
+        !["RECEIVABLE", "PAYABLE"].includes(entry.side) ||
+        !["CASH", "OFFSET"].includes(entry.allocationType) ||
+        !entry.documentId ||
+        !entry.amount.isFinite() ||
+        !entry.amount.greaterThan(0)
+      )) {
+        throw fail("Settlement allocation plan contains invalid document allocations.", 409, "INVALID_SETTLEMENT_ALLOCATION_PLAN");
+      }
+      for (const required of requiredAllocations) {
+        const plannedAmount = normalizedPlan
+          .filter((entry) => entry.side === required.side && entry.allocationType === required.allocationType)
+          .reduce((sum, entry) => sum.plus(entry.amount), new Prisma.Decimal(0));
+        if (!plannedAmount.equals(required.amount)) {
+          throw fail("Settlement allocation plan does not match the cash and offset amounts.", 409, "INVALID_SETTLEMENT_ALLOCATION_PLAN");
+        }
+      }
+      if (normalizedPlan.some((entry) => !requiredAllocations.some((required) =>
+        required.side === entry.side && required.allocationType === entry.allocationType
+      ))) {
+        throw fail("Settlement allocation plan contains an unexpected allocation leg.", 409, "INVALID_SETTLEMENT_ALLOCATION_PLAN");
       }
       const receivableApplied = offsetAmount.plus(direction === "COMPANY_COLLECTS" ? cash : 0);
       const payableApplied = offsetAmount.plus(direction === "COMPANY_PAYS" ? cash : 0);
@@ -1582,18 +2049,24 @@ export const postDistributorBalanceSettlement = async ({
 
       const allocate = async (side, amount, allocationType) => {
         if (amount.isZero()) return;
-        const result = await allocationService({
-          partyId: party.id,
-          side,
-          amount,
-          journalEntryId: journal.id,
-          settlementBatchId: batch.id,
-          allocationType,
-          notes: `${allocationType === "OFFSET" ? "Approved balance offset" : "Cash settlement"} for ${batch.id}. ${settlementNotes}`,
-          idempotencyKey: `${settlementKey}:${side}:${allocationType}`,
-        }, { client: tx });
-        if (!result.unallocatedAmount.equals(0)) {
-          throw fail(`Settlement could not be fully allocated to distributor ${side.toLowerCase()} documents.`, 409, "SETTLEMENT_ALLOCATION_INCOMPLETE");
+        const legs = normalizedPlan.filter((entry) =>
+          entry.side === side && entry.allocationType === allocationType
+        );
+        for (const leg of legs) {
+          const result = await allocationService({
+            partyId: party.id,
+            side,
+            amount: leg.amount,
+            journalEntryId: journal.id,
+            settlementBatchId: batch.id,
+            allocationType,
+            targetDocumentIds: [leg.documentId],
+            notes: `${allocationType === "OFFSET" ? "Approved balance offset" : "Cash settlement"} for ${batch.id}. ${settlementNotes}`,
+            idempotencyKey: `${settlementKey}:${side}:${allocationType}:${leg.documentId}`,
+          }, { client: tx });
+          if (!result.unallocatedAmount.equals(0)) {
+            throw fail(`Settlement could not be allocated to distributor ${side.toLowerCase()} document ${leg.documentId}.`, 409, "SETTLEMENT_ALLOCATION_INCOMPLETE");
+          }
         }
       };
 
@@ -1802,7 +2275,7 @@ export const postDistributorBalanceSettlement = async ({
             );
           }
           if (new Prisma.Decimal(position.pendingRemittance).greaterThan(0)) {
-            throw fail("Review the pending COD remittance before issuing a settlement request.", 409, "PENDING_REMITTANCE_REVIEW");
+            throw fail("Review the pending distributor remittance before issuing a settlement request.", 409, "PENDING_REMITTANCE_REVIEW");
           }
           if (Number(position.pendingSettlementRequests) > 0) {
             throw fail("Resolve the existing distributor payout request before issuing a settlement request.", 409, "PENDING_SETTLEMENT_REQUEST");
@@ -1819,22 +2292,29 @@ export const postDistributorBalanceSettlement = async ({
             const receivableDocuments = position.receivableDocuments || [];
             if (
               receivableDocuments.length === 0 ||
-              receivableDocuments.some((document) => document.sourceType !== "DISTRIBUTOR_COD_SALE")
+              receivableDocuments.some((document) =>
+                !DISTRIBUTOR_RECEIVABLE_SOURCE_TYPES.includes(document.sourceType)
+              )
             ) {
               throw fail(
-                "A company-collection request is blocked because its receivable sources are not exclusively verified-linkable distributor COD sales.",
+                "A company-collection request is blocked because its receivable sources include unsupported documents.",
                 409,
                 "UNSUPPORTED_COLLECTION_SOURCE",
               );
             }
+            const codDocuments = receivableDocuments.filter((document) => document.sourceType === "DISTRIBUTOR_COD_SALE");
+            const hubSaleBalance = sumDocumentBalances(receivableDocuments.filter((document) =>
+              ["DISTRIBUTOR_HUB_SALE", "DISTRIBUTOR_HUB_SALE_RETURN"].includes(document.sourceType),
+            ));
             const availableCollected = await getAvailableCollectedFunds(
               tx,
               distributorId,
-              position.receivableDocuments || [],
+              codDocuments,
             );
-            if (amount.greaterThan(availableCollected)) {
+            const availableForRequest = availableCollected.plus(Prisma.Decimal.max(hubSaleBalance, 0));
+            if (amount.greaterThan(availableForRequest)) {
               throw fail(
-                `The request exceeds verified, unremitted customer collections of NPR ${availableCollected.toFixed(2)}.`,
+                `The request exceeds verified COD collections and open hub-sale receivables of NPR ${availableForRequest.toFixed(2)}.`,
                 409,
                 "SETTLEMENT_EXCEEDS_VERIFIED_COLLECTIONS",
               );
@@ -1859,6 +2339,13 @@ export const postDistributorBalanceSettlement = async ({
             throw fail("A distributor settlement request is already in progress.", 409, "ACTIVE_SETTLEMENT_REQUEST");
           }
 
+          const allocationPlan = buildDistributorSettlementAllocationPlan({
+            receivableDocuments: position.receivableDocuments || [],
+            payableDocuments: position.payableDocuments || [],
+            offsetAmount,
+            cashAmount: amount,
+            direction: netBalance.greaterThan(0) ? "COMPANY_COLLECTS" : "COMPANY_PAYS",
+          });
           const request = await tx.distributorSettlementRequestToken.create({
             data: {
               distributorId,
@@ -1867,6 +2354,7 @@ export const postDistributorBalanceSettlement = async ({
               requestedAmount: amount,
               idempotencyKey: tokenKey,
               requestNotes,
+              allocationPlan,
               setoffAgreementReference: agreementReference,
               setoffConfirmed: setoffConfirmed === true,
               createdByAccountId: creatorAdminAccountId,
@@ -2070,6 +2558,7 @@ export const postDistributorBalanceSettlement = async ({
             transferConfirmed: true,
             idempotencyKey: request.idempotencyKey,
             notes: request.requestNotes || `Verified distributor settlement request ${request.id}.`,
+            allocationPlan: request.allocationPlan,
             adminAccountId: reviewerAdminAccountId,
             actorContext,
             client: tx,
@@ -2144,6 +2633,7 @@ export const postDistributorBalanceSettlement = async ({
             transferConfirmed: true,
             idempotencyKey: request.idempotencyKey,
             notes: payoutReason || request.requestNotes || `Admin payout for distributor settlement request ${request.id}.`,
+            allocationPlan: request.allocationPlan,
             adminAccountId,
             actorContext,
             client: tx,

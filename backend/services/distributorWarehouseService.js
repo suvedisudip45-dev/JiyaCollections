@@ -106,6 +106,36 @@ export const cycleCountSubmissionMatches = (existing, distributorId, input) => {
   });
 };
 
+export const normalizeCycleCountReview = (body = {}) => {
+  const decision = clean(body.decision, 16).toUpperCase();
+  const notes = clean(body.notes || "", 2000);
+  const idempotencyKey = clean(body.idempotencyKey || "", 191);
+  if (!["APPROVE", "REJECT"].includes(decision)) {
+    throw fail("Cycle-count decision must be APPROVE or REJECT.");
+  }
+  if (notes.length < 5) throw fail("A review reason of at least five characters is required.");
+  if (!idempotencyKey) throw fail("An idempotency key is required for cycle-count review.");
+  const evidence = body.evidence === undefined || body.evidence === null
+    ? []
+    : body.evidence;
+  if (!Array.isArray(evidence) || evidence.length > 10) {
+    throw fail("Review evidence must contain up to ten references.");
+  }
+  const normalizedEvidence = evidence.map((entry) => clean(entry, 2048)).filter(Boolean);
+  if (normalizedEvidence.some((entry) => !/^https:\/\//i.test(entry))) {
+    throw fail("Review evidence references must use HTTPS.");
+  }
+  const request = { decision, notes, evidence: normalizedEvidence, idempotencyKey };
+  return {
+    ...request,
+    requestHash: crypto.createHash("sha256").update(JSON.stringify({
+      decision,
+      notes,
+      evidence: normalizedEvidence,
+    })).digest("hex"),
+  };
+};
+
 export const resolveDistributorBarcode = async ({ tx, distributorId, code }) => {
   const scanCode = clean(code);
   if (!scanCode) throw fail("Barcode or QR code is required.");

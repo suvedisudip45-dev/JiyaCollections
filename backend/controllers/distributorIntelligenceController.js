@@ -130,7 +130,7 @@ export const getDistributorMonthlyStatement = async (req, res) => {
     const format = String(req.query.format || "json").toLowerCase();
     const statement = await getMonthlyStatementData({ distributorId: req.distributorId, year, month });
     if (format === "csv") {
-      const header = "effectiveAt,orderId,assignmentId,serviceType,deliveryCharge,incentiveAmount,commissionAmount,otherCharges,vatAmount,payableAmount\n";
+      const header = "effectiveAt,orderId,assignmentId,serviceType,deliveryCharge,incentiveAmount,commissionAmount,commissionBasis,commissionEligibleAmount,costAmount,commissionRateSnapshot,otherCharges,vatAmount,payableAmount,appliedReversalAmount\n";
       const rows = statement.earnings.map((row) => [
         row.effectiveAt.toISOString(),
         row.orderId,
@@ -139,9 +139,14 @@ export const getDistributorMonthlyStatement = async (req, res) => {
         row.deliveryCharge,
         row.incentiveAmount,
         row.commissionAmount,
+        row.commissionBasis,
+        row.commissionEligibleAmount,
+        row.costAmount,
+        row.commissionRateSnapshot,
         row.otherCharges,
         row.vatAmount,
         row.payableAmount,
+        row.appliedReversalAmount,
       ].map((value) => `"${String(value ?? "").replaceAll('"', '""')}"`).join(",")).join("\n");
       const csv = `${header}${rows}\n`;
       const hash = crypto.createHash("sha256").update(csv).digest("hex");

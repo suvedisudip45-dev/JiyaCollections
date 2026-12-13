@@ -771,6 +771,96 @@ const addAuthoritativeLayerEvidence = (input, { allocations, uncostedQuantity = 
   return layer;
 };
 
+test("receipt correction chain replaces the superseded original line and ledger totals", () => {
+  const input = makeFixture({ receivedQuantity: 5 });
+  input.receipts[0].status = "CORRECTED";
+  input.receipts[0].lines[0].damagedQuantity = 0;
+  input.receipts.push({
+    id: "correction-receipt",
+    shipmentId: "shipment",
+    status: "CONFIRMED",
+    correctionOfId: "receipt",
+    correctionReason: "Carrier count confirmed",
+    correctedBy: "admin",
+    correctedAt: "2026-01-04T00:00:00.000Z",
+    receivedBy: "admin",
+    receivedAt: "2026-01-04T00:00:00.000Z",
+    lines: [{
+      id: "correction-line",
+      shipmentLineId: "shipment-line",
+      goodQuantity: 4,
+      damagedQuantity: 1,
+      missingQuantity: 0,
+      putAwayQuantity: 4,
+    }],
+  });
+  input.ledgerEntries.push(
+    makeMovement({
+      id: "correction-reversal-good",
+      key: "stock-transfer-receipt-correction:correction-reversal:shipment-line:good",
+      type: "ADJUSTMENT",
+      sourceLocationId: "distributor",
+      destinationLocationId: `transit-shipment`,
+      referenceType: "STOCK_TRANSFER_RECEIPT_CORRECTION",
+      referenceId: "receipt",
+      quantity: 5,
+    }),
+    makeMovement({
+      id: "correction-repost-good",
+      key: "stock-transfer-receipt-correction:correction-receipt:shipment-line:repost-good",
+      type: "TRANSFER_RECEIPT",
+      sourceLocationId: `transit-shipment`,
+      destinationLocationId: "distributor",
+      referenceType: "STOCK_TRANSFER_RECEIPT_CORRECTION",
+      referenceId: "correction-receipt",
+      quantity: 4,
+    }),
+  );
+  input.discrepancies.push({
+    id: "superseded-discrepancy",
+    receiptId: "receipt",
+    inventorySkuId: "sku",
+    discrepancyType: "DAMAGED",
+    quantity: 1,
+    status: "UNDER_REVIEW",
+  });
+
+  const result = reconcileStockTransfers(input);
+  assert.equal(result.transfers[0].lines[0].receivedReportedQuantity, 5);
+  assert.ok(!result.exceptions.some((item) =>
+    ["ORIGINAL_RECEIPT_NOT_FOUND", "CORRECTION_LINE_COUNT_MISMATCH", "CORRECTION_QUANTITY_MISMATCH", "CORRECTION_LEDGER_MISSING"].includes(item.code)
+  ));
+});
+
+test("receipt correction rejects mismatched corrected totals and missing ledger evidence", () => {
+  const input = makeFixture({ receivedQuantity: 5 });
+  input.receipts[0].status = "CORRECTED";
+  input.receipts.push({
+    id: "correction-receipt",
+    shipmentId: "shipment",
+    status: "CONFIRMED",
+    correctionOfId: "receipt",
+    correctionReason: "Count correction",
+    correctedBy: "admin",
+    correctedAt: "2026-01-04T00:00:00.000Z",
+    receivedBy: "admin",
+    receivedAt: "2026-01-04T00:00:00.000Z",
+    lines: [{
+      id: "correction-line",
+      shipmentLineId: "shipment-line",
+      goodQuantity: 3,
+      damagedQuantity: 1,
+      missingQuantity: 0,
+      putAwayQuantity: 4,
+    }],
+  });
+
+  const codes = reconcileStockTransfers(input).exceptions.map((item) => item.code);
+  assert.ok(codes.includes("CORRECTION_QUANTITY_MISMATCH"));
+  assert.ok(codes.includes("CORRECTION_PUT_AWAY_MISMATCH"));
+  assert.ok(codes.includes("CORRECTION_LEDGER_MISSING"));
+});
+
 test("valid dispatched cost-layer allocations establish authoritative cost coverage", () => {
   const input = makeFixture();
   addAuthoritativeLayerEvidence(input);

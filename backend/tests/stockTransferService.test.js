@@ -37,6 +37,7 @@ import {
   evaluateTransferReceiptEligibility,
   evaluateStockTransferReceiptReplay,
   buildCanonicalStockTransferReceiptPlan,
+  buildStockTransferReceiptCorrectionPlan,
 } from "../services/stockTransferService.js";
 
 test("stock request lines require positive quantities and unique SKUs", () => {
@@ -922,17 +923,136 @@ test("receipt quantities support partial delivery and validate discrepancy detai
       goodQuantity: 3,
       damagedQuantity: 1,
       missingQuantity: 0,
+      putAwayQuantity: 2,
       damageType: "DELIVERY_DAMAGE",
       evidence: ["https://example.com/photo.jpg"],
     },
   ], [{ id: "shipment-line-1", remainingQuantity: 6 }]);
   assert.equal(normalized[0].goodQuantity, 3);
+  assert.equal(normalized[0].putAwayQuantity, 2);
+  assert.throws(() => normalizeShipmentReceiptLines([
+    { shipmentLineId: "shipment-line-1", goodQuantity: 3, putAwayQuantity: 4 },
+  ], [{ id: "shipment-line-1", remainingQuantity: 6 }]), /put-away/i);
   assert.throws(() => normalizeShipmentReceiptLines([
     { shipmentLineId: "shipment-line-1", goodQuantity: 7 },
   ], [{ id: "shipment-line-1", remainingQuantity: 6 }]), /within the shipment balance/);
   assert.throws(() => normalizeShipmentReceiptLines([
     { shipmentLineId: "shipment-line-1", damagedQuantity: 1 },
   ], [{ id: "shipment-line-1", remainingQuantity: 6 }]), /damage type/);
+});
+
+test("receipt correction plan reverses exact original dispositions into transit", () => {
+  const transfer = {
+    id: "transfer-1",
+    stockTransferId: "transfer-1",
+    status: "COMPLETED",
+    distributorId: "distributor-1",
+    destinationLocationId: "distributor-location-1",
+  };
+  const shipment = { id: "shipment-1", stockTransferId: "transfer-1" };
+  const shipmentLine = { id: "shipment-line-1", shipmentId: "shipment-1", stockTransferLineId: "line-1" };
+  const transferLine = {
+    id: "line-1",
+    stockTransferId: "transfer-1",
+    inventorySkuId: "sku-1",
+  };
+  const plan = buildStockTransferReceiptCorrectionPlan({
+    transfer,
+    shipment,
+    shipmentLine,
+    transferLine,
+    originalReceipt: {
+      id: "receipt-1",
+      shipmentLineId: "shipment-line-1",
+      goodQuantity: 3,
+      damagedQuantity: 1,
+      missingQuantity: 1,
+    },
+    correctedReceipt: {
+      correctionId: "correction-1",
+      goodQuantity: 4,
+      damagedQuantity: 0,
+      missingQuantity: 1,
+      putAwayQuantity: 4,
+    },
+    transitLocationId: "transit-1",
+    destinationLocation: {
+      id: "distributor-location-1",
+      isActive: true,
+      inventoryOwner: "PLATFORM",
+      kind: "DISTRIBUTOR",
+      distributorId: "distributor-1",
+    },
+    damagedLocationId: "damaged-1",
+    lostLocationId: "lost-1",
+    actorId: "admin-1",
+    actorRole: "ADMIN",
+  });
+
+  assert.equal(plan.originalReceiptId, "receipt-1");
+  assert.equal(plan.corrected.goodQuantity, 4);
+  assert.equal(plan.reversalMovements.length, 3);
+  assert.deepEqual(
+    plan.reversalMovements.map(({ movementType, sourceLocationId, destinationLocationId, quantity }) =>
+      ({ movementType, sourceLocationId, destinationLocationId, quantity })),
+    [
+      { movementType: "ADJUSTMENT", sourceLocationId: "distributor-location-1", destinationLocationId: "transit-1", quantity: 3 },
+      { movementType: "ADJUSTMENT", sourceLocationId: "damaged-1", destinationLocationId: "transit-1", quantity: 1 },
+      { movementType: "ADJUSTMENT", sourceLocationId: "lost-1", destinationLocationId: "transit-1", quantity: 1 },
+    ],
+  );
+  assert.ok(plan.reversalMovements.every((movement) => movement.referenceId === "receipt-1"));
+});
+
+test("receipt correction rejects mismatched totals and put-away above accepted goods", () => {
+  const base = {
+    transfer: {
+      id: "transfer-1",
+      status: "COMPLETED",
+      distributorId: "distributor-1",
+      destinationLocationId: "distributor-location-1",
+    },
+    shipment: { id: "shipment-1", stockTransferId: "transfer-1" },
+    shipmentLine: { id: "shipment-line-1", shipmentId: "shipment-1", stockTransferLineId: "line-1" },
+    transferLine: { id: "line-1", stockTransferId: "transfer-1", inventorySkuId: "sku-1" },
+    originalReceipt: {
+      id: "receipt-1",
+      shipmentLineId: "shipment-line-1",
+      goodQuantity: 2,
+      damagedQuantity: 0,
+      missingQuantity: 1,
+    },
+    transitLocationId: "transit-1",
+    destinationLocation: {
+      id: "distributor-location-1",
+      isActive: true,
+      inventoryOwner: "PLATFORM",
+      kind: "DISTRIBUTOR",
+      distributorId: "distributor-1",
+    },
+    actorId: "admin-1",
+    actorRole: "ADMIN",
+  };
+  assert.throws(() => buildStockTransferReceiptCorrectionPlan({
+    ...base,
+    correctedReceipt: {
+      correctionId: "correction-1",
+      goodQuantity: 2,
+      damagedQuantity: 0,
+      missingQuantity: 0,
+      putAwayQuantity: 2,
+    },
+  }), /account for the original line total exactly/);
+  assert.throws(() => buildStockTransferReceiptCorrectionPlan({
+    ...base,
+    correctedReceipt: {
+      correctionId: "correction-2",
+      goodQuantity: 2,
+      damagedQuantity: 1,
+      missingQuantity: 0,
+      putAwayQuantity: 3,
+    },
+  }), /put-away/);
 });
 
 test("receipt replay hash is independent of SKU line and evidence ordering", () => {

@@ -9,6 +9,7 @@ import {
   formatNprAmount,
   maxZeroDecimalString,
   minDecimalStrings,
+  subtractDecimalStrings,
 } from "../../utils/decimalDisplay";
 
 const pageLimit = 10;
@@ -363,12 +364,14 @@ export const DistributorInventorySection = ({ distributorId, token, canManageSto
   const [collectionDrafts, setCollectionDrafts] = useState({});
   const [receiptDrafts, setReceiptDrafts] = useState({});
   const [inspectionDrafts, setInspectionDrafts] = useState({});
+  const [dispositionDrafts, setDispositionDrafts] = useState({});
   const [discrepancyReviewDrafts, setDiscrepancyReviewDrafts] = useState({});
   const [savingReturn, setSavingReturn] = useState(false);
   const [savingReviewId, setSavingReviewId] = useState("");
   const [savingCollectionId, setSavingCollectionId] = useState("");
   const [savingReceiptId, setSavingReceiptId] = useState("");
   const [savingInspectionId, setSavingInspectionId] = useState("");
+  const [savingDispositionId, setSavingDispositionId] = useState("");
   const [savingDiscrepancyReviewId, setSavingDiscrepancyReviewId] = useState("");
   const [exportingAuditReportId, setExportingAuditReportId] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
@@ -617,6 +620,31 @@ export const DistributorInventorySection = ({ distributorId, token, canManageSto
       toast.error(error.response?.data?.message || error.message || "Unable to record warehouse inspection.");
     } finally {
       setSavingInspectionId("");
+    }
+  };
+
+  const applyCollectionDisposition = async (stockReturn, collection) => {
+    const inspection = collection.inspection;
+    const lines = (inspection?.lines || []).map((line) => ({
+      inspectionLineId: line.id,
+      finalDisposition: dispositionDrafts[inspection.id]?.[line.id] ||
+        (line.recommendedDisposition === "RESTOCK_REVIEW" ? "RESTOCKED" : "REMAIN_QUARANTINED"),
+    }));
+    setSavingDispositionId(inspection.id);
+    try {
+      const response = await axios.post(
+        `${returnsEndpoint}/${stockReturn.id}/collections/${collection.id}/disposition`,
+        { lines },
+        { headers: { token, "Idempotency-Key": globalThis.crypto.randomUUID() } },
+      );
+      if (!response.data?.success) throw new Error(response.data?.message || "Unable to apply return disposition.");
+      toast.success("Final disposition recorded; eligible goods were moved out of quarantine.");
+      setRefreshKey((current) => current + 1);
+    } catch (error) {
+      console.error(error);
+      toast.error(error.response?.data?.message || error.message || "Unable to apply return disposition.");
+    } finally {
+      setSavingDispositionId("");
     }
   };
 
@@ -994,11 +1022,43 @@ export const DistributorInventorySection = ({ distributorId, token, canManageSto
                       {collection.inspection.lines.map((line) => {
                         const returnLine = collection.lines.find(({ id }) => id === line.collectionLineId);
                         return <p key={line.id} className="text-xs text-violet-900">
-                          {returnLine?.stockReturnLine?.productNameSnapshot || "SKU"} · {returnLine?.stockReturnLine?.sizeSnapshot || "—"}/{returnLine?.stockReturnLine?.colorSnapshot || "—"} · {line.quantity} · {line.recommendedDisposition.replaceAll("_", " ")} · {line.conditionNotes}
+                          {returnLine?.stockReturnLine?.productNameSnapshot || "SKU"} · {returnLine?.stockReturnLine?.sizeSnapshot || "—"}/{returnLine?.stockReturnLine?.colorSnapshot || "—"} · {line.quantity} · {line.recommendedDisposition.replaceAll("_", " ")}{line.finalDisposition ? ` → ${line.finalDisposition.replaceAll("_", " ")}` : ""} · {line.conditionNotes}
                         </p>;
                       })}
                     </div>
-                    <p className="text-[11px] font-semibold text-violet-800">Inspection did not move stock, release quarantine, set value, or post accounting. A separate approved disposition workflow is required.</p>
+                    {!collection.inspection.dispositionAppliedAt && canManageStockReturns ? (
+                      <div className="space-y-2 border-t border-violet-200 pt-2">
+                        <p className="text-[11px] font-semibold text-violet-800">Only a restock-review recommendation may be released to sellable Admin inventory. All other items remain quarantined.</p>
+                        {collection.inspection.lines.map((line) => {
+                          const returnLine = collection.lines.find(({ id }) => id === line.collectionLineId);
+                          const defaultDisposition = line.recommendedDisposition === "RESTOCK_REVIEW" ? "RESTOCKED" : "REMAIN_QUARANTINED";
+                          return <label key={line.id} className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-700">
+                            <span>{returnLine?.stockReturnLine?.productNameSnapshot || "SKU"} · {line.quantity} units</span>
+                            <select
+                              value={dispositionDrafts[collection.inspection.id]?.[line.id] || defaultDisposition}
+                              onChange={(event) => setDispositionDrafts((current) => ({
+                                ...current,
+                                [collection.inspection.id]: {
+                                  ...current[collection.inspection.id],
+                                  [line.id]: event.target.value,
+                                },
+                              }))}
+                              className="rounded border border-slate-300 px-2 py-1"
+                            >
+                              {line.recommendedDisposition === "RESTOCK_REVIEW" && <option value="RESTOCKED">Release to sellable inventory</option>}
+                              <option value="REMAIN_QUARANTINED">Keep quarantined</option>
+                            </select>
+                          </label>;
+                        })}
+                        <button type="button" onClick={() => applyCollectionDisposition(stockReturn, collection)} disabled={savingDispositionId === collection.inspection.id} className="rounded-lg bg-violet-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
+                          {savingDispositionId === collection.inspection.id ? "Applying…" : "Apply final disposition"}
+                        </button>
+                      </div>
+                    ) : collection.inspection.dispositionAppliedAt ? (
+                      <p className="text-[11px] font-semibold text-emerald-800">Final disposition applied {dateText(collection.inspection.dispositionAppliedAt)}. Non-restocked goods remain quarantined.</p>
+                    ) : (
+                      <p className="text-[11px] font-semibold text-violet-800">Inspection is recorded; an authorized Admin must apply the final disposition.</p>
+                    )}
                   </div>}
                   {canManageStockReturns && collection.status === "RECEIVED" && !collection.inspection
                     && collection.lines.some((line) => Number(line.receivedGoodQuantity || 0) + Number(line.receivedDamagedQuantity || 0) > 0) && (
@@ -1164,7 +1224,7 @@ const DistributorCodRemittances = ({ distributorId, token }) => {
       setData(remittanceResponse.data);
       setAccounts(accountResponse.data?.accounts || []);
     } catch (error) {
-      toast.error(error.response?.data?.message || "Could not load distributor COD remittances.");
+      toast.error(error.response?.data?.message || "Could not load distributor remittances.");
       setData(null);
       setAccounts([]);
     } finally {
@@ -1195,10 +1255,10 @@ const DistributorCodRemittances = ({ distributorId, token }) => {
         { decision, financialAccountId, reviewNotes },
         { headers: { token } }
       );
-      toast.success(decision === "VERIFY" ? "COD remittance verified and posted." : "COD remittance rejected.");
+      toast.success(decision === "VERIFY" ? "Distributor remittance verified and posted." : "Distributor remittance rejected.");
       await load();
     } catch (error) {
-      toast.error(error.response?.data?.message || "Could not review COD remittance.");
+      toast.error(error.response?.data?.message || "Could not review distributor remittance.");
     } finally {
       setBusyBatchId(null);
     }
@@ -1354,8 +1414,6 @@ const DistributorCodRemittances = ({ distributorId, token }) => {
   const maximumNetCash = companyCollects
     ? minDecimalStrings(maximumNetBalance, data?.position?.availableToRemit || "0")
     : maximumNetBalance;
-  const hasUnsupportedCollectionSource = companyCollects &&
-    (settlementPosition.receivableDocuments || []).some((document) => document.sourceType !== "DISTRIBUTOR_COD_SALE");
   const offsetPreview = minDecimalStrings(
     maxZeroDecimalString(settlementPosition.outstandingReceivable || "0"),
     maxZeroDecimalString(settlementPosition.outstandingPayable || "0"),
@@ -1369,7 +1427,6 @@ const DistributorCodRemittances = ({ distributorId, token }) => {
     hasPendingSettlementRequests ||
     (data?.settlementRequests || []).some((request) => ["REQUESTED", "EVIDENCE_SUBMITTED", "PAYMENT_SENT"].includes(request.status)) ||
     settlementPosition.unifiedSettlementBlocked === true ||
-    hasUnsupportedCollectionSource ||
     (companyCollects && compareDecimalStrings(maximumNetCash, "0") <= 0);
   const hasOpenBalance = compareDecimalStrings(settlementPosition.outstandingReceivable || "0", "0") > 0 ||
     compareDecimalStrings(settlementPosition.outstandingPayable || "0", "0") > 0;
@@ -1410,7 +1467,12 @@ const DistributorCodRemittances = ({ distributorId, token }) => {
               ["Verified customer COD collection", data.position?.verifiedCustomerCollections],
               ["Calculated cash held by distributor", data.position?.cashHeldByDistributor],
               ["Company receipts recorded (not statement-reconciled)", data.position?.companyReceiptRecorded],
-              ["Available verified COD remittance", data.position?.availableToRemit],
+              ["Available to remit (COD + hub sales)", data.position?.availableToRemit],
+              ["Gross COD", data.codEvidence?.grossCod],
+              ["Pending COD remittance", data.codEvidence?.pendingRemittance],
+              ["Verified COD remittance", data.codEvidence?.verifiedRemittance],
+              ["Collected but unremitted", data.codEvidence?.collectedButUnremitted],
+              ["Treasury receipt recorded", data.codEvidence?.treasuryReceiptRecorded],
             ].map(([label, amount]) => (
               <div key={label} className="rounded-xl border border-slate-100 bg-slate-50 p-3">
                 <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">{label}</p>
@@ -1438,20 +1500,15 @@ const DistributorCodRemittances = ({ distributorId, token }) => {
           )}
           {(hasPendingRemittance || hasPendingSettlementRequests) && (
             <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-              Clear {hasPendingRemittance ? "the pending COD remittance review" : ""}
+              Clear {hasPendingRemittance ? "the pending distributor remittance review" : ""}
               {hasPendingRemittance && hasPendingSettlementRequests ? " and " : ""}
               {hasPendingSettlementRequests ? "existing distributor settlement request(s)" : ""}
               {" "}before issuing a settlement request.
             </p>
           )}
-          {hasUnsupportedCollectionSource && (
-            <p className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900">
-              Company collection is blocked because this balance includes a receivable that is not a distributor COD sale. Resolve the source policy before posting a receipt.
-            </p>
-          )}
-          {companyCollects && compareDecimalStrings(maximumNetCash, "0") <= 0 && !hasUnsupportedCollectionSource && (
+          {companyCollects && compareDecimalStrings(maximumNetCash, "0") <= 0 && (
             <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-              No request can be issued as company cash collection exceeds verified, unremitted customer COD collections. Pending declarations and uploaded evidence do not increase this limit.
+              No request can be issued until there are verified, unremitted COD collections or open hub-sale receivables available to collect.
             </p>
           )}
           {settlementPosition.unifiedSettlementBlocked && (
@@ -1479,7 +1536,7 @@ const DistributorCodRemittances = ({ distributorId, token }) => {
                 <p><b>Net balance:</b> {amountText(maximumNetBalance)} {companyCollects ? "owed to the company" : "owed to the distributor"}.</p>
                 {compareDecimalStrings(offsetPreview, "0") > 0 && <p className="mt-1"><b>Offset preview:</b> {amountText(offsetPreview)} applied to both gross sides when the request is completed.</p>}
                 <p className="mt-1 text-[10px] text-slate-500">
-                  The request cannot exceed the current net balance. Company-collection requests are additionally capped by verified, unremitted customer COD collections. An uploaded transfer image is not, by itself, proof that funds reached Treasury; Admin must confirm the actual received amount and account.
+                  The request cannot exceed the current net balance. Company collections are limited to verified, unremitted COD collections plus open hub-sale receivables. An uploaded transfer image is not, by itself, proof that funds reached Treasury; Admin must confirm the actual received amount and account.
                 </p>
                 {companyCollects && <p className="mt-1 text-[10px] font-semibold text-slate-700">Maximum cash request: {amountText(maximumNetCash)}</p>}
               </div>
@@ -1570,6 +1627,22 @@ const DistributorCodRemittances = ({ distributorId, token }) => {
                     </p>
                     {request.requestNotes && <p className="mt-1 text-[10px] text-slate-600">{request.requestNotes}</p>}
                     {request.setoffAgreementReference && <p className="mt-1 text-[10px] text-slate-500">Set-off authority: {request.setoffAgreementReference}</p>}
+                    {Array.isArray(request.allocationPlan) && request.allocationPlan.length > 0 && (
+                      <div className="mt-2 border-t border-slate-100 pt-2">
+                        <p className="text-[10px] font-bold text-slate-700">Saved document allocation</p>
+                        {request.allocationPlan.map((allocation) => {
+                          const document = [
+                            ...(settlementPosition.receivableDocuments || []),
+                            ...(settlementPosition.payableDocuments || []),
+                          ].find((candidate) => candidate.id === allocation.documentId);
+                          return (
+                            <p key={`${allocation.side}:${allocation.allocationType}:${allocation.documentId}`} className="mt-1 text-[10px] text-slate-600">
+                              {allocation.allocationType} · {allocation.side} · {document?.documentNumber || allocation.documentNumber || allocation.documentId} · {document?.sourceType || allocation.sourceType || "source unavailable"} · {amountText(allocation.amount)}
+                            </p>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                   {request.status === "REQUESTED" && request.direction === "COMPANY_COLLECTS" && (
                     <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-bold text-amber-800">Waiting for distributor transfer</span>
@@ -1763,21 +1836,23 @@ const DistributorCodRemittances = ({ distributorId, token }) => {
                 )}
               </div>
             ))}
-            {!data.remittances?.length && <p className="py-4 text-center text-xs text-slate-500">No COD remittances submitted.</p>}
+            {!data.remittances?.length && <p className="py-4 text-center text-xs text-slate-500">No distributor remittances submitted.</p>}
           </div>
         </>
-      ) : <p className="py-5 text-center text-xs text-rose-600">COD remittance data is unavailable.</p>}
+      ) : <p className="py-5 text-center text-xs text-rose-600">Distributor remittance data is unavailable.</p>}
     </section>
   );
 };
 
 export const DistributorFinanceSection = ({ distributorId, token }) => {
   const [summary, setSummary] = useState(null);
+  const [earningReconciliation, setEarningReconciliation] = useState(null);
   const [loading, setLoading] = useState(true);
   const [historyType, setHistoryType] = useState("transactions");
   const [refreshKey, setRefreshKey] = useState(0);
   const [reloadSummary, setReloadSummary] = useState(0);
   const endpoint = `${backendUrl}/api/admin/distributors/${distributorId}/finance`;
+  const reconciliationEndpoint = `${backendUrl}/api/admin/distributors/${distributorId}/finance/earning-reconciliation`;
 
   const loadSummary = useCallback(async () => {
     setLoading(true);
@@ -1795,6 +1870,22 @@ export const DistributorFinanceSection = ({ distributorId, token }) => {
   }, [endpoint, token]);
 
   useEffect(() => { loadSummary(); }, [loadSummary, reloadSummary]);
+
+  useEffect(() => {
+    let active = true;
+    axios.get(reconciliationEndpoint, { headers: { token }, params: { limit: 1000 } })
+      .then((response) => {
+        if (active && response.data?.success) setEarningReconciliation(response.data.report);
+      })
+      .catch((error) => {
+        console.error(error);
+        if (active) {
+          setEarningReconciliation(null);
+          toast.error(error.response?.data?.message || "Could not load historical earning reconciliation.");
+        }
+      });
+    return () => { active = false; };
+  }, [reconciliationEndpoint, token]);
 
   const historyUrl = historyType === "transactions"
     ? `${backendUrl}/api/admin/distributors/${distributorId}/finance/transactions`
@@ -1824,14 +1915,53 @@ export const DistributorFinanceSection = ({ distributorId, token }) => {
             <div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="font-bold text-slate-900">Earnings overview</h2><p className="mt-1 text-xs text-slate-500">Based on the distributor financial statement and current rate card.</p></div><button type="button" onClick={() => setReloadSummary((value) => value + 1)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">Refresh</button></div>
             <div className="mt-4 grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
               <p><span className="text-slate-500">Delivery earnings</span><br /><b>{amountText(summary.summary?.grossDeliveryEarnings)}</b></p>
-              <p><span className="text-slate-500">Hub counter sales</span><br /><b>{amountText(Number(summary.summary?.counterSaleEarnings || 0) - Number(summary.summary?.counterSaleReturns || 0))}</b></p>
+              <p><span className="text-slate-500">Hub counter sales</span><br /><b>{amountText(subtractDecimalStrings(summary.summary?.counterSaleEarnings || "0", summary.summary?.counterSaleReturns || "0"))}</b></p>
               <p><span className="text-slate-500">Return fees</span><br /><b>{amountText(summary.summary?.returnFeesEarned)}</b></p>
               <p><span className="text-slate-500">Incentives</span><br /><b>{amountText(summary.summary?.earnedIncentives)}</b></p>
-              <p><span className="text-slate-500">Commission / discounts</span><br /><b>{amountText(summary.summary?.adminDiscountsApplied)}</b></p>
+              <p><span className="text-slate-500">Sales commission</span><br /><b>{amountText(summary.summary?.salesCommissionEarnings)}</b></p>
+              <p><span className="text-slate-500">Commission reversals</span><br /><b>{amountText(summary.summary?.salesCommissionReversals)}</b></p>
             </div>
           </div>
         </>
       ) : <p className="rounded-xl border border-rose-200 bg-white px-5 py-10 text-center text-sm text-rose-600">Financial summary is unavailable.</p>}
+
+      <section className="rounded-2xl border border-slate-200 bg-white p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-bold text-slate-900">Historical earning reconciliation</h2>
+            <p className="mt-1 text-xs text-slate-500">Read-only checks for delivery source coverage, immutable snapshots, payable documents, and journal links.</p>
+          </div>
+          <span className={`rounded-full px-3 py-1 text-xs font-bold ${
+            earningReconciliation?.exceptionCount ? "bg-amber-100 text-amber-800" : "bg-emerald-100 text-emerald-800"
+          }`}>
+            {earningReconciliation ? `${earningReconciliation.exceptionCount} exceptions` : "Loading"}
+          </span>
+        </div>
+        {earningReconciliation?.truncated && (
+          <p className="mt-3 text-xs font-semibold text-amber-800">The report reached its scan limit; not all historical earnings and completed delivery sources were examined.</p>
+        )}
+        {earningReconciliation?.cases?.length > 0 ? (
+          <div className="mt-3 space-y-2">
+            {earningReconciliation.cases.slice(0, 8).map((record) => (
+              <details key={record.earningId || record.sourceKey} className="rounded-lg border border-amber-100 bg-amber-50/50 p-3">
+                <summary className="cursor-pointer text-xs font-bold text-slate-800">
+                  {record.serviceType} · Order {String(record.orderId).slice(0, 8)} · {amountText(record.payableAmount)} · {record.reasons.join(", ")}
+                </summary>
+                <p className="mt-2 break-all text-[10px] text-slate-500">Earning {record.earningId || "missing"} · Source {record.sourceKey || "historical row"} · Document {record.accountingDocumentId || "missing"} · Journal {record.journalEntryId || "missing"}</p>
+                <p className="mt-1 text-xs leading-5 text-slate-700">{record.remediation}</p>
+              </details>
+            ))}
+            {earningReconciliation.cases.length > 8 && (
+              <p className="text-xs text-slate-500">Showing 8 of {earningReconciliation.exceptionCount} reported exceptions.</p>
+            )}
+          </div>
+        ) : earningReconciliation ? (
+          <p className="mt-3 text-xs text-emerald-800">No delivery-source, snapshot, or payable-document reconciliation exceptions were found in the scanned records.</p>
+        ) : (
+          <p className="mt-3 text-xs text-slate-500">Reconciliation report is unavailable.</p>
+        )}
+        <p className="mt-3 text-[10px] leading-4 text-slate-500">This report does not rewrite posted earnings. Use the existing audited settlement reconciliation workflow for verified legacy backfills; financial corrections require separate accounting documents.</p>
+      </section>
 
       <DistributorCodRemittances distributorId={distributorId} token={token} />
 

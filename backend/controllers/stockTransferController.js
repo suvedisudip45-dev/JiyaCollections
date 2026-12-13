@@ -54,6 +54,10 @@ import {
   assessLegacyDispatchProjectionConsistency,
   remainingApprovedQuantity,
   validateTransferRequestAvailability,
+  evaluateTransferReceiptEligibility,
+  evaluateStockTransferReceiptReplay,
+  buildStockTransferReceiptCorrectionPlan,
+  normalizeReceiptWholeNumber,
 } from "../services/stockTransferService.js";
 import {
   createOrderOnce,
@@ -69,6 +73,35 @@ const fail = (message, code = "INVALID_STOCK_TRANSFER", statusCode = 400) =>
   Object.assign(new Error(message), { code, statusCode });
 const clean = (value) => String(value || "").trim();
 const MAX_PAGE_SIZE = 100;
+
+const validateDistributorStockLimit = async (tx, {
+  distributorId,
+  destinationLocationId,
+  additionalQuantity,
+  transferId = null,
+}) => {
+  const distributor = await tx.distributor.findUnique({
+    where: { id: distributorId },
+    select: { maximumStockLimit: true, storeCode: true },
+  });
+  if (!distributor || !distributor.maximumStockLimit) return;
+  const balances = await tx.inventoryBalance.findMany({
+    where: { locationId: destinationLocationId },
+    select: { quantityOnHand: true, reservedQuantity: true },
+  });
+  const currentQuantity = balances.reduce(
+    (total, balance) => total + Number(balance.quantityOnHand || 0) + Number(balance.reservedQuantity || 0),
+    0,
+  );
+  const nextQuantity = currentQuantity + Number(additionalQuantity || 0);
+  if (!Number.isSafeInteger(nextQuantity) || nextQuantity > distributor.maximumStockLimit) {
+    throw fail(
+      `This transfer would exceed store stock limit ${distributor.maximumStockLimit} units${distributor.storeCode ? ` for ${distributor.storeCode}` : ""}.`,
+      "DISTRIBUTOR_STOCK_LIMIT_EXCEEDED",
+      409,
+    );
+  }
+};
 
 const transferInclude = {
   manufacturer: { select: { id: true, name: true, phone: true, city: true, pickupAddress: true, pickupContactName: true, pickupContactPhone: true, ncmPickupBranch: true, pickupBranchStatus: true } },
@@ -1111,6 +1144,11 @@ export const createStockTransferRequest = async (req, res) => {
         distributorId: req.distributorId,
         name: `Distributor ${req.distributorId.slice(-8)}`,
       });
+      await validateDistributorStockLimit(tx, {
+        distributorId: req.distributorId,
+        destinationLocationId: destinationLocation.id,
+        additionalQuantity: requestedLines.reduce((total, line) => total + line.requestedQuantity, 0),
+      });
       const autoApproval = fromAdminHub
         ? { shouldAutoApprove: false, reason: null }
         : await (async () => {
@@ -1509,6 +1547,11 @@ export const reviewStockTransferRequest = async (req, res) => {
           throw fail(`Approved quantity for ${line.inventorySku.product.name} (${line.inventorySku.size}/${line.inventorySku.color}) exceeds available ${sourceLabel}.`, current.transferKind === "ADMIN_TO_DISTRIBUTOR" ? "INSUFFICIENT_ADMIN_HUB_STOCK" : "INSUFFICIENT_FACTORY_STOCK", 409);
         }
       }
+      await validateDistributorStockLimit(tx, {
+        distributorId: current.distributorId,
+        destinationLocationId: current.destinationLocationId,
+        additionalQuantity: approvalLines.reduce((total, line) => total + line.approvedQuantity, 0),
+      });
       if (approvalLines.every((line) => line.approvedQuantity === 0)) {
         throw fail("Approve at least one unit or reject the transfer request.");
       }
@@ -2748,7 +2791,12 @@ export const receiveStockTransferShipment = async (req, res) => {
       const requestHash = buildReceiptRequestHash({ notes, lines: normalizedForHash });
       const existing = await tx.stockTransferReceipt.findUnique({ where: { idempotencyKey: idempotencyKeyFull } });
       if (existing) {
-        if (existing.requestHash !== requestHash) throw fail("The receipt idempotency key was used for different receipt details.", "IDEMPOTENCY_CONFLICT", 409);
+        evaluateStockTransferReceiptReplay({
+          existingReceiptIdentity: existing.idempotencyKey,
+          existingRequestHash: existing.requestHash,
+          receiptIdentity: idempotencyKeyFull,
+          requestHash,
+        });
         return { receipt: existing, replayed: true };
       }
       if (!["DISPATCHED", "PARTIALLY_RECEIVED"].includes(shipment.status)) {
@@ -2761,7 +2809,90 @@ export const receiveStockTransferShipment = async (req, res) => {
         );
         return { id: line.id, remainingQuantity: line.quantity - previouslyAccounted };
       }));
+      evaluateStockTransferReceiptReplay({
+        existingReceiptIdentity: null,
+        existingRequestHash: null,
+        receiptIdentity: idempotencyKeyFull,
+        requestHash,
+      });
+
+      const destinationLocation = await tx.inventoryLocation.findUnique({
+        where: { id: shipment.stockTransfer.destinationLocationId },
+      });
+      const transitLocation = await ensureInventoryLocation(tx, {
+        kind: "IN_TRANSIT",
+        referenceId: shipment.id,
+        name: `Transfer ${shipment.stockTransferId.slice(-8)} shipment`,
+      });
+      for (const receiptLine of receiptLines) {
+        const shipmentLine = shipment.lines.find((line) => line.id === receiptLine.shipmentLineId);
+        if (!shipmentLine) throw fail("Receipt line lost its shipment reference.", "SHIPMENT_LINE_NOT_FOUND", 409);
+        const transferLine = shipmentLine.stockTransferLine;
+        const previouslyAccounted = shipmentLine.receiptLines.reduce(
+          (sum, priorReceiptLine) => sum + priorReceiptLine.goodQuantity + priorReceiptLine.damagedQuantity + priorReceiptLine.missingQuantity,
+          0,
+        );
+        const dispatchEntry = await tx.inventoryLedgerEntry.findFirst({
+          where: {
+            movementType: "TRANSFER_DISPATCH",
+            inventoryOwner: "PLATFORM",
+            referenceType: "STOCK_TRANSFER",
+            referenceId: shipment.stockTransferId,
+            inventorySkuId: transferLine.inventorySkuId,
+            idempotencyKey: `stock-transfer:${shipment.id}:dispatch:${transferLine.inventorySkuId}`,
+          },
+          select: {
+            inventoryOwner: true,
+            referenceType: true,
+            referenceId: true,
+            idempotencyKey: true,
+            inventorySkuId: true,
+            quantity: true,
+            sourceLocationId: true,
+            destinationLocationId: true,
+          },
+        });
+        evaluateTransferReceiptEligibility({
+          transfer: shipment.stockTransfer,
+          shipment,
+          shipmentLine,
+          transferLine,
+          dispatchEvidence: dispatchEntry ? {
+            exists: true,
+            shipmentId: shipment.id,
+            shipmentLineId: shipmentLine.id,
+            inventorySkuId: transferLine.inventorySkuId,
+            movementType: "TRANSFER_DISPATCH",
+            inventoryOwner: dispatchEntry.inventoryOwner,
+            referenceType: dispatchEntry.referenceType,
+            referenceId: dispatchEntry.referenceId,
+            idempotencyKey: dispatchEntry.idempotencyKey,
+            quantity: dispatchEntry.quantity,
+            sourceLocationId: dispatchEntry.sourceLocationId,
+            destinationLocationId: dispatchEntry.destinationLocationId,
+          } : null,
+          transitLocationId: transitLocation.id,
+          previouslyReceivedQuantity: previouslyAccounted,
+          proposedReceipt: {
+            acceptedQuantity: receiptLine.goodQuantity,
+            damagedQuantity: receiptLine.damagedQuantity,
+            missingQuantity: receiptLine.missingQuantity,
+            rejectedQuantity: 0,
+            excessQuantity: 0,
+            putAwayQuantity: receiptLine.putAwayQuantity,
+          },
+          destinationLocation,
+          destinationLocationAuthorized: Boolean(
+            destinationLocation
+            && destinationLocation.kind === "DISTRIBUTOR"
+            && destinationLocation.inventoryOwner === "PLATFORM"
+            && destinationLocation.distributorId === req.distributorId
+            && destinationLocation.id === shipment.stockTransfer.destinationLocationId
+          ),
+        });
+      }
       const hasDiscrepancy = receiptLines.some((line) => line.damagedQuantity || line.missingQuantity);
+      const receivedAt = new Date();
       const receipt = await tx.stockTransferReceipt.create({
         data: {
           shipmentId: shipment.id,
@@ -2769,20 +2900,17 @@ export const receiveStockTransferShipment = async (req, res) => {
           requestHash,
           status: hasDiscrepancy ? "DISPUTED" : "CONFIRMED",
           receivedBy: req.auth.accountId,
+          receivedAt,
           notes: notes || null,
           lines: {
             create: receiptLines.map((line) => ({
               ...line,
+              putAwayConfirmedAt: line.putAwayQuantity > 0 ? receivedAt : null,
               evidence: line.evidence === null ? Prisma.DbNull : line.evidence,
             })),
           },
         },
         include: { lines: true },
-      });
-      const transitLocation = await ensureInventoryLocation(tx, {
-        kind: "IN_TRANSIT",
-        referenceId: shipment.id,
-        name: `Transfer ${shipment.stockTransferId.slice(-8)} shipment`,
       });
       const damageLocation = await ensureInventoryLocation(tx, {
         kind: "DAMAGED",
@@ -2982,5 +3110,512 @@ export const receiveStockTransferShipment = async (req, res) => {
     return res.status(outcome.replayed ? 200 : 201).json({ success: true, ...outcome });
   } catch (error) {
     return respondError(res, error, "receiveStockTransferShipment");
+  }
+};
+
+export const correctStockTransferReceipt = async (req, res) => {
+  try {
+    const clientKey = requestKeyFor(req);
+    if (!clientKey || clientKey.length > 140) {
+      throw fail("Provide a valid Idempotency-Key for this receipt correction.");
+    }
+    const reason = clean(req.body?.reason);
+    if (reason.length < 3 || reason.length > 2000) {
+      throw fail("Correction reason must be between 3 and 2000 characters.");
+    }
+    if (!Array.isArray(req.body?.lines) || req.body.lines.length < 1) {
+      throw fail("At least one corrected receipt line is required.");
+    }
+    const evidenceInput = req.body?.evidence;
+    if (evidenceInput !== undefined && evidenceInput !== null && !Array.isArray(evidenceInput)) {
+      throw fail("Correction evidence must be an array of HTTP(S) URLs.");
+    }
+    const evidence = (evidenceInput || []).map((value) => String(value || "").trim());
+    if (evidence.length > 10 || evidence.some((value) => value.length > 2048 || !/^https?:\/\/\S+$/i.test(value))) {
+      throw fail("Correction evidence must contain up to 10 valid HTTP(S) URLs.");
+    }
+
+    const outcome = await prisma.$transaction(async (tx) => {
+      const original = await tx.stockTransferReceipt.findUnique({
+        where: { id: req.params.receiptId },
+        include: {
+          lines: {
+            include: {
+              shipmentLine: {
+                include: {
+                  stockTransferLine: { include: { inventorySku: { include: { product: { select: { id: true, costPrice: true } } } } } },
+                  receiptLines: true,
+                },
+              },
+            },
+          },
+          shipment: {
+            include: {
+              stockTransfer: {
+                include: {
+                  distributor: { select: { id: true, name: true } },
+                  lines: true,
+                },
+              },
+              lines: {
+                include: {
+                  stockTransferLine: true,
+                  receiptLines: true,
+                },
+              },
+            },
+          },
+        },
+      });
+      if (!original || original.shipmentId !== req.params.shipmentId || original.id !== req.params.receiptId) {
+        throw fail("Stock-transfer receipt not found.", "STOCK_TRANSFER_RECEIPT_NOT_FOUND", 404);
+      }
+      const correctionKey = `${req.params.shipmentId}:receipt-correction:${original.id}:${clientKey}`;
+      const submittedLines = req.body.lines.map((line) => ({
+        shipmentLineId: String(line?.shipmentLineId || "").trim(),
+        goodQuantity: normalizeReceiptWholeNumber(line?.goodQuantity ?? 0, "Corrected accepted quantity"),
+        damagedQuantity: normalizeReceiptWholeNumber(line?.damagedQuantity ?? 0, "Corrected damaged quantity"),
+        missingQuantity: normalizeReceiptWholeNumber(line?.missingQuantity ?? 0, "Corrected missing quantity"),
+        putAwayQuantity: normalizeReceiptWholeNumber(
+          line?.putAwayQuantity ?? line?.goodQuantity ?? 0,
+          "Corrected put-away quantity",
+        ),
+        damageType: String(line?.damageType || "").trim().toUpperCase() || null,
+        evidence: line?.evidence === undefined ? evidence : line.evidence,
+        note: clean(line?.note),
+      }));
+      const requestHash = buildReceiptRequestHash({
+        notes: reason,
+        lines: submittedLines.map((line) => ({
+          shipmentLineId: line.shipmentLineId,
+          goodQuantity: line.goodQuantity,
+          damagedQuantity: line.damagedQuantity,
+          missingQuantity: line.missingQuantity,
+          putAwayQuantity: line.putAwayQuantity,
+          damageType: line.damageType,
+          evidence: line.evidence,
+          note: line.note,
+        })),
+      });
+      const existing = await tx.stockTransferReceipt.findUnique({ where: { idempotencyKey: correctionKey } });
+      if (existing) {
+        if (existing.requestHash !== requestHash) {
+          throw fail("Receipt correction key was reused for different details.", "RECEIPT_CORRECTION_IDEMPOTENCY_CONFLICT", 409);
+        }
+        return { receipt: existing, replayed: true };
+      }
+      if (original.status === "CORRECTED" || original.correctionOfId) {
+        throw fail("This receipt already has a correction and cannot be corrected again.", "RECEIPT_CORRECTION_EXISTS", 409);
+      }
+
+      const originalLineByShipmentLineId = new Map(original.lines.map((line) => [line.shipmentLineId, line]));
+      if (submittedLines.length !== originalLineByShipmentLineId.size) {
+        throw fail("A corrected line is required for every original receipt line.", "RECEIPT_CORRECTION_LINE_COUNT", 409);
+      }
+      const seen = new Set();
+      for (const line of submittedLines) {
+        if (!Array.isArray(line.evidence) || line.evidence.length > 10 ||
+            line.evidence.some((value) => !/^https?:\/\/\S{1,2048}$/i.test(String(value || "").trim()))) {
+          throw fail("Each corrected receipt line evidence must contain up to 10 valid HTTP(S) URLs.", "RECEIPT_CORRECTION_EVIDENCE_INVALID", 400);
+        }
+        if (!originalLineByShipmentLineId.has(line.shipmentLineId) || seen.has(line.shipmentLineId)) {
+          throw fail("Corrected lines must match original receipt shipment lines exactly.", "RECEIPT_CORRECTION_LINE_CONFLICT", 409);
+        }
+        seen.add(line.shipmentLineId);
+        if (line.putAwayQuantity > line.goodQuantity) {
+          throw fail("Corrected put-away cannot exceed corrected accepted quantity.", "RECEIPT_CORRECTION_PUT_AWAY_EXCEEDED", 409);
+        }
+        if (line.damagedQuantity > 0 && !["STITCH_DAMAGE", "DELIVERY_DAMAGE", "OTHER_DAMAGE"].includes(line.damageType)) {
+          throw fail("A corrected damaged quantity requires a valid damage type.", "RECEIPT_CORRECTION_DAMAGE_TYPE_REQUIRED", 409);
+        }
+        if (line.damagedQuantity === 0 && line.damageType) {
+          throw fail("A damage type cannot be supplied for zero corrected damaged quantity.", "RECEIPT_CORRECTION_DAMAGE_TYPE_CONFLICT", 409);
+        }
+      }
+
+      const transfer = original.shipment.stockTransfer;
+      const destinationLocation = await tx.inventoryLocation.findUnique({
+        where: { id: transfer.destinationLocationId },
+      });
+      const transitLocation = await ensureInventoryLocation(tx, {
+        kind: "IN_TRANSIT",
+        referenceId: original.shipmentId,
+        name: `Transfer ${transfer.id.slice(-8)} shipment`,
+      });
+      const damagedLocation = await ensureInventoryLocation(tx, {
+        kind: "DAMAGED",
+        distributorId: transfer.distributorId,
+        name: `Damaged stock ${transfer.distributor.name}`,
+      });
+      const lostLocation = await ensureInventoryLocation(tx, {
+        kind: "LOST",
+        distributorId: transfer.distributorId,
+        name: `Lost stock ${transfer.distributor.name}`,
+      });
+
+      const correctedAt = new Date();
+      const correction = await tx.stockTransferReceipt.create({
+        data: {
+          shipmentId: original.shipmentId,
+          idempotencyKey: correctionKey,
+          requestHash,
+          status: submittedLines.some((line) => line.damagedQuantity || line.missingQuantity) ? "DISPUTED" : "CONFIRMED",
+          correctionOfId: original.id,
+          correctionReason: reason,
+          correctionEvidence: evidence,
+          correctedBy: req.auth.accountId,
+          correctedAt,
+          receivedBy: req.auth.accountId,
+          receivedAt: correctedAt,
+          notes: `Correction of receipt ${original.id}: ${reason}`,
+        },
+      });
+      let correctedMissingLoss = new Prisma.Decimal(0);
+
+      for (const submitted of submittedLines) {
+        const originalLine = originalLineByShipmentLineId.get(submitted.shipmentLineId);
+        const shipmentLine = original.shipment.lines.find((line) => line.id === submitted.shipmentLineId);
+        if (!shipmentLine) throw fail("Receipt correction shipment line not found.", "RECEIPT_CORRECTION_LINE_NOT_FOUND", 409);
+        const transferLine = originalLine.shipmentLine?.stockTransferLine
+          ? originalLine.shipmentLine.stockTransferLine
+          : shipmentLine.stockTransferLine;
+        const plan = buildStockTransferReceiptCorrectionPlan({
+          transfer,
+          shipment: original.shipment,
+          shipmentLine,
+          transferLine,
+          originalReceipt: {
+            id: original.id,
+            shipmentLineId: submitted.shipmentLineId,
+            goodQuantity: originalLine.goodQuantity,
+            damagedQuantity: originalLine.damagedQuantity,
+            missingQuantity: originalLine.missingQuantity,
+          },
+          correctedReceipt: {
+            correctionId: correction.id,
+            goodQuantity: submitted.goodQuantity,
+            damagedQuantity: submitted.damagedQuantity,
+            missingQuantity: submitted.missingQuantity,
+            putAwayQuantity: submitted.putAwayQuantity,
+          },
+          transitLocationId: transitLocation.id,
+          destinationLocation,
+          damagedLocationId: damagedLocation.id,
+          lostLocationId: lostLocation.id,
+          actorId: req.auth.accountId,
+          actorRole: "ADMIN",
+        });
+
+        for (const movement of plan.reversalMovements) {
+          await applyInventoryMovement(tx, movement);
+        }
+
+        if (submitted.goodQuantity > 0) {
+          await applyInventoryMovement(tx, {
+            inventorySkuId: transferLine.inventorySkuId,
+            sourceLocationId: transitLocation.id,
+            destinationLocationId: destinationLocation.id,
+            quantity: submitted.goodQuantity,
+            movementType: "TRANSFER_RECEIPT",
+            referenceType: "STOCK_TRANSFER_RECEIPT_CORRECTION",
+            referenceId: correction.id,
+            idempotencyKey: `stock-transfer-receipt-correction:${correction.id}:${shipmentLine.id}:repost-good`,
+            actorId: req.auth.accountId,
+            actorRole: "ADMIN",
+            reason: `Corrected accepted stock for stock-transfer receipt ${original.id}.`,
+          });
+          await syncProductStock(transferLine.inventorySku.productId, { client: tx, throwOnError: true });
+        }
+        if (submitted.damagedQuantity > 0) {
+          await applyInventoryMovement(tx, {
+            inventorySkuId: transferLine.inventorySkuId,
+            sourceLocationId: transitLocation.id,
+            destinationLocationId: damagedLocation.id,
+            quantity: submitted.damagedQuantity,
+            movementType: "DAMAGE",
+            referenceType: "STOCK_TRANSFER_RECEIPT_CORRECTION",
+            referenceId: correction.id,
+            idempotencyKey: `stock-transfer-receipt-correction:${correction.id}:${shipmentLine.id}:repost-damaged`,
+            actorId: req.auth.accountId,
+            actorRole: "ADMIN",
+            reason: `Corrected damaged stock for stock-transfer receipt ${original.id}.`,
+          });
+        }
+        if (submitted.missingQuantity > 0) {
+          await applyInventoryMovement(tx, {
+            inventorySkuId: transferLine.inventorySkuId,
+            sourceLocationId: transitLocation.id,
+            destinationLocationId: lostLocation.id,
+            quantity: submitted.missingQuantity,
+            movementType: "LOSS",
+            referenceType: "STOCK_TRANSFER_RECEIPT_CORRECTION",
+            referenceId: correction.id,
+            idempotencyKey: `stock-transfer-receipt-correction:${correction.id}:${shipmentLine.id}:repost-missing`,
+            actorId: req.auth.accountId,
+            actorRole: "ADMIN",
+            reason: `Corrected missing stock for stock-transfer receipt ${original.id}.`,
+          });
+        }
+        if (transfer.transferKind === "ADMIN_TO_DISTRIBUTOR") {
+          let lineMissingLoss = new Prisma.Decimal(0);
+          const layerRows = await tx.stockTransferShipmentLineCostLayer.findMany({
+            where: { shipmentLineId: shipmentLine.id, status: "DISPATCHED" },
+            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+            select: {
+              costLayerId: true,
+              quantity: true,
+              costLayer: { select: { unitCogs: true } },
+            },
+          });
+          const costPlans = planTransferReceiptCostAllocations(
+            layerRows,
+            {
+              good: submitted.goodQuantity,
+              damaged: submitted.damagedQuantity,
+              missing: submitted.missingQuantity,
+            },
+            0,
+          );
+          const layerById = new Map(layerRows.map((layer) => [layer.costLayerId, layer]));
+          for (const allocation of costPlans.missing.allocations) {
+            const layer = layerById.get(allocation.costLayerId);
+            const unitCost = layer?.costLayer?.unitCogs;
+            if (!unitCost) {
+              throw fail("Corrected missing units have no authoritative cost-layer evidence.", "RECEIPT_CORRECTION_MISSING_COST_UNAVAILABLE", 409);
+            }
+            correctedMissingLoss = correctedMissingLoss.plus(
+              new Prisma.Decimal(String(unitCost)).mul(allocation.quantity),
+            );
+            lineMissingLoss = lineMissingLoss.plus(
+              new Prisma.Decimal(String(unitCost)).mul(allocation.quantity),
+            );
+          }
+          if (costPlans.missing.uncostedQuantity > 0) {
+            const fallbackCost = transferLine.inventorySku.product?.costPrice;
+            if (!fallbackCost) {
+              throw fail("Corrected missing units need a positive SKU cost fallback or cost-layer evidence.", "RECEIPT_CORRECTION_MISSING_COST_UNAVAILABLE", 409);
+            }
+            correctedMissingLoss = correctedMissingLoss.plus(
+              new Prisma.Decimal(String(fallbackCost)).mul(costPlans.missing.uncostedQuantity),
+            );
+            lineMissingLoss = lineMissingLoss.plus(
+              new Prisma.Decimal(String(fallbackCost)).mul(costPlans.missing.uncostedQuantity),
+            );
+          }
+          if (submitted.missingQuantity > 0) {
+            submitted._lineMissingLoss = lineMissingLoss;
+          }
+        }
+
+        await tx.inventoryDiscrepancy.updateMany({
+          where: {
+            receiptId: original.id,
+            inventorySkuId: transferLine.inventorySkuId,
+          },
+          data: {
+            status: "UNDER_REVIEW",
+            reviewedBy: req.auth.accountId,
+            resolution: `Original discrepancy superseded by receipt correction ${correction.id}: ${reason}`,
+            resolvedAt: null,
+          },
+        });
+
+        if (submitted.damagedQuantity > 0) {
+          await tx.inventoryDiscrepancy.create({
+            data: {
+              stockTransferId: transfer.id,
+              shipmentId: original.shipmentId,
+              receiptId: correction.id,
+              distributorId: transfer.distributorId,
+              inventoryLocationId: damagedLocation.id,
+              inventorySkuId: transferLine.inventorySkuId,
+              discrepancyType: submitted.damageType,
+              custodyStage: "DISTRIBUTOR_RECEIPT",
+              quantity: submitted.damagedQuantity,
+              reportedBy: req.auth.accountId,
+              reportedByRole: "ADMIN",
+              evidence: submitted.evidence,
+              details: `Corrected damaged quantity: ${reason}`,
+              idempotencyKey: `stock-transfer-receipt-correction:${correction.id}:${shipmentLine.id}:damaged-discrepancy`,
+            },
+          });
+        }
+        if (submitted.missingQuantity > 0) {
+          await tx.inventoryDiscrepancy.create({
+            data: {
+              stockTransferId: transfer.id,
+              shipmentId: original.shipmentId,
+              receiptId: correction.id,
+              distributorId: transfer.distributorId,
+              inventoryLocationId: lostLocation.id,
+              inventorySkuId: transferLine.inventorySkuId,
+              discrepancyType: "MISSING",
+              custodyStage: "IN_TRANSIT",
+              quantity: submitted.missingQuantity,
+              reportedBy: req.auth.accountId,
+              reportedByRole: "ADMIN",
+              evidence: submitted.evidence,
+              details: `Corrected missing quantity: ${reason}`,
+              ...(transfer.transferKind === "ADMIN_TO_DISTRIBUTOR"
+                ? { platformLossAmount: submitted._lineMissingLoss }
+                : {}),
+              idempotencyKey: `stock-transfer-receipt-correction:${correction.id}:${shipmentLine.id}:missing-discrepancy`,
+            },
+          });
+        }
+        await tx.stockTransferReceiptLine.create({
+          data: {
+            receiptId: correction.id,
+            shipmentLineId: submitted.shipmentLineId,
+            goodQuantity: submitted.goodQuantity,
+            damagedQuantity: submitted.damagedQuantity,
+            missingQuantity: submitted.missingQuantity,
+            putAwayQuantity: submitted.putAwayQuantity,
+            putAwayConfirmedAt: submitted.putAwayQuantity > 0 ? correctedAt : null,
+            damageType: submitted.damageType,
+            evidence: submitted.evidence === null ? Prisma.DbNull : submitted.evidence,
+            note: submitted.note || null,
+          },
+        });
+      }
+
+      if (transfer.transferKind === "ADMIN_TO_DISTRIBUTOR") {
+        const originalMissingLossJournal = await tx.journalEntry.findFirst({
+          where: {
+            sourceType: "ADMIN_STOCK_TRANSFER_MISSING_RECEIPT_LOSS",
+            sourceId: original.id,
+            status: "POSTED",
+          },
+          include: { lines: true },
+        });
+        if (originalMissingLossJournal) {
+          const reversal = await postJournalEntry({
+            transactionDate: correctedAt,
+            sourceType: "ADMIN_STOCK_TRANSFER_MISSING_RECEIPT_LOSS_REVERSAL",
+            sourceId: correction.id,
+            idempotencyKey: `ADMIN_STOCK_TRANSFER_MISSING_RECEIPT_LOSS_REVERSAL:${correction.id}:${originalMissingLossJournal.id}`,
+            referenceNumber: `REV-${originalMissingLossJournal.journalNumber}`,
+            description: `Reversal of original missing-stock loss for corrected stock-transfer receipt ${original.id}.`,
+            createdBy: req.auth.accountId,
+            lines: originalMissingLossJournal.lines.map((line) => ({
+              accountId: line.accountId,
+              debit: line.credit,
+              credit: line.debit,
+              description: `Reversal of ${originalMissingLossJournal.journalNumber}: ${line.description || ""}`,
+              customerId: line.customerId,
+              customerName: line.customerName,
+              supplierId: line.supplierId,
+              supplierName: line.supplierName,
+              productId: line.productId,
+              assetId: line.assetId,
+            })),
+            allowClosedPeriod: true,
+            client: tx,
+          });
+          const marked = await tx.journalEntry.updateMany({
+            where: { id: originalMissingLossJournal.id, status: "POSTED" },
+            data: {
+              status: "REVERSED",
+              reversedEntryId: reversal.id,
+              reversalReason: `Stock-transfer receipt ${original.id} was corrected: ${reason}`,
+            },
+          });
+          if (marked.count !== 1) {
+            throw fail("The original missing-loss journal changed concurrently; refresh and retry.", "RECEIPT_CORRECTION_ACCOUNTING_CONFLICT", 409);
+          }
+        }
+        if (correctedMissingLoss.greaterThan(0)) {
+          await postJournalEntry({
+            transactionDate: correctedAt,
+            sourceType: "ADMIN_STOCK_TRANSFER_MISSING_RECEIPT_LOSS_CORRECTION",
+            sourceId: correction.id,
+            idempotencyKey: `ADMIN_STOCK_TRANSFER_MISSING_RECEIPT_LOSS_CORRECTION:${correction.id}`,
+            referenceNumber: correction.id.slice(-12),
+            description: `Corrected Admin Hub missing-stock loss for stock transfer ${transfer.id}.`,
+            createdBy: req.auth.accountId,
+            lines: [
+              {
+                accountCode: "5500",
+                debit: correctedMissingLoss,
+                credit: 0,
+                description: "Corrected Admin Hub stock loss reported at distributor receipt.",
+              },
+              {
+                mappingKey: "INVENTORY",
+                debit: 0,
+                credit: correctedMissingLoss,
+                description: "Remove corrected missing goods from Admin Hub inventory asset.",
+              },
+            ],
+            client: tx,
+          });
+        }
+      }
+
+      const effectiveShipmentLines = original.shipment.lines.map((line) => {
+        const otherReceiptLines = (line.receiptLines || [])
+          .filter((receiptLine) => receiptLine.receiptId !== original.id)
+          .reduce((sum, receiptLine) => ({
+            goodQuantity: sum.goodQuantity + receiptLine.goodQuantity,
+            damagedQuantity: sum.damagedQuantity + receiptLine.damagedQuantity,
+            missingQuantity: sum.missingQuantity + receiptLine.missingQuantity,
+          }), { goodQuantity: 0, damagedQuantity: 0, missingQuantity: 0 });
+        const correctedLine = submittedLines.find((lineInput) => lineInput.shipmentLineId === line.id);
+        if (!correctedLine) {
+          return {
+            ...otherReceiptLines,
+            quantity: line.quantity,
+          };
+        }
+        return {
+          goodQuantity: otherReceiptLines.goodQuantity + correctedLine.goodQuantity,
+          damagedQuantity: otherReceiptLines.damagedQuantity + correctedLine.damagedQuantity,
+          missingQuantity: otherReceiptLines.missingQuantity + correctedLine.missingQuantity,
+          quantity: line.quantity,
+        };
+      });
+      const shipmentComplete = effectiveShipmentLines.every((line) =>
+        line.goodQuantity + line.damagedQuantity + line.missingQuantity === line.quantity);
+      const shipmentHasDiscrepancy = effectiveShipmentLines.some((line) =>
+        line.damagedQuantity || line.missingQuantity);
+      await tx.stockTransferShipment.update({
+        where: { id: original.shipmentId },
+        data: {
+          status: shipmentComplete
+            ? (shipmentHasDiscrepancy ? "DISCREPANCY" : "DELIVERED")
+            : "PARTIALLY_RECEIVED",
+        },
+      });
+      const transferStatus = deriveTransferStatus({
+        lines: transfer.lines,
+        shipmentLines: effectiveShipmentLines,
+      });
+      await tx.stockTransfer.update({
+        where: { id: transfer.id },
+        data: { status: transferStatus },
+      });
+
+      await tx.stockTransferReceipt.update({
+        where: { id: original.id },
+        data: {
+          status: "CORRECTED",
+          correctedBy: req.auth.accountId,
+          correctedAt,
+          correctionReason: reason,
+          correctionEvidence: evidence,
+        },
+      });
+      await recordSystemAudit(actorContext(req), {
+        action: "STOCK_TRANSFER_RECEIPT_CORRECTED",
+        entityType: "StockTransferReceipt",
+        entityId: original.id,
+        beforeState: { status: original.status, lines: original.lines },
+        afterState: { status: "CORRECTED", correctionId: correction.id, lines: submittedLines },
+      }, { client: tx });
+      return { receipt: correction, replayed: false };
+    }, { isolationLevel: "Serializable" });
+    return res.status(outcome.replayed ? 200 : 201).json({ success: true, ...outcome });
+  } catch (error) {
+    return respondError(res, error, "correctStockTransferReceipt");
   }
 };

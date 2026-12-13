@@ -1201,7 +1201,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
 
 export const getSubledgerReconciliation = async (req, res) => {
   try {
-    const partyControlCodes = ["1170", "1190", "2180", "2190"];
+    const partyControlCodes = ["1170", "1190", "1195", "2180", "2190"];
     const [
       arAccount,
       apAccount,
@@ -1241,10 +1241,20 @@ export const getSubledgerReconciliation = async (req, res) => {
       }),
       getDeliveryAccountingOutboxStatus(),
       prisma.accountingDocument.groupBy({
-        by: ["side", "sourceType"],
+        by: ["side", "sourceType", "documentType"],
         where: {
           status: { in: ["OPEN", "PARTIALLY_PAID"] },
-          sourceType: { in: ["NCM_COD_SALE", "DISTRIBUTOR_COD_SALE", "NCM_CARRIER_FEE", "DISTRIBUTOR_DELIVERY_EARNING"] },
+          sourceType: {
+            in: [
+              "NCM_COD_SALE",
+              "DISTRIBUTOR_COD_SALE",
+              "DISTRIBUTOR_HUB_SALE",
+              "DISTRIBUTOR_HUB_SALE_RETURN",
+              "NCM_CARRIER_FEE",
+              "DISTRIBUTOR_DELIVERY_EARNING",
+              "DISTRIBUTOR_DAMAGE_LOSS_CLAIM",
+            ],
+          },
         },
         _sum: { remainingAmount: true },
         _count: { _all: true },

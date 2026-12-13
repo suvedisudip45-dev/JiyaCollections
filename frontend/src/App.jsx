@@ -19,6 +19,7 @@ import Navbar from "./components/Navbar";
 import Breadcrumbs from "./components/Breadcrumbs";
 import Footer from "./components/Footer";
 import SearchBar from "./components/SearchBar";
+import CustomerContactRequired from "./components/CustomerContactRequired";
 import { ToastContainer, toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 import Wishlist from "./pages/Wishlist";
@@ -40,7 +41,7 @@ const FeatureRoute = ({ enabled, children }) => {
 };
 
 const App = () => {
-  const { platformFeatures, theme } = useContext(ShopContext);
+  const { platformFeatures, theme, customerContactRequired } = useContext(ShopContext);
   const location = useLocation();
   const { pathname } = location;
 
@@ -75,6 +76,7 @@ const App = () => {
         progressClassName="storefront-toast-progress"
         closeButtonClassName="storefront-toast-close"
       />
+      {customerContactRequired && <CustomerContactRequired />}
       <Navbar />
       <SearchBar />
       <main className="storefront-main">

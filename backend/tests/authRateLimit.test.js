@@ -213,6 +213,15 @@ test("all public login routes use the shared login limiter", () => {
   }
 });
 
+test("Google customer registration is separately rate limited from Google login", () => {
+  const [googleRoute] = getPostRoutes(authRouter, "/google/customer");
+  assert.ok(googleRoute);
+  const handlers = googleRoute.route.stack.map(({ handle }) => handle);
+  assert.equal(handlers[0], loginRateLimit);
+  assert.equal(handlers[1].name, "limitGoogleCustomerRegistration");
+  assert.equal(handlers.length, 3);
+});
+
 test("only public portal signup routes use the registration limiter", () => {
   const [distributorRegister] = getPostRoutes(distributorRouter, "/register");
   assert.ok(distributorRegister);

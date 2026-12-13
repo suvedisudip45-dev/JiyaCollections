@@ -3,6 +3,7 @@ import {
   loginUser,
   registerUser,
   getUserProfile,
+  updateCustomerContact,
   updateUserProfile,
   changePassword,
   saveUserAddress,
@@ -28,6 +29,7 @@ userRouter.post("/admin/change-password", authenticate, requireRole("ADMIN"), ad
 
 // Customer Authenticated Routes
 userRouter.get("/profile", authenticate, authorize("customer:profile_read"), getUserProfile);
+userRouter.post("/profile/contact", authenticate, authorize("customer:profile_update"), updateCustomerContact);
 userRouter.post("/profile/update", authenticate, authorize("customer:profile_update"), updateUserProfile);
 userRouter.post("/password/change", authenticate, authorize("customer:password_change"), changePassword);
 userRouter.post("/address/save", authenticate, authorize("customer:address_manage"), saveUserAddress);

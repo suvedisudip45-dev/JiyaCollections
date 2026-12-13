@@ -4,6 +4,12 @@ import { getDistributorFinancialStatement } from "../services/distributorFinance
 import { getDistributorUnifiedSettlementPosition } from "../services/distributorCashSettlementService.js";
 import { buildDistributorSettlementPositionReport } from "../services/distributorSettlementPositionReportingService.js";
 import { resolveActiveRateCard } from "../services/distributorRateCardService.js";
+import { getDistributorEarningReconciliationReport } from "../services/distributorEarningReconciliationReportService.js";
+import {
+  evaluateDistributorGrowth,
+  listDistributorGrowthRecommendations,
+  reviewDistributorGrowthRecommendation,
+} from "../services/distributorGrowthService.js";
 import { getPagination, getPaginationMeta, paginatedResponse } from "../utils/pagination.js";
 
 const sendError = (res, error, action) => {
@@ -21,6 +27,58 @@ const distributorExists = async (distributorId) => {
     select: { id: true },
   });
   return Boolean(distributor);
+};
+
+export const getAdminDistributorGrowthRecommendations = async (req, res) => {
+  try {
+    const recommendations = await listDistributorGrowthRecommendations({
+      distributorId: req.params.id,
+      status: req.query.status || "PENDING",
+    });
+    return res.json({ success: true, recommendations });
+  } catch (error) {
+    return sendError(res, error, "getAdminDistributorGrowthRecommendations");
+  }
+};
+
+export const evaluateAdminDistributorGrowth = async (req, res) => {
+  try {
+    const result = await evaluateDistributorGrowth({
+      distributorId: req.params.id,
+      lookbackDays: req.query.lookbackDays ? Number(req.query.lookbackDays) : 90,
+      actorContext: {
+        ipAddress: req.ip || null,
+        userAgent: req.headers["user-agent"] || null,
+        correlationId: req.correlationId || null,
+      },
+    });
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    return sendError(res, error, "evaluateAdminDistributorGrowth");
+  }
+};
+
+export const reviewAdminDistributorGrowthRecommendation = async (req, res) => {
+  try {
+    const result = await reviewDistributorGrowthRecommendation({
+      recommendationId: req.params.recommendationId,
+      distributorId: req.params.id,
+      decision: req.body?.decision,
+      province: req.body?.province,
+      district: req.body?.district,
+      maximumStockLimit: req.body?.maximumStockLimit,
+      reviewNotes: req.body?.reviewNotes,
+      adminAccountId: req.auth?.accountId || req.auth?.userId || req.adminId || null,
+      actorContext: {
+        ipAddress: req.ip || null,
+        userAgent: req.headers["user-agent"] || null,
+        correlationId: req.correlationId || null,
+      },
+    });
+    return res.json(result);
+  } catch (error) {
+    return sendError(res, error, "reviewAdminDistributorGrowthRecommendation");
+  }
 };
 
 export const listAdminDistributors = async (req, res) => {
@@ -220,6 +278,56 @@ export const getAdminDistributorProfile = async (req, res) => {
           orderBy: [{ province: "asc" }, { district: "asc" }],
           select: { id: true, province: true, district: true, isActive: true },
         },
+        growthRecommendations: {
+          orderBy: [{ createdAt: "desc" }],
+          take: 10,
+          select: {
+            id: true,
+            recommendationType: true,
+            status: true,
+            currentValue: true,
+            proposedValue: true,
+            metricsSnapshot: true,
+            reason: true,
+            reviewedAt: true,
+            effectiveAt: true,
+            expiresAt: true,
+            reviewNotes: true,
+            createdAt: true,
+          },
+        },
+        deposits: {
+          orderBy: [{ createdAt: "desc" }],
+          take: 10,
+          select: {
+            id: true,
+            status: true,
+            requiredAmount: true,
+            heldAmount: true,
+            refundedAmount: true,
+            financialAccountId: true,
+            receiptReference: true,
+            refundReference: true,
+            receivedAt: true,
+            heldAt: true,
+            refundedAt: true,
+            notes: true,
+          },
+          salaryPlans: {
+            orderBy: [{ effectiveFrom: "desc" }, { createdAt: "desc" }],
+            take: 10,
+            select: {
+              id: true,
+              periodType: true,
+              monthlyAmount: true,
+              status: true,
+              effectiveFrom: true,
+              effectiveUntil: true,
+              notes: true,
+              createdAt: true,
+            },
+          },
+        },
         deliveryChargeNegotiations: {
           orderBy: [{ effectiveFrom: "desc" }, { createdAt: "desc" }],
           take: 10,
@@ -231,6 +339,7 @@ export const getAdminDistributorProfile = async (req, res) => {
             stockTransferCharge: true,
             counterSaleCharge: true,
             commissionRate: true,
+            commissionBasis: true,
             bonusRate: true,
             incentiveRate: true,
             vatRate: true,
@@ -479,6 +588,22 @@ export const getAdminDistributorFinance = async (req, res) => {
   }
 };
 
+export const getAdminDistributorEarningReconciliationReport = async (req, res) => {
+  try {
+    const distributorId = req.params.id;
+    if (!(await distributorExists(distributorId))) {
+      return res.status(404).json({ success: false, message: "Distributor profile not found." });
+    }
+    const report = await getDistributorEarningReconciliationReport({
+      distributorId,
+      limit: req.query.limit ? Number(req.query.limit) : 1000,
+    });
+    return res.json({ success: true, report });
+  } catch (error) {
+    return sendError(res, error, "getAdminDistributorEarningReconciliationReport");
+  }
+};
+
 export const getAdminDistributorFinanceTransactions = async (req, res) => {
   try {
     const pagination = getPagination(req.query);
@@ -487,16 +612,24 @@ export const getAdminDistributorFinanceTransactions = async (req, res) => {
       return res.status(404).json({ success: false, message: "Distributor profile not found." });
     }
 
-    const [rateCard, deliveryCountRows, returns, settlements, ncmTransferEarnings, counterSaleEarnings, rows] = await Promise.all([
+    const [rateCard, deliveryCountRows, deliveryAttemptCount, returns, settlements, ncmTransferEarnings, counterSaleEarnings, rows] = await Promise.all([
       resolveActiveRateCard({ distributorId }),
       prisma.$queryRaw(Prisma.sql`
         SELECT COUNT(*) AS total
         FROM OrderAssignment a
         LEFT JOIN \`Order\` o ON o.id = a.orderId
         WHERE a.distributorId = ${distributorId}
-          AND a.status IN ('delivered', 'Delivered')
+          AND a.status IN ('delivered', 'Delivered', 'partially_delivered', 'Partially Delivered')
           AND (o.id IS NULL OR NOT (o.orderType = 'DIRECT_DISTRIBUTOR' AND o.directOrderType = 'HUB_VISIT'))
+          AND NOT EXISTS (
+            SELECT 1 FROM DistributorServiceEarning e
+            WHERE e.assignmentId = a.id AND e.serviceType = 'DELIVERY'
+              AND JSON_EXTRACT(e.snapshot, '$.fulfillmentAttemptId') IS NOT NULL
+          )
       `),
+      prisma.distributorDeliveryFulfillmentAttempt?.count
+        ? prisma.distributorDeliveryFulfillmentAttempt.count({ where: { assignment: { distributorId } } })
+        : Promise.resolve(0),
       prisma.orderAssignment.count({ where: { distributorId, status: { in: ["returned", "Returned"] } } }),
       prisma.distributorSettlementRequest.count({ where: { distributorId } }),
       prisma.distributorServiceEarning.count({ where: { distributorId, serviceType: { in: ["NCM_TRANSFER", "STOCK_TRANSFER"] } } }),
@@ -518,8 +651,29 @@ export const getAdminDistributorFinanceTransactions = async (req, res) => {
           FROM OrderAssignment a
           LEFT JOIN \`Order\` o ON o.id = a.orderId
           WHERE a.distributorId = ${distributorId}
-            AND a.status IN ('delivered', 'Delivered')
+            AND a.status IN ('delivered', 'Delivered', 'partially_delivered', 'Partially Delivered')
             AND (o.id IS NULL OR NOT (o.orderType = 'DIRECT_DISTRIBUTOR' AND o.directOrderType = 'HUB_VISIT'))
+            AND NOT EXISTS (
+              SELECT 1 FROM DistributorServiceEarning e
+              WHERE e.assignmentId = a.id AND e.serviceType = 'DELIVERY'
+                AND JSON_EXTRACT(e.snapshot, '$.fulfillmentAttemptId') IS NOT NULL
+            )
+          UNION ALL
+          SELECT
+            'DELIVERY_ATTEMPT' AS transactionType,
+            e.id AS sourceId,
+            e.orderId AS referenceId,
+            e.effectiveAt AS transactionDate,
+            0 AS orderAmount,
+            'N/A' AS paymentMethod,
+            e.payableAmount AS settlementAmount,
+            NULL AS status,
+            NULL AS notes,
+            NULL AS financialAccountId
+          FROM DistributorServiceEarning e
+          WHERE e.distributorId = ${distributorId}
+            AND e.serviceType = 'DELIVERY'
+            AND JSON_EXTRACT(e.snapshot, '$.fulfillmentAttemptId') IS NOT NULL
           UNION ALL
           SELECT
             'RETURN' AS transactionType,
@@ -588,15 +742,24 @@ export const getAdminDistributorFinanceTransactions = async (req, res) => {
     const earningAssignmentIds = rows
       .filter((row) => row.transactionType === "DELIVERY")
       .map((row) => row.sourceId);
-    const savedEarnings = earningAssignmentIds.length && prisma.distributorServiceEarning
+    const earningAttemptIds = rows
+      .filter((row) => row.transactionType === "DELIVERY_ATTEMPT")
+      .map((row) => row.sourceId);
+    const savedEarnings = (earningAssignmentIds.length || earningAttemptIds.length) && prisma.distributorServiceEarning
       ? await prisma.distributorServiceEarning.findMany({
-          where: { distributorId, assignmentId: { in: earningAssignmentIds }, serviceType: "DELIVERY" },
+          where: {
+            distributorId,
+            serviceType: "DELIVERY",
+            OR: [
+              ...(earningAssignmentIds.length ? [{ assignmentId: { in: earningAssignmentIds } }] : []),
+              ...(earningAttemptIds.length ? [{ id: { in: earningAttemptIds } }] : []),
+            ],
+          },
         })
       : [];
     const savedEarningsByAssignment = new Map(savedEarnings.map((earning) => [earning.assignmentId, earning]));
-    const commission = rateCard.commissionRate > 0 && rateCard.commissionRate <= 100
-      ? rateCard.deliveryCharge * (rateCard.commissionRate / 100)
-      : rateCard.commissionRate;
+    const savedEarningsById = new Map(savedEarnings.map((earning) => [earning.id, earning]));
+    const commission = 0;
     const transactions = rows.map((row) => {
       if (row.transactionType === "STOCK_TRANSFER") {
         const amount = Number(row.settlementAmount || 0);
@@ -615,6 +778,7 @@ export const getAdminDistributorFinanceTransactions = async (req, res) => {
           paymentMethod: "N/A",
           isRateSnapshotted: true,
         };
+
       }
       if (row.transactionType === "COUNTER_SALE" || row.transactionType === "COUNTER_SALE_REVERSAL") {
         const amount = Number(row.settlementAmount || 0);
@@ -646,11 +810,55 @@ export const getAdminDistributorFinanceTransactions = async (req, res) => {
             description: `Self-delivery completed for Order ${String(earning.orderId).slice(0, 8)}`,
             grossAmount: Number(earning.deliveryCharge),
             incentiveAmount: Number(earning.incentiveAmount),
-            discountChargeAmount: Number(earning.commissionAmount),
+            commissionAmount: Number(earning.commissionAmount),
+            commissionBasis: earning.commissionBasis || "NET_SALES",
+            commissionEligibleAmount: Number(earning.commissionEligibleAmount || 0),
+            costAmount: Number(earning.costAmount || 0),
+            discountChargeAmount: 0,
             netAmount: Number(earning.payableAmount),
             orderAmount: Number(row.orderAmount || 0),
             paymentMethod: row.paymentMethod,
             isRateSnapshotted: true,
+            rateCardId: earning.rateCardId,
+          };
+        }
+        if (row.transactionType === "DELIVERY_ATTEMPT") {
+          const earning = savedEarningsById.get(row.sourceId);
+          if (!earning) {
+            return {
+              id: `tx-del-attempt-${row.sourceId}`,
+              type: "DELIVERY",
+              referenceId: row.referenceId,
+              date: row.transactionDate,
+              description: `Delivery attempt for Order ${String(row.referenceId).slice(0, 8)} (earning snapshot unavailable)`,
+              grossAmount: Number(row.settlementAmount || 0),
+              netAmount: Number(row.settlementAmount || 0),
+              isRateSnapshotted: false,
+            };
+          }
+          return {
+            id: `tx-del-${earning.id}`,
+            type: "DELIVERY",
+            referenceId: earning.orderId,
+            date: earning.effectiveAt,
+            description: `Delivery attempt ${earning.snapshot?.attemptNumber || ""} for Order ${String(earning.orderId).slice(0, 8)}`.trim(),
+            grossAmount: Number(earning.deliveryCharge),
+            incentiveAmount: Number(earning.incentiveAmount),
+            commissionAmount: Number(earning.commissionAmount),
+            commissionBasis: earning.commissionBasis || "NET_SALES",
+            commissionEligibleAmount: Number(earning.commissionEligibleAmount || 0),
+            costAmount: Number(earning.costAmount || 0),
+            discountChargeAmount: 0,
+            netAmount: Number(earning.payableAmount),
+            orderAmount: Number(earning.snapshot?.netSalesAmount || 0),
+            paymentMethod: "COD",
+            quantity: earning.snapshot?.deliveredQuantity || null,
+            fulfillmentAttemptId: earning.snapshot?.fulfillmentAttemptId || null,
+            earningId: earning.id,
+            assignmentId: earning.assignmentId,
+            accountingDocumentId: earning.accountingDocumentId,
+            journalEntryId: earning.journalEntryId,
+            isRateSnapshotted: Boolean(earning.snapshot && Object.keys(earning.snapshot).length),
             rateCardId: earning.rateCardId,
           };
         }
@@ -663,8 +871,9 @@ export const getAdminDistributorFinanceTransactions = async (req, res) => {
           description: `Self-delivery completed for Order ${String(row.referenceId).slice(0, 8)}`,
           grossAmount: Number(rateCard.deliveryCharge.toFixed(2)),
           incentiveAmount: Number(bonus.toFixed(2)),
-          discountChargeAmount: Number(commission.toFixed(2)),
-          netAmount: Number((rateCard.deliveryCharge + bonus - commission).toFixed(2)),
+          commissionAmount: Number(commission.toFixed(2)),
+          discountChargeAmount: 0,
+          netAmount: Number((rateCard.deliveryCharge + bonus + commission).toFixed(2)),
           orderAmount: Number(row.orderAmount || 0),
           paymentMethod: row.paymentMethod,
         };
@@ -700,7 +909,7 @@ export const getAdminDistributorFinanceTransactions = async (req, res) => {
         financialAccountId: row.financialAccountId || null,
       };
     });
-    const deliveries = Number(deliveryCountRows[0]?.total || 0);
+    const deliveries = Number(deliveryCountRows[0]?.total || 0) + deliveryAttemptCount;
     return res.json(paginatedResponse("transactions", transactions, pagination, deliveries + returns + settlements + ncmTransferEarnings + counterSaleEarnings));
   } catch (error) {
     return sendError(res, error, "getAdminDistributorFinanceTransactions");

@@ -45,7 +45,15 @@ const createSettlementHarness = ({
       ...(Number(payable) > 0 ? [makeDocument("ap-1", "PAYABLE", payable, "DISTRIBUTOR_SERVICE_EARNING")] : []),
     ],
     batches: [],
-    allocations: [],
+    allocations: priorCompanyCollections > 0
+      ? [{
+          id: "prior-cash-allocation",
+          documentId: "ar-1",
+          amount: new Prisma.Decimal(priorCompanyCollections),
+          allocationType: "CASH",
+          reversesAllocationId: null,
+        }]
+      : [],
     journals: [],
     cashTransactions: [],
     cashEvents: [],
@@ -120,6 +128,17 @@ const createSettlementHarness = ({
         return (!where?.partyId || where.partyId === "party-dist-1") &&
           sideMatches && statusMatches && sourceMatches;
       }),
+    },
+    accountingAllocation: {
+      findMany: async ({ where }) => state.allocations
+        .filter((allocation) => where.documentId.in.includes(allocation.documentId))
+        .map(({ id, documentId, amount, allocationType, reversesAllocationId }) => ({
+          id,
+          documentId,
+          amount,
+          allocationType,
+          reversesAllocationId,
+        })),
     },
     customerReturn: {
       findMany: async () => state.legacyLogisticsPayables.some((item) => item.referenceType === "RETURN_LOGISTICS_SETTLEMENT")
@@ -245,9 +264,19 @@ const createSettlementHarness = ({
     return { id: `journal-${state.journals.length}` };
   };
   const allocationService = async (allocation) => {
-    state.allocations.push(allocation);
+    const documentId = allocation.targetDocumentIds[0];
+    state.allocations.push({
+      id: `allocation-${state.allocations.length + 1}`,
+      documentId,
+      side: allocation.side,
+      amount: allocation.amount,
+      allocationType: allocation.allocationType,
+      reversesAllocationId: null,
+    });
     let remaining = new Prisma.Decimal(String(allocation.amount));
-    for (const document of state.documents.filter((item) => item.side === allocation.side)) {
+    for (const document of state.documents.filter((item) =>
+      item.side === allocation.side && item.id === documentId
+    )) {
       if (remaining.isZero()) break;
       const applied = Prisma.Decimal.min(remaining, document.remainingAmount);
       document.remainingAmount = document.remainingAmount.minus(applied);
@@ -358,6 +387,15 @@ test("company collection posts net offset, receipt, allocations, and audit atomi
     ["RECEIVABLE", "OFFSET"],
     ["PAYABLE", "OFFSET"],
     ["RECEIVABLE", "CASH"],
+  ]);
+  assert.deepEqual(harness.state.allocations.map(({ side, documentId, amount }) => [
+    side,
+    documentId,
+    String(amount),
+  ]), [
+    ["RECEIVABLE", "ar-1", "700"],
+    ["PAYABLE", "ap-1", "700"],
+    ["RECEIVABLE", "ar-1", "300"],
   ]);
   assert.equal(harness.state.cashTransactions[0].type, "INFLOW");
   assert.equal(harness.state.cashEvents[0].settlementBatchId, result.settlement.id);

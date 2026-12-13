@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Prisma } from "@prisma/client";
 import {
   accrueDistributorDeliveryEarning,
   accrueDistributorCounterSaleEarning,
@@ -7,6 +8,8 @@ import {
   accrueDistributorStockTransferEarning,
   accrueDistributorServiceCharge,
   reverseDistributorCounterSaleEarning,
+  reverseDistributorCommissionEarnings,
+  reverseDistributorHubSaleEarnings,
 } from "../services/distributorServiceEarningService.js";
 import { reconcileSubledgerToControl } from "../services/accountingSubledgerService.js";
 
@@ -19,7 +22,11 @@ const createHarness = () => {
       findMany: async ({ where }) => state.earnings.filter((earning) => (
         (!where.distributorId || earning.distributorId === where.distributorId) &&
         (!where.orderId || earning.orderId === where.orderId) &&
-        (!where.serviceType || earning.serviceType === where.serviceType)
+        (!where.serviceType || (
+          typeof where.serviceType === "object"
+            ? where.serviceType.in.includes(earning.serviceType)
+            : earning.serviceType === where.serviceType
+        ))
       )),
       create: async ({ data }) => {
         const earning = { id: `earning-${state.earnings.length + 1}`, ...data };
@@ -65,8 +72,66 @@ const createHarness = () => {
       create: async ({ data }) => ({ id: `allocation-${++allocationId}`, ...data }),
     },
   };
+
   return { client, state };
 };
+
+test("hub-sale return reverses all linked compensation once, including service fees", async () => {
+  const { client, state } = createHarness();
+  state.earnings.push(
+    {
+      id: "counter-earning",
+      distributorId: "dist-1",
+      assignmentId: "assignment-1",
+      orderId: "hub-order-1",
+      serviceType: "COUNTER_SALE",
+      idempotencyKey: "counter",
+      payableAmount: new Prisma.Decimal("12.00"),
+      otherCharges: new Prisma.Decimal("2.00"),
+      vatAmount: new Prisma.Decimal("0.00"),
+      commissionAmount: new Prisma.Decimal("10.00"),
+    },
+    {
+      id: "stock-transfer-earning",
+      distributorId: "dist-1",
+      assignmentId: "assignment-1",
+      orderId: "hub-order-1",
+      serviceType: "STOCK_TRANSFER",
+      idempotencyKey: "stock-transfer",
+      payableAmount: new Prisma.Decimal("4.00"),
+      otherCharges: new Prisma.Decimal("4.00"),
+      vatAmount: new Prisma.Decimal("0.00"),
+      commissionAmount: new Prisma.Decimal("0.00"),
+    },
+  );
+  const journals = [];
+  const reverse = (id) => reverseDistributorHubSaleEarnings({
+    returnRecord: { id, orderId: "hub-order-1", distributorId: "dist-1" },
+    distributorName: "Distributor One",
+    client,
+    journalPoster: async (journal) => {
+      journals.push(journal);
+      return { id: `journal-${journals.length}` };
+    },
+    allocationService: async ({ amount }) => ({
+      totalAllocated: new Prisma.Decimal(0),
+      unallocatedAmount: new Prisma.Decimal(amount),
+    }),
+  });
+
+  const reversals = await reverse("return-1");
+  assert.equal(reversals.length, 2);
+  assert.equal(reversals.reduce((sum, earning) => sum + Number(earning.payableAmount), 0), -16);
+  assert.equal(journals.length, 2);
+  assert.equal(journals.some((journal) => journal.lines.some((line) =>
+    line.mappingKey === "DISTRIBUTOR_STOCK_TRANSFER_EXPENSE" &&
+    Number(line.credit) === 4
+  )), true);
+
+  const secondPartialReturn = await reverse("return-2");
+  assert.equal(secondPartialReturn.length, 0);
+  assert.equal(journals.length, 2);
+});
 
 test("delivery earning excludes new per-delivery incentives and snapshots the approved rate", async () => {
   const { client, state } = createHarness();
@@ -88,6 +153,18 @@ test("delivery earning excludes new per-delivery incentives and snapshots the ap
       return { id: "journal-1" };
     },
   });
+
+  assert.equal(result.incentiveAmount.toString(), "0");
+  assert.equal(result.payableAmount.toString(), "200");
+  assert.equal(result.rateCardId, "rate-1");
+  assert.equal(result.vatAmount.toString(), "0");
+  assert.equal(result.accountingDocumentId, "document-1");
+  assert.equal(result.journalEntryId, "journal-1");
+  assert.equal(state.documents[0].side, "PAYABLE");
+  assert.equal(state.documents[0].sourceType, "DISTRIBUTOR_SERVICE_EARNING");
+  assert.equal(state.journals[0].lines[0].debit.toString(), "200");
+  assert.equal(state.journals[0].lines[1].credit.toString(), "200");
+});
 
   test("hub counter sale earning is separate, idempotent, and snapshots its merchandise base", async () => {
     const { client, state } = createHarness();
@@ -221,18 +298,6 @@ test("delivery earning excludes new per-delivery incentives and snapshots the ap
     assert.equal(result.isBalanced, true);
   });
 
-  assert.equal(result.incentiveAmount.toString(), "0");
-  assert.equal(result.payableAmount.toString(), "180");
-  assert.equal(result.rateCardId, "rate-1");
-  assert.equal(result.vatAmount.toString(), "0");
-  assert.equal(result.accountingDocumentId, "document-1");
-  assert.equal(result.journalEntryId, "journal-1");
-  assert.equal(state.documents[0].side, "PAYABLE");
-  assert.equal(state.documents[0].sourceType, "DISTRIBUTOR_SERVICE_EARNING");
-  assert.equal(state.journals[0].lines[0].debit.toString(), "180");
-  assert.equal(state.journals[0].lines[1].credit.toString(), "180");
-});
-
 test("delivery earning replay does not accrue a duplicate document or journal", async () => {
   const { client, state } = createHarness();
   const input = {
@@ -256,7 +321,366 @@ test("delivery earning replay does not accrue a duplicate document or journal", 
   assert.equal(state.journals.length, 1);
 });
 
-test("delivery earning rejects a commission larger than the contracted compensation", async () => {
+test("delivery earning adds net-sales commission to delivery pay", async () => {
+  const { client, state } = createHarness();
+  const result = await accrueDistributorDeliveryEarning({
+    distributorId: "dist-1",
+    distributorName: "Distributor One",
+    assignmentId: "assignment-1",
+    orderId: "order-1",
+    saleBaseAmount: 1000,
+    costAmount: 300,
+    client,
+    rateCardResolver: async () => ({
+      rateCardId: "rate-1",
+      deliveryCharge: 150,
+      commissionRate: 5,
+      commissionBasis: "NET_SALES",
+    }),
+    journalPoster: async (journal) => {
+      state.journals.push(journal);
+      return { id: "journal-net-sales" };
+    },
+  });
+
+  assert.equal(result.commissionAmount.toString(), "50");
+  assert.equal(result.payableAmount.toString(), "200");
+  assert.equal(result.commissionBasis, "NET_SALES");
+  assert.equal(result.commissionEligibleAmount.toString(), "1000");
+});
+
+test("delivery commission uses accepted checkout totals and excludes output VAT", async () => {
+  const { client, state } = createHarness();
+  state.order = {
+    amount: 500,
+    deliveryFee: 0,
+    loyaltyDiscount: 0,
+    items: [{ quantity: 1 }],
+    date: new Date("2026-10-27T00:00:00.000Z"),
+    locationPricingSnapshot: JSON.stringify({
+      pricingSnapshot: {
+        version: 2,
+        currency: "NPR",
+        totals: { finalPayableTotal: "1130.00", deliveryFee: "0.00" },
+        lines: [],
+      },
+    }),
+  };
+  client.taxRegistrationVersion = {
+    findFirst: async () => ({ taxStatus: "VAT_REGISTERED" }),
+  };
+  client.sellerTaxProfile = {
+    findUnique: async () => null,
+  };
+  client.vatRateVersion = {
+    findFirst: async () => ({ vatRate: "13.00" }),
+  };
+
+  const result = await accrueDistributorDeliveryEarning({
+    distributorId: "dist-1",
+    distributorName: "Distributor One",
+    assignmentId: "assignment-pricing-snapshot",
+    orderId: "order-priced",
+    costAmount: 400,
+    client,
+    rateCardResolver: async () => ({
+      rateCardId: "rate-1",
+      deliveryCharge: 0,
+      commissionRate: 10,
+      commissionBasis: "NET_SALES",
+    }),
+    journalPoster: async () => ({ id: "journal-pricing-snapshot" }),
+  });
+
+  assert.equal(result.commissionEligibleAmount.toString(), "1000");
+  assert.equal(result.commissionAmount.toString(), "100");
+  assert.equal(result.snapshot.netSalesAmount, "1000.00");
+  assert.equal(result.snapshot.salesVatRate, "13.00");
+  assert.equal(result.snapshot.pricingSource, "CHECKOUT_PRICING_SNAPSHOT");
+});
+
+test("partial delivered quantity proportionally limits net-sales commission", async () => {
+  const { client, state } = createHarness();
+  state.order = {
+    amount: 1000,
+    deliveryFee: 0,
+    loyaltyDiscount: 0,
+    items: [{ quantity: 2 }],
+  };
+  const result = await accrueDistributorDeliveryEarning({
+    distributorId: "dist-1",
+    distributorName: "Distributor One",
+    assignmentId: "assignment-1",
+    orderId: "order-1",
+    saleBaseAmount: 1000,
+    costAmount: 600,
+    deliveredQuantity: 1,
+    client,
+    rateCardResolver: async () => ({
+      rateCardId: "rate-1",
+      deliveryCharge: 100,
+      commissionRate: 10,
+      commissionBasis: "NET_SALES",
+    }),
+    journalPoster: async (journal) => {
+      state.journals.push(journal);
+      return { id: "journal-partial" };
+    },
+  });
+  assert.equal(result.commissionEligibleAmount.toString(), "500");
+  assert.equal(result.commissionAmount.toString(), "50");
+  assert.equal(result.payableAmount.toString(), "150");
+});
+
+test("delivery-attempt commission uses the attempt sales base and consumed cost layers with a unique earning key", async () => {
+  const { client, state } = createHarness();
+  state.order = {
+    amount: 500,
+    deliveryFee: 0,
+    loyaltyDiscount: 0,
+    items: [{ quantity: 2 }],
+    date: new Date("2026-10-27T00:00:00.000Z"),
+    locationPricingSnapshot: JSON.stringify({
+      pricingSnapshot: {
+        version: 2,
+        currency: "NPR",
+        totals: { finalPayableTotal: "1130.00", deliveryFee: "0.00" },
+        lines: [],
+      },
+    }),
+  };
+  client.taxRegistrationVersion = {
+    findFirst: async () => ({ taxStatus: "VAT_REGISTERED" }),
+  };
+  client.sellerTaxProfile = { findUnique: async () => null };
+  client.vatRateVersion = { findFirst: async () => ({ vatRate: "13.00" }) };
+
+  const result = await accrueDistributorDeliveryEarning({
+    distributorId: "dist-1",
+    distributorName: "Distributor One",
+    assignmentId: "assignment-attempt",
+    orderId: "order-priced",
+    fulfillmentAttemptId: "attempt-2",
+    saleBaseAmount: 113,
+    inventoryItems: [{
+      quantity: 1,
+      productionCostAllocations: [{
+        quantity: 1,
+        unitCogs: "50.00",
+        unitVatAmount: "0.00",
+        vatInvoiceVerified: false,
+        inputVatRecoverable: false,
+        manufacturerPayableRecognizedAtProduction: true,
+      }],
+    }],
+    deliveryChargeOverride: 0,
+    client,
+    rateCardResolver: async () => ({
+      rateCardId: "rate-attempt",
+      deliveryCharge: 100,
+      commissionRate: 10,
+      commissionBasis: "GROSS_PROFIT",
+    }),
+    journalPoster: async () => ({ id: "journal-attempt" }),
+  });
+
+  assert.equal(result.idempotencyKey, "DISTRIBUTOR_DELIVERY_EARNING:assignment-attempt:ATTEMPT:attempt-2");
+  assert.equal(result.commissionEligibleAmount.toFixed(2), "50.00");
+  assert.equal(result.commissionAmount.toFixed(2), "5.00");
+  assert.equal(result.deliveryCharge.toFixed(2), "0.00");
+  assert.equal(result.snapshot.cogsSource, "FULFILLMENT_INVENTORY_COST");
+});
+
+test("counter-sale commission preserves canonical COGS provenance in its snapshot", async () => {
+  const { client, state } = createHarness();
+  state.order = {
+    amount: 500,
+    deliveryFee: 0,
+    loyaltyDiscount: 0,
+    items: [{ quantity: 2 }],
+    date: new Date("2026-10-27T00:00:00.000Z"),
+  };
+  client.taxRegistrationVersion = { findFirst: async () => ({ taxStatus: "VAT_REGISTERED" }) };
+  client.sellerTaxProfile = { findUnique: async () => null };
+  client.vatRateVersion = { findFirst: async () => ({ vatRate: "13.00" }) };
+
+  const result = await accrueDistributorCounterSaleEarning({
+    distributorId: "dist-1",
+    distributorName: "Distributor One",
+    assignmentId: "assignment-counter-cost",
+    orderId: "order-counter-cost",
+    saleBaseAmount: 113,
+    inventoryItems: [{
+      quantity: 1,
+      productionCostAllocations: [{
+        quantity: 1,
+        unitCogs: "50.00",
+        unitVatAmount: "0.00",
+        vatInvoiceVerified: false,
+        inputVatRecoverable: false,
+        manufacturerPayableRecognizedAtProduction: true,
+      }],
+    }],
+    client,
+    rateCardResolver: async () => ({
+      rateCardId: "rate-counter-cost",
+      counterSaleCharge: 0,
+      commissionRate: 10,
+      commissionBasis: "GROSS_PROFIT",
+    }),
+    journalPoster: async () => ({ id: "journal-counter-cost" }),
+  });
+
+  assert.equal(result.commissionAmount.toFixed(2), "5.00");
+  assert.equal(result.snapshot.cogsSource, "FULFILLMENT_INVENTORY_COST");
+  assert.equal(result.snapshot.costAmount, "50.00");
+  assert.equal(result.snapshot.netSalesAmount, "100.00");
+});
+
+test("legacy net-profit rate cards accrue gross-profit commission without going negative", async () => {
+  const { client, state } = createHarness();
+  const result = await accrueDistributorDeliveryEarning({
+    distributorId: "dist-1",
+    distributorName: "Distributor One",
+    assignmentId: "assignment-1",
+    orderId: "order-1",
+    saleBaseAmount: 300,
+    costAmount: 500,
+    client,
+    rateCardResolver: async () => ({
+      rateCardId: "rate-1",
+      deliveryCharge: 100,
+      commissionRate: 20,
+      commissionBasis: "NET_PROFIT",
+    }),
+    journalPoster: async (journal) => {
+      state.journals.push(journal);
+      return { id: "journal-net-profit" };
+    },
+  });
+
+  assert.equal(result.commissionAmount.toString(), "0");
+  assert.equal(result.payableAmount.toString(), "100");
+  assert.equal(result.commissionBasis, "GROSS_PROFIT");
+  assert.equal(result.commissionEligibleAmount.toString(), "0");
+});
+
+test("gross-profit commission uses consumed cost-layer allocations instead of an order average", async () => {
+  const { client, state } = createHarness();
+  const result = await accrueDistributorDeliveryEarning({
+    distributorId: "dist-1",
+    distributorName: "Distributor One",
+    assignmentId: "assignment-layer-costs",
+    orderId: "order-layer-costs",
+    saleBaseAmount: 1000,
+    costAmount: 999,
+    inventoryItems: [{
+      quantity: 2,
+      productionCostAllocations: [
+        { quantity: 1, unitCogs: "100.00" },
+        {
+          quantity: 1,
+          unitCogs: "200.00",
+          unitVatAmount: "13.00",
+          vatInvoiceVerified: true,
+          inputVatRecoverable: false,
+        },
+      ],
+      legacyCostQuantity: 0,
+    }],
+    client,
+    rateCardResolver: async () => ({
+      rateCardId: "rate-1",
+      deliveryCharge: 0,
+      commissionRate: 10,
+      commissionBasis: "GROSS_PROFIT",
+    }),
+    journalPoster: async (journal) => {
+      state.journals.push(journal);
+      return { id: "journal-layer-costs" };
+    },
+  });
+
+  assert.equal(result.snapshot.costAmount, "313.00");
+  assert.equal(result.snapshot.cogsSource, "FULFILLMENT_INVENTORY_COST");
+  assert.equal(result.commissionEligibleAmount.toString(), "687");
+  assert.equal(result.commissionAmount.toString(), "68.7");
+});
+
+test("gross-profit commission fails closed when delivered-unit COGS is unavailable", async () => {
+  const { client } = createHarness();
+  await assert.rejects(() => accrueDistributorDeliveryEarning({
+    distributorId: "dist-1",
+    distributorName: "Distributor One",
+    assignmentId: "assignment-no-cost",
+    orderId: "order-no-cost",
+    saleBaseAmount: 1000,
+    client,
+    rateCardResolver: async () => ({
+      deliveryCharge: 0,
+      commissionRate: 10,
+      commissionBasis: "GROSS_PROFIT",
+    }),
+    journalPoster: async () => ({ id: "journal-no-cost" }),
+  }), { code: "DISTRIBUTOR_COGS_SOURCE_UNAVAILABLE" });
+});
+
+test("accepted return reverses commission from the original delivery earning snapshot", async () => {
+  const { client, state } = createHarness();
+  const original = {
+    id: "delivery-earning-1",
+    distributorId: "dist-1",
+    assignmentId: "assignment-1",
+    orderId: "order-1",
+    serviceType: "DELIVERY",
+    idempotencyKey: "DISTRIBUTOR_DELIVERY_EARNING:assignment-1",
+    rateCardId: "rate-1",
+    commissionAmount: "50.00",
+    commissionBasis: "NET_SALES",
+    commissionEligibleAmount: "1000.00",
+    costAmount: "300.00",
+    commissionRateSnapshot: "5.00",
+  };
+  state.earnings.push(original);
+  state.order = {
+    id: "order-1",
+    amount: 1000,
+    deliveryFee: 100,
+    loyaltyDiscount: 0,
+  };
+  client.order.findUnique = async () => state.order;
+  client.distributorServiceEarning.findMany = async ({ where }) => {
+    if (where.orderId === "order-1") {
+      return state.earnings.filter((earning) => earning.orderId === "order-1");
+    }
+    return [];
+  };
+
+  const reversals = await reverseDistributorCommissionEarnings({
+    returnRecord: {
+      id: "return-1",
+      orderId: "order-1",
+      distributorId: "dist-1",
+      items: [{ unitPrice: 450, quantity: 1, refundAmount: 450 }],
+    },
+    distributorName: "Distributor One",
+    client,
+    journalPoster: async (journal) => {
+      state.journals.push(journal);
+      return { id: "commission-reversal-journal-1" };
+    },
+  });
+
+  assert.equal(reversals.length, 1);
+  assert.equal(reversals[0].serviceType, "COMMISSION_REVERSAL");
+  assert.equal(reversals[0].payableAmount.toString(), "-25");
+  assert.equal(reversals[0].snapshot.commissionBasis, "NET_SALES");
+  assert.equal(reversals[0].snapshot.originalEarningId, "delivery-earning-1");
+  assert.equal(state.journals[0].lines[0].mappingKey, "DISTRIBUTOR_PAYABLE");
+  assert.equal(state.journals[0].lines[1].mappingKey, "DELIVERY_EXPENSE");
+});
+
+test("delivery earning rejects a commission rate above 100 percent", async () => {
   const { client } = createHarness();
   await assert.rejects(() => accrueDistributorDeliveryEarning({
     distributorId: "dist-1",
@@ -265,7 +689,7 @@ test("delivery earning rejects a commission larger than the contracted compensat
     orderId: "order-1",
     client,
     rateCardResolver: async () => ({ deliveryCharge: 100, commissionRate: 150 }),
-  }), /commission exceeds delivery compensation/);
+  }), /commission rate cannot exceed 100/);
 });
 
 test("return service charge is snapshotted and creates a payable earning document with VAT", async () => {

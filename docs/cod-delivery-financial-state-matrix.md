@@ -42,3 +42,22 @@ These are reporting/business states, not a new replacement enum. Existing
 records remain authoritative. Any new persistence required for handover or
 attempt history must be an auditable extension of those workflows, not a
 duplicate accounting or inventory ledger.
+
+## Implementation update — attempt-level distributor delivery
+
+`DistributorDeliveryFulfillmentAttempt` now records each self-delivery attempt
+with delivered SKU quantities, allocated merchandise and delivery-fee amounts,
+per-attempt COD collection, inventory-cost snapshot, actor, and idempotency
+hash. Only the delivered units are consumed and billed; a partial attempt leaves
+the outstanding units available for a later trip. Delivery fee rounding is
+allocated across attempts, and fixed per-delivery compensation is paid only
+once. Attempt sales have separate outbox events, commission snapshots, and
+`SalesInvoice` rows. The order's payment marker changes only after verified COD
+collections cover the full amount.
+
+When SMS OTP is enabled, the challenge binds the selected SKU quantities and
+attempt amount as well as the order and distributor. A changed selection
+supersedes the challenge. When OTP is disabled, explicit distributor
+confirmation remains pending verification. The attempt migration is
+additive/unapplied; persisted transaction, FK, rollback, and browser workflow
+validation still require an isolated database and authenticated test setup.

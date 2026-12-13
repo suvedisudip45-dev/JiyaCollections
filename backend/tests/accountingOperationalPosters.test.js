@@ -7,6 +7,7 @@ import {
 } from "../services/checkoutPricingService.js";
 import {
   postDeliveredOrderAccounting,
+  postDistributorHubSaleReturnAccounting,
   postConfirmedDeliveryReturnAccounting,
   postCustomerPaymentAccounting,
   postDirectIncomeAccounting,
@@ -244,7 +245,7 @@ const createComprehensiveHarness = () => {
     },
     salesInvoice: {
       upsert: async ({ where, create, update }) => {
-        let invoice = state.salesInvoices.find((entry) => entry.orderId === where.orderId);
+        let invoice = state.salesInvoices.find((entry) => entry.idempotencyKey === where.idempotencyKey);
         if (!invoice) {
           invoice = { id: `sales-invoice-${state.salesInvoices.length + 1}`, ...create };
           state.salesInvoices.push(invoice);
@@ -709,6 +710,59 @@ test("self-delivered COD posts to distributor receivable and creates an idempote
   assert.equal(state.documents[0].idempotencyKey, "DISTRIBUTOR_COD_SALE:ord-distributor-cod-001");
   assert.equal(state.documents[0].originalAmount.toFixed(2), "1500.00");
   assert.equal(state.documents[0].side, "RECEIVABLE");
+});
+
+test("delivery attempts create separate idempotent invoices for one customer order", async () => {
+  const { client, state } = createComprehensiveHarness();
+  const order = {
+    id: "order-partial-invoice",
+    orderReference: "ORD-PARTIAL-INVOICE",
+    userId: "user-cust-001",
+    deliveryFee: 0,
+    payment: false,
+    paymentMethod: "COD",
+    collectionDistributorId: "dist-001",
+    orderType: "ONLINE_STORE",
+    items: [],
+  };
+  const firstAttempt = {
+    id: "attempt-partial-invoice-1",
+    attemptNumber: 1,
+  };
+  const secondAttempt = {
+    id: "attempt-partial-invoice-2",
+    attemptNumber: 2,
+  };
+  const firstOrder = { ...order, amount: 60 };
+  const secondOrder = { ...order, amount: 40 };
+
+  const first = await postDeliveredOrderAccounting({
+    order: firstOrder,
+    fulfillmentAttempt: firstAttempt,
+  }, { client });
+  const replay = await postDeliveredOrderAccounting({
+    order: firstOrder,
+    fulfillmentAttempt: firstAttempt,
+  }, { client });
+  const second = await postDeliveredOrderAccounting({
+    order: secondOrder,
+    fulfillmentAttempt: secondAttempt,
+  }, { client });
+
+  assert.equal(first.id, replay.id);
+  assert.notEqual(first.id, second.id);
+  assert.equal(state.salesInvoices.length, 2);
+  assert.deepEqual(
+    state.salesInvoices.map((invoice) => invoice.idempotencyKey).sort(),
+    [
+      "SALES_INVOICE_ATTEMPT:attempt-partial-invoice-1",
+      "SALES_INVOICE_ATTEMPT:attempt-partial-invoice-2",
+    ],
+  );
+  assert.deepEqual(
+    state.salesInvoices.map((invoice) => invoice.fulfillmentAttemptId).sort(),
+    ["attempt-partial-invoice-1", "attempt-partial-invoice-2"],
+  );
 });
 
 test("distributor return inspection posts restock and defective loss at inspection once", async () => {
@@ -1271,11 +1325,12 @@ test("unpaid direct manufacturer COD sale recognizes customer receivable with a 
   assert.equal(journal.lines.some((line) => line.account.accountCode === "6410"), false);
 });
 
-test("unpaid direct distributor hub sales recognize cost-layer COGS and customer receivable", async () => {
-  const { client } = createComprehensiveHarness();
+test("unpaid direct distributor hub sales recognize distributor receivable and cost-layer COGS", async () => {
+  const { client, state } = createComprehensiveHarness();
   const journal = await postDeliveredOrderAccounting({
     id: "ord-distributor-direct-001",
     userId: "user-direct-001",
+    distributorId: "dist-direct-001",
     amount: 2260,
     payment: false,
     paymentMethod: "CASH",
@@ -1298,16 +1353,61 @@ test("unpaid direct distributor hub sales recognize cost-layer COGS and customer
     }],
   }, { client });
 
-  const receivableLine = journal.lines.find((line) => line.account.accountCode === "1130");
+  const receivableLine = journal.lines.find((line) => line.account.accountCode === "1190");
   const cogsLine = journal.lines.find((line) => line.account.accountCode === "5100");
   const inventoryLine = journal.lines.find((line) => line.account.accountCode === "1140");
   assert.equal(receivableLine.debit.toFixed(2), "2260.00");
+  assert.equal(receivableLine.customerId, null);
+  assert.equal(state.documents.some((document) =>
+    document.sourceType === "DISTRIBUTOR_HUB_SALE" &&
+    document.sourceId === "ord-distributor-direct-001" &&
+    document.side === "RECEIVABLE" &&
+    document.partyId === receivableLine.accountingPartyId
+  ), true);
+  assert.equal(state.documents.some((document) =>
+    document.sourceType === "DIRECT_ORDER_RECEIVABLE" &&
+    document.sourceId === "ord-distributor-direct-001"
+  ), false);
   assert.equal(journal.lines.some((line) => line.account.accountCode === "1120"), false);
   assert.equal(cogsLine.debit.toFixed(2), "1000.00");
   assert.equal(inventoryLine.credit.toFixed(2), "1000.00");
   assert.equal(journal.lines.find((line) => line.account.accountCode === "6430").debit.toFixed(2), "24.00");
   assert.equal(journal.lines.find((line) => line.account.accountCode === "2160").credit.toFixed(2), "24.00");
   assert.equal(journal.totalDebit.toFixed(2), journal.totalCredit.toFixed(2));
+});
+
+test("accepted hub-sale return credits distributor receivable and reverses sales VAT", async () => {
+  const { client, state } = createComprehensiveHarness();
+  client.order.findUnique = async () => ({
+    id: "ord-hub-return-001",
+    orderType: "DIRECT_DISTRIBUTOR",
+    directOrderType: "HUB_VISIT",
+    distributorId: "dist-hub-return-001",
+  });
+
+  const result = await postDistributorHubSaleReturnAccounting({
+    returnRecord: {
+      id: "return-hub-001",
+      orderId: "ord-hub-return-001",
+      distributorId: "dist-hub-return-001",
+      approvedRefundAmount: "1130.00",
+      vatRefunded: "130.00",
+      inspectedAt: new Date("2026-01-02T00:00:00.000Z"),
+    },
+    client,
+  });
+
+  assert.equal(result.journalEntry.totalDebit.toFixed(2), "1130.00");
+  assert.equal(result.journalEntry.totalCredit.toFixed(2), "1130.00");
+  assert.equal(result.journalEntry.lines.find((line) => line.account.accountCode === "4500").debit.toFixed(2), "1000.00");
+  assert.equal(result.journalEntry.lines.find((line) => line.account.accountCode === "2120").debit.toFixed(2), "130.00");
+  assert.equal(result.journalEntry.lines.find((line) => line.account.accountCode === "1190").credit.toFixed(2), "1130.00");
+  assert.equal(state.documents.some((document) =>
+    document.documentType === "CREDIT_NOTE" &&
+    document.sourceType === "DISTRIBUTOR_HUB_SALE_RETURN" &&
+    document.side === "RECEIVABLE" &&
+    document.originalAmount.toFixed(2) === "1130.00"
+  ), true);
 });
 
 test("Admin Hub cost layers stay unassigned to a legacy manufacturer on distributor sale", async () => {
@@ -1328,6 +1428,7 @@ test("Admin Hub cost layers stay unassigned to a legacy manufacturer on distribu
     id: "ord-admin-hub-goods-001",
     userId: "user-admin-hub-001",
     manufacturerId: "legacy-mfg-001",
+    distributorId: "dist-1",
     amount: 1130,
     payment: false,
     paymentMethod: "CASH",
@@ -1383,6 +1484,28 @@ test("unpaid direct distributor phone sales post to customer receivables without
   assert.equal(
     state.documents.find((document) => document.sourceType === "DIRECT_ORDER_RECEIVABLE")?.sourceId,
     "ord-distributor-phone-002",
+  );
+});
+
+test("direct distributor sales fail closed when consumed legacy inventory has no auditable COGS", async () => {
+  const { client } = createComprehensiveHarness();
+  await assert.rejects(
+    postDeliveredOrderAccounting({
+      id: "ord-distributor-unpriced-001",
+      userId: "user-direct-unpriced-001",
+      amount: 1130,
+      payment: false,
+      paymentMethod: "CASH",
+      orderType: "DIRECT_DISTRIBUTOR",
+      directOrderType: "HUB_VISIT",
+      items: [{
+        productId: "legacy-product-unpriced",
+        quantity: 1,
+        productionCostAllocations: [],
+        legacyCostQuantity: 1,
+      }],
+    }, { client }),
+    { code: "DELIVERED_SALE_COST_INVALID" },
   );
 });
 

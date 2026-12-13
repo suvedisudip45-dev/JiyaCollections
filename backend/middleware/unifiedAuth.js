@@ -7,6 +7,7 @@ import {
   isWorkspaceProfileActive,
 } from "../services/authService.js";
 import { isMfaEnforced } from "../security/mfaPolicy.js";
+import { isValidMobileNumber } from "../utils/socialCustomerProfile.js";
 
 export { authorize, authorizeAny } from "./authorize.js";
 
@@ -101,7 +102,7 @@ export const createAuthenticate = (client = prisma, env = process.env) => async 
             role: true,
             status: true,
             mustChangePassword: true,
-            customerProfile: { select: { id: true, isDisabled: true } },
+            customerProfile: { select: { id: true, isDisabled: true, phone: true } },
             adminProfile: { select: { id: true } },
             manufacturerProfile: {
               select: {
@@ -164,13 +165,30 @@ export const createAuthenticate = (client = prisma, env = process.env) => async 
         code: "ACCOUNT_INACTIVE",
       });
     }
+    const requestPath = String(req.originalUrl || req.url || "").split("?")[0];
+    const customerContactSetupPaths = new Set([
+      "/api/auth/me",
+      "/api/auth/logout",
+      "/api/user/profile",
+      "/api/user/profile/contact",
+    ]);
+    if (
+      role === "CUSTOMER" &&
+      !isValidMobileNumber(account.customerProfile?.phone) &&
+      !customerContactSetupPaths.has(requestPath)
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: "Add a valid contact number before using the customer portal.",
+        code: "CUSTOMER_PHONE_REQUIRED",
+      });
+    }
     const passwordChangeAllowedPaths = new Set([
       "/api/auth/me",
       "/api/auth/logout",
       "/api/auth/change-password",
       "/api/user/admin/change-password",
     ]);
-    const requestPath = String(req.originalUrl || req.url || "").split("?")[0];
     if (account.mustChangePassword && !passwordChangeAllowedPaths.has(requestPath)) {
       return res.status(403).json({
         success: false,

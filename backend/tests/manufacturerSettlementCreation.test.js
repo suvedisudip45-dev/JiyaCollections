@@ -254,6 +254,10 @@ test("Admin manufacturer finance serializes payable and receivable money as Deci
   stubMethod(t, prisma.account, "findUnique", async () => null);
   stubMethod(t, prisma.accountingDocument, "findMany", async () => []);
   stubMethod(t, prisma.accountingParty, "findUnique", async () => ({ id: "party-1" }));
+  stubMethod(t, prisma.order, "findMany", async () => []);
+  stubMethod(t, prisma.product, "findMany", async () => []);
+  stubMethod(t, prisma.manufacturerInventory, "findMany", async () => []);
+  stubMethod(t, prisma.accountReceivable, "findFirst", async () => null);
   stubMethod(t, prisma.accountingDocument, "aggregate", async () => ({
     _sum: {
       originalAmount: new Prisma.Decimal("123456789012345.67"),
