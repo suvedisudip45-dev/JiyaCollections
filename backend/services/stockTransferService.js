@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { normalizeNcmPackageName } from "./ncmClient.js";
+import { createNcmVendorReference, normalizeNcmPackageName } from "./ncmClient.js";
 
 const fail = (message, code = "INVALID_STOCK_TRANSFER", statusCode = 400) =>
   Object.assign(new Error(message), { code, statusCode });
@@ -225,6 +225,7 @@ export const buildNcmStockTransferPayload = ({ transfer, packageDetails, originB
     packageDetails.deliveryInstruction,
     "No COD collection.",
   ].filter(Boolean).join(" ").slice(0, 500);
+  const referencePrefix = transfer.transferKind === "ADMIN_TO_DISTRIBUTOR" ? "A" : "S";
 
   return {
     name: transfer.distributor.name,
@@ -235,6 +236,7 @@ export const buildNcmStockTransferPayload = ({ transfer, packageDetails, originB
     fbranch: originBranch || transfer.manufacturer?.ncmPickupBranch,
     branch: transfer.distributor.ncmPickupBranch,
     package: normalizeNcmPackageName(packageDetails.packageType),
+    vref_id: createNcmVendorReference(referencePrefix, transfer.id, "ST"),
     instruction,
     delivery_type: "Door2Door",
     weight: String(packageDetails.packageWeight),
@@ -718,6 +720,127 @@ export const buildCanonicalStockTransferReceiptPlan = ({
   };
 };
 
+export const buildStockTransferReceiptCorrectionPlan = ({
+  transfer,
+  shipment,
+  shipmentLine,
+  transferLine,
+  originalReceipt,
+  correctedReceipt,
+  transitLocationId,
+  destinationLocation,
+  damagedLocationId,
+  lostLocationId,
+  actorId,
+  actorRole,
+}) => {
+  if (!transfer?.id || !shipment?.id || !shipmentLine?.id || !transferLine?.id ||
+      !originalReceipt?.id || !String(correctedReceipt?.correctionId || "").trim()) {
+    throw fail("A stable original receipt and correction identity are required.", "RECEIPT_CORRECTION_SOURCE_REQUIRED");
+  }
+  if (shipment.stockTransferId !== transfer.id ||
+      shipmentLine.shipmentId !== shipment.id ||
+      shipmentLine.stockTransferLineId !== transferLine.id ||
+      transferLine.stockTransferId !== transfer.id ||
+      (originalReceipt.shipmentLineId && originalReceipt.shipmentLineId !== shipmentLine.id)) {
+    throw fail("Receipt correction source identities do not link consistently.", "RECEIPT_CORRECTION_SOURCE_CONFLICT", 409);
+  }
+  if (!transitLocationId || !destinationLocation?.id) {
+    throw fail("Transit and destination locations are required for receipt correction.", "RECEIPT_CORRECTION_LOCATION_REQUIRED");
+  }
+  if (destinationLocation.isActive !== true ||
+      destinationLocation.inventoryOwner !== "PLATFORM" ||
+      destinationLocation.kind !== "DISTRIBUTOR" ||
+      destinationLocation.distributorId !== transfer.distributorId ||
+      destinationLocation.id !== transfer.destinationLocationId) {
+    throw fail("The correction destination is invalid or not platform-owned.", "RECEIPT_CORRECTION_DESTINATION_INVALID", 409);
+  }
+  if (!String(actorId || "").trim() || !String(actorRole || "").trim()) {
+    throw fail("A correction actor and role are required.", "RECEIPT_CORRECTION_ACTOR_REQUIRED");
+  }
+
+  const originalGood = normalizeReceiptWholeNumber(originalReceipt.goodQuantity, "Original accepted quantity");
+  const originalDamaged = normalizeReceiptWholeNumber(originalReceipt.damagedQuantity, "Original damaged quantity");
+  const originalMissing = normalizeReceiptWholeNumber(originalReceipt.missingQuantity, "Original missing quantity");
+  const correctedGood = normalizeReceiptWholeNumber(correctedReceipt.goodQuantity, "Corrected accepted quantity");
+  const correctedDamaged = normalizeReceiptWholeNumber(correctedReceipt.damagedQuantity, "Corrected damaged quantity");
+  const correctedMissing = normalizeReceiptWholeNumber(correctedReceipt.missingQuantity, "Corrected missing quantity");
+  const correctedPutAway = normalizeReceiptWholeNumber(correctedReceipt.putAwayQuantity ?? correctedGood, "Corrected put-away quantity");
+  if (correctedPutAway > correctedGood) {
+    throw fail("Corrected put-away cannot exceed corrected accepted quantity.", "RECEIPT_CORRECTION_PUT_AWAY_EXCEEDED", 409);
+  }
+  const originalTotal = originalGood + originalDamaged + originalMissing;
+  const correctedTotal = correctedGood + correctedDamaged + correctedMissing;
+  if (originalTotal <= 0 || correctedTotal <= 0) {
+    throw fail("Original and corrected receipt totals must be positive.", "RECEIPT_CORRECTION_QUANTITY_REQUIRED");
+  }
+  if (correctedTotal !== originalTotal) {
+    throw fail("Correction quantities must account for the original line total exactly.", "RECEIPT_CORRECTION_QUANTITY_MISMATCH", 409);
+  }
+
+  const reversalMovements = [];
+  if (originalGood > 0) {
+    reversalMovements.push({
+      inventorySkuId: transferLine.inventorySkuId,
+      sourceLocationId: destinationLocation.id,
+      destinationLocationId: transitLocationId,
+      quantity: originalGood,
+      movementType: "ADJUSTMENT",
+      referenceType: "STOCK_TRANSFER_RECEIPT_CORRECTION",
+      referenceId: originalReceipt.id,
+      idempotencyKey: `stock-transfer-receipt-correction:${correctedReceipt.correctionId}:${shipmentLine.id}:good`,
+      actorId: String(actorId).trim(),
+      actorRole: String(actorRole).trim().toUpperCase(),
+      reason: `Reversal of accepted stock for stock-transfer receipt ${originalReceipt.id}.`,
+    });
+  }
+  if (originalDamaged > 0) {
+    if (!damagedLocationId) throw fail("A damaged location is required to reverse damaged receipt quantity.", "RECEIPT_CORRECTION_DAMAGED_LOCATION_REQUIRED");
+    reversalMovements.push({
+      inventorySkuId: transferLine.inventorySkuId,
+      sourceLocationId: damagedLocationId,
+      destinationLocationId: transitLocationId,
+      quantity: originalDamaged,
+      movementType: "ADJUSTMENT",
+      referenceType: "STOCK_TRANSFER_RECEIPT_CORRECTION",
+      referenceId: originalReceipt.id,
+      idempotencyKey: `stock-transfer-receipt-correction:${correctedReceipt.correctionId}:${shipmentLine.id}:damaged`,
+      actorId: String(actorId).trim(),
+      actorRole: String(actorRole).trim().toUpperCase(),
+      reason: `Reversal of damaged stock for stock-transfer receipt ${originalReceipt.id}.`,
+    });
+  }
+  if (originalMissing > 0) {
+    if (!lostLocationId) throw fail("A lost location is required to reverse missing receipt quantity.", "RECEIPT_CORRECTION_LOST_LOCATION_REQUIRED");
+    reversalMovements.push({
+      inventorySkuId: transferLine.inventorySkuId,
+      sourceLocationId: lostLocationId,
+      destinationLocationId: transitLocationId,
+      quantity: originalMissing,
+      movementType: "ADJUSTMENT",
+      referenceType: "STOCK_TRANSFER_RECEIPT_CORRECTION",
+      referenceId: originalReceipt.id,
+      idempotencyKey: `stock-transfer-receipt-correction:${correctedReceipt.correctionId}:${shipmentLine.id}:missing`,
+      actorId: String(actorId).trim(),
+      actorRole: String(actorRole).trim().toUpperCase(),
+      reason: `Reversal of missing stock for stock-transfer receipt ${originalReceipt.id}.`,
+    });
+  }
+
+  return {
+    originalReceiptId: originalReceipt.id,
+    correctionId: correctedReceipt.correctionId,
+    original: { goodQuantity: originalGood, damagedQuantity: originalDamaged, missingQuantity: originalMissing },
+    corrected: {
+      goodQuantity: correctedGood,
+      damagedQuantity: correctedDamaged,
+      missingQuantity: correctedMissing,
+      putAwayQuantity: correctedPutAway,
+    },
+    reversalMovements,
+  };
+};
+
 export const normalizeApprovalLines = (lines, transferLines) => {
   if (!Array.isArray(lines) || lines.length !== transferLines.length) {
     throw fail("An approval quantity is required for every requested SKU line.");
@@ -861,14 +984,21 @@ export const normalizeShipmentReceiptLines = (lines, shipmentLines) => {
     const goodQuantity = Number(line?.goodQuantity || 0);
     const damagedQuantity = Number(line?.damagedQuantity || 0);
     const missingQuantity = Number(line?.missingQuantity || 0);
+    const putAwayQuantity = line?.putAwayQuantity === undefined || line?.putAwayQuantity === null
+      ? goodQuantity
+      : Number(line.putAwayQuantity);
     const damageType = String(line?.damageType || "").trim().toUpperCase() || null;
     const total = goodQuantity + damagedQuantity + missingQuantity;
+    if (putAwayQuantity > goodQuantity) {
+      throw fail("Put-away quantity cannot exceed accepted good quantity.", "RECEIPT_PUT_AWAY_EXCEEDS_ACCEPTED", 409);
+    }
     if (
       !shipmentLine ||
       seen.has(shipmentLineId) ||
-      [goodQuantity, damagedQuantity, missingQuantity].some((quantity) =>
+      [goodQuantity, damagedQuantity, missingQuantity, putAwayQuantity].some((quantity) =>
         !Number.isSafeInteger(quantity) || quantity < 0 || quantity > 2147483647
       ) ||
+      putAwayQuantity > goodQuantity ||
       total <= 0 ||
       total > shipmentLine.remainingQuantity ||
       (damagedQuantity > 0 && !["STITCH_DAMAGE", "DELIVERY_DAMAGE", "OTHER_DAMAGE"].includes(damageType)) ||
@@ -884,6 +1014,7 @@ export const normalizeShipmentReceiptLines = (lines, shipmentLines) => {
       goodQuantity,
       damagedQuantity,
       missingQuantity,
+      putAwayQuantity,
       damageType,
       evidence: normalizeEvidence(line?.evidence),
       note: note || null,

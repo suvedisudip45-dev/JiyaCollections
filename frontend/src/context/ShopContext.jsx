@@ -13,6 +13,12 @@ const getInitialTheme = () => {
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 };
 
+const hasValidCustomerPhone = (value) => {
+  const digits = String(value || "").replace(/\D/g, "");
+  const normalized = digits.replace(/^0+/, "").replace(/^977/, "");
+  return /^9[78]\d{8}$/.test(normalized);
+};
+
 const ShopContextProvider = (props) => {
   const currency = "Rs ";
   const delivery_fee = 50; // fallback only — dynamic fee is calculateDeliveryFee
@@ -33,6 +39,8 @@ const ShopContextProvider = (props) => {
     }
   });
   const [token, setToken] = useState(() => getAccessToken());
+  const [customerProfile, setCustomerProfile] = useState(null);
+  const [customerContactRequired, setCustomerContactRequired] = useState(false);
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -99,6 +107,8 @@ const ShopContextProvider = (props) => {
     const clearToken = () => {
       setToken("");
       setCartItems({});
+      setCustomerProfile(null);
+      setCustomerContactRequired(false);
       localStorage.removeItem("cartItems");
     };
     window.addEventListener("auth:tokens-updated", updateToken);
@@ -425,14 +435,24 @@ const ShopContextProvider = (props) => {
     return response.data;
   };
 
-  const fetchDefaultPriceLocation = async (userToken) => {
+  const fetchDefaultPriceLocation = useCallback(async (userToken) => {
     if (!userToken) {
       setPriceLocation(null);
-      return;
+      setCustomerProfile(null);
+      setCustomerContactRequired(false);
+      return false;
     }
     try {
       const response = await axios.get(`${backendUrl}/api/user/profile`, { headers: { token: userToken } });
       const user = response.data?.user;
+      if (!response.data?.success || !user) return false;
+      setCustomerProfile(user);
+      const hasContactPhone = hasValidCustomerPhone(user.phone);
+      setCustomerContactRequired(!hasContactPhone);
+      if (!hasContactPhone) {
+        setPriceLocation(null);
+        return false;
+      }
       let addresses = user?.addresses || [];
       if (typeof addresses === "string") {
         try { addresses = JSON.parse(addresses); } catch { addresses = []; }
@@ -449,12 +469,14 @@ const ShopContextProvider = (props) => {
       } else {
         setPriceLocation(null);
       }
+      return true;
     } catch {
       setPriceLocation(null);
+      return false;
     }
-  };
+  }, [backendUrl]);
 
-  const getUserCart = async (userToken) => {
+  const getUserCart = useCallback(async (userToken) => {
     if (!userToken) return;
     try {
       // Check if there are local guest items to sync with user account
@@ -502,7 +524,7 @@ const ShopContextProvider = (props) => {
     } catch (error) {
       console.error("Error fetching user cart:", error);
     }
-  };
+  }, [backendUrl, setToken]);
 
   useEffect(() => {
     fetchShippingConfig();
@@ -589,7 +611,6 @@ const ShopContextProvider = (props) => {
     const storedToken = getAccessToken();
     if (storedToken) {
       setToken(storedToken);
-      getUserCart(storedToken);
     } else {
       setPriceLocation(null);
       const storedCart = localStorage.getItem("cartItems");
@@ -605,12 +626,16 @@ const ShopContextProvider = (props) => {
 
   useEffect(() => {
     if (token) {
-      getUserCart(token);
-      fetchDefaultPriceLocation(token);
+      const initializeCustomerSession = async () => {
+        if (await fetchDefaultPriceLocation(token)) await getUserCart(token);
+      };
+      initializeCustomerSession();
     } else {
       setPriceLocation(null);
+      setCustomerProfile(null);
+      setCustomerContactRequired(false);
     }
-  }, [token]);
+  }, [token, fetchDefaultPriceLocation, getUserCart]);
 
   const value = {
     products,
@@ -641,9 +666,14 @@ const ShopContextProvider = (props) => {
     setStorefrontContent,
     setToken,
     token,
+    customerProfile,
+    setCustomerProfile,
+    customerContactRequired,
+    setCustomerContactRequired,
     getMaxStock,
     getProductsData,
     getUserCart,
+    refreshCustomerProfile: fetchDefaultPriceLocation,
     wishlist,
     toggleWishlist,
   };

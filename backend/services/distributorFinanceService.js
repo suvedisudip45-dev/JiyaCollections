@@ -8,6 +8,7 @@ import {
   accrueDistributorServiceCharge,
 } from "./distributorServiceEarningService.js";
 import { accrueClosedDistributorBonuses, getClosedDistributorBonusPreview } from "./distributorBonusService.js";
+import { accrueClosedDistributorSalary } from "./distributorSalaryService.js";
 import { recordSystemAudit } from "./auditService.js";
 import { ensureAccountingParty } from "./accountingPartyService.js";
 import { allocatePaymentToDocuments } from "./accountingSubledgerService.js";
@@ -258,7 +259,7 @@ export const initiateAdminDistributorSettlement = async ({
               id: { in: documentIds },
               partyId: party.id,
               side: "PAYABLE",
-              sourceType: { in: ["DISTRIBUTOR_SERVICE_EARNING", "DISTRIBUTOR_TARGET_BONUS"] },
+              sourceType: { in: ["DISTRIBUTOR_SERVICE_EARNING", "DISTRIBUTOR_TARGET_BONUS", "DISTRIBUTOR_SALARY_EARNING"] },
               status: { in: ["OPEN", "PARTIALLY_PAID"] },
             },
             select: { remainingAmount: true },
@@ -396,8 +397,10 @@ export const getDistributorFinancialStatement = async ({
     where: {
       distributorId,
       deliveryType: { in: ["SELF_DELIVERY", "self_delivery"] },
-      status: { in: ["delivered", "Delivered", "returned", "Returned"] },
-      ...(Object.keys(dateFilter).length ? { deliveredAt: dateFilter } : {}),
+      status: { in: ["delivered", "Delivered", "returned", "Returned", "partially_delivered", "Partially Delivered"] },
+      ...(Object.keys(dateFilter).length
+        ? { OR: [{ deliveredAt: dateFilter }, { assignedAt: dateFilter }] }
+        : {}),
     },
     include: {
       distributor: { select: { id: true, name: true } },
@@ -496,15 +499,18 @@ export const getDistributorFinancialStatement = async ({
     ? await client.distributorServiceEarning.findMany({
         where: {
           distributorId,
-          serviceType: { in: ["DELIVERY", "RETURN", "EXCHANGE", "NCM_TRANSFER", "STOCK_TRANSFER", "COUNTER_SALE", "COUNTER_SALE_REVERSAL"] },
+          serviceType: { in: ["DELIVERY", "RETURN", "EXCHANGE", "NCM_TRANSFER", "STOCK_TRANSFER", "COUNTER_SALE", "COUNTER_SALE_REVERSAL", "COMMISSION_REVERSAL"] },
           ...(Object.keys(dateFilter).length ? { effectiveAt: dateFilter } : {}),
         },
         orderBy: { effectiveAt: "desc" },
       })
     : [];
+  const attemptDeliveryEarnings = serviceEarnings.filter((earning) =>
+    earning.serviceType === "DELIVERY" && earning.snapshot?.fulfillmentAttemptId);
+  const attemptAssignmentIds = new Set(attemptDeliveryEarnings.map((earning) => earning.assignmentId));
   const earningByAssignment = new Map(
     serviceEarnings
-      .filter((earning) => earning.serviceType === "DELIVERY")
+      .filter((earning) => earning.serviceType === "DELIVERY" && !earning.snapshot?.fulfillmentAttemptId)
       .map((earning) => [earning.assignmentId, earning])
   );
   const returnEarningByAssignment = new Map(
@@ -516,10 +522,22 @@ export const getDistributorFinancialStatement = async ({
   const stockTransferEarnings = serviceEarnings.filter((earning) => ["NCM_TRANSFER", "STOCK_TRANSFER"].includes(earning.serviceType));
   const counterSaleEarnings = serviceEarnings.filter((earning) => earning.serviceType === "COUNTER_SALE");
   const counterSaleReversals = serviceEarnings.filter((earning) => earning.serviceType === "COUNTER_SALE_REVERSAL");
+  const commissionReversals = serviceEarnings.filter((earning) => earning.serviceType === "COMMISSION_REVERSAL");
+  const salaryEarnings = client.distributorSalaryEarning
+    ? await client.distributorSalaryEarning.findMany({
+        where: {
+          distributorId,
+          ...(Object.keys(dateFilter).length ? { periodEnd: dateFilter } : {}),
+        },
+        orderBy: { periodEnd: "desc" },
+      })
+    : [];
 
   let grossDeliveryEarnings = 0;
   let earnedIncentives = 0;
   let adminDiscountsApplied = 0;
+  let salesCommissionEarnings = 0;
+  let salesCommissionReversals = 0;
   let returnFeesEarned = 0;
   let exchangeFeesEarned = 0;
   let stockTransferFeesEarned = 0;
@@ -531,10 +549,12 @@ export const getDistributorFinancialStatement = async ({
   let legacyReturnFees = 0;
   let legacyReturnVatAmount = 0;
   let earnedBonuses = 0;
+  let earnedSalary = 0;
   const itemizedTransactions = [];
 
   // Itemize deliveries
   for (const assignment of selfDeliveredAssignments) {
+    if (attemptAssignmentIds.has(assignment.id)) continue;
     const order = orderMap.get(assignment.orderId);
     const earning = earningByAssignment.get(assignment.id);
     if (earning) {
@@ -545,8 +565,9 @@ export const getDistributorFinancialStatement = async ({
       const netEarning = Number(earning.payableAmount);
       grossDeliveryEarnings += deliveryCharge;
       earnedIncentives += bonus;
+      salesCommissionEarnings += commission;
       adminDiscountsApplied += commission;
-      snapshottedDeliverySubtotal += deliveryCharge + bonus - commission;
+      snapshottedDeliverySubtotal += deliveryCharge + bonus + commission;
       snapshottedVatAmount += vatAmount;
       itemizedTransactions.push({
         id: `tx-del-${earning.id}`,
@@ -556,7 +577,8 @@ export const getDistributorFinancialStatement = async ({
         description: `Self-delivery completed for Order ${earning.orderId.slice(0, 8)}`,
         grossAmount: deliveryCharge,
         incentiveAmount: bonus,
-        discountChargeAmount: commission,
+        commissionAmount: commission,
+        discountChargeAmount: 0,
         netAmount: netEarning,
         orderAmount: order ? Number(order.amount) : 0,
         paymentMethod: order ? order.paymentMethod : "COD",
@@ -576,10 +598,11 @@ export const getDistributorFinancialStatement = async ({
     const commission = (rateCard.commissionRate > 0 && rateCard.commissionRate <= 100)
       ? (deliveryCharge * (rateCard.commissionRate / 100))
       : Number(rateCard.commissionRate || 0);
-    const netEarning = deliveryCharge + bonus - commission;
+    const netEarning = deliveryCharge + bonus + commission;
 
     grossDeliveryEarnings += deliveryCharge;
     earnedIncentives += bonus;
+    salesCommissionEarnings += commission;
     adminDiscountsApplied += commission;
 
     itemizedTransactions.push({
@@ -590,12 +613,54 @@ export const getDistributorFinancialStatement = async ({
       description: `Self-delivery completed for Order ${assignment.orderId.slice(0, 8)}`,
       grossAmount: Number(deliveryCharge.toFixed(2)),
       incentiveAmount: Number(bonus.toFixed(2)),
-      discountChargeAmount: Number(commission.toFixed(2)),
+      commissionAmount: Number(commission.toFixed(2)),
+      discountChargeAmount: 0,
       netAmount: Number(netEarning.toFixed(2)),
       orderAmount: order ? Number(order.amount) : 0,
       paymentMethod: order ? order.paymentMethod : "COD",
       isRateSnapshotted: false,
       assignmentId: assignment.id,
+    });
+  }
+
+  for (const earning of attemptDeliveryEarnings) {
+    const deliveryCharge = Number(earning.deliveryCharge);
+    const bonus = Number(earning.incentiveAmount);
+    const commission = Number(earning.commissionAmount);
+    const vatAmount = Number(earning.vatAmount);
+    const netEarning = Number(earning.payableAmount);
+    grossDeliveryEarnings += deliveryCharge;
+    earnedIncentives += bonus;
+    salesCommissionEarnings += commission;
+    adminDiscountsApplied += commission;
+    snapshottedDeliverySubtotal += deliveryCharge + bonus + commission;
+    snapshottedVatAmount += vatAmount;
+    itemizedTransactions.push({
+      id: `tx-del-${earning.id}`,
+      type: "DELIVERY",
+      referenceId: earning.orderId,
+      date: earning.effectiveAt,
+      description: `Delivery attempt ${earning.snapshot.attemptNumber || ""} for Order ${earning.orderId.slice(0, 8)}`.trim(),
+      grossAmount: deliveryCharge,
+      incentiveAmount: bonus,
+      commissionAmount: commission,
+      discountChargeAmount: 0,
+      netAmount: netEarning,
+      orderAmount: Number(earning.snapshot.netSalesAmount || 0),
+      paymentMethod: "COD",
+      rateCardId: earning.rateCardId,
+      earningId: earning.id,
+      assignmentId: earning.assignmentId,
+      accountingDocumentId: earning.accountingDocumentId,
+      journalEntryId: earning.journalEntryId,
+      taxSnapshot: earning.snapshot,
+      quantity: earning.snapshot.deliveredQuantity || null,
+      fulfillmentAttemptId: earning.snapshot.fulfillmentAttemptId,
+      commissionBasis: earning.commissionBasis,
+      commissionEligibleAmount: Number(earning.commissionEligibleAmount || 0),
+      costAmount: Number(earning.costAmount || 0),
+      commissionRateSnapshot: Number(earning.commissionRateSnapshot || 0),
+      isRateSnapshotted: true,
     });
   }
 
@@ -621,6 +686,27 @@ export const getDistributorFinancialStatement = async ({
       status: bonus.accrued ? "ACCRUED" : "ELIGIBLE_PENDING_ACCRUAL",
       earningId: bonus.earningId,
       accountingDocumentId: bonus.accountingDocumentId,
+    });
+  }
+
+  for (const earning of salaryEarnings) {
+    const amount = Number(earning.amount);
+    earnedSalary += amount;
+    snapshottedServiceSubtotal += amount;
+    itemizedTransactions.push({
+      id: `tx-salary-${earning.id}`,
+      type: "SALARY",
+      referenceId: earning.id,
+      date: earning.periodEnd,
+      description: `Distributor monthly salary · ${earning.snapshot?.period || ""}`.trim(),
+      grossAmount: amount,
+      incentiveAmount: 0,
+      discountChargeAmount: 0,
+      netAmount: amount,
+      earningId: earning.id,
+      accountingDocumentId: earning.accountingDocumentId,
+      journalEntryId: earning.journalEntryId,
+      isRateSnapshotted: true,
     });
   }
 
@@ -766,6 +852,33 @@ export const getDistributorFinancialStatement = async ({
     });
   }
 
+  for (const earning of commissionReversals) {
+    const amount = Number(earning.payableAmount || 0);
+    salesCommissionReversals += Math.abs(amount);
+    snapshottedServiceSubtotal += amount;
+    itemizedTransactions.push({
+      id: `tx-commission-return-${earning.id}`,
+      type: "COMMISSION_REVERSAL",
+      referenceId: earning.orderId,
+      date: earning.effectiveAt,
+      description: `Commission reversed for accepted return ${earning.snapshot?.returnId || earning.id}`,
+      grossAmount: 0,
+      incentiveAmount: 0,
+      commissionAmount: Math.abs(amount),
+      commissionBasis: earning.commissionBasis || earning.snapshot?.commissionBasis || "NET_SALES",
+      commissionEligibleAmount: Number(earning.commissionEligibleAmount || 0),
+      costAmount: Number(earning.costAmount || 0),
+      commissionRateSnapshot: Number(earning.commissionRateSnapshot || 0),
+      discountChargeAmount: 0,
+      netAmount: amount,
+      earningId: earning.id,
+      assignmentId: earning.assignmentId,
+      accountingDocumentId: earning.accountingDocumentId,
+      journalEntryId: earning.journalEntryId,
+      isRateSnapshotted: true,
+    });
+  }
+
   // Itemize settlements
   let totalSettledPaid = 0;
   let pendingSettlementAmount = 0;
@@ -811,7 +924,7 @@ export const getDistributorFinancialStatement = async ({
 
   // Compute subtotal before VAT
   const subtotalBeforeVat = Number(
-    (grossDeliveryEarnings + earnedIncentives + earnedBonuses + returnFeesEarned + exchangeFeesEarned + stockTransferFeesEarned + counterSaleEarningsTotal - counterSaleReturnsTotal - adminDiscountsApplied).toFixed(2)
+    (grossDeliveryEarnings + earnedIncentives + earnedBonuses + earnedSalary + returnFeesEarned + exchangeFeesEarned + stockTransferFeesEarned + counterSaleEarningsTotal - counterSaleReturnsTotal + salesCommissionEarnings - salesCommissionReversals).toFixed(2)
   );
   const legacyDeliverySubtotal = Math.max(0, subtotalBeforeVat - snapshottedDeliverySubtotal - snapshottedServiceSubtotal);
   const taxableLegacySubtotal = Math.max(0, legacyDeliverySubtotal - legacyReturnFees);
@@ -832,6 +945,7 @@ export const getDistributorFinancialStatement = async ({
       grossDeliveryEarnings: Number(grossDeliveryEarnings.toFixed(2)),
       earnedIncentives: Number(earnedIncentives.toFixed(2)),
       earnedBonuses: Number(earnedBonuses.toFixed(2)),
+      earnedSalary: Number(earnedSalary.toFixed(2)),
       returnFeesEarned: Number(returnFeesEarned.toFixed(2)),
       exchangeFeesEarned: Number(exchangeFeesEarned.toFixed(2)),
       stockTransferFeesEarned: Number(stockTransferFeesEarned.toFixed(2)),
@@ -839,6 +953,8 @@ export const getDistributorFinancialStatement = async ({
       counterSaleEarnings: Number(counterSaleEarningsTotal.toFixed(2)),
       counterSaleReturns: Number(counterSaleReturnsTotal.toFixed(2)),
       adminDiscountsApplied: Number(adminDiscountsApplied.toFixed(2)),
+      salesCommissionEarnings: Number(salesCommissionEarnings.toFixed(2)),
+      salesCommissionReversals: Number(salesCommissionReversals.toFixed(2)),
       subtotalBeforeVat,
       vatRate,
       vatAmount,
@@ -912,6 +1028,13 @@ export const submitDistributorSettlementRequest = async ({
         distributorName: distributor.name,
         client: tx,
       });
+      if (tx.distributorSalaryPlan && tx.distributorSalaryEarning) {
+        await accrueClosedDistributorSalary({
+          distributorId,
+          distributorName: distributor.name,
+          client: tx,
+        });
+      }
       await accrueUnrecordedDeliveryEarnings({
         distributorId,
         distributorName: distributor.name,
@@ -958,7 +1081,7 @@ export const submitDistributorSettlementRequest = async ({
             where: {
               party: { partyType: "DISTRIBUTOR", sourceEntityId: distributorId },
               side: "PAYABLE",
-              sourceType: { in: ["DISTRIBUTOR_SERVICE_EARNING", "DISTRIBUTOR_TARGET_BONUS"] },
+              sourceType: { in: ["DISTRIBUTOR_SERVICE_EARNING", "DISTRIBUTOR_TARGET_BONUS", "DISTRIBUTOR_SALARY_EARNING"] },
               status: { in: ["OPEN", "PARTIALLY_PAID"] },
             },
             orderBy: [{ issueDate: "asc" }, { createdAt: "asc" }],
@@ -975,7 +1098,7 @@ export const submitDistributorSettlementRequest = async ({
       }
       const openSourceIds = new Set(earningDocuments.map((document) => document.sourceId));
       const settlementLineItems = statement.transactions
-        .filter((item) => ["DELIVERY", "RETURN", "EXCHANGE", "NCM_TRANSFER", "STOCK_TRANSFER", "COUNTER_SALE", "COUNTER_SALE_REVERSAL", "BONUS"].includes(item.type))
+        .filter((item) => ["DELIVERY", "RETURN", "EXCHANGE", "NCM_TRANSFER", "STOCK_TRANSFER", "COUNTER_SALE", "COUNTER_SALE_REVERSAL", "COMMISSION_REVERSAL", "BONUS", "SALARY"].includes(item.type))
         .filter((item) => item.type === "COUNTER_SALE_REVERSAL" || !item.earningId || openSourceIds.has(item.earningId));
       const statementSnapshot = {
         createdAt: new Date().toISOString(),
@@ -997,10 +1120,16 @@ export const submitDistributorSettlementRequest = async ({
             deliveryCharge: item.type === "DELIVERY" ? item.grossAmount : 0,
             incentiveAmount: item.incentiveAmount || 0,
             bonusAmount: item.bonusAmount || 0,
+            salaryAmount: item.type === "SALARY" ? item.netAmount : 0,
             returnCharge: item.type === "RETURN" ? item.grossAmount : 0,
             exchangeCharge: item.type === "EXCHANGE" ? item.grossAmount : 0,
             stockTransferCharge: ["NCM_TRANSFER", "STOCK_TRANSFER"].includes(item.type) ? item.grossAmount : 0,
             counterSaleCharge: ["COUNTER_SALE", "COUNTER_SALE_REVERSAL"].includes(item.type) ? item.grossAmount : 0,
+            commissionAmount: item.commissionAmount || item.discountChargeAmount || 0,
+            commissionBasis: item.commissionBasis || null,
+            commissionEligibleAmount: item.commissionEligibleAmount || null,
+            costAmount: item.costAmount || null,
+            commissionRateSnapshot: item.commissionRateSnapshot || null,
             commissionDeduction: item.discountChargeAmount || 0,
             netAmount: item.netAmount,
             eligibleDeliveryCount: item.eligibleDeliveryCount,
@@ -1209,7 +1338,7 @@ export const resolveDistributorSettlementReconciliation = async ({
         where: {
           id: { in: earningDocumentIds },
           side: "PAYABLE",
-          sourceType: { in: ["DISTRIBUTOR_SERVICE_EARNING", "DISTRIBUTOR_TARGET_BONUS"] },
+          sourceType: { in: ["DISTRIBUTOR_SERVICE_EARNING", "DISTRIBUTOR_TARGET_BONUS", "DISTRIBUTOR_SALARY_EARNING"] },
           status: { in: ["OPEN", "PARTIALLY_PAID"] },
           party: { partyType: "DISTRIBUTOR", sourceEntityId: request.distributorId },
         },
@@ -1415,7 +1544,7 @@ export const executeAdminDistributorSettlement = async ({
               id: { in: targetDocumentIds },
               partyId: party.id,
               side: "PAYABLE",
-              sourceType: { in: ["DISTRIBUTOR_SERVICE_EARNING", "DISTRIBUTOR_TARGET_BONUS"] },
+              sourceType: { in: ["DISTRIBUTOR_SERVICE_EARNING", "DISTRIBUTOR_TARGET_BONUS", "DISTRIBUTOR_SALARY_EARNING"] },
               status: { in: ["OPEN", "PARTIALLY_PAID"] },
             },
           })
@@ -1491,7 +1620,7 @@ export const executeAdminDistributorSettlement = async ({
         amount: settleAmount,
         journalEntryId: paymentJournal.id,
         targetDocumentIds,
-        sourceTypes: ["DISTRIBUTOR_SERVICE_EARNING", "DISTRIBUTOR_TARGET_BONUS"],
+        sourceTypes: ["DISTRIBUTOR_SERVICE_EARNING", "DISTRIBUTOR_TARGET_BONUS", "DISTRIBUTOR_SALARY_EARNING"],
         idempotencyKey: paymentKey,
         notes: normalizedNotes || `Admin settlement payout ${settlementId}`,
       }, { client: tx });

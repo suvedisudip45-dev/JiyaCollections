@@ -24,6 +24,7 @@ const StockTransfers = ({ token }) => {
   const [approvals, setApprovals] = useState({});
   const [notes, setNotes] = useState({});
   const [bookingResolution, setBookingResolution] = useState({});
+  const [correctionDraft, setCorrectionDraft] = useState({});
   const [editingTransferId, setEditingTransferId] = useState("");
   const [editLines, setEditLines] = useState([]);
   const [editCatalog, setEditCatalog] = useState([]);
@@ -141,6 +142,83 @@ const StockTransfers = ({ token }) => {
       await loadTransfers();
     } catch (error) {
       toast.error(error.response?.data?.message || "Could not reconcile NCM tracking.");
+    } finally {
+      setSavingId("");
+    }
+  };
+
+  const openReceiptCorrection = (shipment, receipt) => {
+    setCorrectionDraft((current) => ({
+      ...current,
+      [receipt.id]: {
+        idempotencyKey: current[receipt.id]?.idempotencyKey || requestKey(),
+        reason: "",
+        evidence: "",
+        lines: Object.fromEntries((receipt.lines || []).map((line) => [line.shipmentLineId, {
+          goodQuantity: line.goodQuantity,
+          damagedQuantity: line.damagedQuantity,
+          missingQuantity: line.missingQuantity,
+          putAwayQuantity: line.putAwayQuantity,
+          damageType: line.damageType || "DELIVERY_DAMAGE",
+        }])),
+      },
+    }));
+  };
+
+  const updateCorrectionLine = (receiptId, shipmentLineId, field, value) => {
+    setCorrectionDraft((current) => ({
+      ...current,
+      [receiptId]: {
+        ...current[receiptId],
+        lines: {
+          ...current[receiptId].lines,
+          [shipmentLineId]: {
+            ...current[receiptId].lines[shipmentLineId],
+            [field]: value,
+          },
+        },
+      },
+    }));
+  };
+
+  const submitReceiptCorrection = async (shipment, receipt) => {
+    const draft = correctionDraft[receipt.id];
+    if (!draft) return;
+    const reason = draft.reason.trim();
+    if (reason.length < 3) {
+      toast.error("Add a correction reason of at least 3 characters.");
+      return;
+    }
+    const evidence = draft.evidence.trim() ? [draft.evidence.trim()] : [];
+    const lines = (receipt.lines || []).map((line) => {
+      const corrected = draft.lines[line.shipmentLineId];
+      return {
+        shipmentLineId: line.shipmentLineId,
+        goodQuantity: Number(corrected?.goodQuantity || 0),
+        damagedQuantity: Number(corrected?.damagedQuantity || 0),
+        missingQuantity: Number(corrected?.missingQuantity || 0),
+        putAwayQuantity: Number(corrected?.putAwayQuantity || 0),
+        damageType: Number(corrected?.damagedQuantity || 0) > 0
+          ? corrected.damageType
+          : null,
+      };
+    });
+    setSavingId(receipt.id);
+    try {
+      await axios.post(
+        `${backendUrl}/api/stock-transfers/admin/shipments/${shipment.id}/receipts/${receipt.id}/correct`,
+        { reason, evidence, lines },
+        { headers: { token, "Idempotency-Key": draft.idempotencyKey } },
+      );
+      toast.success("Stock-transfer receipt corrected.");
+      setCorrectionDraft((current) => {
+        const next = { ...current };
+        delete next[receipt.id];
+        return next;
+      });
+      await loadTransfers();
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Could not correct the stock-transfer receipt.");
     } finally {
       setSavingId("");
     }
@@ -620,6 +698,132 @@ const StockTransfers = ({ token }) => {
                     <input value={bookingResolution[shipment.id]?.trackingNumber || ""} onChange={(event) => updateResolution(shipment.id, "trackingNumber", event.target.value)} placeholder="Tracking number (optional)" className="rounded border border-slate-300 px-2 py-1.5 text-sm" />
                     <input type="number" min="0" step="0.01" value={bookingResolution[shipment.id]?.freightCharge ?? shipment.freightCharge ?? ""} onChange={(event) => updateResolution(shipment.id, "freightCharge", event.target.value)} placeholder="NCM delivery charge (NPR)" aria-label="NCM delivery charge in NPR" className="rounded border border-slate-300 px-2 py-1.5 text-sm" />
                     <button onClick={() => resolveNcm(shipment, "BOOKED")} disabled={savingId === shipment.id} className="rounded bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50">Link confirmed NCM order</button>
+                  </div>
+                )}
+                {(shipment.receipts || []).length > 0 && (
+                  <div className="mt-3 space-y-2 rounded-lg border border-slate-200 bg-white p-3">
+                    <h3 className="text-sm font-semibold text-slate-900">Distributor receipt records</h3>
+                    {(shipment.receipts || []).map((receipt) => {
+                      const draft = correctionDraft[receipt.id];
+                      return (
+                        <div key={receipt.id} className="rounded-lg border border-slate-200 p-3">
+                          <div className="flex flex-wrap items-start justify-between gap-2 text-xs text-slate-600">
+                            <span>
+                              {receipt.status} · {new Date(receipt.receivedAt).toLocaleString()}
+                              {receipt.receivedBy ? ` · Receiver ${receipt.receivedBy}` : ""}
+                            </span>
+                            {receipt.status !== "CORRECTED" && (
+                              <button
+                                type="button"
+                                onClick={() => openReceiptCorrection(shipment, receipt)}
+                                disabled={savingId === receipt.id}
+                                className="rounded border border-amber-300 px-2 py-1 font-semibold text-amber-800 disabled:opacity-50"
+                              >
+                                {draft ? "Editing correction" : "Correct receipt"}
+                              </button>
+                            )}
+                          </div>
+                          {(receipt.lines || []).map((line) => (
+                            <div key={line.id} className="mt-2 flex flex-wrap gap-3 text-xs text-slate-700">
+                              <span>Good {line.goodQuantity}</span>
+                              <span>Damaged {line.damagedQuantity}</span>
+                              <span>Missing {line.missingQuantity}</span>
+                              <span>Put away {line.putAwayQuantity}</span>
+                              {line.damageType && <span>Damage {line.damageType.replaceAll("_", " ")}</span>}
+                            </div>
+                          ))}
+                          {draft && (
+                            <div className="mt-3 grid gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
+                              <label className="text-xs font-semibold text-slate-700">
+                                Correction reason
+                                <input
+                                  value={draft.reason}
+                                  onChange={(event) => setCorrectionDraft((current) => ({
+                                    ...current,
+                                    [receipt.id]: { ...current[receipt.id], reason: event.target.value },
+                                  }))}
+                                  className="mt-1 block w-full rounded border border-slate-300 px-3 py-2 text-sm font-normal"
+                                  placeholder="Explain why the receipt is being corrected"
+                                />
+                              </label>
+                              <label className="text-xs font-semibold text-slate-700">
+                                Evidence URL (optional)
+                                <input
+                                  type="url"
+                                  value={draft.evidence}
+                                  onChange={(event) => setCorrectionDraft((current) => ({
+                                    ...current,
+                                    [receipt.id]: { ...current[receipt.id], evidence: event.target.value },
+                                  }))}
+                                  className="mt-1 block w-full rounded border border-slate-300 px-3 py-2 text-sm font-normal"
+                                  placeholder="https://..."
+                                />
+                              </label>
+                              {(receipt.lines || []).map((line) => {
+                                const corrected = draft.lines[line.shipmentLineId] || {};
+                                return (
+                                  <div key={`correction-${line.id}`} className="grid gap-2 rounded border border-slate-200 bg-white p-3 sm:grid-cols-5">
+                                    <span className="text-xs font-semibold text-slate-600 sm:col-span-5">Shipment SKU line {line.shipmentLineId}</span>
+                                    {[
+                                      ["goodQuantity", "Good"],
+                                      ["damagedQuantity", "Damaged"],
+                                      ["missingQuantity", "Missing"],
+                                      ["putAwayQuantity", "Put away"],
+                                    ].map(([field, label]) => (
+                                      <label key={field} className="text-[11px] font-semibold text-slate-600">
+                                        {label}
+                                        <input
+                                          type="number"
+                                          min="0"
+                                          value={corrected[field] ?? 0}
+                                          onChange={(event) => updateCorrectionLine(receipt.id, line.shipmentLineId, field, event.target.value)}
+                                          className="mt-1 block w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
+                                        />
+                                      </label>
+                                    ))}
+                                    {Number(corrected.damagedQuantity || 0) > 0 && (
+                                      <label className="text-[11px] font-semibold text-slate-600">
+                                        Damage type
+                                        <select
+                                          value={corrected.damageType || "DELIVERY_DAMAGE"}
+                                          onChange={(event) => updateCorrectionLine(receipt.id, line.shipmentLineId, "damageType", event.target.value)}
+                                          className="mt-1 block w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
+                                        >
+                                          <option value="DELIVERY_DAMAGE">Carrier / Transit</option>
+                                          <option value="STITCH_DAMAGE">Stitching / Factory</option>
+                                          <option value="OTHER_DAMAGE">Other</option>
+                                        </select>
+                                      </label>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                              <div className="flex justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setCorrectionDraft((current) => {
+                                    const next = { ...current };
+                                    delete next[receipt.id];
+                                    return next;
+                                  })}
+                                  className="rounded border border-slate-300 px-3 py-2 text-xs font-semibold"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => submitReceiptCorrection(shipment, receipt)}
+                                  disabled={savingId === receipt.id}
+                                  className="rounded bg-amber-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                                >
+                                  {savingId === receipt.id ? "Correcting…" : "Submit correction"}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>

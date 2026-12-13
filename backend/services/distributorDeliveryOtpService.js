@@ -10,6 +10,11 @@ import {
 } from "./checkoutPricingService.js";
 import { generateSecureOtp, loadOtpConfig } from "./otpService.js";
 import { TOO_MANY_REQUESTS_MESSAGE } from "../utils/rateLimitMessage.js";
+import {
+  hashDistributorDeliveryAttemptRequest,
+  normalizeDeliveredItems,
+  quoteDistributorDeliveryAttempt,
+} from "./distributorDeliveryAttemptPricing.js";
 
 const RESEND_COOLDOWN_MS = 60_000;
 const MAX_ATTEMPTS = 5;
@@ -85,6 +90,7 @@ const getAssignedOrder = async ({
   orderId,
   distributorId,
   collectionAmount: requestedCollectionAmount,
+  deliveredItems = null,
   requireCustomerPhone = true,
 }) => {
   const assignment = await tx.orderAssignment.findFirst({
@@ -115,6 +121,7 @@ const getAssignedOrder = async ({
       payment: true,
       paymentMethod: true,
       address: true,
+      items: true,
     },
   });
   if (!order) throw fail("Order not found.", 404, "ORDER_NOT_FOUND");
@@ -126,12 +133,36 @@ const getAssignedOrder = async ({
   if (requireCustomerPhone && (!phone || phone.length > 40)) {
     throw fail("The customer phone number is missing or invalid; place the order on hold and contact support.", 409, "CUSTOMER_PHONE_UNAVAILABLE");
   }
+  const attempts = deliveredItems && tx.distributorDeliveryFulfillmentAttempt?.findMany
+    ? await tx.distributorDeliveryFulfillmentAttempt.findMany({
+        where: { assignmentId: assignment.id },
+        select: { deliveredItems: true },
+      })
+    : [];
+  const quote = deliveredItems
+    ? quoteDistributorDeliveryAttempt({ order, deliveredItems, attempts })
+    : null;
+  const expectedAmount = quote ? quote.totalAmount.toFixed(2) : formatCollectionAmount(order);
+  const collectionAmount = requestedCollectionAmount == null || requestedCollectionAmount === ""
+    ? expectedAmount
+    : normalizeOrderCollectionAmount(order, requestedCollectionAmount);
+  if (quote && collectionAmount !== expectedAmount) {
+    throw fail("COD collection amount must match the selected attempt items and prorated delivery fee.", 400, "DELIVERY_ATTEMPT_AMOUNT_MISMATCH");
+  }
+  const deliveryAttemptRequestHash = quote
+    ? hashDistributorDeliveryAttemptRequest({
+        deliveredItems: normalizeDeliveredItems(deliveredItems),
+        collectionAmount,
+        paymentMethod: "CASH",
+      })
+    : null;
   return {
     assignment,
     order,
     phone,
-    expectedAmount: formatCollectionAmount(order),
-    collectionAmount: normalizeOrderCollectionAmount(order, requestedCollectionAmount),
+    expectedAmount,
+    collectionAmount,
+    deliveryAttemptRequestHash,
   };
 };
 
@@ -139,6 +170,7 @@ export const issueDistributorDeliveryOtp = async ({
   distributorId,
   orderId,
   collectionAmount,
+  deliveredItems = null,
   actorId = null,
   requestIp = null,
   client = prisma,
@@ -150,13 +182,22 @@ export const issueDistributorDeliveryOtp = async ({
   if (!distributorId || !orderId) throw fail("Distributor and order IDs are required.");
   const otpRequired = isDistributorDeliveryOtpEnabled(notificationConfig);
   if (!otpRequired) {
-    await client.$transaction(async (tx) => {
-      await getAssignedOrder({ tx, orderId, distributorId, collectionAmount, requireCustomerPhone: false });
+    const expectedAmount = await client.$transaction(async (tx) => {
+      const { expectedAmount } = await getAssignedOrder({
+        tx,
+        orderId,
+        distributorId,
+        collectionAmount,
+        deliveredItems,
+        requireCustomerPhone: false,
+      });
+      return expectedAmount;
     });
     return {
       success: true,
       otpRequired: false,
-      message: "SMS verification is disabled. Confirm customer collection to complete this COD delivery.",
+      message: "SMS verification is disabled. Confirm customer collection of the attempt COD amount.",
+      expectedCollectionAmount: expectedAmount,
     };
   }
   const secret = String(process.env.OTP_SERVER_SECRET || "");
@@ -168,11 +209,17 @@ export const issueDistributorDeliveryOtp = async ({
   const activeOrderKey = `${orderId}:ACTIVE`;
   try {
     const result = await client.$transaction(async (tx) => {
-      const { order, phone, collectionAmount: requestedAmount } = await getAssignedOrder({
+      const {
+        order,
+        phone,
+        collectionAmount: requestedAmount,
+        deliveryAttemptRequestHash,
+      } = await getAssignedOrder({
         tx,
         orderId,
         distributorId,
         collectionAmount,
+        deliveredItems,
       });
       const active = await tx.deliveryOtpChallenge.findUnique({
         where: { activeOrderKey },
@@ -213,6 +260,7 @@ export const issueDistributorDeliveryOtp = async ({
           idempotencyKey: `delivery-otp:${orderId}:${challengeId}`,
           codeHash: buildCodeHash({ code, orderId, distributorId, collectionAmount: requestedAmount, secret }),
           collectionAmount: requestedAmount,
+          deliveryAttemptRequestHash,
           status: "PENDING",
           attemptCount: 0,
           maxAttempts: MAX_ATTEMPTS,
@@ -228,6 +276,7 @@ export const issueDistributorDeliveryOtp = async ({
         message: "Customer delivery code queued securely.",
         expiresInSeconds: otpConfig.expiryMinutes * 60,
         notificationStatus: notification.status,
+        expectedCollectionAmount: requestedAmount,
       };
     }, { isolationLevel: "Serializable" });
     return result;
@@ -244,6 +293,7 @@ export const verifyDistributorDeliveryOtp = async ({
   distributorId,
   order,
   collectionAmount: requestedCollectionAmount,
+  deliveredItems = null,
   code,
   paymentMethod = "CASH",
   actorId = null,
@@ -288,6 +338,20 @@ export const verifyDistributorDeliveryOtp = async ({
       data: { status: "SUPERSEDED", activeOrderKey: null },
     });
     return { error: fail("The order collection amount changed. Request a new customer code.", 409, "DELIVERY_OTP_AMOUNT_CHANGED") };
+  }
+  const deliveryAttemptRequestHash = deliveredItems
+    ? hashDistributorDeliveryAttemptRequest({
+        deliveredItems: normalizeDeliveredItems(deliveredItems),
+        collectionAmount,
+        paymentMethod: normalizedPaymentMethod,
+      })
+    : null;
+  if ((challenge.deliveryAttemptRequestHash || null) !== deliveryAttemptRequestHash) {
+    await tx.deliveryOtpChallenge.updateMany({
+      where: { id: challenge.id, status: "PENDING", activeOrderKey },
+      data: { status: "SUPERSEDED", activeOrderKey: null },
+    });
+    return { error: fail("The delivered quantities changed after the customer code was requested. Request a new code.", 409, "DELIVERY_ATTEMPT_CHANGED") };
   }
 
   const normalizedCode = String(code || "").trim();

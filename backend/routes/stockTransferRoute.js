@@ -17,6 +17,7 @@ import {
   syncNcmStockTransferShipment,
   reviewStockTransferRequest,
   updateStockTransferPreparation,
+  correctStockTransferReceipt,
 } from "../controllers/stockTransferController.js";
 import { authenticate, authorize, authorizeAny, setDistributorContext, setManufacturerContext } from "../middleware/unifiedAuth.js";
 import { requireManufacturerTransferSourceLocation } from "../middleware/locationScope.js";
@@ -84,6 +85,13 @@ stockTransferRouter.post(
   authorize("transfer:distributor_receive"),
   setDistributorContext,
   receiveStockTransferShipment,
+);
+stockTransferRouter.post(
+  "/admin/shipments/:shipmentId/receipts/:receiptId/correct",
+  authenticate,
+  requireAdminRole,
+  authorize("transfer:admin_review"),
+  correctStockTransferReceipt,
 );
 stockTransferRouter.get(
   "/manufacturer",

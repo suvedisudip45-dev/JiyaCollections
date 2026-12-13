@@ -18,6 +18,12 @@ import {
   subtractDecimalStrings,
 } from "../utils/decimalDisplay";
 
+const formatAmount = (value) => formatNprAmount(String(value ?? 0));
+const formatPercent = (value) => {
+  const [whole, fraction] = String(value ?? 0).split(".");
+  return fraction ? `${whole}.${fraction.replace(/0+$/, "")}`.replace(/\.$/, "") : whole;
+};
+
 const DistributorFinanceDashboard = () => {
   const { token, manufacturer: distributor } = useManufacturer();
   const [statement, setStatement] = useState(null);
@@ -44,6 +50,7 @@ const DistributorFinanceDashboard = () => {
         ...statementResponse.data,
         cashPosition: remittanceResponse.data.position,
         settlementPosition: remittanceResponse.data.settlementPosition,
+        codEvidence: remittanceResponse.data.codEvidence,
         remittances: remittanceResponse.data.remittances || [],
         settlementOffsets: remittanceResponse.data.offsets || [],
         balanceSettlements: remittanceResponse.data.settlements || [],
@@ -61,15 +68,24 @@ const DistributorFinanceDashboard = () => {
   }, [loadStatement]);
 
   const summary = statement?.summary || {};
+  const vatRateLabel = formatPercent(summary.vatRate ?? 0);
   const transactions = statement?.transactions || [];
   const cashPosition = statement?.cashPosition || {};
   const settlementPosition = statement?.settlementPosition || {};
+  const codEvidence = statement?.codEvidence || {};
   const netBalance = subtractDecimalStrings(
     settlementPosition.outstandingReceivable || "0",
     settlementPosition.outstandingPayable || "0",
   );
+  const counterSaleNet = subtractDecimalStrings(
+    summary.counterSaleEarnings || "0",
+    summary.counterSaleReturns || "0",
+  );
   const remittances = statement?.remittances || [];
   const settlementRequests = statement?.settlementRequests || [];
+  const commissionBasisLabel = ["GROSS_PROFIT", "NET_PROFIT"].includes(statement?.rateCard?.commissionBasis)
+    ? "gross profit (net product sales less delivered-unit COGS)"
+    : "net sales";
 
   const submitRequestEvidence = async (event, request) => {
     event.preventDefault();
@@ -167,7 +183,7 @@ const DistributorFinanceDashboard = () => {
                 withVat ? "bg-[#171717] text-white shadow-xs" : "text-[#575757] hover:text-[#171717]"
               }`}
             >
-              With VAT (13%)
+              With VAT (current rate: {vatRateLabel}%)
             </button>
             <button
               onClick={() => setWithVat(false)}
@@ -198,12 +214,12 @@ const DistributorFinanceDashboard = () => {
           </div>
           <p className="text-2xl font-bold text-[#171717]">
             {currency}
-            {Number(summary.grossOutstandingPayableBalance ?? summary.netPayableBalance ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatAmount(summary.grossOutstandingPayableBalance ?? summary.netPayableBalance)}
           </p>
           <p className="text-[11px] text-[#575757]">
             Gross outstanding after settled payments. Available to request: {currency}
-            {Number(summary.availableForSettlementBalance ?? summary.netPayableBalance ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}.
-            Pending settlements: {currency}{Number(summary.pendingSettlementAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}.
+            {formatAmount(summary.availableForSettlementBalance ?? summary.netPayableBalance)}.
+            Pending settlements: {currency}{formatAmount(summary.pendingSettlementAmount)}.
             Excludes COD and customer-return balances.
           </p>
         </div>
@@ -214,7 +230,7 @@ const DistributorFinanceDashboard = () => {
             <ArrowUpRight className="w-4 h-4 text-indigo-600" />
           </div>
           <p className="text-2xl font-bold text-[#171717]">
-            {currency}{Number(Number(summary.counterSaleEarnings || 0) - Number(summary.counterSaleReturns || 0)).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {currency}{formatAmount(counterSaleNet)}
           </p>
           <p className="text-[11px] text-[#575757]">Approved counter-sale compensation less proportional return reversals.</p>
         </div>
@@ -227,10 +243,10 @@ const DistributorFinanceDashboard = () => {
           </div>
           <p className="text-2xl font-bold text-[#171717]">
             {currency}
-            {(summary.grossDeliveryEarnings || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatAmount(summary.grossDeliveryEarnings)}
           </p>
           <p className="text-[11px] text-[#575757]">
-            + {currency}{(summary.earnedIncentives || 0).toFixed(2)} legacy per-delivery incentives
+            + {currency}{formatAmount(summary.earnedIncentives)} legacy per-delivery incentives
           </p>
         </div>
 
@@ -240,7 +256,7 @@ const DistributorFinanceDashboard = () => {
             <ArrowUpRight className="w-4 h-4 text-emerald-600" />
           </div>
           <p className="text-2xl font-bold text-[#171717]">
-            {currency}{Number(summary.earnedBonuses || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {currency}{formatAmount(summary.earnedBonuses)}
           </p>
           <p className="text-[11px] text-[#575757]">Earned only after a complete monthly period meets admin-set delivery tiers.</p>
         </div>
@@ -251,7 +267,7 @@ const DistributorFinanceDashboard = () => {
             <ArrowUpRight className="w-4 h-4 text-cyan-700" />
           </div>
           <p className="text-2xl font-bold text-[#171717]">
-            {currency}{Number(summary.stockTransferFeesEarned ?? summary.ncmTransferFeesEarned ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {currency}{formatAmount(summary.stockTransferFeesEarned ?? summary.ncmTransferFeesEarned)}
           </p>
           <p className="text-[11px] text-[#575757]">Stock-transfer fee for each product unit successfully delivered, regardless of delivery channel.</p>
         </div>
@@ -259,15 +275,15 @@ const DistributorFinanceDashboard = () => {
         {/* VAT Component */}
         <div className="bg-[#ffffff] border border-[#dedbd3] rounded-2xl p-5 shadow-xs space-y-2">
           <div className="flex items-center justify-between text-[#575757]">
-            <span className="text-xs font-bold uppercase tracking-wider">VAT (13%)</span>
+            <span className="text-xs font-bold uppercase tracking-wider">VAT amount</span>
             <Percent className="w-4 h-4 text-[#171717]" />
           </div>
           <p className="text-2xl font-bold text-[#171717]">
             {currency}
-            {(summary.vatAmount || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatAmount(summary.vatAmount)}
           </p>
           <p className="text-[11px] text-[#575757]">
-            Subtotal: {currency}{(summary.subtotalBeforeVat || 0).toFixed(2)}
+            Current rate: {vatRateLabel}% · Subtotal: {currency}{formatAmount(summary.subtotalBeforeVat)}
           </p>
         </div>
 
@@ -279,10 +295,10 @@ const DistributorFinanceDashboard = () => {
           </div>
           <p className="text-2xl font-bold text-[#171717]">
             {currency}
-            {(summary.totalSettledPaid || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+            {formatAmount(summary.totalSettledPaid)}
           </p>
           <p className="text-[11px] text-[#575757]">
-            Pending in queue: {currency}{(summary.pendingSettlementAmount || 0).toFixed(2)}
+            Pending in queue: {currency}{formatAmount(summary.pendingSettlementAmount)}
           </p>
         </div>
       </div>
@@ -305,7 +321,7 @@ const DistributorFinanceDashboard = () => {
                   ? "border-emerald-300 bg-white text-emerald-900"
                   : "border-emerald-100 bg-emerald-100/70 text-emerald-800"
               }`}>
-                {tier.targetCount} deliveries · +{currency}{Number(tier.bonusAmount).toFixed(2)}
+                {tier.targetCount} deliveries · +{currency}{formatAmount(tier.bonusAmount)}
                 {statement.bonusProgram.currentPeriod.eligibleDeliveryCount >= tier.targetCount ? " · reached" : ""}
               </span>
             ))}
@@ -313,7 +329,7 @@ const DistributorFinanceDashboard = () => {
           {statement.bonusProgram.periods.length > 0 && (
             <div className="mt-3 border-t border-emerald-200 pt-3 text-xs text-emerald-950">
               <b>Closed period bonus:</b>{" "}
-              {statement.bonusProgram.periods.map((period) => `${period.period}: ${period.eligibleDeliveryCount} deliveries, ${currency}${Number(period.bonusAmount).toFixed(2)}${period.accrued ? " (posted)" : " (eligible)"}`).join(" · ")}
+              {statement.bonusProgram.periods.map((period) => `${period.period}: ${period.eligibleDeliveryCount} deliveries, ${currency}${formatAmount(period.bonusAmount)}${period.accrued ? " (posted)" : " (eligible)"}`).join(" · ")}
             </div>
           )}
         </section>
@@ -321,9 +337,37 @@ const DistributorFinanceDashboard = () => {
 
       <section className="space-y-4 rounded-2xl border border-[#dedbd3] bg-[#ffffff] p-4 sm:p-5">
         <div>
+          <h2 className="text-sm font-bold text-[#171717]">COD evidence reconciliation</h2>
+          <p className="mt-1 max-w-4xl text-[11px] leading-5 text-[#575757]">
+            Gross COD is the original receivable, while remittance and treasury receipts are separate evidence-backed amounts.
+          </p>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+          {[
+            ["Gross COD", codEvidence.grossCod],
+            ["Collected COD", codEvidence.collectedCod],
+            ["Pending remittance", codEvidence.pendingRemittance],
+            ["Verified remittance", codEvidence.verifiedRemittance],
+            ["Collected but unremitted", codEvidence.collectedButUnremitted],
+          ].map(([label, value]) => (
+            <div key={label} className="rounded-xl border border-[#dedbd3] p-3">
+              <p className="text-[10px] font-bold uppercase tracking-wide text-[#575757]">{label}</p>
+              <p className="mt-1 text-lg font-bold text-[#171717]">{currency}{formatAmount(value)}</p>
+            </div>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-[11px]">
+          <span><b>Status:</b> {codEvidence.status || "NO_COD_ACTIVITY"}</span>
+          <span><b>Treasury receipt:</b> {currency}{formatAmount(codEvidence.treasuryReceiptRecorded)}</span>
+          <span><b>Open COD receivable:</b> {currency}{formatAmount(codEvidence.openCodReceivable)}</span>
+          <span><b>Variance:</b> {currency}{formatAmount(codEvidence.variance)}</span>
+        </div>
+      </section>
+      <section className="space-y-4 rounded-2xl border border-[#dedbd3] bg-[#ffffff] p-4 sm:p-5">
+        <div>
           <h2 className="text-sm font-bold text-[#171717]">Company balance &amp; settlement</h2>
           <p className="mt-1 max-w-4xl text-[11px] leading-5 text-[#575757]">
-            Posted COD and approved earnings, incentives, and refunds are shown as separate gross balances. The net position is the amount due after posted settlements; remittances awaiting Admin review are not treated as paid.
+            COD and hub-sale receivables, approved earnings, incentives, and refunds are shown as separate gross balances. The net position is the amount due after posted settlements; remittances awaiting Admin review are not treated as paid.
           </p>
         </div>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -347,12 +391,12 @@ const DistributorFinanceDashboard = () => {
         {settlementPosition.unifiedSettlementBlocked && (
           <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
             <p>
-              The net includes {currency}{Number(settlementPosition.excludedLegacyLogisticsPayableTotal || 0).toFixed(2)} in older return/exchange logistics payables,
+              The net includes {currency}{formatAmount(settlementPosition.excludedLegacyLogisticsPayableTotal)} in older return/exchange logistics payables,
               but Admin must process these through Accounts Payable before posting a unified settlement.
             </p>
             <ul className="mt-2 space-y-1">
               {(settlementPosition.excludedLegacyLogisticsPayables || []).map((payable) => (
-                <li key={payable.id}>{payable.title} · {currency}{Number(payable.remainingBalance || 0).toFixed(2)}</li>
+                <li key={payable.id}>{payable.title} · {currency}{formatAmount(payable.remainingBalance)}</li>
               ))}
             </ul>
           </div>
@@ -374,7 +418,7 @@ const DistributorFinanceDashboard = () => {
                       <p className="font-semibold text-[#171717]">{document.documentNumber} · {document.sourceType}</p>
                       <p className="text-[#575757]">{document.sourceId} · {new Date(document.issueDate).toLocaleDateString()}</p>
                     </div>
-                    <p className="font-bold text-[#171717]">{currency}{Number(document.remainingAmount || 0).toFixed(2)}</p>
+                    <p className="font-bold text-[#171717]">{currency}{formatAmount(document.remainingAmount)}</p>
                   </div>
                 ))}
                 {!documents?.length && <p className="pt-2 text-[10px] text-[#575757]">No open documents.</p>}
@@ -481,18 +525,18 @@ const DistributorFinanceDashboard = () => {
           )) : <p className="rounded-lg border border-dashed border-[#dedbd3] p-3 text-center text-[11px] text-[#575757]">No open or recent settlement requests.</p>}
         </div>
         <div className="space-y-2">
-          <h3 className="text-xs font-bold text-[#171717]">Historical COD remittance records</h3>
+          <h3 className="text-xs font-bold text-[#171717]">Historical distributor remittance records</h3>
           <div className="divide-y divide-[#dedbd3] rounded-xl border border-[#dedbd3]">
             {remittances.length ? remittances.map((remittance) => (
               <div key={remittance.id} className="flex flex-wrap items-center justify-between gap-2 p-3 text-xs">
                 <div>
-                  <p className="font-bold text-[#171717]">{currency}{Number(remittance.amount || 0).toFixed(2)} · {remittance.reference || "No reference"}</p>
+                  <p className="font-bold text-[#171717]">{currency}{formatAmount(remittance.amount)} · {remittance.reference || "No reference"}</p>
                   <p className="mt-1 text-[10px] text-[#575757]">{new Date(remittance.receivedAt).toLocaleString()} · {remittance.status}</p>
                   {remittance.reviewNotes && <p className="mt-1 text-[10px] text-rose-700">Admin note: {remittance.reviewNotes}</p>}
                 </div>
                 {remittance.evidenceUrl && <a href={remittance.evidenceUrl} target="_blank" rel="noreferrer" className="text-[10px] font-semibold text-blue-700 underline">View submitted evidence</a>}
               </div>
-            )) : <p className="p-4 text-center text-[11px] text-[#575757]">No COD remittances submitted yet.</p>}
+            )) : <p className="p-4 text-center text-[11px] text-[#575757]">No distributor remittances submitted yet.</p>}
           </div>
         </div>
         <div className="space-y-2">
@@ -502,7 +546,7 @@ const DistributorFinanceDashboard = () => {
               <div key={settlement.id} className="flex flex-wrap items-center justify-between gap-2 p-3 text-xs">
                 <div>
                   <p className="font-bold text-[#171717]">{settlement.direction.replaceAll("_", " ")} · {new Date(settlement.postedAt).toLocaleString()}</p>
-                  <p className="mt-1 text-[10px] text-[#575757]">Cash {currency}{Number(settlement.cashAmount || 0).toFixed(2)} · Offset {currency}{Number(settlement.offsetAmount || 0).toFixed(2)} · Ref {settlement.reference || "—"} · Set-off {settlement.setoffAgreementReference || "—"}</p>
+                  <p className="mt-1 text-[10px] text-[#575757]">Cash {currency}{formatAmount(settlement.cashAmount)} · Offset {currency}{formatAmount(settlement.offsetAmount)} · Ref {settlement.reference || "—"} · Set-off {settlement.setoffAgreementReference || "—"}</p>
                   <p className="mt-1 text-[10px] text-[#575757]">Journal {settlement.journalEntryId || "—"} · {settlement.notes || "No notes"}</p>
                 </div>
               </div>
@@ -515,11 +559,11 @@ const DistributorFinanceDashboard = () => {
             {statement?.settlementOffsets?.length ? statement.settlementOffsets.map((offset) => (
               <div key={offset.id} className="flex flex-wrap items-center justify-between gap-2 p-3 text-xs">
                 <div>
-                  <p className="font-bold text-[#171717]">COD receivable and refund payable offset</p>
+                  <p className="font-bold text-[#171717]">Distributor receivable and refund payable offset</p>
                   <p className="mt-1 text-[10px] text-[#575757]">{new Date(offset.approvedAt).toLocaleString()} · Approved by Admin</p>
                   {offset.notes && <p className="mt-1 text-[10px] text-[#575757]">{offset.notes}</p>}
                 </div>
-                <p className="font-black text-[#171717]">{currency}{Number(offset.amount || 0).toFixed(2)}</p>
+                <p className="font-black text-[#171717]">{currency}{formatAmount(offset.amount)}</p>
               </div>
             )) : <p className="p-4 text-center text-[11px] text-[#575757]">No Admin-approved offsets recorded.</p>}
           </div>
@@ -532,10 +576,10 @@ const DistributorFinanceDashboard = () => {
           <div>
             <span className="font-bold text-[#171717]">Active Negotiated Delivery Terms:</span>
             <span className="text-[#575757] ml-2">
-              Fee per Delivery: <strong className="text-[#171717]">{currency}{statement.rateCard.deliveryCharge}</strong> •
-              Return Fee: <strong className="text-[#171717]">{currency}{statement.rateCard.returnCharge}</strong> •
-              Stock-transfer fee per delivered product unit: <strong className="text-[#171717]">{currency}{statement.rateCard.stockTransferCharge ?? statement.rateCard.ncmTransferCharge ?? 0}</strong> •
-              Commission Deduction: <strong className="text-[#171717]">{statement.rateCard.commissionRate}%</strong> •
+              Fee per Delivery: <strong className="text-[#171717]">{currency}{formatAmount(statement.rateCard.deliveryCharge)}</strong> •
+              Return Fee: <strong className="text-[#171717]">{currency}{formatAmount(statement.rateCard.returnCharge)}</strong> •
+              Stock-transfer fee per delivered product unit: <strong className="text-[#171717]">{currency}{formatAmount(statement.rateCard.stockTransferCharge ?? statement.rateCard.ncmTransferCharge)}</strong> •
+              Commission: <strong className="text-[#171717]">{formatPercent(statement.rateCard.commissionRate)}% of {commissionBasisLabel}</strong> •
               No per-delivery incentive; monthly bonuses use the completed-delivery target plan shown below.
             </span>
           </div>
@@ -597,23 +641,23 @@ const DistributorFinanceDashboard = () => {
                     <td className="p-3">
                       <p className="font-semibold text-[#171717]">{tx.description}</p>
                       <p className="text-[10px] text-[#575757]">Ref: #{tx.referenceId?.slice(0, 10)}</p>
-                      {tx.type === "DELIVERY" && <p className="text-[10px] text-[#575757]">1 completed delivery · rate {currency}{Number(tx.grossAmount || 0).toFixed(2)} · {tx.isRateSnapshotted ? "rate locked at delivery" : "legacy rate estimate"}</p>}
+                      {tx.type === "DELIVERY" && <p className="text-[10px] text-[#575757]">1 completed delivery · rate {currency}{formatAmount(tx.grossAmount)} · {tx.isRateSnapshotted ? "rate locked at delivery" : "legacy rate estimate"}</p>}
                       {tx.statementSnapshot?.lineItems?.length > 0 && (
                         <details className="mt-2 text-[10px]">
                           <summary className="cursor-pointer font-semibold text-indigo-700">Settlement breakdown · {tx.statementSnapshot.lineItems.filter((line) => line.type === "DELIVERY").length} deliveries</summary>
                           <div className="mt-2 max-h-56 overflow-auto rounded-lg border border-[#dedbd3]">
                             <table className="w-full text-left">
-                              <thead className="sticky top-0 bg-[#f8f7f4]"><tr><th className="p-2">Unit / period</th><th className="p-2 text-right">Delivery / return</th><th className="p-2 text-right">Hub sale</th><th className="p-2 text-right">Stock transfer</th><th className="p-2 text-right">Incentive</th><th className="p-2 text-right">Bonus</th><th className="p-2 text-right">Deduction</th><th className="p-2 text-right">Net</th></tr></thead>
+                              <thead className="sticky top-0 bg-[#f8f7f4]"><tr><th className="p-2">Unit / period</th><th className="p-2 text-right">Delivery / return</th><th className="p-2 text-right">Hub sale</th><th className="p-2 text-right">Stock transfer</th><th className="p-2 text-right">Incentive</th><th className="p-2 text-right">Bonus</th><th className="p-2 text-right">Commission</th><th className="p-2 text-right">Net</th></tr></thead>
                               <tbody>{tx.statementSnapshot.lineItems.map((line, index) => (
                                 <tr key={`${line.referenceId}-${index}`} className="border-t border-[#dedbd3]">
                                   <td className="p-2">{line.type === "BONUS" ? `${line.referenceId} · ${line.eligibleDeliveryCount} deliveries` : `${line.type} · ${line.referenceId}`}</td>
-                                  <td className="p-2 text-right">{Number(line.deliveryCharge || line.returnCharge || line.exchangeCharge || 0).toFixed(2)}</td>
-                                  <td className="p-2 text-right">{Number(line.counterSaleCharge || 0).toFixed(2)}</td>
-                                  <td className="p-2 text-right">{Number(line.stockTransferCharge ?? line.ncmTransferCharge ?? 0).toFixed(2)}</td>
-                                  <td className="p-2 text-right">{Number(line.incentiveAmount || 0).toFixed(2)}</td>
-                                  <td className="p-2 text-right">{Number(line.bonusAmount || 0).toFixed(2)}</td>
-                                  <td className="p-2 text-right">{Number(line.commissionDeduction || 0).toFixed(2)}</td>
-                                  <td className="p-2 text-right font-semibold">{Number(line.netAmount || 0).toFixed(2)}</td>
+                                  <td className="p-2 text-right">{formatAmount(line.deliveryCharge || line.returnCharge || line.exchangeCharge)}</td>
+                                  <td className="p-2 text-right">{formatAmount(line.counterSaleCharge)}</td>
+                                  <td className="p-2 text-right">{formatAmount(line.stockTransferCharge ?? line.ncmTransferCharge)}</td>
+                                  <td className="p-2 text-right">{formatAmount(line.incentiveAmount)}</td>
+                                  <td className="p-2 text-right">{formatAmount(line.bonusAmount)}</td>
+                                  <td className="p-2 text-right">{formatAmount(line.commissionAmount || line.commissionDeduction)}</td>
+                                  <td className="p-2 text-right font-semibold">{formatAmount(line.netAmount)}</td>
                                 </tr>
                               ))}</tbody>
                             </table>
@@ -623,20 +667,20 @@ const DistributorFinanceDashboard = () => {
                     </td>
                     <td className="p-3 text-right font-medium text-[#171717]">
                       {["DELIVERY", "RETURN", "EXCHANGE", "NCM_TRANSFER", "STOCK_TRANSFER", "COUNTER_SALE", "COUNTER_SALE_REVERSAL"].includes(tx.type)
-                        ? `${Number(tx.grossAmount || 0) > 0 ? "+" : ""}${Number(tx.grossAmount || 0).toFixed(2)}`
+                        ? `${compareDecimalStrings(String(tx.grossAmount ?? 0), "0") > 0 ? "+" : ""}${formatAmount(tx.grossAmount)}`
                         : "—"}
                     </td>
                     <td className="p-3 text-right text-emerald-700 font-semibold">
-                      {tx.incentiveAmount > 0 ? `+${tx.incentiveAmount.toFixed(2)}` : "—"}
+                      {compareDecimalStrings(String(tx.incentiveAmount ?? 0), "0") > 0 ? `+${formatAmount(tx.incentiveAmount)}` : "—"}
                     </td>
                     <td className="p-3 text-right text-purple-700 font-semibold">
-                      {Number(tx.bonusAmount || 0) > 0 ? `+${Number(tx.bonusAmount).toFixed(2)}` : "—"}
+                      {compareDecimalStrings(String(tx.bonusAmount ?? 0), "0") > 0 ? `+${formatAmount(tx.bonusAmount)}` : "—"}
                     </td>
                     <td className="p-3 text-right text-rose-600 font-medium">
-                      {tx.discountChargeAmount > 0 ? `-${tx.discountChargeAmount.toFixed(2)}` : "—"}
+                      {compareDecimalStrings(String(tx.commissionAmount ?? 0), "0") > 0 ? `+${formatAmount(tx.commissionAmount)}` : "—"}
                     </td>
                     <td className="p-3 text-right font-bold text-[#171717]">
-                      {tx.netAmount > 0 ? `+${tx.netAmount.toFixed(2)}` : tx.netAmount.toFixed(2)}
+                      {compareDecimalStrings(String(tx.netAmount ?? 0), "0") > 0 ? `+${formatAmount(tx.netAmount)}` : formatAmount(tx.netAmount)}
                     </td>
                   </tr>
                 ))}

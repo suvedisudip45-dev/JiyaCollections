@@ -25,9 +25,25 @@ import {
   reviewDistributorSettlementRequestToken,
   acknowledgeDistributorSettlementPayout,
   reviewDistributorRemittance,
+  getDistributorCodEvidenceReport,
 } from "../services/distributorCashSettlementService.js";
 import { requestAccountingActionApproval } from "../services/accountingActionApprovalService.js";
-import { deleteEvidenceImage, uploadEvidenceImage } from "../utils/evidenceImageUpload.js";
+import {
+  deleteEvidenceImage,
+  deletePrivateEvidenceImage,
+  getPrivateEvidenceDownloadUrl,
+  uploadEvidenceImage,
+  uploadPrivateEvidenceImage,
+} from "../utils/evidenceImageUpload.js";
+import {
+  holdDistributorDeposit,
+  refundDistributorDeposit,
+  requestDistributorDeposit,
+} from "../services/distributorDepositService.js";
+import {
+  getDistributorSalaryPlans,
+  saveDistributorSalaryPlan,
+} from "../services/distributorSalaryService.js";
 
 /**
  * GET /api/distributor/finance/statement
@@ -79,15 +95,16 @@ export const getDistributorCashRemittances = async (req, res) => {
     if (!distributorId) {
       return res.status(403).json({ success: false, message: "An approved distributor profile is required." });
     }
-    const [position, settlementPosition, remittances, offsets, settlements, settlementRequests] = await Promise.all([
+    const [position, settlementPosition, codEvidence, remittances, offsets, settlements, settlementRequests] = await Promise.all([
       getDistributorCashPosition({ distributorId }),
       getDistributorUnifiedSettlementPosition({ distributorId }),
+      getDistributorCodEvidenceReport({ distributorId }),
       listDistributorRemittances({ distributorId, take: req.query.limit || 50, cursor: req.query.cursor || null }),
       listDistributorSettlementOffsets({ distributorId, take: req.query.limit || 50 }),
       listDistributorBalanceSettlements({ distributorId, take: req.query.limit || 50 }),
       listDistributorSettlementRequestTokens({ distributorId, take: req.query.limit || 50 }),
     ]);
-    return res.status(200).json({ success: true, position, settlementPosition, remittances, offsets, settlements, settlementRequests });
+    return res.status(200).json({ success: true, position, settlementPosition, codEvidence, remittances, offsets, settlements, settlementRequests });
   } catch (error) {
     console.error("getDistributorCashRemittances error:", error);
     return res.status(error.statusCode || 500).json({
@@ -101,9 +118,10 @@ export const getDistributorCashRemittances = async (req, res) => {
 export const getAdminDistributorCashRemittances = async (req, res) => {
   try {
     const distributorId = req.params.id;
-    const [position, settlementPosition, remittances, offsets, settlements, settlementRequests] = await Promise.all([
+    const [position, settlementPosition, codEvidence, remittances, offsets, settlements, settlementRequests] = await Promise.all([
       getDistributorCashPosition({ distributorId }),
       getDistributorUnifiedSettlementPosition({ distributorId }),
+      getDistributorCodEvidenceReport({ distributorId }),
       listDistributorRemittances({
         distributorId,
         take: req.query.limit || 50,
@@ -113,7 +131,7 @@ export const getAdminDistributorCashRemittances = async (req, res) => {
       listDistributorBalanceSettlements({ distributorId, take: req.query.limit || 50 }),
       listDistributorSettlementRequestTokens({ distributorId, take: req.query.limit || 50 }),
     ]);
-    return res.status(200).json({ success: true, position, settlementPosition, remittances, offsets, settlements, settlementRequests });
+    return res.status(200).json({ success: true, position, settlementPosition, codEvidence, remittances, offsets, settlements, settlementRequests });
   } catch (error) {
     console.error("getAdminDistributorCashRemittances error:", error);
     return res.status(error.statusCode || 500).json({
@@ -590,6 +608,7 @@ export const adminRecordDistributorRates = async (req, res) => {
       ncmTransferCharge,
       counterSaleCharge,
       commissionRate,
+      commissionBasis,
       bonusRate,
       incentiveRate,
       vatRate,
@@ -616,6 +635,7 @@ export const adminRecordDistributorRates = async (req, res) => {
       stockTransferCharge: stockTransferCharge ?? ncmTransferCharge,
       counterSaleCharge,
       commissionRate,
+      commissionBasis,
       bonusRate,
       incentiveRate,
       vatRate,
@@ -727,6 +747,7 @@ export const adminUpdateDistributorRateCard = async (req, res) => {
         stockTransferCharge: req.body.stockTransferCharge ?? req.body.ncmTransferCharge ?? current.stockTransferCharge,
         counterSaleCharge: req.body.counterSaleCharge ?? current.counterSaleCharge,
         commissionRate: req.body.commissionRate ?? current.commissionRate,
+        commissionBasis: req.body.commissionBasis ?? current.commissionBasis,
         bonusRate: req.body.bonusRate ?? current.bonusRate,
         incentiveRate: req.body.incentiveRate ?? current.incentiveRate,
         vatRate: req.body.vatRate ?? current.vatRate,
@@ -816,5 +837,165 @@ export const adminExpireDistributorRateCard = async (req, res) => {
       message: error.message || "Failed to close distributor rate card.",
       code: error.code || "RATE_CARD_ERROR",
     });
+  }
+};
+
+export const adminRequestDistributorDeposit = async (req, res) => {
+  try {
+    const actorId = req.auth?.accountId || req.auth?.userId || req.adminId || null;
+    const result = await requestDistributorDeposit({
+      distributorId: req.params.id,
+      amount: req.body?.amount,
+      notes: req.body?.notes,
+      idempotencyKey: req.body?.idempotencyKey || `REQUEST:${req.params.id}:${Date.now()}`,
+      adminAccountId: actorId,
+      actorContext: { ipAddress: req.ip, userAgent: req.headers["user-agent"], correlationId: req.correlationId },
+    });
+    if (result.isReplay) {
+      await deletePrivateEvidenceImage(uploadedEvidence.public_id);
+      uploadedEvidence = null;
+    }
+    return res.status(result.isReplay ? 200 : 201).json({ success: true, ...result });
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({ success: false, message: error.message, code: error.code || "DISTRIBUTOR_DEPOSIT_ERROR" });
+  }
+};
+
+export const adminHoldDistributorDeposit = async (req, res) => {
+  let uploadedEvidence = null;
+  try {
+    if (!req.file) {
+      return res.status(400).json({ success: false, message: "Choose receipt evidence." });
+    }
+    uploadedEvidence = await uploadPrivateEvidenceImage(
+      req.file,
+      `aama_financial_evidence/distributor_deposits/${req.params.id}`,
+    );
+    if (!uploadedEvidence?.public_id) {
+      throw Object.assign(new Error("Private deposit receipt evidence did not return an asset identifier."), {
+        statusCode: 502,
+        code: "DISTRIBUTOR_DEPOSIT_EVIDENCE_UPLOAD_FAILED",
+      });
+    }
+    const actorId = req.auth?.accountId || req.auth?.userId || req.adminId || null;
+    const result = await holdDistributorDeposit({
+      distributorId: req.params.id,
+      depositId: req.params.depositId,
+      financialAccountId: req.body?.financialAccountId,
+      receivedAmount: req.body?.receivedAmount,
+      receiptReference: req.body?.receiptReference,
+      evidenceUrl: `private:${uploadedEvidence.public_id}`,
+      notes: req.body?.notes,
+      adminAccountId: actorId,
+      actorContext: { ipAddress: req.ip, userAgent: req.headers["user-agent"], correlationId: req.correlationId },
+    });
+    if (result.isReplay) {
+      await deletePrivateEvidenceImage(uploadedEvidence.public_id);
+      uploadedEvidence = null;
+    }
+    return res.status(result.isReplay ? 200 : 201).json({ success: true, ...result });
+  } catch (error) {
+    if (uploadedEvidence?.public_id) await deletePrivateEvidenceImage(uploadedEvidence.public_id);
+    console.error("adminHoldDistributorDeposit error:", error);
+    return res.status(error.statusCode || 500).json({ success: false, message: error.message, code: error.code || "DISTRIBUTOR_DEPOSIT_ERROR" });
+  }
+};
+
+export const adminRefundDistributorDeposit = async (req, res) => {
+  let uploadedEvidence = null;
+  try {
+    if (!req.file) {
+      return res.status(400).json({ success: false, message: "Choose refund evidence." });
+    }
+    uploadedEvidence = await uploadPrivateEvidenceImage(
+      req.file,
+      `aama_financial_evidence/distributor_deposits/${req.params.id}`,
+    );
+    if (!uploadedEvidence?.public_id) {
+      throw Object.assign(new Error("Private deposit refund evidence did not return an asset identifier."), {
+        statusCode: 502,
+        code: "DISTRIBUTOR_DEPOSIT_EVIDENCE_UPLOAD_FAILED",
+      });
+    }
+    const actorId = req.auth?.accountId || req.auth?.userId || req.adminId || null;
+    const result = await refundDistributorDeposit({
+      distributorId: req.params.id,
+      depositId: req.params.depositId,
+      financialAccountId: req.body?.financialAccountId,
+      refundAmount: req.body?.refundAmount,
+      refundReference: req.body?.refundReference,
+      evidenceUrl: `private:${uploadedEvidence.public_id}`,
+      notes: req.body?.notes,
+      adminAccountId: actorId,
+      actorContext: { ipAddress: req.ip, userAgent: req.headers["user-agent"], correlationId: req.correlationId },
+    });
+    return res.status(result.isReplay ? 200 : 200).json({ success: true, ...result });
+  } catch (error) {
+    if (uploadedEvidence?.public_id) await deletePrivateEvidenceImage(uploadedEvidence.public_id);
+    console.error("adminRefundDistributorDeposit error:", error);
+    return res.status(error.statusCode || 500).json({ success: false, message: error.message, code: error.code || "DISTRIBUTOR_DEPOSIT_ERROR" });
+  }
+};
+
+export const getAdminDistributorDepositEvidence = async (req, res) => {
+  try {
+    const kind = String(req.params.kind || "").toLowerCase();
+    if (!["receipt", "refund"].includes(kind)) {
+      return res.status(400).json({ success: false, message: "Deposit evidence type is invalid." });
+    }
+    const deposit = await prisma.distributorDeposit.findFirst({
+      where: { id: req.params.depositId, distributorId: req.params.id },
+      select: { receiptEvidenceUrl: true, refundEvidenceUrl: true },
+    });
+    const evidence = kind === "receipt" ? deposit?.receiptEvidenceUrl : deposit?.refundEvidenceUrl;
+    if (!evidence) {
+      return res.status(404).json({ success: false, message: "Deposit evidence not found." });
+    }
+    const url = evidence.startsWith("private:")
+      ? getPrivateEvidenceDownloadUrl(evidence.slice("private:".length), "photo")
+      : /^https:\/\//i.test(evidence)
+        ? evidence
+        : null;
+    if (!url) {
+      return res.status(502).json({ success: false, message: "The deposit evidence URL could not be generated." });
+    }
+    return res.status(200).json({ success: true, url });
+  } catch (error) {
+    console.error("getAdminDistributorDepositEvidence error:", error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message || "Unable to retrieve deposit evidence.",
+      code: error.code || "DISTRIBUTOR_DEPOSIT_EVIDENCE_ERROR",
+    });
+  }
+};
+
+export const adminSaveDistributorSalaryPlan = async (req, res) => {
+  try {
+    const actorId = req.auth?.accountId || req.auth?.userId || req.adminId || null;
+    const plan = await saveDistributorSalaryPlan({
+      distributorId: req.params.id,
+      monthlyAmount: req.body?.monthlyAmount,
+      effectiveFrom: req.body?.effectiveFrom || new Date(),
+      notes: req.body?.notes,
+      createdBy: actorId,
+      actorContext: { ipAddress: req.ip, userAgent: req.headers["user-agent"], correlationId: req.correlationId },
+    });
+    return res.status(201).json({ success: true, message: "Monthly distributor salary plan saved.", plan });
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message || "Failed to save distributor salary plan.",
+      code: error.code || "DISTRIBUTOR_SALARY_ERROR",
+    });
+  }
+};
+
+export const listAdminDistributorSalaryPlans = async (req, res) => {
+  try {
+    const plans = await getDistributorSalaryPlans({ distributorId: req.params.id });
+    return res.json({ success: true, plans });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message || "Failed to list distributor salary plans." });
   }
 };

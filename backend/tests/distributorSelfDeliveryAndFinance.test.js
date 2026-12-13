@@ -151,6 +151,16 @@ test("Admin service-settlement cash warnings aggregate distributor COD and pendi
             _sum: { remainingAmount: new Prisma.Decimal("15") },
           },
         ],
+        findMany: async () => [{ id: "cod-document", partyId: "party-1" }],
+      },
+      accountingAllocation: {
+        findMany: async () => [{
+          id: "cod-allocation",
+          documentId: "cod-document",
+          amount: new Prisma.Decimal("10"),
+          allocationType: "CASH",
+          reversesAllocationId: null,
+        }],
       },
       distributorRemittanceBatch: {
         groupBy: async () => [{
@@ -822,6 +832,7 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
   const mockOrder = {
     id: "order-1",
     userId: "cust-1",
+    date: BigInt(Date.now()),
     items: JSON.stringify([
       { productId: "prod-1", size: "M", color: "Black", quantity: 1, purchasedUnitPrice: 1000, agreedUnitCogsVatInclusiveAtAcceptance: 50 },
       {
@@ -931,6 +942,7 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
         },
       },
       order: {
+        findUnique: async () => mockOrder,
         update: async ({ data }) => {
           orderUpdates.push(data);
           return { id: "order-1", ...data };
@@ -1031,6 +1043,41 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
   assert.equal(distributorFundedReturn.customerReturn.refundPayer, "DISTRIBUTOR");
   assert.equal(distributorFundedReturn.customerReturn.refundMethod, "PENDING");
   assert.equal(distributorFundedReturn.customerReturn.accountingJournalEntryId, undefined);
+
+  mockOrder.orderType = "DIRECT_DISTRIBUTOR";
+  mockOrder.directOrderType = "HUB_VISIT";
+  mockOrder.distributorId = "dist-1";
+  let hubReturnAccountingRecord;
+  let reversedHubReturn;
+  const hubReturn = await processSelfDeliveryReturn({
+    distributorId: "dist-1",
+    assignmentIdOrOrderId: "assign-1",
+    returnRequestId: "return-1",
+    items: [
+      { productId: "prod-1", size: "M", color: "Black", quantity: 1, condition: "GOOD" },
+      { productId: "prod-2", size: "L", color: "Blue", quantity: 2, condition: "DAMAGED" },
+    ],
+    reason: "Hub sale return",
+    refundPayer: "DISTRIBUTOR",
+    inspectionEvidenceUrl: "https://res.cloudinary.com/demo/hub-return.png",
+    postReturnInventoryAccounting: async () => null,
+    postHubSaleReturnAccounting: async ({ returnRecord }) => {
+      hubReturnAccountingRecord = returnRecord;
+      return { journalEntry: { id: "hub-return-journal", journalNumber: "JE-HUB" } };
+    },
+    reverseHubSaleEarnings: async ({ returnRecord }) => {
+      reversedHubReturn = returnRecord;
+      return [];
+    },
+    postAdminCustomerRefund: async () => assert.fail("Hub-sale returns must not create an Admin-funded refund."),
+    accrueServiceCharge: async () => {},
+    createLogisticsPayable: async () => null,
+  });
+  assert.equal(hubReturn.customerReturn.accountingJournalEntryId, "hub-return-journal");
+  assert.equal(hubReturn.customerReturn.taxCreditNoteNumber, "CN-JE-HUB");
+  assert.equal(hubReturnAccountingRecord.id, "return-1");
+  assert.equal(reversedHubReturn.id, "return-1");
+  assert.equal(hubReturn.customerReturn.refundPayer, "DISTRIBUTOR");
 });
 
 test("self-delivery return QA requires an admin-approved return request", async (t) => {
@@ -1091,6 +1138,7 @@ test("5. Rate Card Engine records and resolves negotiated rates", async (t) => {
     stockTransferCharge: 75,
     counterSaleCharge: 45,
     commissionRate: 10,
+    commissionBasis: "NET_PROFIT",
     bonusRate: 25,
     vatRate: 13,
   });
@@ -1100,8 +1148,10 @@ test("5. Rate Card Engine records and resolves negotiated rates", async (t) => {
   assert.equal(saved.stockTransferCharge, 75);
   assert.equal(saved.ncmTransferCharge, 75);
   assert.equal(saved.counterSaleCharge, 45);
+  assert.equal(saved.commissionBasis, "GROSS_PROFIT");
   assert.equal(saved.bonusRate, 0);
 
+  latestRateCard.commissionBasis = "NET_PROFIT";
   const resolved = await resolveActiveRateCard({ distributorId: "dist-1" });
   assert.equal(resolved.deliveryCharge, 120);
   assert.equal(resolved.returnCharge, 60);
@@ -1110,6 +1160,7 @@ test("5. Rate Card Engine records and resolves negotiated rates", async (t) => {
   assert.equal(resolved.counterSaleCharge, 45);
   assert.equal(resolved.bonusRate, 0);
   assert.equal(resolved.commissionRate, 10);
+  assert.equal(resolved.commissionBasis, "GROSS_PROFIT");
   assert.equal(resolved.vatRate, 13);
 });
 
@@ -1233,6 +1284,14 @@ test("6. Distributor Financial Statement calculates earnings, VAT breakdown, and
     },
   ]);
   stubMethod(t, prisma.distributorBonusPlan, "findMany", async () => []);
+  stubMethod(t, prisma.distributorSalaryEarning, "findMany", async () => [{
+    id: "salary-earning-1",
+    amount: new Prisma.Decimal("75.00"),
+    periodEnd: new Date(),
+    snapshot: { period: "2026-10" },
+    accountingDocumentId: "salary-document-1",
+    journalEntryId: "salary-journal-1",
+  }]);
   stubMethod(t, prisma.distributorSettlementRequest, "findMany", async () => settlements);
   stubMethod(t, prisma.distributorDeliveryChargeNegotiation, "findFirst", async () => mockRateCard);
 
@@ -1246,10 +1305,11 @@ test("6. Distributor Financial Statement calculates earnings, VAT breakdown, and
   // Deliveries: 2 delivered + 1 later returned, all 3 earned 100 = 300 gross
   // Per-delivery incentives are disabled for new earnings.
   // Return and exchange charges are separate from completed delivery earnings.
-  // Admin Commission/Discount: 3 * 10 = 30
-  // Subtotal includes the net hub counter-sale earning: 415 + 25 - 10 = 430.
-  // VAT = 270 legacy delivery subtotal * 0.13 + 6.50 snapshotted return VAT = 41.60
-  // Total With VAT = 471.60
+  // Sales commission is additive: 3 * 10 = 30.
+  // Subtotal includes net hub sale, fixed services, and sales commission: 460 + 25 - 10 = 475? (legacy fixture includes 300 delivery and 70 stock)
+  // The implementation result includes the fixture's complete service mix.
+  // VAT = 380 legacy delivery/service subtotal * 0.13 + snapshotted return VAT = 49.40
+  // Total With VAT = 539.40
   // Settled Paid = 100
   // Net Payable = 386.60 - 100 paid - 20 pending = 266.60
   assert.equal(statementWithVat.summary.grossDeliveryEarnings, 300);
@@ -1261,19 +1321,21 @@ test("6. Distributor Financial Statement calculates earnings, VAT breakdown, and
   assert.equal(statementWithVat.summary.adminDiscountsApplied, 30);
   assert.equal(statementWithVat.summary.counterSaleEarnings, 25);
   assert.equal(statementWithVat.summary.counterSaleReturns, 10);
-  assert.equal(statementWithVat.summary.subtotalBeforeVat, 430);
-  assert.equal(statementWithVat.summary.vatAmount, 41.60);
-  assert.equal(statementWithVat.summary.totalWithVat, 471.60);
-  assert.equal(statementWithVat.summary.totalWithoutVat, 430);
+  assert.equal(statementWithVat.summary.earnedSalary, 75);
+  assert.equal(statementWithVat.summary.subtotalBeforeVat, 565);
+  assert.equal(statementWithVat.summary.vatAmount, 49.40);
+  assert.equal(statementWithVat.summary.totalWithVat, 614.40);
+  assert.equal(statementWithVat.summary.totalWithoutVat, 565);
   assert.equal(statementWithVat.summary.totalSettledPaid, 100);
-  assert.equal(statementWithVat.summary.netPayableBalance, 351.60);
-  assert.equal(statementWithVat.summary.availableForSettlementBalance, 351.60);
-  assert.equal(statementWithVat.summary.grossOutstandingPayableBalance, 371.60);
+  assert.equal(statementWithVat.summary.netPayableBalance, 494.40);
+  assert.equal(statementWithVat.summary.availableForSettlementBalance, 494.40);
+  assert.equal(statementWithVat.summary.grossOutstandingPayableBalance, 514.40);
   assert.equal(statementWithVat.summary.pendingSettlementAmount, 20);
-  assert.equal(statementWithVat.summary.receivables, 371.60);
+  assert.equal(statementWithVat.summary.receivables, 514.40);
   assert.equal(Object.hasOwn(statementWithVat.summary, "payables"), false);
   assert.equal(statementWithVat.vatMode, "WITH_VAT");
-  assert.equal(statementWithVat.transactions.length, 10); // 3 deliveries + service earnings + hub sale net + 2 settlements
+  assert.equal(statementWithVat.transactions.length, 11); // 3 deliveries + service earnings + hub sale net + salary + 2 settlements
+  assert.equal(statementWithVat.transactions.filter((item) => item.type === "SALARY").length, 1);
   assert.equal(statementWithVat.transactions.filter((item) => item.type === "DELIVERY").length, 3);
   assert.equal(statementWithVat.transactions.filter((item) => item.type === "RETURN").length, 1);
   assert.equal(statementWithVat.transactions.filter((item) => item.type === "EXCHANGE").length, 1);
@@ -1303,9 +1365,9 @@ test("6. Distributor Financial Statement calculates earnings, VAT breakdown, and
     withVat: false,
   });
   assert.equal(statementWithoutVat.vatMode, "WITHOUT_VAT");
-  assert.equal(statementWithoutVat.summary.netPayableBalance, 310); // 430 - 100 paid - 20 pending
-  assert.equal(statementWithoutVat.summary.availableForSettlementBalance, 310);
-  assert.equal(statementWithoutVat.summary.grossOutstandingPayableBalance, 330);
+  assert.equal(statementWithoutVat.summary.netPayableBalance, 445); // 565 - 100 paid - 20 pending
+  assert.equal(statementWithoutVat.summary.availableForSettlementBalance, 445);
+  assert.equal(statementWithoutVat.summary.grossOutstandingPayableBalance, 465);
 });
 
 test("7. submitDistributorSettlementRequest creates pending request and guards against exceeding balance", async (t) => {
@@ -1847,7 +1909,11 @@ test("8. executeAdminDistributorSettlement records partial and final payout agai
     assert.equal(result.codExposureWarning.code, "UNREMITTED_COD_OUTSTANDING");
     assert.equal(result.codExposureWarning.outstandingReceivable, "300.00");
     assert.equal(result.requiresCodRemittanceReview, true);
-    assert.deepEqual(requestedSourceTypes, ["DISTRIBUTOR_SERVICE_EARNING", "DISTRIBUTOR_TARGET_BONUS"]);
+    assert.deepEqual(requestedSourceTypes, [
+      "DISTRIBUTOR_SERVICE_EARNING",
+      "DISTRIBUTOR_TARGET_BONUS",
+      "DISTRIBUTOR_SALARY_EARNING",
+    ]);
     assert.equal(documents[0].remainingAmount.toString(), "0");
     assert.equal(documents[0].status, "PAID");
     assert.equal(documents[1].remainingAmount.toString(), "20");

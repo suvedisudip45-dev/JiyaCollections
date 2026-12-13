@@ -254,7 +254,7 @@ const getCostLayerBalances = async (tx, inventorySkuId, locationId) => {
     ));
 };
 
-const getLayerBalancesAtLocation = async (tx, inventorySkuId, locationId) => {
+export const getLayerBalancesAtLocation = async (tx, inventorySkuId, locationId) => {
   const movements = await tx.inventoryLedgerEntry.findMany({
     where: {
       inventorySkuId,
@@ -520,6 +520,29 @@ export const normalizeReturnInspectionLines = (input, collectionLines) => {
     throw fail("Inspection contains a line that was not received.", "INVALID_RETURN_INSPECTION_LINES");
   }
   return normalized;
+};
+
+export const normalizeReturnDispositionLines = (input, inspectionLines) => {
+  if (!Array.isArray(input) || input.length !== inspectionLines.length || !inspectionLines.length) {
+    throw fail("Final disposition must account for every inspected quantity.", "INVALID_RETURN_DISPOSITION_LINES");
+  }
+  const inspectionLineById = new Map(inspectionLines.map((line) => [line.id, line]));
+  const seen = new Set();
+  return input.map((item) => {
+    const inspectionLineId = String(item?.inspectionLineId || "").trim();
+    const finalDisposition = String(item?.finalDisposition || "").trim().toUpperCase();
+    const inspectionLine = inspectionLineById.get(inspectionLineId);
+    if (
+      !inspectionLine ||
+      seen.has(inspectionLineId) ||
+      !["RESTOCKED", "REMAIN_QUARANTINED"].includes(finalDisposition) ||
+      (finalDisposition === "RESTOCKED" && inspectionLine.recommendedDisposition !== "RESTOCK_REVIEW")
+    ) {
+      throw fail("Only inspected restock-review lines may be released; every other line must remain quarantined.", "INVALID_RETURN_DISPOSITION_LINES");
+    }
+    seen.add(inspectionLineId);
+    return { inspectionLineId, finalDisposition };
+  }).sort((left, right) => left.inspectionLineId.localeCompare(right.inspectionLineId));
 };
 
 const holdReturnLine = async (tx, { stockReturn, line, holdLocation, actor, quantity }) => {
@@ -1682,4 +1705,180 @@ export const inspectDistributorStockReturnCollection = async ({
       replayed: true,
     };
   }
+};
+
+export const applyDistributorStockReturnDisposition = async ({
+  distributorId,
+  stockReturnId,
+  collectionId,
+  lines: rawLines,
+  idempotencyKey: rawIdempotencyKey,
+  actor,
+}) => {
+  if (!actor?.accountId) throw fail("An authenticated administrator is required.", "ADMIN_ACTOR_REQUIRED", 401);
+  const idempotencyKey = normalizeIdempotencyKey(rawIdempotencyKey, "DISTRIBUTOR_STOCK_RETURN_DISPOSITION");
+  const normalizedDistributorId = String(distributorId || "").trim();
+  const normalizedStockReturnId = String(stockReturnId || "").trim();
+  const normalizedCollectionId = String(collectionId || "").trim();
+  const findInspection = (client, where) => client.distributorStockReturnInspection.findUnique({
+    where,
+    include: {
+      lines: { orderBy: [{ collectionLineId: "asc" }, { recommendedDisposition: "asc" }] },
+      collection: {
+        include: {
+          lines: { include: { stockReturnLine: true } },
+          stockReturn: { include: RETURN_INCLUDE },
+        },
+      },
+    },
+  });
+  const priorByKey = await findInspection(prisma, { dispositionIdempotencyKey: idempotencyKey });
+  if (priorByKey) {
+    const lines = normalizeReturnDispositionLines(rawLines, priorByKey.lines);
+    const requestHash = createHash("sha256").update(JSON.stringify({
+      distributorId: normalizedDistributorId,
+      stockReturnId: normalizedStockReturnId,
+      collectionId: normalizedCollectionId,
+      lines,
+    })).digest("hex");
+    if (priorByKey.dispositionRequestHash !== requestHash) {
+      throw fail("Idempotency-Key was already used for a different return disposition.", "IDEMPOTENCY_CONFLICT", 409);
+    }
+    return {
+      stockReturn: priorByKey.collection.stockReturn,
+      collection: priorByKey.collection,
+      inspection: priorByKey,
+      replayed: true,
+    };
+  }
+
+  const result = await prisma.$transaction(async (tx) => {
+    const collection = await tx.distributorStockReturnCollection.findFirst({
+      where: {
+        id: normalizedCollectionId,
+        stockReturnId: normalizedStockReturnId,
+        stockReturn: { distributorId: normalizedDistributorId },
+      },
+      include: {
+        lines: { include: { stockReturnLine: true } },
+        inspection: { include: { lines: true } },
+        stockReturn: { include: RETURN_INCLUDE },
+      },
+    });
+    if (!collection) throw fail("Return collection not found.", "RETURN_COLLECTION_NOT_FOUND", 404);
+    if (collection.status !== "RECEIVED" || !collection.inspection) {
+      throw fail("A received and inspected collection is required before applying disposition.", "RETURN_INSPECTION_REQUIRED", 409);
+    }
+    const inspection = collection.inspection;
+    const lines = normalizeReturnDispositionLines(rawLines, inspection.lines);
+    const normalizedRequestHash = createHash("sha256").update(JSON.stringify({
+      distributorId: normalizedDistributorId,
+      stockReturnId: normalizedStockReturnId,
+      collectionId: normalizedCollectionId,
+      lines,
+    })).digest("hex");
+    if (inspection.dispositionAppliedAt) {
+      if (inspection.dispositionIdempotencyKey !== idempotencyKey || inspection.dispositionRequestHash !== normalizedRequestHash) {
+        throw fail("A final disposition has already been applied to this inspection.", "RETURN_DISPOSITION_ALREADY_APPLIED", 409);
+      }
+      return {
+        stockReturn: collection.stockReturn,
+        collection,
+        inspection,
+        replayed: true,
+      };
+    }
+    const adminHub = await ensureInventoryLocation(tx, {
+      kind: "ADMIN_HUB",
+      name: "Admin sellable inventory hub",
+    });
+    const returnReceipt = await ensureInventoryLocation(tx, {
+      kind: "RETURN_RECEIPT",
+      referenceId: normalizedStockReturnId,
+      name: `Received distributor return quarantine ${normalizedStockReturnId}`,
+    });
+    const collectionLineById = new Map(collection.lines.map((line) => [line.id, line]));
+    for (const disposition of lines) {
+      const inspectionLine = inspection.lines.find((line) => line.id === disposition.inspectionLineId);
+      if (disposition.finalDisposition === "RESTOCKED") {
+        const collectionLine = collectionLineById.get(inspectionLine.collectionLineId);
+        const inventorySkuId = collectionLine?.stockReturnLine?.inventorySkuId;
+        if (!inventorySkuId) throw fail("Inspected SKU is unavailable for disposition.", "RETURN_DISPOSITION_SKU_NOT_FOUND", 409);
+        const layerBalances = await getLayerBalancesAtLocation(tx, inventorySkuId, returnReceipt.id);
+        const allocations = planLayerRange(layerBalances, 0, inspectionLine.quantity);
+        for (const allocation of allocations) {
+          const layerKey = allocation.layer?.id || "uncosted";
+          await applyInventoryMovement(tx, {
+            inventorySkuId,
+            sourceLocationId: returnReceipt.id,
+            destinationLocationId: adminHub.id,
+            quantity: allocation.quantity,
+            movementType: "TRANSFER_RECEIPT",
+            inventoryOwner: "PLATFORM",
+            referenceType: "DISTRIBUTOR_STOCK_RETURN_DISPOSITION",
+            referenceId: inspection.id,
+            productionCostLayerId: allocation.layer?.id || null,
+            idempotencyKey: `return-disposition:${inspection.id}:${inspectionLine.id}:${layerKey}`,
+            actorId: actor.accountId,
+            actorRole: "ADMIN",
+            reason: `Admin released inspected distributor return ${normalizedStockReturnId} to sellable inventory.`,
+          });
+        }
+      }
+      await tx.distributorStockReturnInspectionLine.update({
+        where: { id: inspectionLine.id },
+        data: { finalDisposition: disposition.finalDisposition, dispositionAppliedAt: new Date() },
+      });
+    }
+    const appliedAt = new Date();
+    const updatedInspection = await tx.distributorStockReturnInspection.update({
+      where: { id: inspection.id },
+      data: {
+        dispositionIdempotencyKey: idempotencyKey,
+        dispositionRequestHash: normalizedRequestHash,
+        dispositionAppliedAt: appliedAt,
+        dispositionAppliedByAccountId: actor.accountId,
+      },
+      include: { lines: true },
+    });
+    await tx.distributorStockReturnEvent.create({
+      data: {
+        stockReturnId: normalizedStockReturnId,
+        action: "WAREHOUSE_DISPOSITION_APPLIED",
+        fromStatus: collection.stockReturn.status,
+        toStatus: collection.stockReturn.status,
+        actorAccountId: actor.accountId,
+        metadata: {
+          collectionId: normalizedCollectionId,
+          inspectionId: inspection.id,
+          lines,
+        },
+      },
+    });
+    await writeAudit(tx, actor, {
+      action: "DISTRIBUTOR_STOCK_RETURN_DISPOSITION_APPLIED",
+      entityType: "DistributorStockReturnCollection",
+      entityId: normalizedCollectionId,
+      beforeState: { dispositionAppliedAt: null },
+      afterState: {
+        dispositionAppliedAt: appliedAt,
+        lines,
+      },
+    });
+    const [stockReturn, updatedCollection] = await Promise.all([
+      tx.distributorStockReturn.findUnique({
+        where: { id: normalizedStockReturnId },
+        include: RETURN_INCLUDE,
+      }),
+      tx.distributorStockReturnCollection.findUnique({
+        where: { id: normalizedCollectionId },
+        include: {
+          lines: { include: { stockReturnLine: true } },
+          inspection: { include: { lines: true } },
+        },
+      }),
+    ]);
+    return { stockReturn, collection: updatedCollection, inspection: updatedInspection, replayed: false };
+  }, { isolationLevel: "Serializable" });
+  return result;
 };

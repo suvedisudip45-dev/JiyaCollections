@@ -1044,14 +1044,15 @@ const Product = () => {
                     <button
                       key={idx}
                       type="button"
+                      aria-pressed={isSelected}
                       onClick={() => handleSelectColor(colorName)}
-                      className={`group relative flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border transition-all duration-150 cursor-pointer ${
+                      className={`product-variant-option group relative flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold border transition-all duration-150 cursor-pointer ${
                         isSelected
                           ? "border-black bg-black text-white shadow-sm scale-105 ring-2 ring-black/10"
                           : isSoldOut
                           ? "border-stone-200 bg-stone-50 text-gray-400 opacity-60 hover:opacity-100"
                           : "border-stone-300 bg-white text-gray-800 hover:border-black hover:bg-stone-50"
-                      }`}
+                      } ${isSoldOut ? "product-variant-sold-out" : ""}`}
                       title={`${colorName}${isSoldOut ? " (Sold Out)" : ""}`}
                     >
                       {hex && (
@@ -1124,14 +1125,15 @@ const Product = () => {
                     <button
                       key={idx}
                       type="button"
+                      aria-pressed={isSelected}
                       onClick={() => handleSelectSize(sz)}
-                      className={`relative py-3 rounded-xl text-xs font-extrabold border-2 text-center transition-all duration-150 cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
+                      className={`product-variant-option relative py-3 rounded-xl text-xs font-extrabold border-2 text-center transition-all duration-150 cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
                         isSelected
                           ? "border-black bg-black text-white shadow-md ring-2 ring-black/10 scale-102"
                           : isSoldOut
                           ? "border-stone-200 bg-stone-100/60 text-gray-400 cursor-pointer hover:border-stone-300"
                           : "border-stone-200 bg-white text-gray-800 hover:border-black hover:bg-stone-50"
-                      }`}
+                      } ${isSoldOut ? "product-variant-sold-out" : ""}`}
                     >
                       <span className={isSoldOut && !isSelected ? "line-through text-gray-400" : ""}>
                         {sz}

@@ -21,42 +21,66 @@ const replaceMethods = (replacements) => {
   return () => {
     for (const [target, key, original] of originals.reverse()) target[key] = original;
   };
-
-  const originalNcmStatusHistoryCreateMany = prisma.ncmStatusHistory.createMany;
-  beforeEach(() => {
-    prisma.ncmStatusHistory.createMany = async () => ({ count: 1 });
-  });
-  afterEach(() => {
-    prisma.ncmStatusHistory.createMany = originalNcmStatusHistoryCreateMany;
-  });
-
-  test("distributor return listing includes historical NCM records owned by the original delivery", async (t) => {
-    let capturedWhere;
-    const originalAssignmentFindMany = prisma.orderAssignment.findMany;
-    const originalDeliveryFindMany = prisma.deliveryOrder.findMany;
-    const originalReturnFindMany = prisma.customerReturn.findMany;
-    prisma.orderAssignment.findMany = async () => [{ orderId: "order-legacy-return" }];
-    prisma.deliveryOrder.findMany = async () => [{ orderId: "order-legacy-return-2" }];
-    prisma.customerReturn.findMany = async ({ where }) => {
-      capturedWhere = where;
-      return [{ id: "return-legacy", deliveryRoute: "NCM", ncmReturnOrderId: 8101 }];
-    };
-    t.after(() => {
-      prisma.orderAssignment.findMany = originalAssignmentFindMany;
-      prisma.deliveryOrder.findMany = originalDeliveryFindMany;
-      prisma.customerReturn.findMany = originalReturnFindMany;
-    });
-
-    const records = await listManufacturerCustomerReturns({ distributorId: "dist-1" });
-
-    assert.equal(records.length, 1);
-    assert.deepEqual(capturedWhere.OR[1].OR, [
-      { distributorId: "dist-1" },
-      { orderId: { in: ["order-legacy-return", "order-legacy-return-2"] } },
-    ]);
-    assert.deepEqual(capturedWhere.OR[1].ncmReturnOrderId, { not: null });
-  });
 };
+
+const originalNcmStatusHistoryCreateMany = prisma.ncmStatusHistory.createMany;
+beforeEach(() => {
+  prisma.ncmStatusHistory.createMany = async () => ({ count: 1 });
+});
+afterEach(() => {
+  prisma.ncmStatusHistory.createMany = originalNcmStatusHistoryCreateMany;
+});
+
+test("distributor return listing includes historical NCM records owned by the original delivery", async (t) => {
+  let capturedWhere;
+  const originalAssignmentFindMany = prisma.orderAssignment.findMany;
+  const originalDeliveryFindMany = prisma.deliveryOrder.findMany;
+  const originalReturnFindMany = prisma.customerReturn.findMany;
+  prisma.orderAssignment.findMany = async () => [{ orderId: "order-legacy-return" }];
+  prisma.deliveryOrder.findMany = async () => [{ orderId: "order-legacy-return-2" }];
+  prisma.customerReturn.findMany = async ({ where }) => {
+    capturedWhere = where;
+    return [{ id: "return-legacy", deliveryRoute: "NCM", ncmReturnOrderId: 8101 }];
+  };
+  t.after(() => {
+    prisma.orderAssignment.findMany = originalAssignmentFindMany;
+    prisma.deliveryOrder.findMany = originalDeliveryFindMany;
+    prisma.customerReturn.findMany = originalReturnFindMany;
+  });
+
+  const records = await listManufacturerCustomerReturns({ distributorId: "dist-1" });
+
+  assert.equal(records.length, 1);
+  assert.deepEqual(capturedWhere.OR[1].OR, [
+    { distributorId: "dist-1" },
+    { orderId: { in: ["order-legacy-return", "order-legacy-return-2"] } },
+  ]);
+  assert.deepEqual(capturedWhere.OR[1].ncmReturnOrderId, { not: null });
+});
+
+test("distributor hub return listing serializes sale time for deadline display", async (t) => {
+  const restore = replaceMethods([
+    [prisma.orderAssignment, "findMany", async () => [{ orderId: "hub-order-1" }]],
+    [prisma.deliveryOrder, "findMany", async () => []],
+    [prisma.customerReturn, "findMany", async () => [{
+      id: "hub-return-1",
+      orderId: "hub-order-1",
+    }]],
+    [prisma.order, "findMany", async () => [{
+      id: "hub-order-1",
+      orderType: "DIRECT_DISTRIBUTOR",
+      directOrderType: "HUB_VISIT",
+      date: BigInt(1767261600000),
+      hubSaleReturnWindowDaysSnapshot: 7,
+    }]],
+  ]);
+  t.after(restore);
+
+  const [record] = await listManufacturerCustomerReturns({ distributorId: "dist-1" });
+
+  assert.equal(record.order.date, "1767261600000");
+  assert.equal(record.order.hubSaleReturnWindowDaysSnapshot, 7);
+});
 
 const createTransaction = (initialReturn, initialAttempt = null) => {
   let current = { ...initialReturn };

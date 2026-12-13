@@ -74,11 +74,12 @@ single warehouse-style view.
 
 The detail API is mounted at `/api/admin/distributors`. Profile, login history,
 inventory, returns, exchanges, finance summary, paginated finance transactions,
-paginated settlement requests, and COD remittance reviews have distinct
-endpoints and `distributor:admin_*` permissions; remittance verification also
-requires `finance:receivable_collect`. Every detail endpoint requires the
+paginated settlement requests, and distributor remittance reviews have distinct
+endpoints and `distributor:admin_*` permissions; distributor-remittance
+verification also requires `finance:receivable_collect`. Every detail endpoint requires the
 `ADMIN` role. The distributor
-profile editor reuses the existing audited application-profile update flow,
+profile editor uses the audited `PUT /api/admin/distributor-applications/:id/profile`
+application-profile update flow,
 while delivery, return, stock-transfer, commission, and VAT values reuse the
 approved distributor rate-card workflow. Per-unit stock-transfer compensation
 is accrued as a separate payable after each product unit is successfully
@@ -86,7 +87,16 @@ delivered by NCM, self-delivery, phone order, or hub sale. It is additional to
 channel-specific delivery or counter-sale compensation and is not the NCM
 carrier fee.
 Monthly target bonuses are configured separately and apply to completed
-distributor deliveries after the month closes.
+distributor deliveries after the month closes. The Admin distributor profile
+also controls `hubSaleReturnWindowDays` from 0 to 365 days (default 7; zero
+disables hub-sale returns). Each walk-in sale snapshots this setting. Admin
+approval does not extend the window: the distributor must physically receive
+the product by the sale's inclusive deadline. The migration backfills existing
+hub sales with the seven-day default so later setting changes do not rewrite
+their return deadline. An accepted hub return credits the company receivable
+from the distributor and reverses the remaining counter-sale and stock-transfer
+compensation for that sale in full; the distributor refunds the customer, with
+no separate company reimbursement.
 
 The Inventory section supports a separate distributor-stock-return
 authorization workflow. `GET /:id/stock-returns` lists requests;
@@ -111,9 +121,13 @@ warehouse condition assessment at
 `POST /:id/stock-returns/:returnId/collections/:collectionId/inspection`.
 Restock, repair, sale, donation, disposal, and unresolved values are proposed
 review routes only; inspection does not move stock or authorize the action.
-Received units remain quarantined. These steps do not post an impairment,
-donation, disposal, sale, or GL journal. Inventory remains platform/admin-owned
-throughout; these movements record custody only. Production cost layers are
+After inspection, Admin can separately submit
+`POST /:id/stock-returns/:returnId/collections/:collectionId/disposition`.
+Only quantities marked `RESTOCK_REVIEW` can be released to sellable Admin Hub
+inventory; all other dispositions remain quarantined. This inventory transfer
+does not post impairment, donation, disposal, sale, or a GL journal. Inventory
+remains platform/admin-owned throughout; these movements record custody only.
+Production cost layers are
 the carrying-cost source where available. Do not assign new inventory cost
 when a later cash payment settles an already-recognized manufacturer payable;
 generic Treasury outflows post to expense/drawings and do not update cost
@@ -128,6 +142,46 @@ Each note is idempotent and appended with the admin actor and timestamp. This
 only moves `OPEN` discrepancies to `UNDER_REVIEW`; it cannot close the case,
 assign financial responsibility, adjust stock, or post a journal. The CSV
 audit export includes each investigation record.
+
+Admins can review recorded distributor cycle counts at
+`GET /api/admin/distributors/:id/cycle-counts` and approve or reject one at
+`POST /api/admin/distributors/:id/cycle-counts/:countId/review`. Approval
+rechecks the on-hand snapshot and posts ledger `ADJUSTMENT` movements; if stock
+changed since counting, approval is rejected and a fresh count is required.
+It does not infer a financial liability or journal.
+
+For damaged returned goods held at a distributor, the Inventory tab lists
+unreserved quantities and pickup history. Admin schedules a pickup at
+`POST /api/admin/distributors/:id/damaged-goods-collections`; scheduled
+quantities are reserved against other scheduled pickups. After physical
+handover, Admin records actual quantities and HTTPS evidence at
+`POST /api/admin/distributors/:id/damaged-goods-collections/:collectionId/collect`.
+Only collected units move from the distributor's damaged location into a
+pickup-specific return-quarantine location. A partial pickup releases the
+uncollected balance for a later schedule; it does not mark those goods as
+collected or dispose of them.
+
+Admin can record a distributor store sale from the distributor Inventory tab
+using `POST /api/admin/distributors/:id/store-sales` (`order:control`). It
+consumes that distributor's available platform-owned stock and uses the
+existing hub-sale receivable and commission workflow. The distributor collects
+and holds the walk-in customer's tender; Admin does not collect it. Customer
+tender evidence is optional, but the distributor's company receivable remains
+recorded and must be settled.
+
+Admin adjudication is separate from the investigation-note action. Use
+`GET /api/admin/distributors/:id/damage-loss-cases` to review eligible
+discrepancies and prior decisions, then submit an idempotent decision to
+`POST /api/admin/distributors/:id/damage-loss-cases/:discrepancyId/review`.
+Company compensation requires `finance:payable_settle` and creates a payable
+bill plus a damage-loss expense journal. Distributor liability requires
+`finance:receivable_collect` and creates a receivable invoice plus a recovery
+journal. Both financial decisions require evidence. A non-financial resolution
+or rejection is also retained with the Admin rationale. The new distributor
+damage/loss receivable is tracked in control 1195; distributor payables remain
+in control 2190. This workflow does not automatically offset earnings or
+deposits; any later net settlement must use explicit set-off authority.
+
 Routine, non-tax storage or handling outflows can be entered in Finance >
 Treasury Cash as `Direct Operating Expense`; include the stock-return ID in
 the optional Stock return ID field to link the cash transaction to that return.
@@ -144,7 +198,7 @@ Inventory totals include current on-hand and available units and estimate
 retail/cost value from current product prices. These estimates are not a
 historical cost-layer valuation. The Finance tab shows the distributor's NPR
 accounting-party subledger: gross open receivables, gross open payables, the
-signed net due to/from the company, and pending COD remittance review. It
+signed net due to/from the company, and pending distributor remittance review. It
 itemizes open accounting documents on both sides, including COD, verified
 refunds, service earnings, delivery charges, incentives, and bonuses. The net
 position is derived from remaining document balances and allocations, not a
@@ -161,9 +215,10 @@ valid snapshot use order amount plus delivery fee. If either notification
 setting is disabled, the distributor must explicitly confirm that the full COD
 amount was collected; the cash event is recorded as pending verification, not
 as OTP verified. Delivery and the distributor COD receivable are still
-recorded, but this does not mark the company as having received cash. In the Distributor
-Finance dashboard, submit COD remittances with
-the transfer reference and a JPG/PNG image of the transfer evidence. Admins
+recorded, but this does not mark the company as having received cash. In the
+Distributor Finance dashboard, submit remittances against verified COD
+collections or open hub-sale receivables, with the transfer reference and proof.
+Admins
 review the evidence in the distributor detail Finance tab, select the receiving
 NPR treasury account, and verify or reject the batch. Verification posts
 company cash, clears the distributor receivable, and records the allocation
@@ -195,7 +250,7 @@ agreement reference and explicit Admin confirmation; gross receivable/payable
 documents remain separately visible and allocations identify cash versus
 offset applications. One balanced journal, Treasury movement, document
 allocations, settlement record, and audit event are committed in a serializable
-transaction. Pending COD remittance reviews and older pending settlement
+transaction. Pending distributor remittance reviews and older pending settlement
 requests must be resolved first to prevent double settlement. Legacy refund
 offset and payout workflows remain available for historical records and
 pending items. Return/exchange logistics payables still recorded only in the
@@ -510,10 +565,11 @@ Shipment states additionally cover booking, dispatch, delivery, discrepancy,
 loss, and cancellation outcomes; exact strings are in the Prisma schema and
 transfer service.
 
-NCM booking follows NCM's documented order-creation contract and omits the
-optional `vref_id` (the full internal transfer ID exceeds NCM's accepted length).
-The confirmed NCM order ID is stored in the dedicated shipment field and mirrored
-to the compatibility external reference. Booking acceptance sets `BOOKED` but
+NCM booking follows NCM's documented order-creation contract and sends a hashed
+13-character `vref_id` derived from the stock transfer ID. Admin-to-distributor
+shipments use an `A...ST` vendor reference prefix; manufacturer/distributor
+shipments use `S...ST`. The confirmed NCM order ID is stored in the dedicated
+shipment field and mirrored to the compatibility external reference. Booking acceptance sets `BOOKED` but
 does not move stock: factory quantity, reservations, and cost layers remain
 reserved until the first pickup/custody webhook. That event atomically moves
 stock to transit exactly once. Carrier delivery is a separate NCM status; the
@@ -523,7 +579,10 @@ quantities through the receipt workflow.
 Manufacturer and distributor shipment views show database-persisted NCM events
 and do not poll the carrier. Only admins can explicitly reconcile using
 `POST /api/stock-transfers/admin/shipments/:shipmentId/ncm-sync`; this can also
-recover a missed pickup event. Only the manufacturer that booked the shipment
+recover a missed pickup event. Reconciliation reads order detail and status
+independently, so a status endpoint failure does not discard a successful detail
+read and vice versa; when both fail, it retains the last saved carrier state.
+Only the manufacturer that booked the shipment
 can request an NCM return through
 `POST /api/stock-transfers/manufacturer/shipments/:shipmentId/ncm-return`.
 A carrier return request/status does not confirm that goods have physically
@@ -723,12 +782,32 @@ saving, and dispatch remains blocked until all checks have been saved as passed.
 3. For damaged quantities, `damageType` must be one of `STITCH_DAMAGE`,
    `DELIVERY_DAMAGE`, or `OTHER_DAMAGE`. Evidence accepts up to 10 HTTP(S) URLs
    per line.
+   Before receipt persistence, the route verifies server-resolved canonical
+   dispatch evidence, the exact outstanding quantity, the transfer/distributor
+   destination, and the receipt replay hash. It does not accept a
+   client-supplied destination or proceed without the matching dispatch
+   movement. Put-away confirmation, rejected/excess disposition persistence,
+   and reversal remain separate unreleased workflows.
 4. Good goods move from `IN_TRANSIT` to the distributor location as
    `TRANSFER_RECEIPT`; damaged goods move to a `DAMAGED` location as `DAMAGE`;
    missing goods are booked to a `LOST` location as `LOSS`.
+   Each receipt line records the confirmed put-away quantity, bounded by its
+   accepted good units. If omitted, put-away defaults to the full accepted
+   quantity. Put-away confirmation does not create a second stock movement or
+   increase the balance again; the receipt-line timestamp records the
+   operational confirmation. Put-away UI and generic warehouse put-away are
+   separate follow-up work.
 5. Damage/missing receipt details create `InventoryDiscrepancy` records.
    Receipt idempotency keys are bound to a request hash, so reusing a key for
    different details is rejected.
+6. Admins with `transfer:admin_review` may submit an evidence-backed correction
+   at `POST /api/stock-transfers/admin/shipments/:shipmentId/receipts/:receiptId/correct`.
+   A correction preserves the original receipt, marks it `CORRECTED`, creates a
+   separate linked correction receipt, and posts exact reversal/re-post inventory
+   movements in the same transaction. Reusing the correction idempotency key
+   requires the same reason, evidence, and corrected line quantities. Accounting
+   journals, open discrepancy decisions, and isolated-database concurrency remain
+   separate follow-up controls.
 6. The transfer/shipment becomes received, partially received, or discrepancy
    state based on dispatched and accounted quantities and open damage/missing
    quantities. Further partial receipts can be submitted for the remaining
@@ -791,6 +870,8 @@ availability checks and approval workflow are unchanged.
 | `GET /admin/inventory-ledger` | Admin | `ADMIN` role and `inventory:ledger_read` | Read ledger entries. |
 | `GET /admin/inventory-ledger/options` | Admin | `ADMIN` role and `inventory:ledger_read` | Read ledger filters/options. |
 | `GET /admin/inventory-ledger/reconciliation` | Admin | `ADMIN` role and `inventory:ledger_read` | Compare balances with ledger for reconciliation. |
+| `GET /admin/inventory-ledger/product-projection-reconciliation` | Admin | `ADMIN` role and `inventory:ledger_read` | Read a bounded catalog-total/variant projection comparison against active distributor availability; no stock is changed. |
+| `GET /admin/inventory-ledger/manufacturer-factory-reconciliation` | Admin | `ADMIN` role and `inventory:ledger_read` | Read a bounded comparison of paged legacy manufacturer on-hand quantities with matching factory ledger balances; reservation counters are not compared, and no stock is changed. |
 
 ## 5. Manufacturer production and customer-order fulfillment
 
@@ -890,11 +971,13 @@ transfer flow:
      NCM status/detail endpoints. The webhook is acknowledged only after the
      event and status update are persisted.
 9. Negotiated Charge & Rate Card Engine:
-   - Admin controls distributor self-delivery/phone-delivery compensation, hub counter-sale compensation, per-product stock-transfer compensation, and return service charges through `POST /api/admin/distributor-rates`. Stock-transfer compensation is paid per product unit only after successful delivery through NCM, self-delivery, phone order, or hub sale, and is additive to the channel-specific compensation. Phone-order compensation is earned when delivery completes; hub counter-sale compensation is earned when the walk-in sale completes. New delivery earnings do not include a per-delivery incentive; previously posted earning snapshots remain unchanged.
+   - Admin controls distributor self-delivery/phone-delivery compensation, hub counter-sale compensation, per-product stock-transfer compensation, commission basis/rate, and return service charges through `POST /api/admin/distributor-rates`. Commission is based on net product sales or gross profit (net product sales less delivered-unit COGS, excluding operating overhead); gross-profit commission is floored at zero and fails closed if auditable COGS is unavailable. New active rate cards use `GROSS_PROFIT`; active legacy `NET_PROFIT` cards are migrated, while historical earning snapshots are preserved. Stock-transfer compensation is paid per product unit only after successful delivery through NCM, self-delivery, phone order, or hub sale, and is additive to the channel-specific compensation. Phone-order compensation is earned when delivery completes; hub counter-sale compensation is earned when the walk-in sale completes. New delivery earnings do not include a per-delivery incentive; previously posted earning snapshots remain unchanged.
    - Admin configures additive monthly completed-self-delivery bonus tiers through `POST /api/admin/distributor-rates/bonus-plans`. Only full Kathmandu-time calendar months covered by the plan qualify. Each reached tier adds its configured amount, and closed periods are accrued idempotently when a distributor requests settlement.
    - Active rate cards can be queried by distributors via `GET /api/distributor/rates`.
 10. Distributor Financial Dashboard & Accounting:
-   - `GET /api/distributor/finance/statement`: Itemized self-delivery, phone-delivery, stock-transfer, hub counter-sale, return, and exchange earnings, historical incentive amounts (if any), monthly target bonus progress/accruals, deductions, VAT, and balances. Stock-transfer compensation snapshots delivered unit counts and per-unit rates; historical NCM-only earnings display in the same category. A later merchandise return does not reverse a completed delivery earning. A verified return of a hub counter sale reverses the counter-sale earning proportionally to the returned merchandise value; a payable credit note offsets open service-earning bills and any unapplied credit remains in the subledger for future service-earning documents. The Rate Card return charge is an additional distributor earning, and a completed distributor exchange settlement is included in the distributor's net settlement. The separately configured company-paid return logistics settlement remains its own payable. New service charges and return reversals use immutable `DistributorServiceEarning` snapshots.
+   - `GET /api/distributor/finance/statement`: Itemized self-delivery, phone-delivery, stock-transfer, hub counter-sale, return, and exchange earnings, historical incentive amounts (if any), monthly target bonus progress/accruals, deductions, VAT, and balances. The dashboard uses the API's current VAT-rate metadata for labels and decimal-safe formatting for amounts. Stock-transfer compensation snapshots delivered unit counts and per-unit rates; historical NCM-only earnings display in the same category. A later merchandise return does not reverse a completed delivery earning. An accepted hub-sale return reverses the remaining counter-sale and stock-transfer earnings for that sale in full; payable credit notes offset open service-earning bills, and any unapplied credit remains in the subledger for future service-earning documents. The Rate Card return charge is an additional distributor earning, and a completed distributor exchange settlement is included in the distributor's net settlement. The separately configured company-paid return logistics settlement remains its own payable. New service charges and return reversals use immutable `DistributorServiceEarning` snapshots.
+   - Self-delivery supports item-quantity selection for partial fulfillment. Every successful attempt records its delivered SKUs, attempt COD, freight allocation, cost snapshot, invoice, and commission separately; remaining units stay eligible for another attempt. Attempt COD OTPs are bound to the selected quantities and amount. The fixed delivery compensation is earned once per assignment, while stock-transfer compensation follows successfully delivered units.
+   - Admin can review `GET /api/admin/distributors/:id/finance/earning-reconciliation` for a bounded, read-only report of missing completed-delivery earnings, missing attempt earnings/history, snapshot/component drift, payable-document mismatches, and invalid journals. It does not repair or rewrite posted accounting records. The `20261214130000_distributor_delivery_attempts` schema migration is required for attempt persistence; verify deployment state before use.
    - Admin issues a partial or full net-settlement request from the distributor profile after reviewing the open receivable/payable position. Distributors cannot initiate a settlement or submit unsolicited remittance evidence.
    - For `COMPANY_COLLECTS` requests, the distributor submits the bank/wallet reference and proof against the issued request; Admin verifies it and the settlement is then posted. For `COMPANY_PAYS`, Admin records the completed payout and proof; the distributor acknowledges receipt. A request is not an accounting settlement until the corresponding transfer is verified/recorded.
    - Before creating a new request, missing delivery earnings are accrued from completed self-delivery assignments using the rate card effective at delivery; missing return charges are accrued from completed returns. Older requests without accounting documents remain reconciliation-required: Admin can explicitly backfill only earnings supported by completed delivery/return records, then link the resulting documents. No payable is created from a requested amount alone.
@@ -932,7 +1015,7 @@ Relevant endpoints:
 | `POST /api/returns/exchange/admin/:id/payment-review` | Admin | `exchange:admin_review` | Verify or reject distributor-submitted exchange price-difference evidence. |
 | `POST /api/delivery/admin/assignment/:id/ncm` | Admin | `assignment:admin_list` | Enter/validate package details and request NCM delivery for an assigned order. |
 | `POST /webhooks/webhook/ncm` | NCM | Webhook secret verification when configured | Persist and apply NCM carrier status updates before acknowledging the webhook. |
-| `POST /api/admin/distributor-rates` | Admin | `distributor:admin_review` | Set effective-dated delivery/return charges, commission deduction, and VAT terms; no new per-delivery incentive is recorded. |
+| `POST /api/admin/distributor-rates` | Admin | `distributor:admin_review` | Set effective-dated delivery/return charges, net-sales or gross-profit commission, and VAT terms; no new per-delivery incentive is recorded. |
 | `GET /api/admin/distributor-rates` | Admin | `distributor:admin_list` | List negotiated rate cards. |
 | `POST /api/admin/distributor-rates/bonus-plans` | Admin | `distributor:admin_review` | Create a monthly completed-self-delivery target plan with incremental bonus tiers. |
 | `GET /api/admin/distributor-rates/bonus-plans` | Admin | `distributor:admin_list` | List monthly target bonus plans, optionally filtered by distributor. |
@@ -940,9 +1023,9 @@ Relevant endpoints:
 | `DELETE /api/admin/distributor-rates/:id` | Admin | `distributor:admin_review` | Close an approved rate card without deleting its history. |
 | `GET /api/distributor/rates` | Distributor | `distributor:profile_read` | View active negotiated rate card terms. |
 | `GET /api/distributor/finance/statement` | Distributor | `distributor:profile_read` | View itemized earnings, bonuses, deductions, and VAT breakdown (toggleable). |
-| `GET /api/distributor/finance/remittances` | Distributor | `distributor:profile_read` | View COD remittances, unified gross/net subledger balances, open documents, and settlement history. |
+| `GET /api/distributor/finance/remittances` | Distributor | `distributor:profile_read` | View distributor remittances, unified gross/net subledger balances, open documents, and settlement history. |
 | `GET /api/admin/distributors/settlement-positions` | Admin | `finance:payables_read` | View paginated distributor-wise open receivable/payable/net balances and company-wide gross/per-distributor net totals. |
-| `POST /api/admin/distributors/:id/finance/settlements` | Admin | `finance:receivable_collect` and `finance:payable_settle` | Issue an idempotent partial/full request for the distributor's current net balance; does not post an accounting settlement. |
+| `POST /api/admin/distributors/:id/finance/settlements` | Admin | `finance:receivable_collect` and `finance:payable_settle` | Issue an idempotent partial/full request for the distributor's current net balance; snapshots cash and set-off allocations by source document for later posting. |
 | `POST /api/distributor/finance/settlement-requests/:requestId/evidence` | Distributor | `distributor:profile_read` | Submit transfer reference and evidence for an open company-collection request issued by Admin. |
 | `POST /api/distributor/finance/settlement-requests/:requestId/acknowledge` | Distributor | `distributor:profile_read` | Acknowledge receipt of a company payout after Admin records the transfer and evidence. |
 | `POST /api/admin/distributors/:id/finance/settlement-requests/:requestId/review` | Admin | `finance:receivable_collect` | Verify or reject distributor-submitted evidence for a company-collection request. |

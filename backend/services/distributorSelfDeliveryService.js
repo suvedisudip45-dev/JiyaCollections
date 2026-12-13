@@ -4,6 +4,7 @@ import { prisma } from "../config/db.js";
 import { recordSystemAudit } from "./auditService.js";
 import { enqueueDeliveredSaleAccounting } from "./accountingOutboxService.js";
 import { consumeDistributorOrderInventory } from "./distributorOrderInventoryService.js";
+import { recordDistributorDeliveryAttempt } from "./distributorDeliveryAttemptService.js";
 import { isDistributorLocalDeliveryEligible } from "./deliveryLocationService.js";
 import { resolveActiveRateCard } from "./distributorRateCardService.js";
 import { cancelUnfulfilledMarketingCardGiftForReturn } from "./giftService.js";
@@ -12,12 +13,20 @@ import {
   accrueDistributorDeliveryEarning,
   accrueDistributorStockTransferEarning,
   accrueDistributorServiceCharge,
+  reverseDistributorHubSaleEarnings,
 } from "./distributorServiceEarningService.js";
+import {
+  assertHubSaleReturnWithinWindow,
+  isDistributorHubSale,
+} from "./distributorHubSaleReturnPolicy.js";
 import {
   createReturnExchangeSettlementPayable,
   postReturnExchangeSettlementAccounting,
 } from "./returnExchangeSettlementService.js";
-import { postDistributorReturnInventoryAccounting } from "./accountingPostingEngine.js";
+import {
+  postDistributorHubSaleReturnAccounting,
+  postDistributorReturnInventoryAccounting,
+} from "./accountingPostingEngine.js";
 import { createCustomerOrderNotification } from "./portalNotificationService.js";
 import {
   formatCollectionAmount,
@@ -145,6 +154,8 @@ const SELF_DELIVERY_STATUSES = [
   "Customer Not Found",
   "undelivered",
   "Undelivered",
+  "partially_delivered",
+  "Partially Delivered",
   "delivered",
   "Delivered",
   "returned",
@@ -228,7 +239,7 @@ export const validateSelfDeliveryTransition = (currentStatus, targetStatus) => {
   }
 
   if (target === "on_the_way" || target === "on the way" || target === "out_for_delivery") {
-    if (current === "dispatched" || current === "on_the_way" || current === "on the way" || current === "customer_not_found" || current === "undelivered") {
+    if (current === "dispatched" || current === "on_the_way" || current === "on the way" || current === "customer_not_found" || current === "undelivered" || current === "partially_delivered") {
       return { valid: true, canonicalStatus: "On the Way", internalStatus: "on_the_way" };
     }
     return {
@@ -238,7 +249,7 @@ export const validateSelfDeliveryTransition = (currentStatus, targetStatus) => {
   }
 
   if (target === "customer_not_found" || target === "customer not found" || target === "undelivered" || target === "failed") {
-    if (current === "on_the_way" || current === "on the way" || current === "dispatched" || current === "customer_not_found" || current === "undelivered") {
+    if (current === "on_the_way" || current === "on the way" || current === "dispatched" || current === "customer_not_found" || current === "undelivered" || current === "partially_delivered") {
       return { valid: true, canonicalStatus: "Customer Not Found", internalStatus: "customer_not_found" };
     }
     return {
@@ -248,7 +259,7 @@ export const validateSelfDeliveryTransition = (currentStatus, targetStatus) => {
   }
 
   if (target === "delivered") {
-    if (current === "on_the_way" || current === "on the way" || current === "dispatched" || current === "customer_not_found" || current === "undelivered" || current === "delivered") {
+    if (current === "on_the_way" || current === "on the way" || current === "dispatched" || current === "customer_not_found" || current === "undelivered" || current === "partially_delivered" || current === "delivered") {
       return { valid: true, canonicalStatus: "Delivered", internalStatus: "delivered" };
     }
     return {
@@ -290,6 +301,7 @@ export const listAssignedDistributorOrders = async ({
     else if (norm === "dispatched") where.status = { in: ["dispatched", "Dispatched"] };
     else if (norm === "on_the_way" || norm === "on the way") where.status = { in: ["on_the_way", "On the Way", "out_for_delivery"] };
     else if (norm === "delivered") where.status = { in: ["delivered", "Delivered"] };
+    else if (norm === "partially_delivered" || norm === "partial") where.status = { in: ["partially_delivered", "Partially Delivered"] };
     else if (norm === "customer_not_found" || norm === "undelivered" || norm === "customer not found") where.status = { in: ["customer_not_found", "Customer Not Found", "undelivered", "Undelivered"] };
     else if (norm === "returned") where.status = { in: ["returned", "Returned", "return_requested"] };
     else where.status = status;
@@ -331,9 +343,37 @@ export const listAssignedDistributorOrders = async ({
     },
   });
   const orderMap = new Map(orders.map((o) => [o.id, o]));
+  const hasPartialDelivery = pageAssignments.some((assignment) =>
+    normalize(assignment.status) === "partially_delivered");
+  const attemptRows = hasPartialDelivery && client.distributorDeliveryFulfillmentAttempt?.findMany
+    ? await client.distributorDeliveryFulfillmentAttempt.findMany({
+        where: { assignmentId: { in: pageAssignments.map((assignment) => assignment.id) } },
+        orderBy: [{ assignmentId: "asc" }, { attemptNumber: "asc" }],
+      })
+    : [];
+  const attemptsByAssignment = new Map();
+  for (const attempt of attemptRows) {
+    const list = attemptsByAssignment.get(attempt.assignmentId) || [];
+    list.push(attempt);
+    attemptsByAssignment.set(attempt.assignmentId, list);
+  }
 
   const enriched = pageAssignments.map((assignment) => {
     const order = orderMap.get(assignment.orderId);
+    const orderItems = order ? parseJSON(order.items, []) : [];
+    const completedBySku = new Map();
+    for (const attempt of attemptsByAssignment.get(assignment.id) || []) {
+      for (const deliveredItem of parseJSON(attempt.deliveredItems, [])) {
+        const key = `${String(deliveredItem.productId || "")}|${normalizeSkuKey(deliveredItem.size)}|${normalizeSkuKey(deliveredItem.color)}`;
+        completedBySku.set(key, (completedBySku.get(key) || 0) + Number(deliveredItem.quantity || 0));
+      }
+    }
+    const remainingItems = orderItems.flatMap((item) => {
+      const productId = String(item.productId || item._id || item.id || "");
+      const key = `${productId}|${normalizeSkuKey(item.size)}|${normalizeSkuKey(item.color)}`;
+      const remainingQuantity = Number(item.quantity ?? item.qty ?? 1) - (completedBySku.get(key) || 0);
+      return remainingQuantity > 0 ? [{ ...item, productId, quantity: remainingQuantity }] : [];
+    });
     return {
       assignmentId: assignment.id,
       orderId: assignment.orderId,
@@ -347,6 +387,8 @@ export const listAssignedDistributorOrders = async ({
       returnedAt: assignment.returnedAt,
       notes: parseJSON(assignment.notes, assignment.notes),
       onHold: normalize(assignment.status) === "on_hold" && parseJSON(assignment.notes, {}).deliveryOnHold === true,
+      deliveryAttempts: attemptsByAssignment.get(assignment.id) || [],
+      remainingItems,
       order: order
         ? {
             id: order.id,
@@ -361,7 +403,7 @@ export const listAssignedDistributorOrders = async ({
             payment: order.payment,
             date: order.date ? String(order.date) : null,
             address: parseJSON(order.address, {}),
-            items: parseJSON(order.items, []),
+            items: orderItems,
             assignedGift: order.assignedGift || null,
           }
         : null,
@@ -466,7 +508,6 @@ export const markDistributorSelfDeliveryReady = async ({
         },
       });
     }
-
     const assignmentNotes = parseJSON(assignment.notes, {});
     const claimed = await tx.orderAssignment.updateMany({
       where: {
@@ -540,6 +581,8 @@ export const updateSelfDeliveryStatus = async ({
   otpCode = null,
   collectionAmount = null,
   collectionConfirmed = false,
+  deliveredItems = null,
+  idempotencyKey = null,
   paymentMethod = "CASH",
   deliveryContext = null,
   notificationConfig,
@@ -553,6 +596,24 @@ export const updateSelfDeliveryStatus = async ({
   if (!distributorId) throw fail("Distributor ID is required.", 400);
   if (!assignmentIdOrOrderId) throw fail("Order or Assignment ID is required.", 400);
   if (!status) throw fail("Target status is required.", 400);
+  if (normalize(status) === "delivered" && Array.isArray(deliveredItems)) {
+    return recordDistributorDeliveryAttempt({
+      distributorId,
+      assignmentIdOrOrderId,
+      deliveredItems,
+      idempotencyKey,
+      otpCode,
+      collectionAmount,
+      collectionConfirmed,
+      paymentMethod,
+      notificationConfig,
+      notes,
+      actorContext,
+      accrueDeliveryEarning,
+      accrueStockTransferEarning,
+      client,
+    });
+  }
 
   const assignment = await client.orderAssignment.findFirst({
     where: {
@@ -689,23 +750,6 @@ export const updateSelfDeliveryStatus = async ({
         select: { id: true, name: true },
       });
       if (!distributor) throw fail("Distributor profile not found.", 404, "DISTRIBUTOR_NOT_FOUND");
-      await accrueDeliveryEarning({
-        distributorId: distributor.id,
-        distributorName: distributor.name,
-        assignmentId: assignment.id,
-        orderId: order.id,
-        effectiveAt: now,
-        client: tx,
-      });
-      await accrueStockTransferEarning({
-        distributorId: distributor.id,
-        distributorName: distributor.name,
-        assignmentId: assignment.id,
-        orderId: order.id,
-        items: parseJSON(order.items, []),
-        effectiveAt: now,
-        client: tx,
-      });
       const inventoryConsumption = await consumeDistributorOrderInventory({
         tx,
         orderId: order.id,
@@ -715,6 +759,24 @@ export const updateSelfDeliveryStatus = async ({
         actorId: actorContext.actorId || distributorId,
       });
       orderUpdateData.items = inventoryConsumption.accountingItems;
+      await accrueDeliveryEarning({
+        distributorId: distributor.id,
+        distributorName: distributor.name,
+        assignmentId: assignment.id,
+        orderId: order.id,
+        inventoryItems: inventoryConsumption.accountingItems,
+        effectiveAt: now,
+        client: tx,
+      });
+      await accrueStockTransferEarning({
+        distributorId: distributor.id,
+        distributorName: distributor.name,
+        assignmentId: assignment.id,
+        orderId: order.id,
+        items: inventoryConsumption.accountingItems,
+        effectiveAt: now,
+        client: tx,
+      });
       if (collectionVerified) {
         const verifiedCollections = await tx.distributorCashEvent.aggregate({
           where: {
@@ -884,6 +946,8 @@ export const processSelfDeliveryReturn = async ({
   client = prisma,
   accrueServiceCharge = accrueDistributorServiceCharge,
   postReturnInventoryAccounting = postDistributorReturnInventoryAccounting,
+  postHubSaleReturnAccounting = postDistributorHubSaleReturnAccounting,
+  reverseHubSaleEarnings = reverseDistributorHubSaleEarnings,
   postAdminCustomerRefund = postAdminCustomerRefundAccounting,
   createLogisticsPayable = createReturnExchangeSettlementPayable,
   postLogisticsAccounting = postReturnExchangeSettlementAccounting,
@@ -934,6 +998,14 @@ export const processSelfDeliveryReturn = async ({
     where: { id: assignment.orderId },
   });
   if (!order) throw fail("Order not found.", 404);
+  const isHubSale = isDistributorHubSale(order);
+  if (isHubSale && refundPayer !== "DISTRIBUTOR") {
+    throw fail(
+      "For hub-sale returns the distributor refunds the customer; the company reduces the distributor receivable without a separate reimbursement.",
+      409,
+      "HUB_SALE_DISTRIBUTOR_REFUND_REQUIRED",
+    );
+  }
 
   const orderItems = parseJSON(order.items, []);
   const approvedItems = parseJSON(approvedReturn.items, []);
@@ -968,6 +1040,25 @@ export const processSelfDeliveryReturn = async ({
     if (claimedReturn.count !== 1) {
       throw fail("This approved return is already being processed or is no longer available.", 409, "RETURN_PROCESSING_CONFLICT");
     }
+    const receivedAt = new Date();
+    const policyOrder = isHubSale
+      ? await tx.order.findUnique({
+          where: { id: order.id },
+          select: {
+            id: true,
+            date: true,
+            orderType: true,
+            directOrderType: true,
+            distributorId: true,
+            hubSaleReturnWindowDaysSnapshot: true,
+          },
+        })
+      : order;
+    const hubReturnPolicy = await assertHubSaleReturnWithinWindow({
+      order: policyOrder,
+      at: receivedAt,
+      client: tx,
+    });
     const previousCompletedReturns = await tx.customerReturn.findMany({
       where: {
         orderId: order.id,
@@ -1191,6 +1282,7 @@ export const processSelfDeliveryReturn = async ({
         notes: [approvedReturn.adminNotes, notes ? String(notes).trim() : ""].filter(Boolean).join("\n") || null,
         lifecycleStatus: "REFUND_PENDING",
         inspectionResult: hasDamagedItems ? "PARTIAL" : "RESTOCKABLE",
+        distributorReceivedAt: receivedAt,
         inspectedAt: now,
       },
     });
@@ -1206,6 +1298,30 @@ export const processSelfDeliveryReturn = async ({
       customerReturn = await tx.customerReturn.update({
         where: { id: customerReturn.id },
         data: { inventoryAccountingJournalEntryId: inventoryAccountingJournalEntry.id },
+      });
+    }
+    if (isHubSale) {
+      const returnAccounting = await postHubSaleReturnAccounting({
+        returnRecord: customerReturn,
+        client: tx,
+      });
+      if (returnAccounting?.journalEntry) {
+        customerReturn = await tx.customerReturn.update({
+          where: { id: customerReturn.id },
+          data: {
+            accountingJournalEntryId: returnAccounting.journalEntry.id,
+            taxCreditNoteNumber: `CN-${returnAccounting.journalEntry.journalNumber || returnAccounting.journalEntry.id}`,
+          },
+        });
+      }
+      await reverseHubSaleEarnings({
+        returnRecord: customerReturn,
+        distributorName: (await tx.distributor.findUnique({
+          where: { id: distributorId },
+          select: { name: true },
+        }))?.name || `Distributor (${distributorId.slice(-6)})`,
+        effectiveAt: now,
+        client: tx,
       });
     }
     if (refundPayer === "ADMIN") {
@@ -1276,6 +1392,8 @@ export const processSelfDeliveryReturn = async ({
           damageNotes,
           refundPayer,
           approvedRefundAmount: approvedReturn.approvedRefundAmount.toString(),
+          physicalReceiptAt: receivedAt.toISOString(),
+          hubSaleReturnDeadline: hubReturnPolicy?.deadline.toISOString() || null,
           inventoryAccountingJournalEntryId: inventoryAccountingJournalEntry?.id || null,
         },
         idempotencyKey: `RETURN:${customerReturn.id}:DISTRIBUTOR_RECEIVED`,

@@ -2,17 +2,47 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Prisma } from "@prisma/client";
 import {
+  buildDistributorSettlementAllocationPlan,
   getDistributorCashPosition,
+  getDistributorCashPositions,
   netDistributorRefundPayable,
   reviewDistributorRemittance,
   settleDistributorRefundPayable,
   submitDistributorRemittance,
 } from "../services/distributorCashSettlementService.js";
 
+test("settlement allocation plans bind cash and offsets to source-specific documents", () => {
+  const plan = buildDistributorSettlementAllocationPlan({
+    receivableDocuments: [
+      { id: "hub-invoice", documentNumber: "HUB-1", sourceId: "order-hub", sourceType: "DISTRIBUTOR_HUB_SALE", documentType: "INVOICE", remainingAmount: "150.00" },
+      { id: "cod-invoice", documentNumber: "COD-1", sourceId: "order-cod", sourceType: "DISTRIBUTOR_COD_SALE", documentType: "INVOICE", remainingAmount: "80.00" },
+    ],
+    payableDocuments: [
+      { id: "commission-bill", documentNumber: "BILL-1", sourceId: "earning-1", sourceType: "DISTRIBUTOR_SERVICE_EARNING", documentType: "BILL", remainingAmount: "50.00" },
+    ],
+    offsetAmount: "50.00",
+    cashAmount: "100.00",
+    direction: "COMPANY_COLLECTS",
+  });
+  assert.deepEqual(plan, [
+    { side: "RECEIVABLE", allocationType: "OFFSET", documentId: "hub-invoice", documentNumber: "HUB-1", sourceType: "DISTRIBUTOR_HUB_SALE", sourceId: "order-hub", documentType: "INVOICE", amount: "50.00" },
+    { side: "PAYABLE", allocationType: "OFFSET", documentId: "commission-bill", documentNumber: "BILL-1", sourceType: "DISTRIBUTOR_SERVICE_EARNING", sourceId: "earning-1", documentType: "BILL", amount: "50.00" },
+    { side: "RECEIVABLE", allocationType: "CASH", documentId: "hub-invoice", documentNumber: "HUB-1", sourceType: "DISTRIBUTOR_HUB_SALE", sourceId: "order-hub", documentType: "INVOICE", amount: "100.00" },
+  ]);
+  assert.throws(() => buildDistributorSettlementAllocationPlan({
+    receivableDocuments: [{ id: "cod-invoice", documentType: "INVOICE", remainingAmount: "25.00" }],
+    offsetAmount: "0",
+    cashAmount: "30.00",
+    direction: "COMPANY_COLLECTS",
+  }), { code: "SETTLEMENT_ALLOCATION_INCOMPLETE" });
+});
+
 const createSubmitHarness = (
   receivableAmount = "1000.00",
   collectedAmount = receivableAmount,
   collectionOrderId = "order-1",
+  receivableSourceType = "DISTRIBUTOR_COD_SALE",
+  collectionEventOrderId = collectionOrderId,
 ) => {
   const state = { batches: [], events: [], audits: [], collectedAmount };
   const tx = {
@@ -22,7 +52,13 @@ const createSubmitHarness = (
     },
     accountingDocument: {
       aggregate: async () => ({ _sum: { remainingAmount: new Prisma.Decimal(receivableAmount) } }),
-      findMany: async () => [{ id: "document-1", sourceId: "order-1" }],
+      findMany: async () => [{
+        id: "document-1",
+        sourceId: collectionOrderId,
+        sourceType: receivableSourceType,
+        documentType: "INVOICE",
+        remainingAmount: new Prisma.Decimal(receivableAmount),
+      }],
     },
     distributorRemittanceBatch: {
       findUnique: async ({ where }) => state.batches.find((batch) => batch.idempotencyKey === where.idempotencyKey) || null,
@@ -49,7 +85,7 @@ const createSubmitHarness = (
         );
         return {
           _sum: {
-            amount: new Prisma.Decimal(!sourceIds || sourceIds.includes(collectionOrderId)
+            amount: new Prisma.Decimal(!sourceIds || sourceIds.includes(collectionEventOrderId)
               ? state.collectedAmount
               : 0),
           },
@@ -62,6 +98,9 @@ const createSubmitHarness = (
     },
     distributorBalanceSettlement: {
       aggregate: async () => ({ _sum: { cashAmount: new Prisma.Decimal(0) } }),
+    },
+    accountingAllocation: {
+      findMany: async () => [],
     },
     systemAuditOutbox: {
       create: async ({ data }) => {
@@ -157,11 +196,26 @@ test("distributor remittance cannot exceed verified unremitted collections", asy
     evidenceUrl: "https://evidence.example/unlinked-collection",
     idempotencyKey: "remit-unlinked-collection",
     recordedByAccountId: "account-dist-1",
-    client: createSubmitHarness("800.00", "30.00", "unrelated-order").client,
+    client: createSubmitHarness("800.00", "30.00", "unrelated-order", "DISTRIBUTOR_COD_SALE", "order-1").client,
   }), (error) => error.code === "REMITTANCE_EXCEEDS_COLLECTED_FUNDS");
 });
 
-test("distributor cash position reports COD receivable and refund payable separately", async () => {
+test("hub-sale remittance does not require customer collection evidence", async () => {
+  const harness = createSubmitHarness("700.00", "0.00", "hub-order-1", "DISTRIBUTOR_HUB_SALE");
+  const submitted = await submitDistributorRemittance({
+    distributorId: "dist-1",
+    amount: "250.00",
+    reference: "HUB-REMIT-001",
+    evidenceUrl: "https://evidence.example/hub-remittance-001",
+    idempotencyKey: "hub-remit-001",
+    recordedByAccountId: "account-dist-1",
+    client: harness.client,
+  });
+  assert.equal(submitted.isReplay, false);
+  assert.equal(harness.state.batches[0].status, "PENDING_REVIEW");
+});
+
+test("distributor cash position reports receivable and refund payable separately", async () => {
   const client = {
     accountingParty: {
       findUnique: async () => ({ id: "party-1" }),
@@ -172,6 +226,24 @@ test("distributor cash position reports COD receivable and refund payable separa
           remainingAmount: new Prisma.Decimal(where.side === "RECEIVABLE" ? "650.00" : "125.25"),
         },
       }),
+      findMany: async ({ where }) => where.side === "RECEIVABLE"
+        ? [{
+            id: "document-1",
+            sourceId: "order-1",
+            sourceType: "DISTRIBUTOR_COD_SALE",
+            documentType: "INVOICE",
+            remainingAmount: new Prisma.Decimal("650.00"),
+          }]
+        : [],
+    },
+    accountingAllocation: {
+      findMany: async () => [{
+        id: "allocation-cod-1",
+        documentId: "document-1",
+        amount: new Prisma.Decimal("25.00"),
+        allocationType: "CASH",
+        reversesAllocationId: null,
+      }],
     },
     distributorRemittanceBatch: {
       aggregate: async ({ where }) => ({
@@ -199,6 +271,176 @@ test("distributor cash position reports COD receivable and refund payable separa
   });
 });
 
+test("hub-sale receipts do not reduce COD cash held by the distributor", async () => {
+  const documents = [{
+    id: "cod-document",
+    sourceId: "cod-order",
+    sourceType: "DISTRIBUTOR_COD_SALE",
+    documentType: "INVOICE",
+    remainingAmount: new Prisma.Decimal("500.00"),
+  }, {
+    id: "hub-document",
+    sourceId: "hub-order",
+    sourceType: "DISTRIBUTOR_HUB_SALE",
+    documentType: "INVOICE",
+    remainingAmount: new Prisma.Decimal("300.00"),
+  }];
+  const client = {
+    accountingParty: { findUnique: async () => ({ id: "party-1" }) },
+    accountingDocument: {
+      aggregate: async ({ where }) => ({
+        _sum: { remainingAmount: new Prisma.Decimal(where.side === "RECEIVABLE" ? "800.00" : "0.00") },
+      }),
+      findMany: async ({ where }) => where.sourceType === "DISTRIBUTOR_COD_SALE"
+        ? [{ id: "cod-document" }]
+        : documents,
+    },
+    distributorRemittanceBatch: {
+      aggregate: async () => ({ _sum: { amount: new Prisma.Decimal(0) } }),
+    },
+    distributorCashEvent: {
+      aggregate: async () => ({ _sum: { amount: new Prisma.Decimal("500.00") } }),
+    },
+    distributorBalanceSettlement: {
+      aggregate: async () => ({ _sum: { cashAmount: new Prisma.Decimal("200.00") } }),
+    },
+    accountingAllocation: { findMany: async () => [] },
+  };
+
+  const position = await getDistributorCashPosition({ distributorId: "dist-1", client });
+  assert.equal(position.remittedOrPending, "200.00");
+  assert.equal(position.cashHeldByDistributor, "800.00");
+  assert.equal(position.availableToRemit, "800.00");
+});
+
+test("hub-sale return credit notes reduce distributor cash-position receivables", async () => {
+  const client = {
+    accountingParty: {
+      findUnique: async () => ({ id: "party-1" }),
+    },
+    accountingDocument: {
+      findMany: async ({ where }) => where.side === "RECEIVABLE"
+        ? [
+            {
+              id: "hub-invoice",
+              sourceId: "hub-order-1",
+              sourceType: "DISTRIBUTOR_HUB_SALE",
+              documentType: "INVOICE",
+              remainingAmount: new Prisma.Decimal("700.00"),
+            },
+            {
+              id: "hub-return-credit",
+              sourceId: "hub-return-1",
+              sourceType: "DISTRIBUTOR_HUB_SALE_RETURN",
+              documentType: "CREDIT_NOTE",
+              remainingAmount: new Prisma.Decimal("200.00"),
+            },
+          ]
+        : [],
+      aggregate: async () => ({ _sum: { remainingAmount: new Prisma.Decimal(0) } }),
+    },
+    accountingAllocation: {
+      findMany: async () => [],
+    },
+    distributorRemittanceBatch: {
+      aggregate: async () => ({ _sum: { amount: new Prisma.Decimal(0) } }),
+    },
+    distributorCashEvent: {
+      aggregate: async () => ({ _sum: { amount: new Prisma.Decimal(0) } }),
+    },
+    distributorBalanceSettlement: {
+      aggregate: async () => ({ _sum: { cashAmount: new Prisma.Decimal(0) } }),
+    },
+  };
+
+  const position = await getDistributorCashPosition({ distributorId: "dist-1", client });
+  assert.equal(position.outstandingReceivable, "500.00");
+  assert.equal(position.cashHeldByDistributor, "500.00");
+  assert.equal(position.availableToRemit, "500.00");
+});
+
+test("batch distributor positions net hub-sale return credit notes", async () => {
+  const client = {
+    accountingParty: {
+      findMany: async () => [{ id: "party-1", sourceEntityId: "dist-1" }],
+    },
+    accountingDocument: {
+      groupBy: async () => [
+        {
+          partyId: "party-1",
+          side: "RECEIVABLE",
+          sourceType: "DISTRIBUTOR_HUB_SALE",
+          documentType: "INVOICE",
+          _sum: { remainingAmount: new Prisma.Decimal("700.00") },
+        },
+        {
+          partyId: "party-1",
+          side: "RECEIVABLE",
+          sourceType: "DISTRIBUTOR_HUB_SALE_RETURN",
+          documentType: "CREDIT_NOTE",
+          _sum: { remainingAmount: new Prisma.Decimal("200.00") },
+        },
+      ],
+      findMany: async ({ where }) => where.sourceType === "DISTRIBUTOR_COD_SALE" ? [] : [],
+    },
+    accountingAllocation: {
+      findMany: async () => [],
+    },
+    distributorRemittanceBatch: { groupBy: async () => [] },
+    distributorCashEvent: { groupBy: async () => [] },
+    distributorBalanceSettlement: { groupBy: async () => [] },
+  };
+
+  const positions = await getDistributorCashPositions({ distributorIds: ["dist-1"], client });
+  assert.equal(positions.get("dist-1").outstandingReceivable, "500.00");
+  assert.equal(positions.get("dist-1").availableToRemit, "500.00");
+});
+
+test("batch positions keep hub settlements separate from COD collections", async () => {
+  const client = {
+    accountingParty: {
+      findMany: async () => [{ id: "party-1", sourceEntityId: "dist-1" }],
+    },
+    accountingDocument: {
+      groupBy: async () => [
+        {
+          partyId: "party-1",
+          side: "RECEIVABLE",
+          sourceType: "DISTRIBUTOR_COD_SALE",
+          documentType: "INVOICE",
+          _sum: { remainingAmount: new Prisma.Decimal("500.00") },
+        },
+        {
+          partyId: "party-1",
+          side: "RECEIVABLE",
+          sourceType: "DISTRIBUTOR_HUB_SALE",
+          documentType: "INVOICE",
+          _sum: { remainingAmount: new Prisma.Decimal("300.00") },
+        },
+      ],
+      findMany: async () => [{ id: "cod-document", partyId: "party-1" }],
+    },
+    distributorRemittanceBatch: { groupBy: async () => [] },
+    distributorCashEvent: {
+      groupBy: async () => [{
+        distributorId: "dist-1",
+        _sum: { amount: new Prisma.Decimal("500.00") },
+      }],
+    },
+    distributorBalanceSettlement: {
+      groupBy: async () => [{
+        distributorId: "dist-1",
+        _sum: { cashAmount: new Prisma.Decimal("200.00") },
+      }],
+    },
+    accountingAllocation: { findMany: async () => [] },
+  };
+
+  const positions = await getDistributorCashPositions({ distributorIds: ["dist-1"], client });
+  assert.equal(positions.get("dist-1").cashHeldByDistributor, "800.00");
+  assert.equal(positions.get("dist-1").availableToRemit, "800.00");
+});
+
 const createNettingHarness = ({ receivable = "500.00", payable = "350.00", pending = "100.00" } = {}) => {
   const state = { offsets: [], journals: [], allocations: [], audits: [], transactionOptions: null };
   const tx = {
@@ -218,6 +460,12 @@ const createNettingHarness = ({ receivable = "500.00", payable = "350.00", pendi
           remainingAmount: new Prisma.Decimal(where.side === "RECEIVABLE" ? receivable : payable),
         },
       }),
+      findMany: async ({ where }) => where.side === "RECEIVABLE"
+        ? [{
+            documentType: "INVOICE",
+            remainingAmount: new Prisma.Decimal(receivable),
+          }]
+        : [],
     },
     distributorRemittanceBatch: {
       aggregate: async () => ({ _sum: { amount: new Prisma.Decimal(pending) } }),

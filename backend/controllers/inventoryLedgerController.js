@@ -1,5 +1,7 @@
 import { prisma } from "../config/db.js";
 import { reconcileInventoryLedger } from "../services/inventoryLedgerService.js";
+import { getManufacturerFactoryInventoryReconciliation } from "../services/manufacturerFactoryInventoryReconciliationService.js";
+import { getProductStockProjectionReconciliation } from "../services/productStockProjectionReconciliationService.js";
 
 const MAX_PAGE_SIZE = 100;
 
@@ -123,5 +125,30 @@ export const reconcileInventory = async (req, res) => {
     });
   } catch (error) {
     return reportError(res, error, "reconcileInventory");
+  }
+};
+
+export const reconcileProductStockProjection = async (req, res) => {
+  try {
+    const report = await getProductStockProjectionReconciliation({
+      cursor: req.query.cursor || null,
+      limit: req.query.limit === undefined ? undefined : req.query.limit,
+      productId: req.query.productId || null,
+    });
+    return res.json({ success: true, ...report });
+  } catch (error) {
+    return reportError(res, error, "reconcileProductStockProjection");
+  }
+};
+
+export const reconcileManufacturerFactoryInventory = async (req, res) => {
+  try {
+    const report = await getManufacturerFactoryInventoryReconciliation({
+      cursor: req.query.cursor || null,
+      limit: req.query.limit === undefined ? undefined : req.query.limit,
+    });
+    return res.json({ success: true, ...report });
+  } catch (error) {
+    return reportError(res, error, "reconcileManufacturerFactoryInventory");
   }
 };

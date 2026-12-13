@@ -51,6 +51,7 @@ const DistributorDemandReceipt = () => {
     goodQuantity: 0,
     damagedQuantity: 0,
     missingQuantity: 0,
+    putAwayQuantity: 0,
     damageType: "DELIVERY_DAMAGE",
     evidence: "",
     note: "",
@@ -294,6 +295,7 @@ const DistributorDemandReceipt = () => {
       goodQuantity: remaining,
       damagedQuantity: 0,
       missingQuantity: 0,
+      putAwayQuantity: remaining,
       damageType: "DELIVERY_DAMAGE",
       evidence: "",
       note: "",
@@ -340,10 +342,15 @@ const DistributorDemandReceipt = () => {
     const good = Number(receiptDraft.goodQuantity || 0);
     const damaged = Number(receiptDraft.damagedQuantity || 0);
     const missing = Number(receiptDraft.missingQuantity || 0);
+    const putAway = Number(receiptDraft.putAwayQuantity || 0);
     const total = good + damaged + missing;
 
     if (total !== receivingLine.remaining) {
       toast.error(`The sum of good (${good}), damaged (${damaged}), and missing (${missing}) units must equal ${receivingLine.remaining}.`);
+      return;
+    }
+    if (!Number.isSafeInteger(putAway) || putAway < 0 || putAway > good) {
+      toast.error(`Put-away units must be a whole number between 0 and ${good}.`);
       return;
     }
 
@@ -360,6 +367,7 @@ const DistributorDemandReceipt = () => {
               goodQuantity: good,
               damagedQuantity: damaged,
               missingQuantity: missing,
+              putAwayQuantity: putAway,
               damageType: damaged > 0 ? receiptDraft.damageType : null,
               evidence,
               note: receiptDraft.note,
@@ -931,15 +939,30 @@ const DistributorDemandReceipt = () => {
                 </button>
               </form>
 
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
                 <div>
                   <label className="block text-[11px] font-bold text-emerald-700 mb-1">Good Units</label>
                   <input
                     type="number"
                     min="0"
                     value={receiptDraft.goodQuantity}
-                    onChange={(e) => setReceiptDraft({ ...receiptDraft, goodQuantity: e.target.value })}
+                    onChange={(e) => setReceiptDraft((current) => ({
+                      ...current,
+                      goodQuantity: e.target.value,
+                      putAwayQuantity: e.target.value,
+                    }))}
                     className="w-full p-2 border border-[#dedbd3] rounded-lg text-center font-bold focus:outline-none focus:border-[#171717]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-sky-700 mb-1">Put Away</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max={Number(receiptDraft.goodQuantity || 0)}
+                    value={receiptDraft.putAwayQuantity}
+                    onChange={(e) => setReceiptDraft({ ...receiptDraft, putAwayQuantity: e.target.value })}
+                    className="w-full p-2 border border-[#dedbd3] rounded-lg text-center font-bold focus:outline-none focus:border-sky-600"
                   />
                 </div>
                 <div>

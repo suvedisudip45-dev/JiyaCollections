@@ -136,6 +136,76 @@ test("offline distributor can authenticate and keep distributor workspace access
   assert.equal(req.auth.distributorId, account.distributorProfile.id);
 });
 
+test("customer contact setup is allowed while other customer actions require a phone", async () => {
+  const account = {
+    id: "customer-account",
+    role: "CUSTOMER",
+    status: "ACTIVE",
+    customerProfile: { id: "customer-profile", isDisabled: false, phone: "" },
+    adminProfile: null,
+    manufacturerProfile: null,
+    distributorProfile: null,
+    marketingPartnerProfile: null,
+    roleMappings: [],
+  };
+  const token = generateAccessToken({
+    accountId: account.id,
+    role: "CUSTOMER",
+    profileId: account.customerProfile.id,
+  });
+  const client = {
+    authSession: {
+      findUnique: async () => ({
+        id: "customer-session",
+        accountId: account.id,
+        tokenFamilyId: "customer-family",
+        tokenType: "ACCESS",
+        expiresAt: new Date(Date.now() + 60_000),
+        revokedAt: null,
+      }),
+    },
+    authAccount: { findUnique: async () => account },
+  };
+  const authenticate = createAuthenticate(client, { MFA_ENABLED: "false" });
+  const invoke = async (path) => {
+    const req = {
+      headers: { authorization: `Bearer ${token}` },
+      body: {},
+      originalUrl: path,
+    };
+    let response;
+    let nextCalled = false;
+    await authenticate(
+      req,
+      {
+        status: (statusCode) => ({
+          json: (body) => {
+            response = { statusCode, body };
+          },
+        }),
+      },
+      () => { nextCalled = true; },
+    );
+    return { response, nextCalled };
+  };
+
+  const blocked = await invoke("/api/order/list");
+  assert.equal(blocked.nextCalled, false);
+  assert.equal(blocked.response.statusCode, 403);
+  assert.equal(blocked.response.body.code, "CUSTOMER_PHONE_REQUIRED");
+
+  for (const path of [
+    "/api/user/profile",
+    "/api/user/profile/contact",
+    "/api/auth/me",
+    "/api/auth/logout",
+  ]) {
+    const allowed = await invoke(path);
+    assert.equal(allowed.nextCalled, true, `${path} remains available for contact setup`);
+    assert.equal(allowed.response, undefined);
+  }
+});
+
 test("manufacturer login can attach both approved workspace contexts", () => {
   const req = {
     auth: {
