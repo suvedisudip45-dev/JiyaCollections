@@ -698,14 +698,6 @@ export const listManufacturerCustomerReturns = async ({ manufacturerId, distribu
   const returnRequests = await prisma.customerReturn.findMany({
     where,
     include: {
-      order: {
-        select: {
-          orderType: true,
-          directOrderType: true,
-          date: true,
-          hubSaleReturnWindowDaysSnapshot: true,
-        },
-      },
       events: { orderBy: { occurredAt: "asc" } },
       ncmAttempts: {
         where: { operation: { in: ["CREATE_RETURN_ORDER", "MARK_ORDER_FOR_RETURN"] } },
@@ -748,15 +740,29 @@ export const listManufacturerCustomerReturns = async ({ manufacturerId, distribu
     },
     orderBy: { createdAt: "desc" },
   });
-  return returnRequests.map((record) => ({
-    ...record,
-    order: record.order
-      ? {
-          ...record.order,
-          date: record.order.date == null ? null : String(record.order.date),
-        }
-      : null,
-  }));
+  const orderIds = [...new Set(returnRequests.map((record) => record.orderId).filter(Boolean))];
+  const orders = orderIds.length
+    ? await prisma.order.findMany({
+        where: { id: { in: orderIds } },
+        select: {
+          id: true,
+          orderType: true,
+          directOrderType: true,
+          date: true,
+          hubSaleReturnWindowDaysSnapshot: true,
+        },
+      })
+    : [];
+  const ordersById = new Map(orders.map((order) => [order.id, order]));
+  return returnRequests.map((record) => {
+    const order = ordersById.get(record.orderId);
+    return {
+      ...record,
+      order: order
+        ? { ...order, date: order.date == null ? null : String(order.date) }
+        : null,
+    };
+  });
 };
 
 /*

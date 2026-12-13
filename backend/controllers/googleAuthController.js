@@ -10,7 +10,11 @@ import {
   logAuthEvent,
 } from "../services/authService.js";
 import { recordCustomerTermsAcceptance } from "../services/storefrontContentService.js";
-import { verifyGoogleIdToken } from "../services/googleIdentityService.js";
+import {
+  exchangeGoogleAuthorizationCode,
+  fetchGoogleProfileDetails,
+  verifyGoogleIdToken,
+} from "../services/googleIdentityService.js";
 import { sanitizeText } from "../middleware/sanitize.js";
 import {
   generateSocialCustomerCode,
@@ -20,6 +24,7 @@ import {
 } from "../utils/socialCustomerProfile.js";
 import { setRefreshCookie } from "../utils/refreshCookie.js";
 import { logger } from "../utils/logger.js";
+import { isOriginAllowed } from "../config/cors.js";
 
 const parseJsonArray = (value) => {
   if (Array.isArray(value)) return value;
@@ -104,7 +109,37 @@ const issueGoogleSession = async ({
 
 export const googleCustomerAuth = async (req, res) => {
   try {
-    const identity = await verifyGoogleIdToken(req.body?.credential);
+    const isAuthorizationCodeFlow = Object.hasOwn(req.body || {}, "code");
+    let identity;
+    let googleCredential = req.body?.credential;
+    let googleAccessToken = "";
+    if (isAuthorizationCodeFlow) {
+      const requestOrigin = req.headers?.origin || "";
+      const requestedWith = String(
+        req.get?.("X-Requested-With") || req.headers?.["x-requested-with"] || "",
+      );
+      if (
+        requestedWith.toLowerCase() !== "xmlhttprequest" ||
+        !requestOrigin ||
+        !isOriginAllowed(requestOrigin)
+      ) {
+        return res.status(403).json({
+          success: false,
+          code: "GOOGLE_AUTH_REQUEST_INVALID",
+          message: "The Google sign-in request could not be verified.",
+        });
+      }
+
+      const exchanged = await exchangeGoogleAuthorizationCode(req.body.code, {
+        redirectUri: requestOrigin,
+      });
+      identity = exchanged.identity;
+      googleCredential = exchanged.idToken;
+      googleAccessToken = exchanged.accessToken;
+    } else {
+      identity = await verifyGoogleIdToken(req.body?.credential);
+    }
+
     if (!validator.isEmail(identity.email)) {
       return res.status(401).json({
         success: false,
@@ -179,6 +214,42 @@ export const googleCustomerAuth = async (req, res) => {
       });
     }
 
+    if (isAuthorizationCodeFlow) {
+      let googleProfile = { phone: null, gender: null };
+      let profileMessage = "";
+      try {
+        googleProfile = await fetchGoogleProfileDetails({
+          accessToken: googleAccessToken,
+          identity,
+        });
+      } catch (error) {
+        profileMessage = error.statusCode === 403
+          ? "Google profile permission was not granted. Enter your details manually to continue."
+          : "Google profile details are unavailable. Enter your details manually to continue.";
+        if ((error.statusCode || error.status || 500) >= 500) {
+          logger.warn("Google customer profile lookup failed; manual registration is available.", {
+            correlationId: req.correlationId || null,
+            code: error.code || "GOOGLE_PROFILE_LOOKUP_FAILED",
+          });
+        }
+      }
+      const resolvedNameParts = identity.name.split(/\s+/).filter(Boolean);
+      return res.json({
+        success: true,
+        requiresRegistration: true,
+        googleCredential,
+        message: profileMessage,
+        googleProfile: {
+          email: identity.email,
+          firstName: identity.firstName || resolvedNameParts[0] || "",
+          lastName: identity.lastName || resolvedNameParts.slice(1).join(" "),
+          name: identity.name,
+          phone: googleProfile.phone,
+          gender: googleProfile.gender,
+        },
+      });
+    }
+
     const { phone, termsAccepted, termsVersion } = req.body || {};
     if (!phone) {
       return res.json({
@@ -236,6 +307,22 @@ export const googleCustomerAuth = async (req, res) => {
       }),
     ]);
     if (existingAccountForPhone || existingCustomerForPhone) {
+      if (req.body?.autoRegisterIfPhoneAvailable === true) {
+        return res.json({
+          success: true,
+          requiresRegistration: true,
+          code: "CUSTOMER_PHONE_ALREADY_IN_USE",
+          message: "This phone number is already associated with an account. Sign in to that account or enter a different phone number.",
+          googleProfile: {
+            email: identity.email,
+            firstName: resolvedFirstName,
+            lastName: resolvedLastName,
+            name: identity.name,
+            phone: normalizedPhone,
+            gender: normalizeGender(req.body?.gender),
+          },
+        });
+      }
       return res.status(409).json({
         success: false,
         code: "CUSTOMER_PHONE_ALREADY_IN_USE",

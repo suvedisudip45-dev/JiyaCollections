@@ -65,12 +65,13 @@ test("distributor hub return listing serializes sale time for deadline display",
     [prisma.customerReturn, "findMany", async () => [{
       id: "hub-return-1",
       orderId: "hub-order-1",
-      order: {
-        orderType: "DIRECT_DISTRIBUTOR",
-        directOrderType: "HUB_VISIT",
-        date: BigInt(1767261600000),
-        hubSaleReturnWindowDaysSnapshot: 7,
-      },
+    }]],
+    [prisma.order, "findMany", async () => [{
+      id: "hub-order-1",
+      orderType: "DIRECT_DISTRIBUTOR",
+      directOrderType: "HUB_VISIT",
+      date: BigInt(1767261600000),
+      hubSaleReturnWindowDaysSnapshot: 7,
     }]],
   ]);
   t.after(restore);

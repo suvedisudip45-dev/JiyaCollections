@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { ShopContext } from "../context/ShopContext";
 import axios from "axios";
@@ -18,6 +18,27 @@ const isValidNepalMobileNumber = (value = "") => {
   const digits = String(value || "").replace(/\D/g, "");
   const normalized = digits.replace(/^0+/, "").replace(/^977/, "");
   return /^9[78]\d{8}$/.test(normalized);
+};
+
+const GOOGLE_AUTH_SCOPES = [
+  "openid",
+  "email",
+  "profile",
+  "https://www.googleapis.com/auth/user.phonenumbers.read",
+  "https://www.googleapis.com/auth/user.gender.read",
+].join(" ");
+
+const getGoogleProfileFailureMessage = (error) => {
+  if (error.response?.data?.message) return error.response.data.message;
+  if (error.request) {
+    return "Could not reach the sign-in service. Check your connection and try again.";
+  }
+  return "Google sign-in could not be completed. Please try again.";
+};
+
+const getGoogleRegistrationNotice = (message = "") => {
+  const notice = String(message || "");
+  return /google profile permission was not granted/i.test(notice) ? "" : notice;
 };
 
 const Login = () => {
@@ -51,9 +72,9 @@ const Login = () => {
   const [validatedExistingCustomer, setValidatedExistingCustomer] = useState(null);
   const [googleRegistrationCredential, setGoogleRegistrationCredential] = useState("");
   const [googleRegistrationProfile, setGoogleRegistrationProfile] = useState(null);
-  const googleButtonRef = useRef(null);
-  const googleCredentialHandlerRef = useRef(null);
-  const googleInitializedRef = useRef(false);
+  const [googleRegistrationMessage, setGoogleRegistrationMessage] = useState("");
+  const [googleScriptReady, setGoogleScriptReady] = useState(false);
+  const [googleScriptFailed, setGoogleScriptFailed] = useState(false);
   const isExistingCustomerEmailLocked = Boolean(validatedExistingCustomer?.emailLocked);
   const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
 
@@ -71,41 +92,193 @@ const Login = () => {
     toast.info("An account already exists for this email. Please log in instead.");
   };
 
-  const handleGoogleCredential = async (credential) => {
-    if (!credential) {
-      toast.error("Google sign-in did not return a credential. Please try again.");
-      return;
-    }
+  const openGoogleRegistrationForm = ({
+    googleCredential = "",
+    googleProfile = {},
+    message = "",
+    termsAccepted = false,
+  } = {}) => {
+    if (googleCredential) setGoogleRegistrationCredential(googleCredential);
+    setGoogleRegistrationProfile(googleProfile);
+    setFirstName(googleProfile.firstName || "");
+    setLastName(googleProfile.lastName || "");
+    setEmail(googleProfile.email || "");
+    setPhone(String(googleProfile.phone || "").replace(/\D/g, ""));
+    const importedGender = String(googleProfile.gender || "").toUpperCase();
+    setGender(["FEMALE", "MALE", "OTHER"].includes(importedGender)
+      ? importedGender
+      : "PREFER_NOT_TO_SAY");
+    setGoogleRegistrationMessage(getGoogleRegistrationNotice(message));
+    setCurrentState("Sign Up");
+    setShowExistingClient(false);
+    if (termsAccepted) setAgreeTerms(true);
+  };
 
+  const getCurrentGoogleTermsVersion = async () => {
+    if (storefrontContent?.termsVersion) return storefrontContent.termsVersion;
+    const response = await axios.get(`${backendUrl}/api/storefront-content`);
+    const content = response.data?.content;
+    if (!response.data?.success || !content?.termsVersion) {
+      throw new Error(response.data?.message || "Current Terms & Conditions are unavailable.");
+    }
+    setStorefrontContent(content);
+    return content.termsVersion;
+  };
+
+  const handleGoogleAuthorizationCode = async (code) => {
+    let credential = "";
+    let googleProfile = {};
     try {
       setLoading(true);
-      const response = await axios.post(`${backendUrl}/api/auth/google/customer`, { credential });
-      if (response.data?.requiresRegistration) {
-        setGoogleRegistrationCredential(credential);
-        setGoogleRegistrationProfile(response.data.googleProfile || null);
-        setFirstName(response.data.googleProfile?.firstName || "");
-        setLastName(response.data.googleProfile?.lastName || "");
-        setEmail(response.data.googleProfile?.email || "");
-        setPhone("");
-        setGender("PREFER_NOT_TO_SAY");
-        setCurrentState("Sign Up");
-        setShowExistingClient(false);
-        setAgreeTerms(false);
-        return;
-      }
-      if (response.data?.success) {
-        completeCustomerLogin(response.data);
+      const exchangeResponse = await axios.post(
+        `${backendUrl}/api/auth/google/customer`,
+        { code },
+        { headers: { "X-Requested-With": "XmlHttpRequest" } },
+      );
+      if (exchangeResponse.data?.success && !exchangeResponse.data?.requiresRegistration) {
+        completeCustomerLogin(exchangeResponse.data);
         toast.success("Signed in with Google!");
         return;
       }
-      toast.error(response.data?.message || "Unable to sign in with Google.");
+
+      if (!exchangeResponse.data?.requiresRegistration || !exchangeResponse.data?.googleCredential) {
+        throw new Error(exchangeResponse.data?.message || "Unable to verify your Google account.");
+      }
+
+      credential = exchangeResponse.data.googleCredential;
+      googleProfile = exchangeResponse.data.googleProfile || {};
+      const phoneNumber = String(googleProfile.phone || "");
+      openGoogleRegistrationForm({
+        googleCredential: credential,
+        googleProfile,
+        message: exchangeResponse.data.message || "",
+        termsAccepted: true,
+      });
+
+      if (!isValidNepalMobileNumber(phoneNumber)) {
+        const message = exchangeResponse.data.message || (phoneNumber
+          ? "Google did not provide a valid Nepal mobile number. Enter a valid number to continue."
+          : "Google did not provide a phone number. Enter your number to continue.");
+        openGoogleRegistrationForm({
+          googleCredential: credential,
+          googleProfile,
+          message,
+          termsAccepted: true,
+        });
+        return;
+      }
+
+      let termsVersion;
+      try {
+        termsVersion = await getCurrentGoogleTermsVersion();
+      } catch (error) {
+        const message = error.response?.data?.message
+          || error.message
+          || "Current Terms & Conditions are unavailable.";
+        openGoogleRegistrationForm({
+          googleCredential: credential,
+          googleProfile,
+          message,
+          termsAccepted: true,
+        });
+        if (error.response?.data?.code === "TERMS_VERSION_CHANGED") {
+          await refreshTermsForAcceptance();
+          return;
+        }
+        toast.error(message);
+        return;
+      }
+
+      const registrationResponse = await axios.post(`${backendUrl}/api/auth/google/customer`, {
+        credential,
+        firstName: sanitizeInput(googleProfile.firstName || "", { stripAllHtml: true }),
+        lastName: sanitizeInput(googleProfile.lastName || "", { stripAllHtml: true }),
+        phone: phoneNumber,
+        gender: googleProfile.gender || "PREFER_NOT_TO_SAY",
+        termsAccepted: true,
+        termsVersion,
+        autoRegisterIfPhoneAvailable: true,
+      });
+      if (registrationResponse.data?.requiresRegistration) {
+        const message = registrationResponse.data.message
+          || "Please review your details to complete registration.";
+        openGoogleRegistrationForm({
+          googleCredential: credential,
+          googleProfile: registrationResponse.data.googleProfile || googleProfile,
+          message,
+          termsAccepted: true,
+        });
+        return;
+      }
+      if (registrationResponse.data?.success) {
+        completeCustomerLogin(registrationResponse.data);
+        toast.success("Account created successfully!");
+        return;
+      }
+      throw new Error(registrationResponse.data?.message || "Unable to create your account.");
     } catch (error) {
-      toast.error(error.response?.data?.message || error.message || "Unable to sign in with Google.");
+      const responseData = error.response?.data;
+      if (credential) {
+        const message = responseData?.message || error.message || "Unable to create your account.";
+        openGoogleRegistrationForm({
+          googleCredential: credential,
+          googleProfile,
+          message,
+          termsAccepted: true,
+        });
+        if (responseData?.code === "TERMS_VERSION_CHANGED") {
+          await refreshTermsForAcceptance();
+        } else {
+          toast.error(message);
+        }
+      } else {
+        toast.error(getGoogleProfileFailureMessage(error));
+      }
     } finally {
       setLoading(false);
     }
   };
-  googleCredentialHandlerRef.current = handleGoogleCredential;
+
+  const requestGoogleAuthorizationCode = () => {
+    const initCodeClient = window.google?.accounts?.oauth2?.initCodeClient;
+    if (!googleClientId || !initCodeClient) {
+      toast.error("Google sign-in is unavailable. Please try again later.");
+      return;
+    }
+
+    try {
+      const codeClient = initCodeClient({
+        client_id: googleClientId,
+        scope: GOOGLE_AUTH_SCOPES,
+        ux_mode: "popup",
+        callback: (response) => {
+          if (response?.error || !response?.code) {
+            setLoading(false);
+            toast.error("Google authorization was not completed. You can try again or use email sign-in.");
+            return;
+          }
+          void handleGoogleAuthorizationCode(response.code);
+        },
+        error_callback: (error) => {
+          setLoading(false);
+          if (error?.type === "popup_closed") {
+            toast.error(
+              "We couldn't finish signing you in with Google. Please try again, or use email sign-in.",
+            );
+            return;
+          }
+          toast.error(error?.type === "popup_failed_to_open"
+            ? "The Google authorization window could not be opened. Allow popups and try again."
+            : "Google authorization could not be started. Please try again.");
+        },
+      });
+      setLoading(true);
+      codeClient.requestCode();
+    } catch (error) {
+      setLoading(false);
+      toast.error(error.message || "Unable to start Google sign-in.");
+    }
+  };
 
   const completeGoogleRegistration = async (event) => {
     event.preventDefault();
@@ -156,31 +329,20 @@ const Login = () => {
   useEffect(() => {
     if (!googleClientId) return undefined;
 
-    const renderGoogleButton = () => {
-      if (!googleButtonRef.current || !window.google?.accounts?.id) return;
-      if (!googleInitializedRef.current) {
-        window.google.accounts.id.initialize({
-          client_id: googleClientId,
-          callback: (response) => googleCredentialHandlerRef.current?.(response.credential),
-        });
-        googleInitializedRef.current = true;
-      }
-      window.google.accounts.id.renderButton(googleButtonRef.current, {
-        theme: "outline",
-        size: "large",
-        shape: "rectangular",
-        text: "continue_with",
-        width: Math.max(120, Math.min(360, googleButtonRef.current.clientWidth)),
-      });
+    const markGoogleScriptReady = () => {
+      const ready = Boolean(window.google?.accounts?.oauth2?.initCodeClient);
+      setGoogleScriptReady(ready);
+      setGoogleScriptFailed(!ready);
     };
 
-    if (window.google?.accounts?.id) {
-      renderGoogleButton();
+    if (window.google?.accounts?.oauth2?.initCodeClient) {
+      setGoogleScriptReady(true);
       return undefined;
     }
 
     let script = document.querySelector('script[data-google-identity-services="true"]');
-    const onScriptLoad = () => renderGoogleButton();
+    const onScriptLoad = () => markGoogleScriptReady();
+    const onScriptError = () => setGoogleScriptFailed(true);
     if (!script) {
       script = document.createElement("script");
       script.src = "https://accounts.google.com/gsi/client";
@@ -188,12 +350,17 @@ const Login = () => {
       script.defer = true;
       script.dataset.googleIdentityServices = "true";
       script.addEventListener("load", onScriptLoad);
+      script.addEventListener("error", onScriptError);
       document.head.appendChild(script);
     } else {
       script.addEventListener("load", onScriptLoad);
+      script.addEventListener("error", onScriptError);
     }
-    return () => script.removeEventListener("load", onScriptLoad);
-  }, [googleClientId, googleRegistrationCredential, showExistingClient]);
+    return () => {
+      script.removeEventListener("load", onScriptLoad);
+      script.removeEventListener("error", onScriptError);
+    };
+  }, [googleClientId]);
 
   const refreshTermsForAcceptance = async () => {
     try {
@@ -395,6 +562,7 @@ const Login = () => {
   }, [token, redirectTo, navigate]);
 
   const passwordResetEnabled = import.meta.env.VITE_PASSWORD_RESET_ENABLED !== "false";
+  const isGoogleRegistration = Boolean(googleRegistrationCredential);
 
   if (passwordResetEnabled && showForgotPassword) {
     return (
@@ -414,7 +582,9 @@ const Login = () => {
     <>
       <form
         onSubmit={onSubmitHandler}
-        className="login-page flex flex-col items-center w-[90%] sm:max-w-[420px] m-auto mt-14 gap-4 text-gray-800 bg-white p-6 sm:p-8 rounded-2xl border border-gray-100 shadow-sm"
+        className={`login-page flex flex-col items-center w-[90%] sm:max-w-[420px] m-auto mt-14 gap-4 text-gray-800 bg-white p-6 sm:p-8 rounded-2xl border border-gray-100 shadow-sm ${
+          isGoogleRegistration ? "google-registration-page" : ""
+        }`}
       >
         {redirectTo === "/place-order" && (
           <div className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs text-slate-700 text-center mb-1">
@@ -422,64 +592,88 @@ const Login = () => {
           </div>
         )}
 
-        <div className="inline-flex items-center gap-2 mb-2 mt-2">
-          <p className="prata-regular text-3xl">{currentState}</p>
-          <hr className="border-none h-[1.5px] w-8 bg-gray-800" />
-        </div>
-
-        {googleClientId && !googleRegistrationCredential && !showExistingClient && (
-          <div className="w-full flex flex-col items-center gap-3">
-            <div ref={googleButtonRef} className="min-h-10 w-full flex justify-center" />
-            <div className="flex w-full items-center gap-3 text-xs text-gray-400">
-              <hr className="flex-1 border-gray-200" />
-              <span>or use email</span>
-              <hr className="flex-1 border-gray-200" />
-            </div>
+        {isGoogleRegistration ? (
+          <div className="google-registration-heading w-full">
+            <p className="google-registration-eyebrow">CUSTOMER ACCOUNT · PROFILE SETUP</p>
+            <h1 className="prata-regular">A few details, then you&apos;re in</h1>
+            <p>Review your Google details and add a contact number for your account.</p>
+          </div>
+        ) : (
+          <div className="inline-flex items-center gap-2 mb-2 mt-2">
+            <p className="prata-regular text-3xl">{currentState}</p>
+            <hr className="border-none h-[1.5px] w-8 bg-gray-800" />
           </div>
         )}
 
         {googleRegistrationCredential && (
-          <div className="w-full space-y-3 rounded-xl border border-gray-200 bg-gray-50 p-3">
-            <p className="text-sm font-semibold text-gray-800">Finish creating your customer account</p>
-            <p className="text-xs text-gray-500">Google account: {googleRegistrationProfile?.email || email}</p>
-            <div className="flex gap-3">
-              <input
-                onChange={(e) => setFirstName(e.target.value)}
-                value={firstName}
-                type="text"
-                autoComplete="given-name"
-                className="w-1/2 px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:border-black"
-                placeholder="First name"
-                required
-              />
-              <input
-                onChange={(e) => setLastName(e.target.value)}
-                value={lastName}
-                type="text"
-                autoComplete="family-name"
-                className="w-1/2 px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:border-black"
-                placeholder="Last name"
-                required
-              />
+          <div className="google-registration-panel w-full">
+            <div className="google-registration-account">
+              <span className="google-registration-avatar" aria-hidden="true">
+                {(googleRegistrationProfile?.firstName || email || "G").slice(0, 1).toUpperCase()}
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="google-registration-label">GOOGLE ACCOUNT</p>
+                <p className="google-registration-email">{googleRegistrationProfile?.email || email}</p>
+              </div>
+              <span className="google-registration-verified" aria-label="Google account verified">✓</span>
             </div>
-            <input
-              onChange={(e) => setPhone(e.target.value.replace(/[^0-9]/g, ""))}
-              value={phone}
-              type="tel"
-              autoComplete="tel"
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:border-black"
-              placeholder="Phone number (e.g. 9800000000)"
-              required
-            />
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-gray-600" htmlFor="google-customer-gender">
-                Gender
+            {googleRegistrationMessage && (
+              <div role="status" className="google-registration-notice">
+                <span aria-hidden="true">!</span>
+                <p>{googleRegistrationMessage}</p>
+              </div>
+            )}
+            <div className="google-registration-fields">
+              <div className="google-registration-field">
+                <label htmlFor="google-customer-first-name">First name</label>
+                <input
+                  id="google-customer-first-name"
+                  onChange={(e) => setFirstName(e.target.value)}
+                  value={firstName}
+                  type="text"
+                  autoComplete="given-name"
+                  className="google-registration-input"
+                  placeholder="Your first name"
+                  required
+                />
+              </div>
+              <div className="google-registration-field">
+                <label htmlFor="google-customer-last-name">Last name</label>
+                <input
+                  id="google-customer-last-name"
+                  onChange={(e) => setLastName(e.target.value)}
+                  value={lastName}
+                  type="text"
+                  autoComplete="family-name"
+                  className="google-registration-input"
+                  placeholder="Your last name"
+                  required
+                />
+              </div>
+            </div>
+            <div className="google-registration-field">
+              <label htmlFor="google-customer-phone">Mobile number</label>
+              <input
+                id="google-customer-phone"
+                onChange={(e) => setPhone(e.target.value.replace(/[^0-9]/g, ""))}
+                value={phone}
+                type="tel"
+                autoComplete="tel"
+                className="google-registration-input"
+                placeholder="98XXXXXXXX"
+                required
+              />
+              <p className="google-registration-hint">Used for delivery updates and account support.</p>
+            </div>
+            <div className="google-registration-field">
+              <label htmlFor="google-customer-gender">
+                Gender <span>(optional)</span>
               </label>
               <select
                 id="google-customer-gender"
                 value={gender}
                 onChange={(e) => setGender(e.target.value)}
-                className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm focus:border-black focus:outline-none"
+                className="google-registration-input"
               >
                 <option value="PREFER_NOT_TO_SAY">Prefer not to say</option>
                 <option value="FEMALE">Female</option>
@@ -493,8 +687,9 @@ const Login = () => {
                 setGoogleRegistrationCredential("");
                 setGoogleRegistrationProfile(null);
                 setAgreeTerms(false);
+                setGoogleRegistrationMessage("");
               }}
-              className="text-xs font-medium text-gray-600 underline underline-offset-2"
+              className="google-registration-back"
             >
               Use a different sign-in method
             </button>
@@ -723,7 +918,9 @@ const Login = () => {
 
         {/* Terms and Conditions Checkbox for Sign Up */}
         {currentState === "Sign Up" && (!showExistingClient || validatedExistingCustomer || googleRegistrationCredential) && (
-          <div className="w-full flex items-start gap-2 text-xs text-gray-600 mt-1">
+          <div className={`w-full flex items-start gap-2 text-xs text-gray-600 mt-1 ${
+            isGoogleRegistration ? "google-registration-terms" : ""
+          }`}>
             <input
               type="checkbox"
               id="agreeTerms"
@@ -777,10 +974,47 @@ const Login = () => {
         </div>
         )}
 
+        {googleClientId && !googleRegistrationCredential && !showExistingClient && (
+          <div className="w-full flex flex-col items-center gap-3">
+            <div className="flex w-full items-center gap-3 text-xs text-gray-400">
+              <hr className="flex-1 border-gray-200" />
+              <span>or sign in with Google</span>
+              <hr className="flex-1 border-gray-200" />
+            </div>
+            <button
+              type="button"
+              onClick={requestGoogleAuthorizationCode}
+              disabled={loading || !googleScriptReady}
+              className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm font-semibold text-gray-800 hover:bg-gray-50 disabled:cursor-wait disabled:opacity-60"
+            >
+              {loading
+                ? "Connecting to Google..."
+                : googleScriptFailed
+                  ? "Google sign-in unavailable"
+                  : googleScriptReady
+                    ? "Continue with Google"
+                    : "Loading Google sign-in..."}
+            </button>
+            <p className="text-center text-[11px] leading-relaxed text-gray-500">
+              By continuing, you agree to the current{" "}
+              <button
+                type="button"
+                onClick={() => setIsTermsOpen(true)}
+                className="font-semibold underline underline-offset-2"
+              >
+                Terms & Conditions
+              </button>
+              . Google sign-in and available profile details are requested together.
+            </p>
+          </div>
+        )}
+
         {/* Submit Button */}
         <button
           disabled={loading}
-          className="bg-black text-white font-medium px-8 py-2.5 mt-2 rounded-lg w-full hover:bg-gray-800 active:scale-95 transition-all disabled:opacity-50 flex items-center justify-center gap-2"
+          className={`bg-black text-white font-medium px-8 py-2.5 mt-2 rounded-lg w-full hover:bg-gray-800 active:scale-95 transition-all disabled:opacity-50 flex items-center justify-center gap-2 ${
+            isGoogleRegistration ? "google-registration-submit" : ""
+          }`}
         >
           {loading && (
             <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
