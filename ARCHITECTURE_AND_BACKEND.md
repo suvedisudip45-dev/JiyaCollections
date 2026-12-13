@@ -2,7 +2,7 @@
 
 ## Runtime configuration and portal security
 
-The backend reads exact browser origins from `CORS_ALLOWED_ORIGINS` and also accepts configured portal URLs from `ACCEPTED_URL`, `ADMIN_URL`, `FRONTEND_URL`, `MANUFACTURER_URL`, and `MARKETING_URL`. Values are canonicalized to origin-only HTTPS/HTTP URLs, so trailing slashes and default ports do not cause intermittent mismatches. Configure the exact deployed origins separately for local, staging, and production environments. Each portal requires `VITE_BACKEND_URL` at Vite startup/build and production builds require HTTPS. The backend URL is public client configuration, not a secret.
+The backend reads exact browser origins from `CORS_ALLOWED_ORIGINS` and also accepts configured portal URLs from `ACCEPTED_URL`, `ADMIN_URL`, `FRONTEND_URL`, `MANUFACTURER_URL`, and `MARKETING_URL`. Values are canonicalized to origin-only HTTPS/HTTP URLs, so trailing slashes and default ports do not cause intermittent mismatches. Configure the exact deployed origins separately for local, staging, and production environments. Each portal requires `VITE_BACKEND_URL` at Vite startup/build and production builds require HTTPS. The backend URL is public client configuration, not a secret. Customer Google login/registration is enabled by configuring the same Google OAuth web client ID as `VITE_GOOGLE_CLIENT_ID` in the storefront build and `GOOGLE_CLIENT_ID` in the backend environment; the client ID is public, and no Google client secret is used.
 
 Portal API authorization uses the existing session-aware JWT, workspace context, and RBAC middleware. Browser-shipped shared-secret request signing was removed because `VITE_` values are embedded in public bundles and cannot act as confidential credentials. Passwords submitted to the login endpoint use the server-public-key envelope; the matching private key remains backend-only in `PASSWORD_ENCRYPTION_PRIVATE_KEY` or its protected file path. Continue to require HTTPS and enforce authentication/authorization on protected routes.
 
@@ -406,6 +406,8 @@ continues to reconcile already-recorded collaboration sales.
 ### Key route examples from the actual code
 
 - `POST /api/auth/login`
+- `POST /api/auth/google/customer` verifies Google ID tokens against the configured client ID and issues the normal customer session. First-time Google accounts must provide a Nepal mobile number and accept the current Terms & Conditions; existing customer profiles are not silently linked without a unified-auth account.
+- `POST /api/user/profile/contact` saves a customer's required mobile number to both the unified auth account and customer profile. Customer requests are blocked with `CUSTOMER_PHONE_REQUIRED` until a valid profile number is recorded; profile/session inspection and logout remain available so the customer can complete setup.
 - `POST /api/auth/refresh`
 - `GET /api/admin/product-analytics/summary`, `/products`, `/locations`, and `/timeline` require the `ADMIN` role and `product:sales_analytics_read`. Each endpoint returns a focused aggregate; timeline requests validate the selected product ID and all date/page/sort filters are checked server-side.
 - `GET /api/admin/product-analytics/charts` requires the same Admin role and permission. It returns bounded product, province/district, and distributor comparison series for quantity, item revenue, recorded COGS, completed refunds, and estimated gross product profit; `productId` narrows the distributor comparison to one validated product.
