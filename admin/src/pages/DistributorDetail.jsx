@@ -6,6 +6,12 @@ import { backendUrl } from "../App";
 import { toast } from "react-toastify";
 import { usePermissions } from "../auth/PermissionsContext";
 import DistributorProfileSection from "../components/distributor-details/DistributorProfileSection";
+import DistributorDamageLossCasesSection from "../components/distributor-details/DistributorDamageLossCasesSection";
+import {
+  AdminDistributorStoreSaleSection,
+  CycleCountReviewSection,
+  DamagedGoodsCollectionSection,
+} from "../components/distributor-details/DistributorInventoryActions";
 import {
   DistributorExchangesSection,
   DistributorFinanceSection,
@@ -20,6 +26,7 @@ const tabs = [
   ["profile", "Profile", "distributor:admin_detail"],
   ["finance", "Finance", "distributor:admin_finance_read"],
   ["inventory", "Inventory", "distributor:admin_inventory_read"],
+  ["damage-loss", "Damage/loss claims", "distributor:admin_stock_return"],
   ["transfers", "Stock transfers", "distributor:admin_transfers_read"],
   ["fulfillment", "Orders & delivery", "distributor:admin_fulfillment_read"],
   ["returns", "Returns", "distributor:admin_returns_read"],
@@ -36,6 +43,7 @@ const DistributorDetail = ({ token }) => {
   const [activeTab, setActiveTab] = useState(() => (
     new URLSearchParams(window.location.search).get("tab") === "finance" ? "finance" : "profile"
   ));
+  const [inventoryRefreshKey, setInventoryRefreshKey] = useState(0);
 
   const loadProfile = useCallback(async () => {
     setLoading(true);
@@ -98,7 +106,40 @@ const DistributorDetail = ({ token }) => {
 
       {activeTab === "profile" && <DistributorProfileSection distributor={distributor} token={token} onUpdated={loadProfile} />}
       {activeTab === "finance" && <DistributorFinanceSection distributorId={distributorId} token={token} />}
-      {activeTab === "inventory" && <DistributorInventorySection distributorId={distributorId} token={token} canManageStockReturns={can("distributor:admin_stock_return")} />}
+      {activeTab === "inventory" && <>
+        <DistributorInventorySection
+          key={inventoryRefreshKey}
+          distributorId={distributorId}
+          token={token}
+          canManageStockReturns={can("distributor:admin_stock_return")}
+        />
+        <CycleCountReviewSection
+          distributorId={distributorId}
+          token={token}
+          canReview={can("distributor:admin_stock_return")}
+          onInventoryChanged={() => setInventoryRefreshKey((current) => current + 1)}
+        />
+        <DamagedGoodsCollectionSection
+          distributorId={distributorId}
+          token={token}
+          canManage={can("distributor:admin_stock_return")}
+          onInventoryChanged={() => setInventoryRefreshKey((current) => current + 1)}
+        />
+        <AdminDistributorStoreSaleSection
+          key={`sale-${inventoryRefreshKey}`}
+          distributorId={distributorId}
+          token={token}
+          canCreate={can("order:control")}
+          onInventoryChanged={() => setInventoryRefreshKey((current) => current + 1)}
+        />
+      </>}
+      {activeTab === "damage-loss" && <DistributorDamageLossCasesSection
+        distributorId={distributorId}
+        token={token}
+        canReview={can("distributor:admin_stock_return")}
+        canPay={can("finance:payable_settle")}
+        canCollect={can("finance:receivable_collect")}
+      />}
       {activeTab === "transfers" && <DistributorTransfersSection distributorId={distributorId} token={token} />}
       {activeTab === "fulfillment" && <DistributorFulfillmentSection distributorId={distributorId} token={token} />}
       {activeTab === "returns" && <DistributorReturnsSection distributorId={distributorId} token={token} />}

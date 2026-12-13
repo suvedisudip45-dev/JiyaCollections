@@ -52,7 +52,7 @@ const snapshotItems = (items) => {
   return JSON.stringify(parsed);
 };
 
-const buildDeliverySaleSnapshot = ({ order, deliveryOrder }) => {
+const buildDeliverySaleSnapshot = ({ order, deliveryOrder, fulfillmentAttempt }) => {
   if (!order?.id) throw new Error("Delivered-sale accounting event requires an order ID.");
   const now = new Date();
   const effectiveAt = toIsoDate(deliveryOrder?.deliveredAt || order.deliveredAt, now);
@@ -89,24 +89,31 @@ const buildDeliverySaleSnapshot = ({ order, deliveryOrder }) => {
     snapshotVersion: SNAPSHOT_VERSION,
     order: orderSnapshot,
     deliveryOrder: deliverySnapshot,
+    ...(fulfillmentAttempt ? {
+      fulfillmentAttempt: {
+        id: String(fulfillmentAttempt.id),
+        attemptNumber: Number(fulfillmentAttempt.attemptNumber),
+      },
+    } : {}),
   };
 
   return { payload, effectiveAt: new Date(effectiveAt) };
 };
 
 export const enqueueDeliveredSaleAccounting = async (
-  { order, deliveryOrder = null },
+  { order, deliveryOrder = null, fulfillmentAttempt = null },
   { client = prisma } = {},
 ) => {
-  const { payload, effectiveAt } = buildDeliverySaleSnapshot({ order, deliveryOrder });
-  const idempotencyKey = `${DELIVERY_SALE_SOURCE}:${order.id}`;
+  const { payload, effectiveAt } = buildDeliverySaleSnapshot({ order, deliveryOrder, fulfillmentAttempt });
+  const sourceId = fulfillmentAttempt?.id || order.id;
+  const idempotencyKey = `${DELIVERY_SALE_SOURCE}:${sourceId}`;
   const payloadHash = crypto.createHash("sha256").update(stableStringify(payload)).digest("hex");
   const event = await client.accountingEvent.upsert({
     where: { idempotencyKey },
     create: {
       idempotencyKey,
       sourceType: DELIVERY_SALE_SOURCE,
-      sourceId: String(order.id),
+      sourceId: String(sourceId),
       sourceVersion: SNAPSHOT_VERSION,
       eventType: DELIVERY_SALE_SOURCE,
       effectiveAt,
@@ -120,7 +127,7 @@ export const enqueueDeliveredSaleAccounting = async (
 
   if (
     event.sourceType !== DELIVERY_SALE_SOURCE ||
-    event.sourceId !== String(order.id) ||
+    event.sourceId !== String(sourceId) ||
     event.eventType !== DELIVERY_SALE_SOURCE
   ) {
     throw new Error(`Accounting event key ${idempotencyKey} is already bound to a different source.`);
@@ -134,7 +141,7 @@ const isValidSnapshot = (event) => {
     event?.eventType === DELIVERY_SALE_SOURCE &&
     event?.idempotencyKey === `${DELIVERY_SALE_SOURCE}:${event.sourceId}` &&
     SUPPORTED_SNAPSHOT_VERSIONS.has(payload?.snapshotVersion) &&
-    payload?.order?.id === event.sourceId &&
+    (payload?.fulfillmentAttempt?.id || payload?.order?.id) === event.sourceId &&
     typeof payload.order.items === "string" &&
     event.payloadHash === crypto.createHash("sha256").update(stableStringify(payload)).digest("hex");
 };
@@ -168,7 +175,11 @@ const processEvent = async (eventId, { client, poster, now }) => {
     }
 
     const journalEntry = await poster(
-      { order: event.payload.order, deliveryOrder: event.payload.deliveryOrder },
+      {
+        order: event.payload.order,
+        deliveryOrder: event.payload.deliveryOrder,
+        fulfillmentAttempt: event.payload.fulfillmentAttempt || null,
+      },
       { client, accountingEventId: event.id },
     );
     if (!journalEntry) {

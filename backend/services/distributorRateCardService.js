@@ -5,6 +5,11 @@ const DEFAULT_RETURN_CHARGE = 50;
 const DEFAULT_STOCK_TRANSFER_CHARGE = 0;
 const DEFAULT_COUNTER_SALE_CHARGE = 0;
 const DEFAULT_COMMISSION_RATE = 0;
+const DEFAULT_COMMISSION_BASIS = "NET_SALES";
+const normalizeCommissionBasis = (value) => {
+  const basis = String(value || DEFAULT_COMMISSION_BASIS).trim().toUpperCase();
+  return basis === "NET_PROFIT" ? "GROSS_PROFIT" : basis;
+};
 const DEFAULT_BONUS_RATE = 0;
 const DEFAULT_INCENTIVE_RATE = 0;
 const DEFAULT_VAT_RATE = 0;
@@ -31,6 +36,7 @@ export const recordDistributorRateCard = async ({
   ncmTransferCharge = undefined,
   counterSaleCharge = DEFAULT_COUNTER_SALE_CHARGE,
   commissionRate = DEFAULT_COMMISSION_RATE,
+  commissionBasis = DEFAULT_COMMISSION_BASIS,
   bonusRate = DEFAULT_BONUS_RATE,
   incentiveRate = DEFAULT_INCENTIVE_RATE,
   vatRate = DEFAULT_VAT_RATE,
@@ -78,6 +84,12 @@ export const recordDistributorRateCard = async ({
   );
   const numCounterSaleCharge = nonNegativeRateValue(counterSaleCharge, "Hub counter sale charge");
   const numCommissionRate = nonNegativeRateValue(commissionRate, "Commission rate", 100);
+  const numCommissionBasis = normalizeCommissionBasis(commissionBasis);
+  if (!["NET_SALES", "GROSS_PROFIT"].includes(numCommissionBasis)) {
+    const error = new Error("Commission basis must be NET_SALES or GROSS_PROFIT.");
+    error.statusCode = 400;
+    throw error;
+  }
   nonNegativeRateValue(bonusRate, "Legacy delivery incentive");
   nonNegativeRateValue(incentiveRate, "Legacy incentive rate");
   const numBonusRate = DEFAULT_BONUS_RATE;
@@ -130,6 +142,7 @@ export const recordDistributorRateCard = async ({
     ncmTransferCharge: numStockTransferCharge,
     counterSaleCharge: numCounterSaleCharge,
     commissionRate: numCommissionRate,
+    commissionBasis: numCommissionBasis,
     bonusRate: numBonusRate,
     incentiveRate: numIncentiveRate,
     vatRate: numVatRate,
@@ -227,6 +240,7 @@ export const resolveActiveRateCard = async ({
       commissionRate: DEFAULT_COMMISSION_RATE,
       bonusRate: DEFAULT_BONUS_RATE,
       incentiveRate: DEFAULT_INCENTIVE_RATE,
+      commissionBasis: DEFAULT_COMMISSION_BASIS,
       vatRate: DEFAULT_VAT_RATE,
       vatInclusive: false,
       isDefaultFallback: true,
@@ -253,6 +267,7 @@ export const resolveActiveRateCard = async ({
         ncmTransferCharge: Number(productRate.stockTransferCharge ?? DEFAULT_STOCK_TRANSFER_CHARGE),
         counterSaleCharge: Number(productRate.counterSaleCharge ?? DEFAULT_COUNTER_SALE_CHARGE),
         commissionRate: Number(productRate.commissionRate || 0),
+        commissionBasis: normalizeCommissionBasis(productRate.commissionBasis),
         bonusRate: DEFAULT_BONUS_RATE,
         incentiveRate: DEFAULT_INCENTIVE_RATE,
         vatRate: Number(productRate.vatRate ?? DEFAULT_VAT_RATE),
@@ -283,6 +298,7 @@ export const resolveActiveRateCard = async ({
       ncmTransferCharge: Number(generalRate.stockTransferCharge ?? DEFAULT_STOCK_TRANSFER_CHARGE),
       counterSaleCharge: Number(generalRate.counterSaleCharge ?? DEFAULT_COUNTER_SALE_CHARGE),
       commissionRate: Number(generalRate.commissionRate || 0),
+      commissionBasis: normalizeCommissionBasis(generalRate.commissionBasis),
       bonusRate: DEFAULT_BONUS_RATE,
       incentiveRate: DEFAULT_INCENTIVE_RATE,
       vatRate: Number(generalRate.vatRate ?? DEFAULT_VAT_RATE),
@@ -300,6 +316,7 @@ export const resolveActiveRateCard = async ({
     ncmTransferCharge: DEFAULT_STOCK_TRANSFER_CHARGE,
     counterSaleCharge: DEFAULT_COUNTER_SALE_CHARGE,
     commissionRate: DEFAULT_COMMISSION_RATE,
+    commissionBasis: DEFAULT_COMMISSION_BASIS,
     bonusRate: DEFAULT_BONUS_RATE,
     incentiveRate: DEFAULT_INCENTIVE_RATE,
     vatRate: DEFAULT_VAT_RATE,

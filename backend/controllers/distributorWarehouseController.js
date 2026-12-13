@@ -1,7 +1,12 @@
+import { createHash } from "node:crypto";
 import { prisma } from "../config/db.js";
+import { applyInventoryMovement, ensureInventoryLocation } from "../services/inventoryLedgerService.js";
+import { syncProductStock } from "../services/stockSyncService.js";
+import { recordSystemAudit } from "../services/auditService.js";
 import {
   barcodeScanIdempotencyKey,
   cycleCountSubmissionMatches,
+  normalizeCycleCountReview,
   normalizeCycleCountInput,
   normalizePrePackInput,
   normalizeWarehouseScanInput,
@@ -272,6 +277,160 @@ export const listDistributorCycleCounts = async (req, res) => {
     });
     return res.json({ success: true, cycleCounts: counts });
   } catch (error) {
+    return respondError(res, error);
+  }
+};
+
+export const listAdminDistributorCycleCounts = async (req, res) => {
+  try {
+    const distributorId = String(req.params.id || "").trim();
+    const counts = await prisma.warehouseCycleCount.findMany({
+      where: { distributorId },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 100,
+      include: {
+        lines: {
+          include: {
+            inventorySku: {
+              select: {
+                id: true,
+                size: true,
+                color: true,
+                product: { select: { name: true } },
+              },
+            },
+          },
+          orderBy: { inventorySkuId: "asc" },
+        },
+      },
+    });
+    return res.json({ success: true, cycleCounts: counts });
+  } catch (error) {
+    return respondError(res, error);
+  }
+};
+
+export const reviewAdminDistributorCycleCount = async (req, res) => {
+  try {
+    const distributorId = String(req.params.id || "").trim();
+    const countId = String(req.params.countId || "").trim();
+    const actorId = String(req.auth?.accountId || "").trim();
+    if (!actorId) throw fail("An authenticated administrator is required.", "ADMIN_ACTOR_REQUIRED", 401);
+    const input = normalizeCycleCountReview({
+      ...req.body,
+      idempotencyKey: req.headers["idempotency-key"] || req.body?.idempotencyKey,
+    });
+    const requestHash = createHash("sha256").update(JSON.stringify({
+      distributorId,
+      countId,
+      decision: input.decision,
+      notes: input.notes,
+      evidence: input.evidence,
+    })).digest("hex");
+    const count = await prisma.$transaction(async (tx) => {
+      if (tx.$queryRaw) {
+        await tx.$queryRaw`SELECT id FROM WarehouseCycleCount WHERE id = ${countId} AND distributorId = ${distributorId} FOR UPDATE`;
+      }
+      const current = await tx.warehouseCycleCount.findFirst({
+        where: { id: countId, distributorId },
+        include: { lines: { orderBy: { inventorySkuId: "asc" } } },
+      });
+      if (!current) throw fail("Cycle count not found.", "CYCLE_COUNT_NOT_FOUND", 404);
+      if (current.reviewIdempotencyKey === input.idempotencyKey) {
+        if (current.reviewRequestHash !== requestHash) {
+          throw fail("This review key was already used with different cycle-count details.", "IDEMPOTENCY_CONFLICT", 409);
+        }
+        return current;
+      }
+      if (current.status !== "OPEN") {
+        throw fail("This cycle count has already been reviewed.", "CYCLE_COUNT_ALREADY_REVIEWED", 409);
+      }
+
+      if (input.decision === "APPROVE") {
+        const location = await tx.inventoryLocation.findFirst({
+          where: { kind: "DISTRIBUTOR", distributorId, isActive: true, inventoryOwner: "PLATFORM" },
+          select: { id: true },
+        });
+        if (!location) throw fail("No active distributor inventory location was found.", "DISTRIBUTOR_LOCATION_NOT_FOUND", 409);
+        for (const line of current.lines) {
+          const balance = await tx.inventoryBalance.findUnique({
+            where: { locationId_inventorySkuId: { locationId: location.id, inventorySkuId: line.inventorySkuId } },
+          });
+          const currentQuantity = balance?.quantityOnHand || 0;
+          if (currentQuantity !== line.systemQuantity) {
+            throw fail(
+              `Stock for SKU ${line.inventorySkuId} changed after this count. Record a fresh count before applying it.`,
+              "CYCLE_COUNT_STALE",
+              409,
+            );
+          }
+          const variance = line.countedQuantity - line.systemQuantity;
+          if (!variance) continue;
+          await applyInventoryMovement(tx, {
+            inventorySkuId: line.inventorySkuId,
+            sourceLocationId: variance < 0 ? location.id : null,
+            destinationLocationId: variance > 0 ? location.id : null,
+            quantity: Math.abs(variance),
+            movementType: "ADJUSTMENT",
+            inventoryOwner: "PLATFORM",
+            referenceType: "WAREHOUSE_CYCLE_COUNT",
+            referenceId: current.id,
+            idempotencyKey: `cycle-count-adjustment:${current.id}:${line.id}`,
+            actorId,
+            actorRole: "ADMIN",
+            reason: `Admin-approved cycle count ${current.countCode}: ${input.notes}${input.evidence.length ? ` Evidence: ${input.evidence.join(", ")}` : ""}`,
+          });
+        }
+        const affectedSkus = await tx.inventorySku.findMany({
+          where: { id: { in: current.lines.map((line) => line.inventorySkuId) } },
+          select: { productId: true },
+        });
+        const affectedProductIds = [...new Set(affectedSkus.map((sku) => sku.productId))];
+        await Promise.all(affectedProductIds.map((productId) =>
+          syncProductStock(productId, { client: tx, throwOnError: true })
+        ));
+      }
+
+      const updated = await tx.warehouseCycleCount.update({
+        where: { id: current.id },
+        data: {
+          status: input.decision === "APPROVE" ? "COMPLETED" : "CANCELLED",
+          completedByAccountId: actorId,
+          completedAt: new Date(),
+          reviewNotes: input.notes,
+          reviewEvidence: input.evidence,
+          reviewIdempotencyKey: input.idempotencyKey,
+          reviewRequestHash: requestHash,
+        },
+        include: { lines: { orderBy: { inventorySkuId: "asc" } } },
+      });
+      await recordSystemAudit({
+        actorId,
+        actorRole: "ADMIN",
+        portalSource: "ADMIN",
+        ipAddress: req.ip || null,
+        userAgent: req.get("user-agent") || null,
+        correlationId: req.requestId || req.correlationId || null,
+      }, {
+        action: input.decision === "APPROVE" ? "DISTRIBUTOR_CYCLE_COUNT_ADJUSTED" : "DISTRIBUTOR_CYCLE_COUNT_REJECTED",
+        entityType: "WarehouseCycleCount",
+        entityId: current.id,
+        beforeState: { status: current.status },
+        afterState: {
+          status: updated.status,
+          reviewNotes: input.notes,
+          varianceLines: current.lines.filter((line) => line.varianceQuantity !== 0).length,
+        },
+      }, { client: tx });
+      return updated;
+    }, { isolationLevel: "Serializable" });
+    return res.status(200).json({ success: true, cycleCount: count });
+  } catch (error) {
+    if (error.code === "P2021" || error.code === "P2022") {
+      error = fail("Cycle-count review storage is unavailable; apply the warehouse database migration.", "WAREHOUSE_SCHEMA_NOT_READY", 503);
+    } else if (error.code === "P2034") {
+      error = fail("Inventory changed during cycle-count review. Refresh and retry.", "CYCLE_COUNT_RETRY", 409);
+    }
     return respondError(res, error);
   }
 };

@@ -16,7 +16,7 @@ const notificationConfig = {
   retry: { maxAttempts: 5 },
 };
 
-const createHarness = ({ activeChallenge = null } = {}) => {
+const createHarness = ({ activeChallenge = null, order = null } = {}) => {
   const state = {
     challenge: activeChallenge,
     notification: null,
@@ -35,7 +35,7 @@ const createHarness = ({ activeChallenge = null } = {}) => {
     },
     deliveryOrder: { findUnique: async () => null },
     order: {
-      findUnique: async () => ({
+      findUnique: async () => order || ({
         id: "order-1",
         amount: 1500,
         deliveryFee: 100,
@@ -177,6 +177,54 @@ test("delivery OTP issues an encrypted SMS challenge bound to the distributor an
     assert.equal(verified.paymentMethod, "CASH");
     assert.equal(harness.state.challenge.status, "VERIFIED");
     assert.equal(harness.state.challenge.activeOrderKey, null);
+  } finally {
+    if (previousSecret === undefined) delete process.env.OTP_SERVER_SECRET;
+    else process.env.OTP_SERVER_SECRET = previousSecret;
+  }
+});
+
+test("delivery OTP is invalidated when attempt quantities change after code issuance", async () => {
+  const previousSecret = process.env.OTP_SERVER_SECRET;
+  process.env.OTP_SERVER_SECRET = secret;
+  try {
+    const order = {
+      id: "order-1",
+      amount: 200,
+      deliveryFee: 0,
+      payment: false,
+      paymentMethod: "COD",
+      address: { phone: "9800000000" },
+      items: [
+        { productId: "product-1", size: "M", color: "Black", quantity: 1, price: 100 },
+        { productId: "product-2", size: "L", color: "White", quantity: 1, price: 100 },
+      ],
+    };
+    const harness = createHarness({ order });
+    const selectedItems = [{ productId: "product-1", size: "M", color: "Black", quantity: 1 }];
+    await issueDistributorDeliveryOtp({
+      distributorId: "distributor-1",
+      orderId: "order-1",
+      deliveredItems: selectedItems,
+      client: harness.client,
+      notificationConfig,
+      otpConfig: { length: 6, expiryMinutes: 5 },
+      otpGenerator: () => "654321",
+      now: new Date("2026-01-01T00:00:00.000Z"),
+    });
+
+    const result = await verifyDistributorDeliveryOtp({
+      tx: harness.tx,
+      distributorId: "distributor-1",
+      order,
+      deliveredItems: [{ productId: "product-2", size: "L", color: "White", quantity: 1 }],
+      collectionAmount: "100.00",
+      code: "654321",
+      paymentMethod: "CASH",
+      now: new Date("2026-01-01T00:01:00.000Z"),
+    });
+
+    assert.equal(result.error.code, "DELIVERY_ATTEMPT_CHANGED");
+    assert.equal(harness.state.challenge.status, "SUPERSEDED");
   } finally {
     if (previousSecret === undefined) delete process.env.OTP_SERVER_SECRET;
     else process.env.OTP_SERVER_SECRET = previousSecret;

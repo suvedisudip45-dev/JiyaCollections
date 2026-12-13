@@ -1,4 +1,5 @@
 import { prisma } from "../config/db.js";
+import { recordSystemAudit } from "../services/auditService.js";
 import { ensureInventoryLocation, normalizeSkuOption } from "../services/inventoryLedgerService.js";
 import { accrueCollaborationSalesForOrder } from "../services/collaborationSalesService.js";
 import {
@@ -297,7 +298,7 @@ export const createDistributorDirectOrder = async (req, res) => {
     const isWalkIn = directOrderType === "HUB_VISIT";
     const distributor = await prisma.distributor.findFirst({
       where: { id: distributorId, status: "ACTIVE", isActive: true },
-      select: { id: true, name: true, city: true },
+      select: { id: true, name: true, city: true, hubSaleReturnWindowDays: true },
     });
     if (!distributor) {
       return res.status(403).json({ success: false, message: "An active distributor profile is required." });
@@ -333,6 +334,7 @@ export const createDistributorDirectOrder = async (req, res) => {
           fulfillmentStatus: isWalkIn ? "delivered" : "accepted",
           orderType: "DIRECT_DISTRIBUTOR",
           directOrderType,
+          hubSaleReturnWindowDaysSnapshot: isWalkIn ? distributor.hubSaleReturnWindowDays : null,
           distributorId,
           loyaltyDiscount: toLegacyFloatMirror(loyaltyDiscount, "Legacy loyalty discount mirror"),
           rewardApplied: loyaltyRewardApplied,
@@ -383,6 +385,7 @@ export const createDistributorDirectOrder = async (req, res) => {
           assignmentId: assignment.id,
           orderId: created.id,
           saleBaseAmount: subtotal.toString(),
+          inventoryItems: accountingItems,
           effectiveAt: acceptedAt,
           client: tx,
         });
@@ -395,6 +398,26 @@ export const createDistributorDirectOrder = async (req, res) => {
           effectiveAt: acceptedAt,
           client: tx,
         });
+        if (req.auth?.role === "ADMIN") {
+          await recordSystemAudit({
+            actorId: req.auth.accountId,
+            actorRole: "ADMIN",
+            portalSource: "ADMIN",
+            ipAddress: req.ip || null,
+            userAgent: req.get("user-agent") || null,
+            correlationId: req.requestId || req.correlationId || null,
+          }, {
+            action: "ADMIN_DISTRIBUTOR_HUB_SALE_CREATED",
+            entityType: "Order",
+            entityId: created.id,
+            afterState: {
+              distributorId,
+              orderReference: created.orderReference,
+              amount: amount.toString(),
+              itemCount: accountingItems.length,
+            },
+          }, { client: tx });
+        }
       }
       if (!isWalkIn && linkedUser?.id) {
         await createCustomerOrderNotification(tx, {
@@ -429,6 +452,23 @@ export const createDistributorDirectOrder = async (req, res) => {
   } catch (error) {
     return errorResponse(res, error, "createDistributorDirectOrder");
   }
+};
+
+export const createAdminDistributorHubSale = async (req, res) => {
+  if (req.auth?.role !== "ADMIN") {
+    return res.status(403).json({
+      success: false,
+      code: "ADMIN_ROLE_REQUIRED",
+      message: "Only administrators can create a distributor store sale.",
+    });
+  }
+  req.distributorId = String(req.params.id || "").trim();
+  req.body = {
+    ...req.body,
+    directOrderType: "HUB_VISIT",
+    isPaid: false,
+  };
+  return createDistributorDirectOrder(req, res);
 };
 
 export const updateDistributorDirectOrderStatus = async (req, res) => {
@@ -501,6 +541,7 @@ export const updateDistributorDirectOrderStatus = async (req, res) => {
               distributorName: distributor.name,
               assignmentId: assignment.id,
               orderId: order.id,
+              inventoryItems: Array.isArray(updatedOrder.items) ? updatedOrder.items : [],
               effectiveAt: new Date(),
               client: tx,
             });

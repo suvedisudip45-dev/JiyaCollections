@@ -33,6 +33,23 @@ const formatDate = (value) => {
   const date = new Date(typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value);
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
 };
+const isHubSaleOrder = (order) =>
+  order?.orderType === "DIRECT_DISTRIBUTOR" &&
+  String(order?.directOrderType || "").toUpperCase() === "HUB_VISIT";
+const getHubSaleReturnDeadline = (request) => {
+  const order = request?.order;
+  const days = Number(order?.hubSaleReturnWindowDaysSnapshot);
+  const soldAt = Number(order?.date);
+  if (
+    !isHubSaleOrder(order) ||
+    !Number.isInteger(days) ||
+    days < 0 ||
+    !Number.isFinite(soldAt) ||
+    soldAt <= 0
+  ) return null;
+  if (days === 0) return "Returns are disabled for this sale.";
+  return new Date(soldAt + days * 24 * 60 * 60 * 1000).toLocaleString();
+};
 
 const getCustomerName = (address = {}) =>
   String(address.name || `${address.firstName || ""} ${address.lastName || ""}`).trim() || "Customer";
@@ -76,6 +93,11 @@ const DistributorSelfDelivery = () => {
   const [deliveryOtpCode, setDeliveryOtpCode] = useState("");
   const [deliveryPaymentMethod, setDeliveryPaymentMethod] = useState("CASH");
   const [deliveryCollectionConfirmed, setDeliveryCollectionConfirmed] = useState(false);
+  const [deliveryIsCod, setDeliveryIsCod] = useState(false);
+  const [deliveryOtpIssued, setDeliveryOtpIssued] = useState(false);
+  const [deliveryCollectionAmount, setDeliveryCollectionAmount] = useState("");
+  const [deliveryItemsDraft, setDeliveryItemsDraft] = useState([]);
+  const [deliveryAttemptKey, setDeliveryAttemptKey] = useState("");
   const [routeDrivers, setRouteDrivers] = useState([]);
   const [routeManifests, setRouteManifests] = useState([]);
   const [selectedRouteDriverId, setSelectedRouteDriverId] = useState("");
@@ -184,8 +206,12 @@ const DistributorSelfDelivery = () => {
       if (nextStatus === "Delivered") {
         setDeliveryOtpOrder(null);
         setDeliveryOtpCode("");
+        setDeliveryOtpIssued(false);
         setDeliveryPaymentMethod("CASH");
         setDeliveryCollectionConfirmed(false);
+        setDeliveryCollectionAmount("");
+        setDeliveryItemsDraft([]);
+        setDeliveryAttemptKey("");
       }
       await loadOrders();
     } catch (error) {
@@ -198,48 +224,77 @@ const DistributorSelfDelivery = () => {
   const handleDeliveryStart = async (orderRef) => {
     const order = orderRef.order || {};
     const isUnpaidCod = String(order.paymentMethod || "COD").trim().toUpperCase() === "COD" && !order.payment;
-    if (!isUnpaidCod) {
-      await handleStatusUpdate(orderRef, "Delivered");
-      return;
-    }
-
-    setUpdatingId(orderRef.assignmentId);
-    try {
-      const response = await axios.post(
-        `${backendUrl}/api/distributor/orders/${orderRef.orderId}/delivery-otp`,
-        {},
-        { headers: { token } }
-      );
-      setDeliveryOtpRequired(response.data.otpRequired !== false);
-      setDeliveryOtpCode("");
-      setDeliveryPaymentMethod("CASH");
-      setDeliveryCollectionConfirmed(false);
-      setDeliveryOtpOrder(orderRef);
-      toast.success(response.data.message || (
-        response.data.otpRequired === false
-          ? "Confirm COD collection to complete delivery."
-          : "Customer delivery code requested."
-      ));
-    } catch (error) {
-      toast.error(error.response?.data?.message || "Could not request the customer delivery code.");
-    } finally {
-      setUpdatingId(null);
-    }
+    const remainingItems = orderRef.remainingItems?.length ? orderRef.remainingItems : order.items || [];
+    const draft = remainingItems.map((item) => ({
+      productId: item.productId || item._id || item.id,
+      size: item.size || "Standard",
+      color: item.color || "Standard",
+      name: item.productName || item.name || "Product",
+      availableQuantity: Number(item.quantity ?? item.qty ?? 1),
+      quantity: Number(item.quantity ?? item.qty ?? 1),
+    }));
+    setDeliveryItemsDraft(draft);
+    setDeliveryAttemptKey(globalThis.crypto?.randomUUID?.() || `delivery-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    setDeliveryIsCod(isUnpaidCod);
+    setDeliveryOtpIssued(false);
+    setDeliveryCollectionConfirmed(false);
+    setDeliveryOtpCode("");
+    setDeliveryPaymentMethod("CASH");
+    setDeliveryOtpRequired(false);
+    setDeliveryCollectionAmount("");
+    setDeliveryOtpOrder(orderRef);
   };
 
   const handleDeliveryConfirmationSubmit = async (event) => {
     event.preventDefault();
     if (!deliveryOtpOrder) return;
-    if (deliveryOtpRequired && !/^\d{6}$/.test(deliveryOtpCode.trim())) {
+    const deliveredItems = deliveryItemsDraft
+      .filter((item) => Number(item.quantity) > 0)
+      .map(({ productId, size, color, quantity }) => ({
+        productId,
+        size,
+        color,
+        quantity: Number(quantity),
+      }));
+    if (!deliveredItems.length) {
+      toast.error("Enter a delivered quantity for at least one item.");
+      return;
+    }
+    if (deliveryIsCod && !deliveryOtpIssued) {
+      setUpdatingId(deliveryOtpOrder.assignmentId);
+      try {
+        const response = await axios.post(
+          `${backendUrl}/api/distributor/orders/${deliveryOtpOrder.orderId}/delivery-otp`,
+          { deliveredItems },
+          { headers: { token } }
+        );
+        setDeliveryOtpRequired(response.data.otpRequired !== false);
+        setDeliveryCollectionAmount(String(response.data.expectedCollectionAmount || ""));
+        setDeliveryOtpIssued(true);
+        setDeliveryCollectionConfirmed(false);
+        toast.success(response.data.message || "COD amount prepared for this delivery attempt.");
+      } catch (error) {
+        toast.error(error.response?.data?.message || "Could not prepare this delivery attempt.");
+      } finally {
+        setUpdatingId(null);
+      }
+      return;
+    }
+    if (deliveryIsCod && deliveryOtpRequired && !/^\d{6}$/.test(deliveryOtpCode.trim())) {
       toast.error("Enter the 6-digit code provided by the customer.");
       return;
     }
-    if (!deliveryOtpRequired && !deliveryCollectionConfirmed) {
-      toast.error("Confirm that you collected the full COD amount.");
+    if (deliveryIsCod && !deliveryOtpRequired && !deliveryCollectionConfirmed) {
+      toast.error("Confirm that you collected the COD amount for this attempt.");
       return;
     }
     await handleStatusUpdate(deliveryOtpOrder, "Delivered", {
-      ...(deliveryOtpRequired ? { otpCode: deliveryOtpCode.trim() } : { collectionConfirmed: true }),
+      deliveredItems,
+      idempotencyKey: deliveryAttemptKey,
+      ...(deliveryIsCod ? {
+        collectionAmount: deliveryCollectionAmount,
+        ...(deliveryOtpRequired ? { otpCode: deliveryOtpCode.trim() } : { collectionConfirmed: true }),
+      } : {}),
       paymentMethod: deliveryPaymentMethod,
     });
   };
@@ -312,7 +367,7 @@ const DistributorSelfDelivery = () => {
     setReturnEvidenceFile(null);
     setReturnRequestId(approvedReturn?.id || "");
     setReturnReason(approvedReturn?.reason || "Customer Return Request");
-    setRefundPayer("");
+    setRefundPayer(isHubSaleOrder(orderRef.order) ? "DISTRIBUTOR" : "");
     setDamageType("DELIVERY_DAMAGE");
     setDamageNotes("");
     const items = (approvedReturn?.items || orderRef.order?.items || []).map((item) => ({
@@ -725,6 +780,11 @@ const DistributorSelfDelivery = () => {
                   <div>
                     <p className="text-xs font-bold text-[#171717]">Return · Order #{String(request.orderId || "").slice(0, 8).toUpperCase()}</p>
                     <p className="mt-1 text-[11px] text-[#575757]">{request.customerName || "Customer"} · {request.reason}</p>
+                    {getHubSaleReturnDeadline(request) && (
+                      <p className="mt-1 text-[11px] font-semibold text-amber-900">
+                        Hub return deadline: {getHubSaleReturnDeadline(request)}
+                      </p>
+                    )}
                     <p className="mt-2 text-[11px] text-[#575757]">
                       {(Array.isArray(request.items) ? request.items : []).map((item) =>
                         `${item.name || "Product"} ${item.size || "One size"}/${item.color || "Default"} ×${item.quantity}${request.inspectedAt && item.condition ? ` · ${item.condition}${item.conditionNotes ? ` (${item.conditionNotes})` : ""}` : ""}`
@@ -862,12 +922,16 @@ const DistributorSelfDelivery = () => {
                     {request.refundPayer === "DISTRIBUTOR" ? (
                       <>
                         <p className="text-[11px] font-semibold text-[#171717]">
-                          Admin-approved amount to return: {currency}{Number(request.approvedRefundAmount || 0).toFixed(2)} · Distributor pays customer; reimbursement is posted to distributor settlement after Admin verifies evidence.
+                          Admin-approved amount to return: {currency}{Number(request.approvedRefundAmount || 0).toFixed(2)} · {orders.some((orderRef) => orderRef.orderId === request.orderId && isHubSaleOrder(orderRef.order))
+                            ? "For a hub sale, refund the customer directly. The company reduces the distributor receivable and reverses the sale earnings; no separate reimbursement is posted."
+                            : "Distributor pays the customer; reimbursement is posted to distributor settlement after Admin verifies evidence."}
                         </p>
                         <div className="mt-2 flex flex-wrap gap-2">
-                          <button type="button" onClick={() => openRefundAdjustment(request)} className="rounded-lg border border-amber-300 bg-white px-3 py-2 text-[10px] font-bold text-amber-900">
-                            Request amount adjustment
-                          </button>
+                          {!orders.some((orderRef) => orderRef.orderId === request.orderId && isHubSaleOrder(orderRef.order)) && (
+                            <button type="button" onClick={() => openRefundAdjustment(request)} className="rounded-lg border border-amber-300 bg-white px-3 py-2 text-[10px] font-bold text-amber-900">
+                              Request amount adjustment
+                            </button>
+                          )}
                           <button type="button" onClick={() => openRefundPayment(request)} className="rounded-lg bg-emerald-700 px-3 py-2 text-[10px] font-bold text-white">
                             Pay customer & submit evidence
                           </button>
@@ -944,9 +1008,6 @@ const DistributorSelfDelivery = () => {
                         Payment method
                         <select value={refundPaymentForm.paymentMethod} onChange={(event) => setRefundPaymentForm((current) => ({ ...current, paymentMethod: event.target.value }))} className="mt-1 w-full rounded border border-slate-300 p-2">
                           <option value="CASH">Cash</option>
-                          <option value="BANK_TRANSFER">Bank transfer</option>
-                          <option value="MOBILE_WALLET">Mobile wallet</option>
-                          <option value="CARD">Card</option>
                         </select>
                       </label>
                       <label className="block text-xs font-semibold">
@@ -1486,7 +1547,7 @@ const DistributorSelfDelivery = () => {
                           {updatingId === orderRef.assignmentId ? "Updating..." : "Mark dispatched"}
                         </button>
                       )}
-                      {currentStatus === "dispatched" && (
+                      {(currentStatus === "dispatched" || currentStatus === "partially_delivered") && (
                         <button
                           type="button"
                           onClick={() => handleStatusUpdate(orderRef, "On the Way")}
@@ -1496,7 +1557,7 @@ const DistributorSelfDelivery = () => {
                           {updatingId === orderRef.assignmentId ? "Updating..." : "Mark on the way"}
                         </button>
                       )}
-                      {currentStatus === "on_the_way" && (
+                      {(currentStatus === "on_the_way" || currentStatus === "customer_not_found" || currentStatus === "undelivered") && (
                         <button
                           type="button"
                           onClick={() => handleDeliveryStart(orderRef)}
@@ -1505,6 +1566,9 @@ const DistributorSelfDelivery = () => {
                         >
                           {updatingId === orderRef.assignmentId ? "Requesting..." : "Mark delivered & collect"}
                         </button>
+                      )}
+                      {currentStatus === "partially_delivered" && (
+                        <span className="font-bold text-amber-700">Partial delivery recorded</span>
                       )}
                       {currentStatus === "delivered" && <span className="font-bold text-emerald-700">Delivered</span>}
                       {currentStatus === "returned" && <span className="font-bold text-rose-700">Returned</span>}
@@ -1556,16 +1620,53 @@ const DistributorSelfDelivery = () => {
           >
             <div>
               <h2 className="text-base font-bold text-[#171717]">
-                {deliveryOtpRequired ? "Verify customer COD delivery" : "Confirm customer COD collection"}
+                {deliveryIsCod
+                  ? deliveryOtpIssued
+                    ? deliveryOtpRequired ? "Verify customer COD delivery attempt" : "Confirm customer COD collection"
+                    : "Review COD delivery attempt"
+                  : "Confirm delivered items"}
               </h2>
               <p className="mt-1 text-xs leading-5 text-[#575757]">
-                {deliveryOtpRequired
-                  ? "A one-time code was queued for SMS to the customer's registered phone. Ask the customer to read it to you only at handoff."
-                  : "SMS verification is disabled. Confirm only after handing over the order and collecting the full amount."}
-                {" "}Collect {currency}{Number(deliveryOtpOrder.order?.amount || 0).toLocaleString()} before confirming delivery.
+                {deliveryIsCod
+                  ? !deliveryOtpIssued
+                    ? "Select the quantities to deliver. The next step calculates the COD amount and requests customer verification if enabled."
+                    : deliveryOtpRequired
+                    ? "A one-time code was queued for SMS. Ask the customer to read it to you only at handoff."
+                    : "SMS verification is disabled. Confirm only after handing over the selected items and collecting the amount below."
+                  : "Enter only the quantities physically handed to the customer. Remaining units stay open for another attempt."}
+                {deliveryIsCod && deliveryOtpIssued && (
+                  <> Collect {currency}{Number(deliveryCollectionAmount || 0).toLocaleString()} for this attempt.</>
+                )}
               </p>
             </div>
-            {deliveryOtpRequired ? (
+            <div className="max-h-64 space-y-2 overflow-y-auto rounded-lg border border-[#dedbd3] p-3">
+              {deliveryItemsDraft.map((item, index) => (
+                <div key={`${item.productId}-${item.size}-${item.color}`} className="grid grid-cols-[1fr_5rem] items-center gap-3 text-xs">
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-[#171717]">{item.name}</p>
+                    <p className="text-[#686868]">{item.size} / {item.color} · {item.availableQuantity} remaining</p>
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    max={item.availableQuantity}
+                    step="1"
+                    value={item.quantity}
+                    disabled={deliveryIsCod && deliveryOtpIssued}
+                    aria-label={`Delivered quantity for ${item.name}`}
+                    onChange={(event) => {
+                      const value = Number(event.target.value);
+                      setDeliveryItemsDraft((current) => current.map((entry, entryIndex) =>
+                        entryIndex === index
+                          ? { ...entry, quantity: Number.isSafeInteger(value) ? Math.min(item.availableQuantity, Math.max(0, value)) : 0 }
+                          : entry));
+                    }}
+                    className="w-full rounded-lg border border-[#dedbd3] px-2 py-2 text-center"
+                  />
+                </div>
+              ))}
+            </div>
+            {deliveryIsCod && deliveryOtpIssued && deliveryOtpRequired ? (
               <div>
                 <label htmlFor="delivery-otp-code" className="mb-1 block text-xs font-bold text-[#171717]">
                   Customer verification code
@@ -1580,7 +1681,7 @@ const DistributorSelfDelivery = () => {
                   autoFocus
                 />
               </div>
-            ) : (
+            ) : deliveryIsCod && deliveryOtpIssued ? (
               <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-950">
                 <input
                   type="checkbox"
@@ -1588,9 +1689,10 @@ const DistributorSelfDelivery = () => {
                   onChange={(event) => setDeliveryCollectionConfirmed(event.target.checked)}
                   className="mt-1"
                 />
-                <span>I confirm that I handed the order to the customer and collected the full COD amount shown above.</span>
+                <span>I confirm that I handed over the selected items and collected the attempt COD amount shown above.</span>
               </label>
-            )}
+            ) : null}
+            {deliveryIsCod && deliveryOtpIssued ? (
             <div>
               <label htmlFor="delivery-payment-method" className="mb-1 block text-xs font-bold text-[#171717]">
                 Customer payment method
@@ -1602,11 +1704,9 @@ const DistributorSelfDelivery = () => {
                 className="w-full rounded-lg border border-[#dedbd3] bg-white px-3 py-2 text-xs"
               >
                 <option value="CASH">Cash</option>
-                <option value="BANK_TRANSFER">Bank transfer</option>
-                <option value="MOBILE_WALLET">Mobile wallet</option>
-                <option value="CARD">Card</option>
               </select>
             </div>
+            ) : null}
             <div className="flex justify-end gap-2 border-t border-[#dedbd3] pt-3">
               <button
                 type="button"
@@ -1614,6 +1714,9 @@ const DistributorSelfDelivery = () => {
                   setDeliveryOtpOrder(null);
                   setDeliveryOtpCode("");
                   setDeliveryCollectionConfirmed(false);
+                  setDeliveryOtpIssued(false);
+                  setDeliveryItemsDraft([]);
+                  setDeliveryAttemptKey("");
                 }}
                 disabled={updatingId === deliveryOtpOrder.assignmentId}
                 className="rounded-lg border border-[#dedbd3] px-3 py-2 text-xs font-semibold text-[#575757] disabled:opacity-50"
@@ -1623,13 +1726,17 @@ const DistributorSelfDelivery = () => {
               <button
                 type="submit"
                 disabled={updatingId === deliveryOtpOrder.assignmentId || (
-                  deliveryOtpRequired ? deliveryOtpCode.length !== 6 : !deliveryCollectionConfirmed
+                  deliveryIsCod && deliveryOtpIssued && (deliveryOtpRequired ? deliveryOtpCode.length !== 6 : !deliveryCollectionConfirmed)
                 )}
                 className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
               >
                 {updatingId === deliveryOtpOrder.assignmentId
                   ? "Confirming..."
-                  : deliveryOtpRequired ? "Verify & confirm delivery" : "Confirm collection & delivery"}
+                  : deliveryIsCod
+                    ? deliveryOtpIssued
+                      ? deliveryOtpRequired ? "Verify & confirm attempt" : "Confirm collection & delivery"
+                      : "Prepare COD for attempt"
+                    : "Confirm delivered quantities"}
               </button>
             </div>
           </form>
@@ -1755,20 +1862,28 @@ const DistributorSelfDelivery = () => {
                 <p className="font-bold text-indigo-950">
                   Admin-approved customer refund: {currency}{Number(customerReturnRequests.find((request) => request.id === returnRequestId)?.approvedRefundAmount || 0).toFixed(2)}
                 </p>
-                <label className="mt-2 block font-bold text-indigo-950">Who will pay the customer?</label>
-                <select
-                  value={refundPayer}
-                  onChange={(event) => setRefundPayer(event.target.value)}
-                  required
-                  className="mt-1 w-full rounded-lg border border-indigo-200 bg-white p-2"
-                >
-                  <option value="">Choose one payer</option>
-                  <option value="ADMIN">Admin pays the customer</option>
-                  <option value="DISTRIBUTOR">I pay the customer; Admin reimburses me after verification</option>
-                </select>
-                <p className="mt-1 text-[10px] text-indigo-800">
-                  The payer is locked when you submit. A refund amount change must be requested and approved by Admin before you pay.
-                </p>
+                {isHubSaleOrder(returnOrder.order) ? (
+                  <p className="mt-2 text-[10px] leading-5 text-indigo-900">
+                    You refund the customer directly. Once the return is accepted, the company reduces your hub-sale receivable and reverses all earnings on that sale. No separate reimbursement is posted.
+                  </p>
+                ) : (
+                  <>
+                    <label className="mt-2 block font-bold text-indigo-950">Who will pay the customer?</label>
+                    <select
+                      value={refundPayer}
+                      onChange={(event) => setRefundPayer(event.target.value)}
+                      required
+                      className="mt-1 w-full rounded-lg border border-indigo-200 bg-white p-2"
+                    >
+                      <option value="">Choose one payer</option>
+                      <option value="ADMIN">Admin pays the customer</option>
+                      <option value="DISTRIBUTOR">I pay the customer; Admin reimburses me after verification</option>
+                    </select>
+                    <p className="mt-1 text-[10px] text-indigo-800">
+                      The payer is locked when you submit. A refund amount change must be requested and approved by Admin before you pay.
+                    </p>
+                  </>
+                )}
               </div>
 
               <div>

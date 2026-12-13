@@ -197,7 +197,16 @@ export const updateSelfDeliveryOrderStatus = async (req, res) => {
     }
 
     const id = req.params.id || req.body.id || req.body.assignmentId || req.body.orderId;
-    const { status, notes, otpCode, collectionConfirmed, paymentMethod } = req.body;
+    const {
+      status,
+      notes,
+      otpCode,
+      collectionAmount,
+      collectionConfirmed,
+      paymentMethod,
+      deliveredItems,
+      idempotencyKey,
+    } = req.body;
 
     if (!status) {
       return res.status(400).json({
@@ -219,8 +228,11 @@ export const updateSelfDeliveryOrderStatus = async (req, res) => {
       assignmentIdOrOrderId: id,
       status,
       otpCode,
+      collectionAmount,
       collectionConfirmed,
       paymentMethod,
+      deliveredItems,
+      idempotencyKey,
       notes,
       actorContext,
     });
@@ -249,6 +261,7 @@ export const requestDistributorDeliveryOtp = async (req, res) => {
     const result = await issueDistributorDeliveryOtp({
       distributorId,
       orderId: req.params.id,
+      deliveredItems: req.body.deliveredItems,
       actorId: req.auth?.accountId || req.auth?.userId || null,
       requestIp: req.ip || null,
     });

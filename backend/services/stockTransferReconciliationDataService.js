@@ -259,6 +259,11 @@ export const loadStockTransferReconciliationSources = async ({
               status: true,
               receivedBy: true,
               receivedAt: true,
+              correctionOfId: true,
+              correctionReason: true,
+              correctionEvidence: true,
+              correctedBy: true,
+              correctedAt: true,
             },
             orderBy: [{ shipmentId: "asc" }, { receivedAt: "asc" }, { id: "asc" }],
           })
@@ -276,6 +281,8 @@ export const loadStockTransferReconciliationSources = async ({
               goodQuantity: true,
               damagedQuantity: true,
               missingQuantity: true,
+              putAwayQuantity: true,
+              putAwayConfirmedAt: true,
             },
             orderBy: [{ receiptId: "asc" }, { id: "asc" }],
           })
@@ -313,6 +320,9 @@ export const loadStockTransferReconciliationSources = async ({
         { referenceType: "STOCK_TRANSFER", referenceId: { in: transferIds } },
         ...(receiptIds.length
           ? [{ referenceType: "STOCK_TRANSFER_RECEIPT", referenceId: { in: receiptIds } }]
+          : []),
+        ...(receiptIds.length
+          ? [{ referenceType: "STOCK_TRANSFER_RECEIPT_CORRECTION", referenceId: { in: receiptIds } }]
           : []),
       ];
       const referencedLedgerEntries = await readRows("ledgerEntries", "inventoryLedgerEntry", {
@@ -527,6 +537,8 @@ export const loadStockTransferReconciliationSources = async ({
         goodQuantity: line.goodQuantity,
         damagedQuantity: line.damagedQuantity,
         missingQuantity: line.missingQuantity,
+        putAwayQuantity: line.putAwayQuantity,
+        putAwayConfirmedAt: line.putAwayConfirmedAt,
       });
       sources.receipts = receipts.map((receipt) => ({
         ...receipt,

@@ -698,14 +698,14 @@ const DistributorApplications = ({ token }) => {
                             <summary className="cursor-pointer font-semibold text-indigo-700">View unit-level settlement log</summary>
                             <div className="mt-2 max-h-56 overflow-auto rounded-lg border border-slate-200">
                               <table className="w-full text-left text-[10px]">
-                                <thead className="sticky top-0 bg-slate-50"><tr><th className="p-2">Delivery / period</th><th className="p-2 text-right">Charge</th><th className="p-2 text-right">Incentive</th><th className="p-2 text-right">Bonus</th><th className="p-2 text-right">Deduction</th><th className="p-2 text-right">Net</th></tr></thead>
+                                <thead className="sticky top-0 bg-slate-50"><tr><th className="p-2">Delivery / period</th><th className="p-2 text-right">Charge</th><th className="p-2 text-right">Incentive</th><th className="p-2 text-right">Bonus</th><th className="p-2 text-right">Commission</th><th className="p-2 text-right">Net</th></tr></thead>
                                 <tbody>{req.metadata.statementSnapshot.lineItems.map((line, index) => (
                                   <tr key={`${line.referenceId}-${index}`} className="border-t border-slate-100">
                                     <td className="p-2">{line.type === "BONUS" ? `${line.referenceId} · ${line.eligibleDeliveryCount} deliveries` : `${line.type} · ${line.referenceId}`}</td>
                                     <td className="p-2 text-right">Rs {Number(line.deliveryCharge || line.returnCharge || line.counterSaleCharge || 0).toFixed(2)}</td>
                                     <td className="p-2 text-right">Rs {Number(line.incentiveAmount || 0).toFixed(2)}</td>
                                     <td className="p-2 text-right">Rs {Number(line.bonusAmount || 0).toFixed(2)}</td>
-                                    <td className="p-2 text-right">Rs {Number(line.commissionDeduction || 0).toFixed(2)}</td>
+                                    <td className="p-2 text-right">Rs {Number(line.commissionAmount || line.commissionDeduction || 0).toFixed(2)}</td>
                                     <td className="p-2 text-right font-semibold">Rs {Number(line.netAmount || 0).toFixed(2)}</td>
                                   </tr>
                                 ))}</tbody>

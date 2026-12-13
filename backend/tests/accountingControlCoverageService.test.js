@@ -6,6 +6,7 @@ test("control coverage explicitly lists operational, legacy, treasury-only, and 
   const result = buildAccountingControlCoverage({
     accounts: [
       { id: "ncm", accountCode: "1170", currentBalance: "150.00" },
+      { id: "damage-receivable", accountCode: "1195", currentBalance: "0.00" },
       { id: "ar", accountCode: "1130", currentBalance: "50.00" },
       { id: "cash", accountCode: "1110", currentBalance: "25.00" },
       { id: "inventory", accountCode: "1140", currentBalance: "300.00" },
@@ -15,9 +16,11 @@ test("control coverage explicitly lists operational, legacy, treasury-only, and 
   });
 
   assert.equal(result.coverageStatus, "PARTIAL");
-  assert.equal(result.controlAccountCount, 23);
+  assert.equal(result.controlAccountCount, 25);
   assert.equal(result.unreconciledCount, result.controlAccountCount);
   assert.equal(result.controls.find((row) => row.accountCode === "1170").status, "SOURCE_SCOPED");
+  assert.equal(result.controls.find((row) => row.accountCode === "1195").status, "SOURCE_SCOPED");
+  assert.equal(result.controls.find((row) => row.accountCode === "1195").glBalance, 0);
   assert.equal(result.controls.find((row) => row.accountCode === "1130").status, "LEGACY_PARTIAL");
   assert.equal(result.controls.find((row) => row.accountCode === "1110").status, "TREASURY_REGISTER_ONLY");
   assert.equal(result.controls.find((row) => row.accountCode === "1140").status, "SOURCE_SCOPED");

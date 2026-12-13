@@ -24,7 +24,7 @@ const BOOKING_STATUSES = new Set([
   "BOOKING_UNKNOWN",
   "BOOKED",
 ]);
-const RECEIPT_STATUSES = new Set(["CONFIRMED", "DISPUTED"]);
+const RECEIPT_STATUSES = new Set(["CONFIRMED", "DISPUTED", "CORRECTED", "CORRECTION"]);
 const COST_EVIDENCE_CLASSIFICATIONS = new Set([
   "VERIFIED_RECEIVED_COST",
   "HISTORICAL_COST_SNAPSHOT",
@@ -1003,7 +1003,8 @@ export const reconcileStockTransfers = (input = {}) => {
       });
     }
     const status = cleanStatus(receipt.status);
-    if (!RECEIPT_STATUSES.has(status)) {
+    const superseded = status === "CORRECTED";
+    if (!superseded && !RECEIPT_STATUSES.has(status)) {
       addException({
         code: "INVALID_STATUS_TRANSITION",
         severity: "HIGH",
@@ -1033,7 +1034,7 @@ export const reconcileStockTransfers = (input = {}) => {
         });
       }
       const shouldBeDisputed = parsedReceipt.damaged > 0 || parsedReceipt.missing > 0;
-      if ((status === "DISPUTED") !== shouldBeDisputed) {
+      if (!superseded && (status === "DISPUTED") !== shouldBeDisputed) {
         addException({
           code: "INVALID_STATUS_TRANSITION",
           severity: "HIGH",
@@ -1048,7 +1049,7 @@ export const reconcileStockTransfers = (input = {}) => {
           explanation: "Receipt status does not agree with the recorded damaged/missing quantities.",
         });
       }
-      if (shipmentLineState) {
+      if (shipmentLineState && !superseded) {
         shipmentLineState.reportedGood += BigInt(parsedReceipt.good);
         shipmentLineState.reportedDamaged += BigInt(parsedReceipt.damaged);
         shipmentLineState.reportedMissing += BigInt(parsedReceipt.missing);
@@ -1218,6 +1219,153 @@ export const reconcileStockTransfers = (input = {}) => {
       shipmentLineState.receiptLedgerQuantity += totalLedgerQuantity;
     }
   };
+
+  for (const correctionReceipt of arrays.receipts) {
+    const correctionId = cleanId(correctionReceipt?.correctionOfId);
+    if (!correctionId) continue;
+    const originalReceipt = receiptById.get(correctionId);
+    const correctionReceiptId = cleanId(correctionReceipt.id);
+    const transferId = cleanId(shipmentById.get(correctionReceipt.shipmentId)?.stockTransferId);
+    if (!originalReceipt) {
+      addException({
+        code: "ORIGINAL_RECEIPT_NOT_FOUND",
+        severity: "HIGH",
+        transferId,
+        shipmentId: cleanId(correctionReceipt.shipmentId),
+        receiptId: correctionReceiptId,
+        explanation: "A correction receipt does not link to an original receipt in the snapshot.",
+      });
+      continue;
+    }
+    if (cleanStatus(originalReceipt.status) !== "CORRECTED") {
+      addException({
+        code: "CORRECTION_LINK_MISMATCH",
+        severity: "HIGH",
+        transferId,
+        shipmentId: cleanId(correctionReceipt.shipmentId),
+        receiptId: correctionReceiptId,
+        explanation: "The original receipt is not marked CORRECTED for this correction chain.",
+      });
+    }
+    if (!cleanId(correctionReceipt.correctedBy) || !hasTimestamp(correctionReceipt.correctedAt)) {
+      addException({
+        code: "INSUFFICIENT_EVIDENCE",
+        severity: "MEDIUM",
+        transferId,
+        shipmentId: cleanId(correctionReceipt.shipmentId),
+        receiptId: correctionReceiptId,
+        explanation: "The correction receipt is missing its actor or correction timestamp.",
+      });
+    }
+    if (!cleanId(correctionReceipt.correctionReason)) {
+      addException({
+        code: "INSUFFICIENT_EVIDENCE",
+        severity: "MEDIUM",
+        transferId,
+        shipmentId: cleanId(correctionReceipt.shipmentId),
+        receiptId: correctionReceiptId,
+        explanation: "The correction receipt is missing the required reason.",
+      });
+    }
+
+    const originalLines = Array.isArray(originalReceipt.lines) ? originalReceipt.lines : [];
+    const correctedLines = Array.isArray(correctionReceipt.lines) ? correctionReceipt.lines : [];
+    const originalByShipmentLine = new Map(originalLines.map((line) => [cleanId(line.shipmentLineId), line]));
+    const correctedByShipmentLine = new Map(correctedLines.map((line) => [cleanId(line.shipmentLineId), line]));
+    if (originalByShipmentLine.size !== correctedByShipmentLine.size) {
+      addException({
+        code: "CORRECTION_LINE_COUNT_MISMATCH",
+        severity: "HIGH",
+        transferId,
+        shipmentId: cleanId(correctionReceipt.shipmentId),
+        receiptId: correctionReceiptId,
+        explanation: "The correction does not contain exactly the original receipt's shipment-line set.",
+      });
+    }
+    for (const [shipmentLineId, originalLine] of originalByShipmentLine) {
+      const correctedLine = correctedByShipmentLine.get(shipmentLineId);
+      if (!correctedLine) {
+        addException({
+          code: "CORRECTION_LINE_MISSING",
+          severity: "HIGH",
+          transferId,
+          shipmentId: cleanId(correctionReceipt.shipmentId),
+          shipmentLineId,
+          receiptId: correctionReceiptId,
+          explanation: "A corrected receipt line is missing for the original shipment line.",
+        });
+        continue;
+      }
+      const originalTotal = quantitySum([
+        readQuantity(originalLine.goodQuantity),
+        readQuantity(originalLine.damagedQuantity),
+        readQuantity(originalLine.missingQuantity),
+      ]);
+      const correctedGood = readQuantity(correctedLine.goodQuantity);
+      const correctedDamaged = readQuantity(correctedLine.damagedQuantity);
+      const correctedMissing = readQuantity(correctedLine.missingQuantity);
+      const correctedPutAway = readQuantity(correctedLine.putAwayQuantity);
+      const correctedTotal = quantitySum([correctedGood, correctedDamaged, correctedMissing]);
+      if (originalTotal === null || correctedTotal === null || originalTotal !== correctedTotal) {
+        addException({
+          code: "CORRECTION_QUANTITY_MISMATCH",
+          severity: "HIGH",
+          transferId,
+          shipmentId: cleanId(correctionReceipt.shipmentId),
+          shipmentLineId,
+          receiptId: correctionReceiptId,
+          expectedQuantity: originalTotal,
+          actualQuantity: correctedTotal,
+          explanation: "Corrected good/damaged/missing quantities do not preserve the original line total.",
+        });
+      }
+      if (correctedPutAway !== null && correctedGood !== null && correctedPutAway > correctedGood) {
+        addException({
+          code: "CORRECTION_PUT_AWAY_MISMATCH",
+          severity: "HIGH",
+          transferId,
+          shipmentId: cleanId(correctionReceipt.shipmentId),
+          shipmentLineId,
+          receiptId: correctionReceiptId,
+          expectedQuantity: correctedGood,
+          actualQuantity: correctedPutAway,
+          explanation: "Corrected put-away quantity exceeds corrected accepted good quantity.",
+        });
+      }
+    }
+
+    const correctionMovements = arrays.ledgerEntries.filter((entry) =>
+      entry.referenceType === "STOCK_TRANSFER_RECEIPT_CORRECTION" &&
+      (entry.referenceId === correctionReceiptId || entry.referenceId === correctionId)
+    );
+    if (!correctionMovements.length) {
+      addException({
+        code: "CORRECTION_LEDGER_MISSING",
+        severity: "HIGH",
+        transferId,
+        shipmentId: cleanId(correctionReceipt.shipmentId),
+        receiptId: correctionReceiptId,
+        explanation: "No correction reversal or re-post movement is present in the ledger snapshot.",
+      });
+    }
+
+    const originalDiscrepancies = arrays.discrepancies.filter((item) =>
+      item.receiptId === correctionId
+    );
+    for (const discrepancy of originalDiscrepancies) {
+      if (cleanStatus(discrepancy.status) !== "UNDER_REVIEW") {
+        addException({
+          code: "SUPERSEDED_DISCREPANCY_NOT_UNDER_REVIEW",
+          severity: "MEDIUM",
+          transferId,
+          shipmentId: cleanId(correctionReceipt.shipmentId),
+          receiptId: correctionReceiptId,
+          discrepancyIds: [discrepancy.id],
+          explanation: "A discrepancy from the superseded original receipt is not marked under review.",
+        });
+      }
+    }
+  }
 
   const receiptStates = [];
   for (const [receiptLineId, record] of receiptLineById) {

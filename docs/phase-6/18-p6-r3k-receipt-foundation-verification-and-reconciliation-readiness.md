@@ -56,8 +56,15 @@ Supporting live code:
 The live `receiveStockTransferShipment` controller persists
 `StockTransferReceipt` and `StockTransferReceiptLine` and posts canonical
 movements inside its existing transaction. The new pure R3J functions are not
-called by that controller. They are therefore verification/planning helpers,
-not the active receipt implementation and not proof of persistent correctness.
+now used by that controller as server-side guards: before creating a receipt,
+it resolves the destination and transit locations and verifies each receipt line
+against canonical `TRANSFER_DISPATCH` ledger evidence, previously accounted
+quantities, transfer/distributor identity and exact outstanding quantities.
+Exact replay is also checked through the pure replay helper before a receipt is
+created. The pure canonical movement plan remains database-independent and is
+not executed by the existing cost-layer-aware writer. This integration verifies
+route inputs but is not itself proof of database transaction/concurrency or
+persisted physical correctness.
 
 ## 3. Quantity arithmetic verification
 

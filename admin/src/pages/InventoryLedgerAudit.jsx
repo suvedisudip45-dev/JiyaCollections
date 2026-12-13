@@ -1,6 +1,7 @@
 /* eslint-disable react/prop-types */
 import { useCallback, useEffect, useState } from "react";
 import axios from "axios";
+import ManufacturerFactoryInventoryReconciliation from "../components/ManufacturerFactoryInventoryReconciliation";
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL;
 const endpoint = `${backendUrl}/api/admin/inventory-ledger`;
@@ -21,6 +22,12 @@ const InventoryLedgerAudit = ({ token }) => {
   const [error, setError] = useState("");
   const [reconciliation, setReconciliation] = useState(null);
   const [reconciling, setReconciling] = useState(false);
+  const [productProjectionReport, setProductProjectionReport] = useState(null);
+  const [productProjectionCursor, setProductProjectionCursor] = useState(null);
+  const [productProjectionCursorHistory, setProductProjectionCursorHistory] = useState([]);
+  const [productProjectionPage, setProductProjectionPage] = useState(1);
+  const [loadingProductProjection, setLoadingProductProjection] = useState(false);
+  const [productProjectionError, setProductProjectionError] = useState("");
 
   const loadOptions = useCallback(async () => {
     try {
@@ -88,6 +95,52 @@ const InventoryLedgerAudit = ({ token }) => {
     }
   };
 
+  const loadProductProjectionPage = async (cursor = null) => {
+    setLoadingProductProjection(true);
+    setProductProjectionError("");
+    try {
+      const response = await axios.get(`${endpoint}/product-projection-reconciliation`, {
+        params: { limit: 50, ...(cursor ? { cursor } : {}) },
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      setProductProjectionReport(response.data);
+      setProductProjectionCursor(cursor);
+      return response.data;
+    } catch (requestError) {
+      setProductProjectionError(requestError.response?.data?.message || "Catalog stock projection could not be reconciled.");
+      return null;
+    } finally {
+      setLoadingProductProjection(false);
+    }
+  };
+
+  const runProductProjectionReconciliation = async () => {
+    setProductProjectionReport(null);
+    setProductProjectionCursorHistory([]);
+    setProductProjectionPage(1);
+    await loadProductProjectionPage();
+  };
+
+  const loadNextProductProjectionPage = async () => {
+    if (!productProjectionReport?.nextCursor) return;
+    const previousCursor = productProjectionCursor;
+    const result = await loadProductProjectionPage(productProjectionReport.nextCursor);
+    if (result) {
+      setProductProjectionCursorHistory((current) => [...current, previousCursor]);
+      setProductProjectionPage((current) => current + 1);
+    }
+  };
+
+  const loadPreviousProductProjectionPage = async () => {
+    if (!productProjectionCursorHistory.length) return;
+    const previousCursor = productProjectionCursorHistory[productProjectionCursorHistory.length - 1];
+    const result = await loadProductProjectionPage(previousCursor);
+    if (result) {
+      setProductProjectionCursorHistory((current) => current.slice(0, -1));
+      setProductProjectionPage((current) => Math.max(1, current - 1));
+    }
+  };
+
   return (
     <section className="space-y-5">
       <div>
@@ -139,6 +192,89 @@ const InventoryLedgerAudit = ({ token }) => {
           </button>
         </div>
       </div>
+
+      <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="font-semibold text-slate-900">Catalog stock projection reconciliation</h2>
+            <p className="mt-1 max-w-4xl text-xs leading-5 text-slate-500">
+              Read-only comparison of Product stock fields with available platform-owned stock at active distributor locations. It does not adjust quantities or verify physical stock. Factory legacy inventory and ledger-to-balance reconciliation are separate checks.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={runProductProjectionReconciliation}
+            disabled={loadingProductProjection}
+            className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+          >
+            {loadingProductProjection ? "Checking…" : "Run catalog reconciliation"}
+          </button>
+        </div>
+        {productProjectionError && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{productProjectionError}</div>}
+        {productProjectionReport && (
+          <div className="overflow-x-auto rounded-lg border border-slate-200">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2 text-xs text-slate-600">
+              <span>
+                Page {productProjectionPage} · {productProjectionReport.items.length} products · {productProjectionReport.varianceCount} flagged on this page · {productProjectionReport.invalidDataCount} with invalid source data
+                {productProjectionReport.balanceScanTruncated && " · Balance scan cap reached; page results are incomplete"}
+              </span>
+              <span>Snapshot: {new Date(productProjectionReport.reconciledAt).toLocaleString()}</span>
+            </div>
+            <table className="min-w-full text-left text-sm">
+              <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+                <tr><th className="px-3 py-2">Product</th><th className="px-3 py-2">Catalog stock</th><th className="px-3 py-2">Distributor available</th><th className="px-3 py-2">Variance</th><th className="px-3 py-2">Variants</th><th className="px-3 py-2">Status / reasons</th></tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {productProjectionReport.items.map((item) => (
+                  <tr key={item.productId}>
+                    <td className="px-3 py-2">
+                      <div className="font-medium text-slate-900">{item.productName}</div>
+                      <div className="font-mono text-[10px] text-slate-500">{item.productId}</div>
+                    </td>
+                    <td className="px-3 py-2">{item.productStockQuantity ?? "Invalid"}</td>
+                    <td className="px-3 py-2">{item.distributorAvailableQuantity}</td>
+                    <td className={`px-3 py-2 font-semibold ${item.quantityVariance ? "text-rose-700" : "text-slate-700"}`}>{item.quantityVariance ?? "—"}</td>
+                    <td className="px-3 py-2">
+                      {item.variantCoverageStatus === "NOT_CONFIGURED"
+                        ? "Not configured"
+                        : item.variantMismatchCount
+                          ? `${item.variantMismatchCount} mismatch(es)`
+                          : item.variantCoverageStatus === "CHECKED" ? "Match" : item.variantCoverageStatus}
+                      {item.variantMismatches.length > 0 && (
+                        <details className="mt-1 text-[11px]">
+                          <summary className="cursor-pointer text-indigo-700">View variant differences</summary>
+                          <ul className="mt-1 space-y-1">
+                            {item.variantMismatches.map((variant, index) => (
+                              <li key={`${variant.size}-${variant.color}-${index}`}>
+                                {variant.size}/{variant.color}: catalog {variant.productVariantQuantity ?? "invalid"}, available {variant.distributorAvailableQuantity}
+                                {variant.duplicateVariantRows ? " (duplicate catalog rows)" : ""}
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
+                    </td>
+                    <td className="px-3 py-2">
+                      <span className={`font-semibold ${item.status === "MATCH" ? "text-emerald-700" : "text-rose-700"}`}>{item.status}</span>
+                      {item.issues.length > 0 && <div className="mt-1 text-[10px] text-slate-600">{item.issues.map((issue) => issue.replaceAll("_", " ")).join(", ")}</div>}
+                    </td>
+                  </tr>
+                ))}
+                {!productProjectionReport.items.length && <tr><td colSpan="6" className="px-3 py-6 text-center text-slate-500">No products in this page.</td></tr>}
+              </tbody>
+            </table>
+            <div className="flex items-center justify-between border-t border-slate-200 px-3 py-2 text-sm text-slate-600">
+              <span>Read-only · {productProjectionReport.coverageStatus === "TRUNCATED" ? "incomplete page" : "page-scoped"}, not a physical count</span>
+              <div className="flex gap-2">
+                <button type="button" onClick={loadPreviousProductProjectionPage} disabled={!productProjectionCursorHistory.length || loadingProductProjection} className="rounded-md border border-slate-300 px-3 py-1.5 disabled:opacity-40">Previous</button>
+                <button type="button" onClick={loadNextProductProjectionPage} disabled={!productProjectionReport.nextCursor || loadingProductProjection} className="rounded-md border border-slate-300 px-3 py-1.5 disabled:opacity-40">Next</button>
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
+      <ManufacturerFactoryInventoryReconciliation token={token} />
 
       {reconciliation && (
         <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">

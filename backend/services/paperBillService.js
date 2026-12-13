@@ -363,7 +363,7 @@ export const listPaperBillOrderReport = async ({
     status: true,
     orderType: true,
     address: true,
-    salesInvoice: {
+    salesInvoices: {
       select: {
         id: true,
         invoiceNumber: true,
@@ -459,7 +459,8 @@ export const listPaperBillOrderReport = async ({
             rangeStart: assignment.paperBillAllocation.startNumber,
             rangeEnd: assignment.paperBillAllocation.endNumber,
           } : null,
-          salesInvoice: order.salesInvoice,
+          salesInvoice: order.salesInvoices?.[0] || null,
+          salesInvoices: order.salesInvoices || [],
           returns: returnsByOrder.get(order.id) || [],
           hasVatBill,
         });

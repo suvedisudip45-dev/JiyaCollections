@@ -49,6 +49,7 @@ import {
   lockAndGetOrderReturnExchangeClaims,
 } from "./returnExchangeClaims.js";
 import { recordNcmStatusHistory } from "./ncmStatusHistoryService.js";
+import { assertHubSaleReturnWithinWindow } from "./distributorHubSaleReturnPolicy.js";
 
 const ACTIVE_RETURN_STATES = ACTIVE_RETURN_CLAIM_STATES;
 
@@ -377,6 +378,7 @@ export const createCustomerReturnRequest = async ({ orderId, customerId, adminId
       }
       return { returnRecord: existing, duplicate: true };
     }
+    await assertHubSaleReturnWithinWindow({ order, at: new Date(), client: tx });
 
     const previousClaims = await lockAndGetOrderReturnExchangeClaims(tx, orderId);
     const processedItems = returnItemsFromOrder(order.items, items, previousClaims);
@@ -693,9 +695,17 @@ export const listManufacturerCustomerReturns = async ({ manufacturerId, distribu
     where.manufacturerId = manufacturerId;
     where.lifecycleStatus = { in: ["NCM_RETURN_INITIATED", "RETURN_IN_TRANSIT", "RECEIVED_AT_WAREHOUSE", "REFUND_PENDING", "REFUNDED"] };
   }
-  return prisma.customerReturn.findMany({
+  const returnRequests = await prisma.customerReturn.findMany({
     where,
     include: {
+      order: {
+        select: {
+          orderType: true,
+          directOrderType: true,
+          date: true,
+          hubSaleReturnWindowDaysSnapshot: true,
+        },
+      },
       events: { orderBy: { occurredAt: "asc" } },
       ncmAttempts: {
         where: { operation: { in: ["CREATE_RETURN_ORDER", "MARK_ORDER_FOR_RETURN"] } },
@@ -738,6 +748,15 @@ export const listManufacturerCustomerReturns = async ({ manufacturerId, distribu
     },
     orderBy: { createdAt: "desc" },
   });
+  return returnRequests.map((record) => ({
+    ...record,
+    order: record.order
+      ? {
+          ...record.order,
+          date: record.order.date == null ? null : String(record.order.date),
+        }
+      : null,
+  }));
 };
 
 /*
@@ -1404,8 +1423,20 @@ export const decideCustomerReturnRequest = async ({
       const approvedStatus = route.route === "DISTRIBUTOR" ? "DISTRIBUTOR_RETURN_PENDING" : "APPROVED_BY_ADMIN";
       const shippingConfig = await tx.shippingConfig.findFirst();
       const orderPricing = current.orderId
-        ? await tx.order.findUnique({ where: { id: current.orderId }, select: { id: true, deliveryFee: true, date: true } })
+        ? await tx.order.findUnique({
+            where: { id: current.orderId },
+            select: {
+              id: true,
+              deliveryFee: true,
+              date: true,
+              orderType: true,
+              directOrderType: true,
+              distributorId: true,
+              hubSaleReturnWindowDaysSnapshot: true,
+            },
+          })
         : null;
+      await assertHubSaleReturnWithinWindow({ order: orderPricing, at: new Date(), client: tx });
       const taxPoint = orderPricing
         ? await resolveOrderTaxPoint(orderPricing, { client: tx })
         : new Date();

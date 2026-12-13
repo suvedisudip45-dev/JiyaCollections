@@ -223,6 +223,9 @@ export const registerDistributor = async (req, res) => {
     });
   } catch (error) {
     if (error.code === "P2002") {
+      if (storeCode !== undefined) {
+        return res.status(409).json({ success: false, message: "Store code is already in use." });
+      }
       return res.status(409).json({ success: false, message: "Email or contact number is already registered." });
     }
     return sendFailure(res, error, "registerDistributor");
@@ -557,6 +560,7 @@ export const getDistributorProfile = async (req, res) => {
         pickupContactPhone: true,
         pickupWindow: true,
         returnInstructions: true,
+        hubSaleReturnWindowDays: true,
         contractStartDate: true,
         contractExpiryDate: true,
         status: true,
@@ -592,6 +596,11 @@ export const updateDistributorAdminProfile = async (req, res) => {
     returnInstructions,
     contractStartDate,
     contractExpiryDate,
+    storeCode,
+    initialStockLimit,
+    maximumStockLimit,
+    settlementCycle,
+    hubSaleReturnWindowDays,
   } = req.body || {};
   const normalizedEmail = email === undefined ? undefined : clean(email).toLowerCase();
   const normalizedPhone = phone === undefined ? undefined : normalizePhoneNumber(phone);
@@ -616,6 +625,30 @@ export const updateDistributorAdminProfile = async (req, res) => {
       .some((value) => value && !validator.isISO8601(String(value), { strict: true }))
   ) {
     return res.status(400).json({ success: false, message: "Contract dates must be valid calendar dates." });
+  }
+  if (storeCode !== undefined && storeCode !== null && String(storeCode).trim().length > 64) {
+    return res.status(400).json({ success: false, message: "Store code must be 64 characters or fewer." });
+  }
+  for (const [field, value] of [["initialStockLimit", initialStockLimit], ["maximumStockLimit", maximumStockLimit]]) {
+    if (value !== undefined && (!Number.isInteger(Number(value)) || Number(value) < 0)) {
+      return res.status(400).json({ success: false, message: `${field === "initialStockLimit" ? "Initial" : "Maximum"} stock limit must be a non-negative whole number.` });
+    }
+  }
+  if (initialStockLimit !== undefined && maximumStockLimit !== undefined &&
+      Number(initialStockLimit) > Number(maximumStockLimit)) {
+    return res.status(400).json({ success: false, message: "Initial stock limit cannot exceed the maximum stock limit." });
+  }
+  if (settlementCycle !== undefined && !["WEEKLY", "BIWEEKLY", "MONTHLY"].includes(String(settlementCycle).trim().toUpperCase())) {
+    return res.status(400).json({ success: false, message: "Settlement cycle must be WEEKLY, BIWEEKLY, or MONTHLY." });
+  }
+  if (
+    hubSaleReturnWindowDays !== undefined &&
+    (String(hubSaleReturnWindowDays).trim() === "" ||
+      !Number.isInteger(Number(hubSaleReturnWindowDays)) ||
+      Number(hubSaleReturnWindowDays) < 0 ||
+      Number(hubSaleReturnWindowDays) > 365)
+  ) {
+    return res.status(400).json({ success: false, message: "Hub-sale return window must be a whole number from 0 to 365 days." });
   }
 
   let normalizedLocation;
@@ -675,6 +708,15 @@ export const updateDistributorAdminProfile = async (req, res) => {
   if (returnInstructions !== undefined) updateData.returnInstructions = clean(returnInstructions) || null;
   if (contractStartDate !== undefined) updateData.contractStartDate = contractStartDate ? new Date(contractStartDate) : null;
   if (contractExpiryDate !== undefined) updateData.contractExpiryDate = contractExpiryDate ? new Date(contractExpiryDate) : null;
+  if (storeCode !== undefined) updateData.storeCode = clean(storeCode).toUpperCase() || null;
+  if (initialStockLimit !== undefined) updateData.initialStockLimit = Number(initialStockLimit);
+  if (maximumStockLimit !== undefined) updateData.maximumStockLimit = Number(maximumStockLimit);
+  if (initialStockLimit !== undefined || maximumStockLimit !== undefined) {
+    updateData.stockLimitUpdatedAt = new Date();
+    updateData.stockLimitUpdatedBy = req.auth?.accountId || req.auth?.userId || req.adminId || null;
+  }
+  if (settlementCycle !== undefined) updateData.settlementCycle = String(settlementCycle).trim().toUpperCase();
+  if (hubSaleReturnWindowDays !== undefined) updateData.hubSaleReturnWindowDays = Number(hubSaleReturnWindowDays);
 
   try {
     const result = await prisma.$transaction(async (tx) => {
@@ -684,6 +726,11 @@ export const updateDistributorAdminProfile = async (req, res) => {
       });
       if (!before) {
         throw Object.assign(new Error("Distributor not found."), { statusCode: 404 });
+      }
+      const nextInitial = initialStockLimit !== undefined ? Number(initialStockLimit) : before.initialStockLimit;
+      const nextMaximum = maximumStockLimit !== undefined ? Number(maximumStockLimit) : before.maximumStockLimit;
+      if (nextInitial > nextMaximum) {
+        throw Object.assign(new Error("Initial stock limit cannot exceed the maximum stock limit."), { statusCode: 400 });
       }
       if (submittedBranch !== undefined) {
         const currentBranch = clean(before.ncmPickupBranch).toLocaleLowerCase();

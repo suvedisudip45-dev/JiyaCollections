@@ -1,8 +1,12 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { postDistributorCustomerRefundAccounting } from "./accountingPostingEngine.js";
-import { reverseDistributorCounterSaleEarning } from "./distributorServiceEarningService.js";
+import {
+  reverseDistributorCommissionEarnings,
+  reverseDistributorCounterSaleEarning,
+} from "./distributorServiceEarningService.js";
 import { recordSystemAudit } from "./auditService.js";
+import { isDistributorHubSale } from "./distributorHubSaleReturnPolicy.js";
 
 const fail = (message, statusCode = 400, code = "DISTRIBUTOR_RETURN_REFUND_ERROR") => {
   const error = new Error(message);
@@ -116,6 +120,15 @@ export const requestDistributorRefundAdjustment = async ({
     });
     if (!returnRecord?.approvedAt || !returnRecord?.inspectedAt || !returnRecord?.refundPolicySnapshot) {
       throw fail("Only an approved and inspected distributor-funded return can request an adjustment.", 409, "RETURN_REFUND_NOT_READY");
+    }
+    if (returnRecord.orderId) {
+      const order = await tx.order.findUnique({
+        where: { id: returnRecord.orderId },
+        select: { orderType: true, directOrderType: true },
+      });
+      if (isDistributorHubSale(order)) {
+        throw fail("Hub-sale refunds are fixed by the approved return policy and cannot be adjusted after the goods are received.", 409, "HUB_SALE_REFUND_ADJUSTMENT_BLOCKED");
+      }
     }
     const approvedAmount = new Prisma.Decimal(String(returnRecord.approvedRefundAmount || 0)).toDecimalPlaces(2);
     const returnValue = new Prisma.Decimal(String(returnRecord.totalRefundAmount || 0)).toDecimalPlaces(2);
@@ -463,6 +476,7 @@ export const reviewDistributorCustomerRefund = async ({
   client = prisma,
   postRefundAccounting = postDistributorCustomerRefundAccounting,
   reverseCounterSaleEarning = reverseDistributorCounterSaleEarning,
+  reverseCommissionEarnings = reverseDistributorCommissionEarnings,
   now = new Date(),
 } = {}) => {
   if (!distributorId || !returnId) throw fail("Distributor and return IDs are required.");
@@ -523,6 +537,13 @@ export const reviewDistributorCustomerRefund = async ({
       const approvedAmount = new Prisma.Decimal(String(returnRecord.approvedRefundAmount || 0)).toDecimalPlaces(2);
       const refundAmount = new Prisma.Decimal(String(event.amount)).toDecimalPlaces(2);
       const returnValue = new Prisma.Decimal(String(returnRecord.totalRefundAmount || 0)).toDecimalPlaces(2);
+      const order = returnRecord.orderId
+        ? await tx.order.findUnique({
+            where: { id: returnRecord.orderId },
+            select: { orderType: true, directOrderType: true },
+          })
+        : null;
+      const isHubSaleReturn = isDistributorHubSale(order);
       if (!refundAmount.greaterThan(0) || refundAmount.greaterThan(returnValue)) {
         throw fail("Submitted refund amount is invalid or exceeds the returned product value.", 409, "REFUND_AMOUNT_INVALID");
       }
@@ -589,26 +610,46 @@ export const reviewDistributorCustomerRefund = async ({
         vatRefunded: refundVat.toNumber(),
         completedAt: now,
       };
-      const journal = await postRefundAccounting({
-        returnRecord: verifiedReturnRecord,
-        client: tx,
-      });
+      const journal = isHubSaleReturn
+        ? null
+        : await postRefundAccounting({
+            returnRecord: verifiedReturnRecord,
+            client: tx,
+          });
       const distributor = await tx.distributor.findUnique({
         where: { id: distributorId },
         select: { name: true },
       });
       if (!distributor) throw fail("Distributor profile not found while posting return accounting.", 404, "DISTRIBUTOR_NOT_FOUND");
-      await reverseCounterSaleEarning({
-        returnRecord: verifiedReturnRecord,
-        distributorName: distributor.name,
-        effectiveAt: now,
-        client: tx,
-      });
-      const document = await tx.accountingDocument.findUnique({
-        where: { idempotencyKey: `DISTRIBUTOR_CUSTOMER_REFUND:${returnId}` },
-        select: { id: true },
-      });
-      if (!journal || !document) throw fail("Distributor refund accounting did not create its payable record.", 500, "REFUND_ACCOUNTING_FAILED");
+      let document = null;
+      if (isHubSaleReturn) {
+        const alreadyPostedHubCredit = await tx.accountingDocument.findUnique({
+          where: { idempotencyKey: `DISTRIBUTOR_HUB_SALE_RETURN:${returnId}:CREDIT_NOTE` },
+          select: { id: true },
+        });
+        if (!alreadyPostedHubCredit) {
+          throw fail("Hub-sale return receivable credit was not recorded when the goods were accepted.", 500, "HUB_SALE_RETURN_ACCOUNTING_MISSING");
+        }
+        document = alreadyPostedHubCredit;
+      } else {
+        await reverseCounterSaleEarning({
+          returnRecord: verifiedReturnRecord,
+          distributorName: distributor.name,
+          effectiveAt: now,
+          client: tx,
+        });
+        await reverseCommissionEarnings({
+          returnRecord: verifiedReturnRecord,
+          distributorName: distributor.name,
+          effectiveAt: now,
+          client: tx,
+        });
+        document = await tx.accountingDocument.findUnique({
+          where: { idempotencyKey: `DISTRIBUTOR_CUSTOMER_REFUND:${returnId}` },
+          select: { id: true },
+        });
+        if (!journal || !document) throw fail("Distributor refund accounting did not create its payable record.", 500, "REFUND_ACCOUNTING_FAILED");
+      }
 
       const eventClaim = await tx.distributorCashEvent.updateMany({
         where: { id: event.id, status: "PENDING_VERIFICATION" },
@@ -616,8 +657,8 @@ export const reviewDistributorCustomerRefund = async ({
           status: "POSTED",
           verifiedByAccountId: reviewerAccountId,
           verifiedAt: now,
-          journalEntryId: journal.id,
-          accountingDocumentId: document.id,
+          journalEntryId: isHubSaleReturn ? null : journal.id,
+          accountingDocumentId: isHubSaleReturn ? null : document.id,
           notes: eventNotes,
         },
       });
@@ -630,14 +671,16 @@ export const reviewDistributorCustomerRefund = async ({
           approvedRefundAmount: refundAmount,
           vatRefunded: refundVat.toNumber(),
           refundMethod: event.paymentMethod,
-          accountingJournalEntryId: journal.id,
-          taxCreditNoteNumber: `CN-${journal.journalNumber}`,
+          ...(!isHubSaleReturn ? {
+            accountingJournalEntryId: journal.id,
+            taxCreditNoteNumber: `CN-${journal.journalNumber}`,
+          } : {}),
         },
       });
       if (eventClaim.count !== 1 || returnClaim.count !== 1) {
         throw fail("Refund review changed concurrently.", 409, "RETURN_REFUND_CONFLICT");
       }
-      if (returnRecord.orderId) {
+      if (returnRecord.orderId && !isHubSaleReturn) {
         await tx.order.updateMany({
           where: { id: returnRecord.orderId },
           data: {
@@ -656,8 +699,8 @@ export const reviewDistributorCustomerRefund = async ({
         reason: notes,
         metadata: {
           cashEventId: event.id,
-          accountingDocumentId: document.id,
-          journalEntryId: journal.id,
+          accountingDocumentId: isHubSaleReturn ? null : document.id,
+          journalEntryId: isHubSaleReturn ? null : journal.id,
           approvedAmount: approvedAmount.toFixed(2),
           amount: refundAmount.toFixed(2),
           adjustmentReason: event.notes,
@@ -679,15 +722,15 @@ export const reviewDistributorCustomerRefund = async ({
           refundStatus: "COMPLETED",
           approvedRefundAmount: refundAmount.toFixed(2),
           vatRefunded: refundVat.toFixed(2),
-          accountingDocumentId: document.id,
-          journalEntryId: journal.id,
+          accountingDocumentId: isHubSaleReturn ? null : document.id,
+          journalEntryId: isHubSaleReturn ? null : journal.id,
         },
       }, { client: tx });
       return {
         success: true,
         decision: "VERIFIED",
-        accountingDocumentId: document.id,
-        journalEntryId: journal.id,
+        accountingDocumentId: isHubSaleReturn ? null : document.id,
+        journalEntryId: isHubSaleReturn ? null : journal.id,
         isReplay: false,
       };
     }, { isolationLevel: "Serializable" });
