@@ -2,7 +2,6 @@ import { v2 as cloudinary } from "cloudinary";
 import crypto from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { prisma } from "../config/db.js";
-import { syncProductStock } from "../services/stockSyncService.js";
 import { getPagination, paginatedResponse } from "../utils/pagination.js";
 import { sanitizeText } from "../middleware/sanitize.js";
 import { resolveLocationProductPrices } from "../services/locationPricingService.js";
@@ -998,9 +997,6 @@ const removeProduct = async (req, res) => {
 const singleProduct = async (req, res) => {
   try {
     const { productId, province, district } = req.body;
-
-    // Sync stock from manufacturer inventory first
-    await syncProductStock(productId);
 
     const isAdmin = req.auth?.role === "ADMIN";
     const rawProduct = await prisma.product.findUnique({
