@@ -27,6 +27,19 @@ const getProductCover = (product) => {
   return typeof image === "string" ? image : "";
 };
 
+const getCategorySpecificCover = (product, categoryKey) => {
+  let categoryImages = product?.categoryImages;
+  if (typeof categoryImages === "string") {
+    try {
+      categoryImages = JSON.parse(categoryImages);
+    } catch {
+      categoryImages = {};
+    }
+  }
+  const cover = categoryImages?.[categoryKey]?.cover;
+  return typeof cover === "string" ? cover : "";
+};
+
 const shuffleImages = (images) => {
   const shuffled = [...images];
   for (let index = shuffled.length - 1; index > 0; index -= 1) {
@@ -36,18 +49,24 @@ const shuffleImages = (images) => {
   return shuffled;
 };
 
-const getRecentCategoryImages = (products, categoryName) => shuffleImages(
-  products
-    .filter((product) =>
-      String(product.category || "")
-        .split(",")
-        .some((category) => category.trim().toLowerCase() === categoryName.toLowerCase())
-    )
-    .sort((first, second) => Number(second.date || 0) - Number(first.date || 0))
-    .map(getProductCover)
-    .filter(Boolean)
-    .slice(0, 5)
-);
+const getRecentCategoryImages = (products, categoryName) => {
+  const categoryKey = categoryName.toLowerCase() === "women" ? "women" : "men";
+  return shuffleImages(
+    products
+      .filter((product) =>
+        String(product.category || "")
+          .split(",")
+          .some((category) => category.trim().toLowerCase() === categoryName.toLowerCase())
+      )
+      .sort((first, second) => Number(second.date || 0) - Number(first.date || 0))
+      .map((product) =>
+        getCategorySpecificCover(product, categoryKey) ||
+        (categoryKey === "women" ? "" : getProductCover(product))
+      )
+      .filter(Boolean)
+      .slice(0, 5)
+  );
+};
 
 const CategoryImageCarousel = ({ images, imagePosition = "object-center" }) => {
   const [activeIndex, setActiveIndex] = useState(0);
@@ -86,6 +105,10 @@ const CategoryImageCarousel = ({ images, imagePosition = "object-center" }) => {
       window.clearTimeout(transitionTimeout);
     };
   }, [images]);
+
+  if (!images.length) {
+    return <div aria-hidden="true" className="absolute inset-0 bg-stone-900" />;
+  }
 
   const imageClassName =
     `absolute inset-0 h-full w-full object-cover ${imagePosition} transition-opacity duration-700 ease-in-out`;
@@ -225,10 +248,6 @@ const Home = () => {
     const menSub = subcategories.find(
       (subcategory) => subcategory.category?.name?.toLowerCase() === "men" && subcategory.image
     );
-    const womenSub = subcategories.find(
-      (subcategory) => subcategory.category?.name?.toLowerCase() === "women" && subcategory.image
-    );
-
     return [
       {
         label: "Shop Men",
@@ -242,9 +261,7 @@ const Home = () => {
         label: "Shop Women",
         subtitle: "Tanks, Fits, Crop Tees & Bottomwear",
         query: "Women",
-        images: womenImages.length
-          ? womenImages
-          : [womenSub?.image || assets.p_img2 || assets.p_img1],
+        images: womenImages,
       },
     ];
   }, [products, subcategories]);

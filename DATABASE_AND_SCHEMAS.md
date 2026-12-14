@@ -681,6 +681,7 @@ Distributor direct hub orders use `Order.orderType = DIRECT_DISTRIBUTOR` and `Or
 
 ### Product / order fields
 
+- `Product.categoryImages` stores optional Men/Women-specific `cover` and `hover` gallery URLs. Both selections must reference photos in `Product.image`; products without overrides continue using the shared gallery. The storefront uses these overrides on the matching gender-category collection page.
 - `Order.status`: order state from the app, e.g. `Order Placed`, with fulfillment tracking in `fulfillmentStatus`
 - `Order.fulfillmentStatus`: `PENDING_ASSIGNMENT`, `ASSIGNED`, `ACCEPTED`, `MANUFACTURING`, `QUALITY_CHECK`, `PACKED`, `READY_FOR_PICKUP`, `PICKED_UP`, `IN_TRANSIT`, `DELIVERED`, `FAILED`
 - `Order.orderType`: `ONLINE_STORE`, legacy `DIRECT_MANUFACTURER`, `DIRECT_DISTRIBUTOR`

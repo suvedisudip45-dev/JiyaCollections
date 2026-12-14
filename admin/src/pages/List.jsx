@@ -23,6 +23,8 @@ import {
   X,
 } from "lucide-react";
 import ProductImageCarousel from "../components/ProductImageCarousel";
+import CategoryImageSelector from "../components/CategoryImageSelector";
+import { buildCategoryImagePayload } from "../utils/categoryImageSelections";
 import StructuredDescriptionEditor from "../components/StructuredDescriptionEditor";
 import { getSizeChartValidationError, transliterateText, parseStructuredDescription } from "../utils/transliteration";
 import Pagination from "../components/Pagination";
@@ -70,6 +72,7 @@ const List = ({ token }) => {
   const [existingGalleryImages, setExistingGalleryImages] = useState([]);
   const [newGalleryImages, setNewGalleryImages] = useState([]);
   const [editFeaturedGalleryId, setEditFeaturedGalleryId] = useState("");
+  const [editCategoryImageSelections, setEditCategoryImageSelections] = useState({});
   const galleryPreviewUrls = useRef(new Set());
   const colorPreviewUrls = useRef(new Set());
 
@@ -278,6 +281,15 @@ const List = ({ token }) => {
     setExistingGalleryImages(galleryItems);
     setNewGalleryImages([]);
     setEditFeaturedGalleryId(galleryItems[0]?.id || "");
+    let categoryImageSelections = product.categoryImages || {};
+    if (typeof categoryImageSelections === "string") {
+      try {
+        categoryImageSelections = JSON.parse(categoryImageSelections);
+      } catch {
+        categoryImageSelections = {};
+      }
+    }
+    setEditCategoryImageSelections(categoryImageSelections);
 
     const colorImageMap = {};
     existingColorImages.forEach((entry) => {
@@ -473,6 +485,12 @@ const List = ({ token }) => {
     const remaining = newGalleryImages.filter((image) => image.id !== imageId);
     if (target) releaseGalleryPreview(target.preview);
     setNewGalleryImages(remaining);
+    setEditCategoryImageSelections((current) => Object.fromEntries(
+      Object.entries(current).map(([key, selection]) => [key, {
+        cover: selection.cover === `new:${imageId}` ? "" : selection.cover,
+        hover: selection.hover === `new:${imageId}` ? "" : selection.hover,
+      }])
+    ));
 
     if (editFeaturedGalleryId === imageId) {
       setEditFeaturedGalleryId(remaining[0]?.id || existingGalleryImages[0]?.id || "");
@@ -480,8 +498,17 @@ const List = ({ token }) => {
   };
 
   const handleRemoveExistingGalleryImage = (imageId) => {
+    const target = existingGalleryImages.find((image) => image.id === imageId);
     const remaining = existingGalleryImages.filter((image) => image.id !== imageId);
     setExistingGalleryImages(remaining);
+    if (target) {
+      setEditCategoryImageSelections((current) => Object.fromEntries(
+        Object.entries(current).map(([key, selection]) => [key, {
+          cover: selection.cover === target.url ? "" : selection.cover,
+          hover: selection.hover === target.url ? "" : selection.hover,
+        }])
+      ));
+    }
 
     if (editFeaturedGalleryId === imageId) {
       setEditFeaturedGalleryId(newGalleryImages[0]?.id || remaining[0]?.id || "");
@@ -571,6 +598,19 @@ const List = ({ token }) => {
       formData.append(
         "existingImages",
         JSON.stringify(existingGalleryImages.map((image) => image.url))
+      );
+      const newImageRefs = new Map(
+        newGalleryImages.map((image, index) => [image.id, `upload:image${index + 1}`])
+      );
+      formData.append(
+        "categoryImages",
+        JSON.stringify(buildCategoryImagePayload(
+          editCategories,
+          editCategoryImageSelections,
+          (value) => value.startsWith("new:")
+            ? newImageRefs.get(value.slice("new:".length)) || ""
+            : value
+        ))
       );
 
       // Build serialized variants array
@@ -1232,6 +1272,23 @@ const List = ({ token }) => {
                     </p>
                   )}
                 </div>
+                <CategoryImageSelector
+                  categories={editCategories}
+                  selections={editCategoryImageSelections}
+                  onChange={setEditCategoryImageSelections}
+                  images={[
+                    ...newGalleryImages.map((image, index) => ({
+                      value: `new:${image.id}`,
+                      url: image.preview,
+                      label: `New photo ${index + 1}`,
+                    })),
+                    ...existingGalleryImages.map((image, index) => ({
+                      value: image.url,
+                      url: image.url,
+                      label: `Existing photo ${index + 1}`,
+                    })),
+                  ]}
+                />
               </div>
 
               {/* Variety Builder */}

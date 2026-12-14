@@ -18,6 +18,7 @@ import {
   toStorefrontProduct,
 } from "../utils/storefrontProductResponse.js";
 import { parseProductVariants } from "../utils/productVariants.js";
+import { resolveCategoryImageSelections } from "../utils/categoryImageSelections.js";
 import { createStorefrontProductAnnouncement } from "../services/portalNotificationService.js";
 import {
   buildActiveStorefrontCollectionWhere,
@@ -157,6 +158,7 @@ const addProduct = async (req, res) => {
       lowStockThreshold,
       lowStockAlert,
       colorImages,
+      categoryImages,
       variants,
       published,
       featuredType, // 'variant' | 'gallery'
@@ -184,6 +186,7 @@ const addProduct = async (req, res) => {
       });
     }
     const parsedVariants = variantsResult.variants;
+    const categoriesArray = normalizeCategories(category);
     const collectionIdsResult = parseProductCollectionIds(req.body.collectionIds);
     if (collectionIdsResult.error) {
       return res.status(400).json({
@@ -215,11 +218,28 @@ const addProduct = async (req, res) => {
       if (f) galleryFiles.push(f);
     }
 
+    const uploadedUrlsByFieldname = {};
     const galleryUrls = await Promise.all(
       galleryFiles.map(async (file) => {
-        return uploadImage(file);
+        const url = await uploadImage(file);
+        uploadedUrlsByFieldname[file.fieldname] = url;
+        return url;
       })
     );
+
+    const resolvedCategoryImages = resolveCategoryImageSelections({
+      selections: categoryImages,
+      categories: categoriesArray,
+      uploadedUrlsByFieldname,
+      galleryUrls,
+    });
+    if (!resolvedCategoryImages.valid) {
+      return res.status(400).json({
+        success: false,
+        message: resolvedCategoryImages.message,
+        code: "INVALID_CATEGORY_IMAGES",
+      });
+    }
 
     // 2. Upload variety-specific images (variantImage_0, variantImage_1, etc.)
     for (let i = 0; i < parsedVariants.length; i++) {
@@ -265,7 +285,6 @@ const addProduct = async (req, res) => {
     if (parsedVariants.length > 0) {
       qty = parsedVariants.reduce((sum, v) => sum + Math.max(0, parseInt(v.quantity || 0, 10)), 0);
     }
-    const categoriesArray = normalizeCategories(category);
     const isNewInStore = newInStore === "true" || newInStore === true;
     const isProductUnisex = isUnisex === "true" || isUnisex === true;
 
@@ -323,6 +342,7 @@ const addProduct = async (req, res) => {
       subCategory: cleanSubCategory,
       sizes: [...new Set(parsedVariants.map((variant) => variant.size))],
       image: allImages,
+      categoryImages: resolvedCategoryImages.value || {},
       bestseller: bestseller === "true" || bestseller === true ? true : false,
       newInStore: isNewInStore,
       showInNavigation: showInNavigation === "true" || showInNavigation === true,
@@ -402,6 +422,7 @@ const updateProduct = async (req, res) => {
       lowStockThreshold,
       lowStockAlert,
       colorImages,
+      categoryImages,
       variants,
       published,
       featuredType,
@@ -481,10 +502,13 @@ const updateProduct = async (req, res) => {
     }
 
     let newGalleryUrls = [];
+    const uploadedUrlsByFieldname = {};
     if (newGalleryFiles.length > 0) {
       newGalleryUrls = await Promise.all(
         newGalleryFiles.map(async (file) => {
-          return uploadImage(file);
+          const url = await uploadImage(file);
+          uploadedUrlsByFieldname[file.fieldname] = url;
+          return url;
         })
       );
     }
@@ -509,6 +533,20 @@ const updateProduct = async (req, res) => {
 
     // 3. Image Merchandising Rules Validation & Assembly
     const combinedGallery = [...newGalleryUrls, ...currentImages];
+    const resolvedCategoryImages = resolveCategoryImageSelections({
+      selections: categoryImages !== undefined ? categoryImages : existingProduct.categoryImages,
+      categories: normalizeCategories(category !== undefined ? category : existingProduct.category),
+      uploadedUrlsByFieldname,
+      galleryUrls: combinedGallery,
+      strict: categoryImages !== undefined,
+    });
+    if (!resolvedCategoryImages.valid) {
+      return res.status(400).json({
+        success: false,
+        message: resolvedCategoryImages.message,
+        code: "INVALID_CATEGORY_IMAGES",
+      });
+    }
 
     const merchandisingCheck = validateImageMerchandisingRules({
       galleryUrls: combinedGallery,
@@ -610,6 +648,9 @@ const updateProduct = async (req, res) => {
       ...(cleanSubCategory && { subCategory: cleanSubCategory }),
       sizes: [...new Set(parsedVariants.map((variant) => variant.size))],
       image: allImages,
+      ...(resolvedCategoryImages.value !== null && {
+        categoryImages: resolvedCategoryImages.value,
+      }),
       ...(bestseller !== undefined && { bestseller: bestseller === "true" || bestseller === true }),
       ...(isNewInStore !== undefined && { newInStore: isNewInStore }),
       ...(isShownInNavigation !== undefined && { showInNavigation: isShownInNavigation }),

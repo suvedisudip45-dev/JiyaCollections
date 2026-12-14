@@ -603,6 +603,7 @@ model Product {
   description                      String                                 @db.Text
   price                            Float
   image                            Json
+  categoryImages                   Json                                   @default("{}")
   category                         String
   subCategory                      String
   sizes                            Json

@@ -37,6 +37,8 @@ const ProductItem = ({
   compactBestsellerBadge = false,
   isUnisex,
   lowStockAlert,
+  categoryImages,
+  audienceCategory,
 }) => {
   const { products, currency, wishlist, toggleWishlist, addToCart, getMaxStock } =
     useContext(ShopContext);
@@ -64,6 +66,14 @@ const ProductItem = ({
   const gallery = parseArray(image).length
     ? parseArray(image)
     : parseArray(product?.image);
+  let categoryImageMap = product?.categoryImages ?? categoryImages;
+  if (typeof categoryImageMap === "string") {
+    try {
+      categoryImageMap = JSON.parse(categoryImageMap);
+    } catch {
+      categoryImageMap = {};
+    }
+  }
   const colorImageUrls = new Set(
     parseArray(product?.colorImages)
       .map((entry) => (typeof entry === "string" ? entry : entry?.image))
@@ -72,8 +82,17 @@ const ProductItem = ({
   const coverImages = gallery.filter(
     (imageUrl) => typeof imageUrl === "string" && imageUrl && !colorImageUrls.has(imageUrl)
   );
-  const primaryImage = coverImages[0] || "";
-  const hoverImage = coverImages[1] || primaryImage;
+  const normalizedAudience = String(audienceCategory || "").trim().toLowerCase();
+  const audienceKey = ["men", "man"].includes(normalizedAudience)
+    ? "men"
+    : ["women", "woman"].includes(normalizedAudience)
+      ? "women"
+      : "";
+  const audienceImages = audienceKey ? categoryImageMap?.[audienceKey] : null;
+  const primaryImage = audienceImages?.cover || coverImages[0] || "";
+  const hoverImage = audienceImages?.hover || (
+    audienceImages?.cover ? audienceImages.cover : coverImages[1] || primaryImage
+  );
   const sizeOptions = [...new Set(
     parseArray(product?.sizes).map(getOptionName).filter(Boolean)
   )];
