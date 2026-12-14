@@ -17,6 +17,10 @@ import {
   Ruler,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  MessageCircle,
+  BookOpen,
+  Shirt,
   Maximize2,
   X,
   Check,
@@ -1307,47 +1311,92 @@ const Product = () => {
 
       {/* ================= BOTTOM CONTENT: TABS / SPECS / REVIEWS ================= */}
       <div id="product-tabs-section" className="mt-12 min-w-0 sm:mt-20">
-        <div className="flex flex-col border-b border-stone-200 md:flex-row">
+        <div className="mb-4 grid grid-cols-1 gap-2 rounded-2xl border border-stone-200 bg-stone-50 p-2 md:mb-0 md:flex md:rounded-none md:border-0 md:border-b md:bg-transparent md:p-0">
           <button
             onClick={() => setActiveTab("reviews")}
-            className={`flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-xs font-extrabold uppercase tracking-wider transition-all border-b-2 cursor-pointer md:w-auto md:justify-center md:px-6 md:py-4 md:text-center md:text-sm lg:px-8 ${
+            aria-pressed={activeTab === "reviews"}
+            className={`group flex min-h-[68px] w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-all md:min-h-0 md:w-auto md:justify-center md:gap-2 md:rounded-none md:border-x-0 md:border-t-0 md:border-b-2 md:px-6 md:py-4 md:text-center lg:px-8 ${
               activeTab === "reviews"
-                ? "border-black text-black bg-white shadow-2xs"
-                : "border-transparent text-gray-500 hover:text-black bg-stone-50"
+                ? "border-[var(--accent)] bg-white text-[var(--ink)] shadow-sm md:border-black md:bg-white md:shadow-2xs"
+                : "border-stone-200 bg-white text-gray-600 hover:border-stone-300 hover:text-black md:border-transparent md:bg-stone-50 md:text-gray-500"
             }`}
           >
-            <span>Customer Reviews</span>
+            <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-full md:hidden ${activeTab === "reviews" ? "bg-[var(--accent)]/10 text-[var(--accent)]" : "bg-stone-100 text-gray-500"}`}>
+              <MessageCircle size={19} strokeWidth={2} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-bold md:text-xs md:font-extrabold md:uppercase md:tracking-wider">
+                Customer Reviews
+              </span>
+              <span className="mt-0.5 block text-xs font-normal text-gray-500 md:hidden">
+                Read ratings and customer feedback
+              </span>
+            </span>
             <span
-              className={`text-[11px] px-2 py-0.5 rounded-full font-black ${
+              className={`rounded-full px-2.5 py-1 text-xs font-black ${
                 activeTab === "reviews"
-                  ? "bg-black text-white"
+                  ? "bg-[var(--accent)] text-white md:bg-black"
                   : "bg-stone-200 text-gray-700"
               }`}
             >
               {reviewStats.totalReviews}
             </span>
+            <ChevronDown
+              size={18}
+              className={`shrink-0 text-gray-400 transition-transform md:hidden ${activeTab === "reviews" ? "rotate-180" : ""}`}
+            />
           </button>
 
           <button
             onClick={() => setActiveTab("description")}
-            className={`w-full px-4 py-3 text-left text-xs font-extrabold uppercase tracking-wider transition-all border-b-2 cursor-pointer md:w-auto md:px-6 md:py-4 md:text-center md:text-sm lg:px-8 ${
+            aria-pressed={activeTab === "description"}
+            className={`group flex min-h-[68px] w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-all md:min-h-0 md:w-auto md:justify-center md:gap-2 md:rounded-none md:border-x-0 md:border-t-0 md:border-b-2 md:px-6 md:py-4 md:text-center lg:px-8 ${
               activeTab === "description"
-                ? "border-black text-black bg-white shadow-2xs"
-                : "border-transparent text-gray-500 hover:text-black bg-stone-50"
+                ? "border-[var(--accent)] bg-white text-[var(--ink)] shadow-sm md:border-black md:bg-white md:shadow-2xs"
+                : "border-stone-200 bg-white text-gray-600 hover:border-stone-300 hover:text-black md:border-transparent md:bg-stone-50 md:text-gray-500"
             }`}
           >
-            Garment Story & Description
+            <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-full md:hidden ${activeTab === "description" ? "bg-[var(--accent)]/10 text-[var(--accent)]" : "bg-stone-100 text-gray-500"}`}>
+              <BookOpen size={19} strokeWidth={2} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-bold md:text-xs md:font-extrabold md:uppercase md:tracking-wider">
+                Garment Story &amp; Description
+              </span>
+              <span className="mt-0.5 block text-xs font-normal text-gray-500 md:hidden">
+                Learn more about this product
+              </span>
+            </span>
+            <ChevronDown
+              size={18}
+              className={`shrink-0 text-gray-400 transition-transform md:hidden ${activeTab === "description" ? "rotate-180" : ""}`}
+            />
           </button>
 
           <button
             onClick={() => setActiveTab("details")}
-            className={`w-full px-4 py-3 text-left text-xs font-extrabold uppercase tracking-wider transition-all border-b-2 cursor-pointer md:w-auto md:px-6 md:py-4 md:text-center md:text-sm lg:px-8 ${
+            aria-pressed={activeTab === "details"}
+            className={`group flex min-h-[68px] w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-all md:min-h-0 md:w-auto md:justify-center md:gap-2 md:rounded-none md:border-x-0 md:border-t-0 md:border-b-2 md:px-6 md:py-4 md:text-center lg:px-8 ${
               activeTab === "details"
-                ? "border-black text-black bg-white shadow-2xs"
-                : "border-transparent text-gray-500 hover:text-black bg-stone-50"
+                ? "border-[var(--accent)] bg-white text-[var(--ink)] shadow-sm md:border-black md:bg-white md:shadow-2xs"
+                : "border-stone-200 bg-white text-gray-600 hover:border-stone-300 hover:text-black md:border-transparent md:bg-stone-50 md:text-gray-500"
             }`}
           >
-            Fabric, Care & Shipping
+            <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-full md:hidden ${activeTab === "details" ? "bg-[var(--accent)]/10 text-[var(--accent)]" : "bg-stone-100 text-gray-500"}`}>
+              <Shirt size={19} strokeWidth={2} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-bold md:text-xs md:font-extrabold md:uppercase md:tracking-wider">
+                Fabric, Care &amp; Shipping
+              </span>
+              <span className="mt-0.5 block text-xs font-normal text-gray-500 md:hidden">
+                Material, washing and delivery details
+              </span>
+            </span>
+            <ChevronDown
+              size={18}
+              className={`shrink-0 text-gray-400 transition-transform md:hidden ${activeTab === "details" ? "rotate-180" : ""}`}
+            />
           </button>
         </div>
 
@@ -1363,7 +1412,7 @@ const Product = () => {
             }
 
             return (
-              <div className="min-w-0 break-words bg-white border border-t-0 border-stone-200 p-4 sm:p-10 rounded-b-3xl space-y-6">
+              <div className="mt-3 min-w-0 break-words rounded-2xl border border-stone-200 bg-white p-4 sm:p-10 md:mt-0 md:rounded-b-3xl md:rounded-t-none md:border-t-0 space-y-6">
                 <h3 className="text-lg font-bold text-gray-900">
                   About {productData.name}
                 </h3>
@@ -1388,7 +1437,7 @@ const Product = () => {
             }
 
             return (
-              <div className="min-w-0 break-words bg-white border border-t-0 border-stone-200 p-4 sm:p-10 rounded-b-3xl space-y-6">
+              <div className="mt-3 min-w-0 break-words rounded-2xl border border-stone-200 bg-white p-4 sm:p-10 md:mt-0 md:rounded-b-3xl md:rounded-t-none md:border-t-0 space-y-6">
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                   <div className="space-y-2">
                     <h4 className="text-xs font-black uppercase tracking-wider text-gray-900">
@@ -1424,7 +1473,7 @@ const Product = () => {
           })()
         )}
         {activeTab === "reviews" && (
-          <div className="min-w-0 bg-white border border-t-0 border-stone-200 p-4 sm:p-8 rounded-b-3xl">
+          <div className="mt-3 min-w-0 rounded-2xl border border-stone-200 bg-white p-4 sm:p-8 md:mt-0 md:rounded-b-3xl md:rounded-t-none md:border-t-0">
             <ReviewSection
               productId={productData._id || productData.id}
               productName={productData.name}
