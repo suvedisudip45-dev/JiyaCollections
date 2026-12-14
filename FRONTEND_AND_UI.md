@@ -202,7 +202,7 @@ Customer checkout and admin-created direct/social orders collect the customer's 
 
 The Place Order submit action is disabled and shows a progress indicator during order submission. A synchronous handler guard also prevents repeat submissions before the disabled state renders.
 
-`PlaceOrder.jsx` loads the customer's claimed Own Store discount rewards and eligible VIP loyalty reward in the Offers Available section. The customer may select one reward or none; the total reflects only that selection, and the order request sends the choice and selected card ID for authoritative backend validation. The UI does not stack card and loyalty discounts.
+`PlaceOrder.jsx` loads the customer's claimed Own Store discount rewards and eligible VIP loyalty reward in the Offers Available section. Checkout defaults to no reward; the customer may select one reward or none. The total reflects only that selection, applies a percentage card reward's configured maximum discount, and sends the choice and selected card ID for authoritative backend validation. The UI does not stack card and loyalty discounts.
 
 The customer order receipt shows applied order-level loyalty and marketing-card discounts separately from the merchandise subtotal and delivery charge. It uses the accepted pricing snapshot where available, with legacy loyalty/reward fields as a fallback for older orders.
 
