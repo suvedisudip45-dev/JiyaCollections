@@ -30,7 +30,9 @@ store operation was inspected.
 - A customer can link and activate an eligible card after the related order's
   delivery has been verified. Campaign and benefit windows, campaign status,
   card expiry, customer/organization scan limits, card ownership, and benefit
-  status are checked by the customer-card service.
+  status are checked by the customer-card service. If a scan succeeds but the
+  scratch reveal is interrupted, the same customer can rescan the QR or resume
+  from the pending card in their account; other customers cannot reuse it.
 - The storefront may apply an eligible card discount during checkout. The
   backend recalculates the benefit against the current order, prevents stacking
   with a loyalty reward, and transitions a claimed benefit to redeemed in the

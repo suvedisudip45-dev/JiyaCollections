@@ -17,6 +17,10 @@ import {
   Ruler,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  MessageCircle,
+  BookOpen,
+  Shirt,
   Maximize2,
   X,
   Check,
@@ -43,16 +47,27 @@ const getColorImage = (product, selectedColor) => {
   return colorImages.find((entry) => String(entry?.color || "").trim().toLowerCase() === key)?.image || "";
 };
 
-const getAvailableColorNames = (product) => {
-  const variants = parseJsonArray(product?.variants);
+const getProductColorNames = (product) => {
   const productColors = parseJsonArray(product?.colors)
     .map((color) => typeof color === "object" ? color?.name : color)
     .filter((color) => typeof color === "string" && color.trim());
-  const colorNames = [...new Map(
-    [...productColors, ...variants.map((variant) => variant?.color)]
+  const colorImageNames = parseJsonArray(product?.colorImages)
+    .map((entry) => entry?.color)
+    .filter((color) => typeof color === "string" && color.trim());
+  return [...new Map(
+    [
+      ...productColors,
+      ...colorImageNames,
+      ...parseJsonArray(product?.variants).map((variant) => variant?.color),
+    ]
       .filter((color) => typeof color === "string" && color.trim())
       .map((color) => [color.trim().toLowerCase(), color.trim()])
   ).values()];
+};
+
+const getAvailableColorNames = (product) => {
+  const variants = parseJsonArray(product?.variants);
+  const colorNames = getProductColorNames(product);
 
   if (!variants.length) return colorNames;
   return colorNames.filter((color) => variants.some((variant) =>
@@ -172,10 +187,6 @@ const Product = () => {
 
   const mainActionRef = useRef(null);
   const carouselRef = useRef(null);
-  // Touch tracking refs for mobile swipe
-  const touchStartX = useRef(0);
-  const touchStartY = useRef(0);
-  const isDragging = useRef(false);
 
   const initializeProductData = (matched) => {
     setProductLoadError("");
@@ -184,6 +195,7 @@ const Product = () => {
     let initialImg = imageList[0] || "";
     let initialSize = matched.sizes && matched.sizes.length > 0 ? matched.sizes[0] : "";
     let initialColor = "";
+    const productColorNames = getProductColorNames(matched);
 
     const parsedVariants = parseJsonArray(matched.variants);
     const featuredVariant = parsedVariants.find((variant) => variant.isFeatured && variant.image);
@@ -191,10 +203,8 @@ const Product = () => {
       initialImg = featuredVariant.image;
       if (featuredVariant.size) initialSize = featuredVariant.size;
       if (featuredVariant.color) initialColor = featuredVariant.color;
-    } else if (matched.colors && matched.colors.length > 0) {
-      const firstColor = typeof matched.colors[0] === "object"
-        ? matched.colors[0].name
-        : matched.colors[0];
+    } else if (productColorNames.length > 0) {
+      const firstColor = productColorNames[0];
       initialColor = firstColor;
       initialImg = getColorImage(matched, firstColor) || initialImg;
     }
@@ -210,6 +220,24 @@ const Product = () => {
         Number(variant?.quantity || 0) > 0
       );
       initialImg = getColorImage(matched, initialColor) || availableVariant?.image || initialImg;
+    }
+
+    const availableVariants = parsedVariants.filter((variant) => Number(variant?.quantity || 0) > 0);
+    if (availableVariants.length > 0) {
+      const matchesSelection = (variantValue, selectedValue) => (
+        !selectedValue ||
+        String(variantValue || "").trim().toLowerCase() === String(selectedValue).trim().toLowerCase()
+      );
+      const selectedAvailableVariant = availableVariants.find((variant) =>
+        matchesSelection(variant.size, initialSize) &&
+        matchesSelection(variant.color, initialColor)
+      ) || availableVariants.find((variant) => variant === featuredVariant) || availableVariants[0];
+
+      initialSize = selectedAvailableVariant.size || initialSize;
+      initialColor = selectedAvailableVariant.color || initialColor;
+      initialImg = selectedAvailableVariant.image ||
+        getColorImage(matched, selectedAvailableVariant.color) ||
+        initialImg;
     }
 
     setImage(initialImg);
@@ -340,7 +368,18 @@ const Product = () => {
     setColor(selectedColor);
 
     if (productData) {
-      const colorImage = getColorImage(productData, selectedColor);
+      const colorVariants = parseJsonArray(productData.variants).filter((variant) =>
+        String(variant?.color || "").trim().toLowerCase() === selectedColor.trim().toLowerCase()
+      );
+      const selectedSizeVariant = colorVariants.find((variant) =>
+        String(variant?.size || "").trim().toLowerCase() === size.trim().toLowerCase() &&
+        Number(variant?.quantity || 0) > 0 &&
+        variant.image
+      );
+      const colorImage = getColorImage(productData, selectedColor) ||
+        selectedSizeVariant?.image ||
+        colorVariants.find((variant) => Number(variant?.quantity || 0) > 0 && variant.image)?.image ||
+        colorVariants.find((variant) => variant.image)?.image;
       if (colorImage) switchImageSmoothly(colorImage);
     }
   };
@@ -404,7 +443,7 @@ const Product = () => {
       toast.error("Please select a size first");
       return;
     }
-    if (productData.colors && productData.colors.length > 0 && !color) {
+    if (getProductColorNames(productData).length > 0 && !color) {
       toast.error("Please select a color first");
       return;
     }
@@ -426,7 +465,7 @@ const Product = () => {
       toast.error("Please select a size first");
       return;
     }
-    if (productData.colors && productData.colors.length > 0 && !color) {
+    if (getProductColorNames(productData).length > 0 && !color) {
       toast.error("Please select a color first");
       return;
     }
@@ -523,7 +562,7 @@ const Product = () => {
         0
       )
     : Math.max(0, Number(productData.stockQuantity || 0));
-  const availableColorNames = getAvailableColorNames(productData);
+  const productColorNames = getProductColorNames(productData);
 
   let currentVariant = null;
   if (hasVariants && size && color) {
@@ -671,27 +710,6 @@ const Product = () => {
               ref={carouselRef}
               className="flex overflow-x-auto snap-x snap-mandatory scrollbar-none rounded-2xl"
               style={{ scrollSnapType: "x mandatory", WebkitOverflowScrolling: "touch" }}
-              onTouchStart={(e) => {
-                touchStartX.current = e.touches[0].clientX;
-                touchStartY.current = e.touches[0].clientY;
-                isDragging.current = false;
-              }}
-              onTouchMove={(e) => {
-                const dx = Math.abs(e.touches[0].clientX - touchStartX.current);
-                const dy = Math.abs(e.touches[0].clientY - touchStartY.current);
-                if (dx > dy) isDragging.current = true;
-              }}
-              onTouchEnd={(e) => {
-                if (!isDragging.current) return;
-                const dx = e.changedTouches[0].clientX - touchStartX.current;
-                if (Math.abs(dx) > 40) {
-                  const nextIdx = dx < 0
-                    ? Math.min(activeImageIndex + 1, imageList.length - 1)
-                    : Math.max(activeImageIndex - 1, 0);
-                  handleThumbnailClick(imageList[nextIdx], nextIdx);
-                }
-                isDragging.current = false;
-              }}
               onScroll={(e) => {
                 const containerWidth = e.currentTarget.offsetWidth;
                 if (containerWidth === 0) return;
@@ -768,7 +786,7 @@ const Product = () => {
             {imageList.length > 1 && (
               <>
                 <button
-                  onClick={handlePrevImage}
+                  onClick={() => scrollCarouselToIndex(Math.max(activeImageIndex - 1, 0))}
                   disabled={activeImageIndex === 0}
                   className="absolute left-2.5 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-white/85 text-black border border-stone-200 shadow-md flex items-center justify-center cursor-pointer disabled:opacity-30 active:scale-95 transition-all"
                   aria-label="Previous image"
@@ -776,7 +794,7 @@ const Product = () => {
                   <ChevronLeft size={18} strokeWidth={2.5} />
                 </button>
                 <button
-                  onClick={handleNextImage}
+                  onClick={() => scrollCarouselToIndex(Math.min(activeImageIndex + 1, imageList.length - 1))}
                   disabled={activeImageIndex === imageList.length - 1}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-white/85 text-black border border-stone-200 shadow-md flex items-center justify-center cursor-pointer disabled:opacity-30 active:scale-95 transition-all"
                   aria-label="Next image"
@@ -791,7 +809,7 @@ const Product = () => {
               {imageList.map((_, idx) => (
                 <button
                   key={idx}
-                  onClick={() => handleThumbnailClick(imageList[idx], idx)}
+                  onClick={() => scrollCarouselToIndex(idx)}
                   className={`rounded-full transition-all duration-200 cursor-pointer ${
                     idx === activeImageIndex
                       ? "w-5 h-2 bg-white shadow-md"
@@ -1035,7 +1053,7 @@ const Product = () => {
           <hr className="border-stone-200" />
 
           {/* ================= VARIETY 1: COLOR SWATCHES ================= */}
-          {productData.colors && productData.colors.length > 0 && availableColorNames.length !== 1 && (
+          {productColorNames.length > 1 && (
             <div className="space-y-3">
               <div className="flex justify-between items-center">
                 <div className="flex items-center gap-2">
@@ -1047,13 +1065,12 @@ const Product = () => {
                   </span>
                 </div>
                 <span className="text-[11px] text-gray-400">
-                  {productData.colors.length} shades available
+                  {productColorNames.length} shades
                 </span>
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
-                {productData.colors.map((c, idx) => {
-                  const colorName = typeof c === "object" ? c.name : c;
+                {productColorNames.map((colorName, idx) => {
                   const isSelected =
                     (color || "").toLowerCase() === colorName.toLowerCase();
                   const hex = getColorHex(colorName);
@@ -1193,7 +1210,7 @@ const Product = () => {
                 <span className="w-2 h-2 rounded-full bg-red-500 animate-ping"></span>
                 <span>
                   Currently out of stock for this{" "}
-                  {availableColorNames.length === 1 ? "size" : "size/color combination"}.
+                  {productColorNames.length <= 1 ? "size" : "size/color combination"}.
                 </span>
               </div>
             ) : showLowStock ? (
@@ -1294,47 +1311,92 @@ const Product = () => {
 
       {/* ================= BOTTOM CONTENT: TABS / SPECS / REVIEWS ================= */}
       <div id="product-tabs-section" className="mt-12 min-w-0 sm:mt-20">
-        <div className="flex flex-col border-b border-stone-200 md:flex-row">
+        <div className="mb-4 grid grid-cols-1 gap-2 rounded-2xl border border-stone-200 bg-stone-50 p-2 md:mb-0 md:flex md:rounded-none md:border-0 md:border-b md:bg-transparent md:p-0">
           <button
             onClick={() => setActiveTab("reviews")}
-            className={`flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-xs font-extrabold uppercase tracking-wider transition-all border-b-2 cursor-pointer md:w-auto md:justify-center md:px-6 md:py-4 md:text-center md:text-sm lg:px-8 ${
+            aria-pressed={activeTab === "reviews"}
+            className={`group flex min-h-[68px] w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-all md:min-h-0 md:w-auto md:justify-center md:gap-2 md:rounded-none md:border-x-0 md:border-t-0 md:border-b-2 md:px-6 md:py-4 md:text-center lg:px-8 ${
               activeTab === "reviews"
-                ? "border-black text-black bg-white shadow-2xs"
-                : "border-transparent text-gray-500 hover:text-black bg-stone-50"
+                ? "border-[var(--accent)] bg-white text-[var(--ink)] shadow-sm md:border-black md:bg-white md:shadow-2xs"
+                : "border-stone-200 bg-white text-gray-600 hover:border-stone-300 hover:text-black md:border-transparent md:bg-stone-50 md:text-gray-500"
             }`}
           >
-            <span>Customer Reviews</span>
+            <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-full md:hidden ${activeTab === "reviews" ? "bg-[var(--accent)]/10 text-[var(--accent)]" : "bg-stone-100 text-gray-500"}`}>
+              <MessageCircle size={19} strokeWidth={2} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-bold md:text-xs md:font-extrabold md:uppercase md:tracking-wider">
+                Customer Reviews
+              </span>
+              <span className="mt-0.5 block text-xs font-normal text-gray-500 md:hidden">
+                Read ratings and customer feedback
+              </span>
+            </span>
             <span
-              className={`text-[11px] px-2 py-0.5 rounded-full font-black ${
+              className={`rounded-full px-2.5 py-1 text-xs font-black ${
                 activeTab === "reviews"
-                  ? "bg-black text-white"
+                  ? "bg-[var(--accent)] text-white md:bg-black"
                   : "bg-stone-200 text-gray-700"
               }`}
             >
               {reviewStats.totalReviews}
             </span>
+            <ChevronDown
+              size={18}
+              className={`shrink-0 text-gray-400 transition-transform md:hidden ${activeTab === "reviews" ? "rotate-180" : ""}`}
+            />
           </button>
 
           <button
             onClick={() => setActiveTab("description")}
-            className={`w-full px-4 py-3 text-left text-xs font-extrabold uppercase tracking-wider transition-all border-b-2 cursor-pointer md:w-auto md:px-6 md:py-4 md:text-center md:text-sm lg:px-8 ${
+            aria-pressed={activeTab === "description"}
+            className={`group flex min-h-[68px] w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-all md:min-h-0 md:w-auto md:justify-center md:gap-2 md:rounded-none md:border-x-0 md:border-t-0 md:border-b-2 md:px-6 md:py-4 md:text-center lg:px-8 ${
               activeTab === "description"
-                ? "border-black text-black bg-white shadow-2xs"
-                : "border-transparent text-gray-500 hover:text-black bg-stone-50"
+                ? "border-[var(--accent)] bg-white text-[var(--ink)] shadow-sm md:border-black md:bg-white md:shadow-2xs"
+                : "border-stone-200 bg-white text-gray-600 hover:border-stone-300 hover:text-black md:border-transparent md:bg-stone-50 md:text-gray-500"
             }`}
           >
-            Garment Story & Description
+            <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-full md:hidden ${activeTab === "description" ? "bg-[var(--accent)]/10 text-[var(--accent)]" : "bg-stone-100 text-gray-500"}`}>
+              <BookOpen size={19} strokeWidth={2} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-bold md:text-xs md:font-extrabold md:uppercase md:tracking-wider">
+                Garment Story &amp; Description
+              </span>
+              <span className="mt-0.5 block text-xs font-normal text-gray-500 md:hidden">
+                Learn more about this product
+              </span>
+            </span>
+            <ChevronDown
+              size={18}
+              className={`shrink-0 text-gray-400 transition-transform md:hidden ${activeTab === "description" ? "rotate-180" : ""}`}
+            />
           </button>
 
           <button
             onClick={() => setActiveTab("details")}
-            className={`w-full px-4 py-3 text-left text-xs font-extrabold uppercase tracking-wider transition-all border-b-2 cursor-pointer md:w-auto md:px-6 md:py-4 md:text-center md:text-sm lg:px-8 ${
+            aria-pressed={activeTab === "details"}
+            className={`group flex min-h-[68px] w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-all md:min-h-0 md:w-auto md:justify-center md:gap-2 md:rounded-none md:border-x-0 md:border-t-0 md:border-b-2 md:px-6 md:py-4 md:text-center lg:px-8 ${
               activeTab === "details"
-                ? "border-black text-black bg-white shadow-2xs"
-                : "border-transparent text-gray-500 hover:text-black bg-stone-50"
+                ? "border-[var(--accent)] bg-white text-[var(--ink)] shadow-sm md:border-black md:bg-white md:shadow-2xs"
+                : "border-stone-200 bg-white text-gray-600 hover:border-stone-300 hover:text-black md:border-transparent md:bg-stone-50 md:text-gray-500"
             }`}
           >
-            Fabric, Care & Shipping
+            <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-full md:hidden ${activeTab === "details" ? "bg-[var(--accent)]/10 text-[var(--accent)]" : "bg-stone-100 text-gray-500"}`}>
+              <Shirt size={19} strokeWidth={2} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-bold md:text-xs md:font-extrabold md:uppercase md:tracking-wider">
+                Fabric, Care &amp; Shipping
+              </span>
+              <span className="mt-0.5 block text-xs font-normal text-gray-500 md:hidden">
+                Material, washing and delivery details
+              </span>
+            </span>
+            <ChevronDown
+              size={18}
+              className={`shrink-0 text-gray-400 transition-transform md:hidden ${activeTab === "details" ? "rotate-180" : ""}`}
+            />
           </button>
         </div>
 
@@ -1350,7 +1412,7 @@ const Product = () => {
             }
 
             return (
-              <div className="min-w-0 break-words bg-white border border-t-0 border-stone-200 p-4 sm:p-10 rounded-b-3xl space-y-6">
+              <div className="mt-3 min-w-0 break-words rounded-2xl border border-stone-200 bg-white p-4 sm:p-10 md:mt-0 md:rounded-b-3xl md:rounded-t-none md:border-t-0 space-y-6">
                 <h3 className="text-lg font-bold text-gray-900">
                   About {productData.name}
                 </h3>
@@ -1375,7 +1437,7 @@ const Product = () => {
             }
 
             return (
-              <div className="min-w-0 break-words bg-white border border-t-0 border-stone-200 p-4 sm:p-10 rounded-b-3xl space-y-6">
+              <div className="mt-3 min-w-0 break-words rounded-2xl border border-stone-200 bg-white p-4 sm:p-10 md:mt-0 md:rounded-b-3xl md:rounded-t-none md:border-t-0 space-y-6">
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                   <div className="space-y-2">
                     <h4 className="text-xs font-black uppercase tracking-wider text-gray-900">
@@ -1411,7 +1473,7 @@ const Product = () => {
           })()
         )}
         {activeTab === "reviews" && (
-          <div className="min-w-0 bg-white border border-t-0 border-stone-200 p-4 sm:p-8 rounded-b-3xl">
+          <div className="mt-3 min-w-0 rounded-2xl border border-stone-200 bg-white p-4 sm:p-8 md:mt-0 md:rounded-b-3xl md:rounded-t-none md:border-t-0">
             <ReviewSection
               productId={productData._id || productData.id}
               productName={productData.name}

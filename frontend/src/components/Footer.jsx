@@ -35,8 +35,20 @@ const Footer = () => {
         <div className="min-w-0">
           <p className="eyebrow mb-5">Get in touch</p>
           <ul className="flex flex-col gap-3 text-[#77776e]">
-            {storefrontContent?.contactPhone && <li>{storefrontContent.contactPhone}</li>}
-            {storefrontContent?.contactEmail && <li className="break-all sm:break-normal">{storefrontContent.contactEmail}</li>}
+            {storefrontContent?.contactPhone && (
+              <li>
+                <a className="transition-colors hover:text-[var(--ink)] focus-visible:underline" href={`tel:${storefrontContent.contactPhone.trim()}`}>
+                  {storefrontContent.contactPhone}
+                </a>
+              </li>
+            )}
+            {storefrontContent?.contactEmail && (
+              <li className="break-all sm:break-normal">
+                <a className="transition-colors hover:text-[var(--ink)] focus-visible:underline" href={`mailto:${storefrontContent.contactEmail.trim()}`}>
+                  {storefrontContent.contactEmail}
+                </a>
+              </li>
+            )}
           </ul>
         </div>
       </div>

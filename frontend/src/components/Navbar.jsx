@@ -316,13 +316,13 @@ const Navbar = () => {
           <Link to="/cart" onClick={() => setVisible(false)} className="icon-button inline-flex" aria-label="Shopping bag"><ShoppingBag size={23} strokeWidth={1.7} /></Link>
         </div>
 
-        <div className="flex flex-nowrap overflow-x-auto border-b border-[var(--line)] px-4 pt-4">
+        <div className="flex flex-nowrap gap-4 overflow-x-auto border-b border-[var(--line)] px-4 pt-4">
           {categoryLinks.map((group) => (
             <button
               key={group.name}
               type="button"
               onClick={() => setActiveMobileCategory(group.name)}
-              className={`min-h-11 shrink-0 border-b-2 px-3 pb-3 text-center text-sm font-bold capitalize transition-colors ${activeMobileCategory === group.name ? "border-[var(--accent)] text-[var(--ink)]" : "border-transparent text-[var(--muted)] hover:text-[var(--ink)]"}`}
+              className={`min-h-11 shrink-0 border-b-2 px-3 pb-3 text-center text-sm font-extrabold capitalize transition-colors ${activeMobileCategory === group.name ? "border-[var(--accent)] text-[var(--ink)]" : "border-transparent text-[var(--muted)] hover:text-[var(--ink)]"}`}
             >
               {group.name}
             </button>

@@ -20,6 +20,7 @@ import {
   getScanWeekIndex,
   getScanLocationSnapshot,
   isCustomerCardRewardRevealed,
+  isCustomerCardScanResumable,
 } from "../services/marketingCardCustomerService.js";
 import marketingCardRateLimit from "../middleware/marketingCardRateLimit.js";
 
@@ -156,6 +157,15 @@ test("a scanned card cannot be scanned again by the same or a different customer
       return true;
     });
   }
+});
+
+test("only the customer who scanned a pending card can resume its scan", () => {
+  const pendingLink = { customerId: "customer-1", status: "LINKED" };
+  assert.equal(isCustomerCardScanResumable({ customerLinks: [pendingLink] }, "customer-1"), true);
+  assert.equal(isCustomerCardScanResumable({ customerLinks: [pendingLink] }, "customer-2"), false);
+  assert.equal(isCustomerCardScanResumable({
+    customerLinks: [{ ...pendingLink, status: "CANCELLED" }],
+  }, "customer-1"), false);
 });
 
 test("customer card reward details remain hidden until scratch reveal while preserving legacy reveals", () => {

@@ -208,6 +208,19 @@ const MarketingCards = () => {
     setIsScratchRevealed(false);
   };
 
+  const resumePendingCard = (card) => {
+    setScannedOfferResult({
+      success: true,
+      cardId: card.id,
+      cardCode: card.cardCode,
+      partner: card.partner,
+      campaign: card.campaign,
+    });
+    setIsScratchRevealed(false);
+    setStep(2);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
   // Live Camera QR Scanner lifecycle
   useEffect(() => {
     if (!scannerOpen || !token) return undefined;
@@ -409,6 +422,7 @@ const MarketingCards = () => {
             {/* Gamified Digital Scratch Card */}
             <div className="space-y-3 text-center">
               <DigitalScratchCard
+                key={scannedOfferResult.cardId}
                 onRevealed={revealScannedCard}
               />
             </div>
@@ -563,12 +577,22 @@ const MarketingCards = () => {
                 )}
 
                 {card.revealPending ? (
-                  <div className="flex items-center gap-3 rounded-xl bg-slate-50 p-3.5 border border-slate-100">
-                    <span className="text-2xl">🎁</span>
-                    <div>
-                      <p className="text-xs font-bold text-slate-800">Scratch to reveal</p>
-                      <p className="text-[11px] text-slate-500">The result is hidden until you scratch this card.</p>
+                  <div className="space-y-3 rounded-xl bg-slate-50 p-3.5 border border-slate-100">
+                    <div className="flex items-center gap-3">
+                      <span className="text-2xl">🎁</span>
+                      <div>
+                        <p className="text-xs font-bold text-slate-800">Scratch to reveal</p>
+                        <p className="text-[11px] text-slate-500">The result is hidden until you scratch this card.</p>
+                      </div>
                     </div>
+                    <button
+                      type="button"
+                      disabled={working}
+                      onClick={() => resumePendingCard(card)}
+                      className="w-full rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      Scratch to reveal
+                    </button>
                   </div>
                 ) : !card.hasBenefit || card.benefits.length === 0 ? (
                   <div className="flex items-center gap-3 rounded-xl bg-slate-50 p-3.5 border border-slate-100">
