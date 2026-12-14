@@ -13,6 +13,7 @@ import { toast } from "react-toastify";
 import NepalMapModal from "../components/NepalMapModal";
 import { getDistrictsForProvince, getBranchesForLocation, useLocationLookups } from "../utils/locationLookups";
 import { formatMarketingCardExpiry } from "../utils/marketingCardExpiry";
+import { calculateMarketingCardDiscount } from "../utils/marketingCardDiscount";
 
 const isValidNepalMobileNumber = (value = "") => {
   const digits = String(value || "").replace(/\D/g, "");
@@ -232,21 +233,14 @@ const PlaceOrder = () => {
   const [loyaltyGiftInfo, setLoyaltyGiftInfo] = useState(null); // { amount, description, letterIncluded, customPerk }
   const [claimedCardRewards, setClaimedCardRewards] = useState([]);
   const [selectedCardRewardId, setSelectedCardRewardId] = useState("");
-  const [rewardChoice, setRewardChoice] = useState("");
-  const [rewardsInitialized, setRewardsInitialized] = useState(false);
+  const [rewardChoice, setRewardChoice] = useState("NONE");
 
   const checkoutCardRewards = claimedCardRewards.filter((reward) => (
     ["DISCOUNT", "VOUCHER"].includes(reward.benefit?.benefitType)
   ));
   const selectedCardReward = checkoutCardRewards.find((reward) => reward.cardId === selectedCardRewardId) || null;
-  const selectedCardRewardValue = Number(selectedCardReward?.benefit?.value);
   const cardRewardDiscountAmount = rewardChoice === "CARD" && selectedCardReward
-    && Number.isFinite(selectedCardRewardValue) && selectedCardRewardValue > 0
-    ? selectedCardReward.benefit.benefitType === "VOUCHER"
-      ? Math.min(orderSubtotal, selectedCardRewardValue)
-      : selectedCardRewardValue <= 100
-        ? Math.min(orderSubtotal, Math.round(orderSubtotal * selectedCardRewardValue / 100))
-        : 0
+    ? calculateMarketingCardDiscount(selectedCardReward.benefit, orderSubtotal)
     : 0;
 
   // Fetch logged-in user profile & saved addresses & loyalty status
@@ -326,7 +320,6 @@ const PlaceOrder = () => {
       console.error("Error fetching user profile & loyalty:", err);
     } finally {
       setLoadingProfile(false);
-      setRewardsInitialized(true);
     }
   };
 
@@ -369,14 +362,6 @@ const PlaceOrder = () => {
     }
     if (platformFeatures) fetchUserProfile();
   }, [token, platformFeatures]);
-
-  useEffect(() => {
-    if (!rewardsInitialized || rewardChoice) return;
-    const hasCardReward = claimedCardRewards.some((reward) => (
-      ["DISCOUNT", "VOUCHER"].includes(reward.benefit?.benefitType)
-    ));
-    setRewardChoice(hasCardReward ? "CARD" : "NONE");
-  }, [claimedCardRewards, rewardChoice, rewardsInitialized]);
 
   useEffect(() => {
     if (hasComboBundle || cartPricingItems.length === 0) {
