@@ -31,9 +31,9 @@ const GOOGLE_AUTH_SCOPES = [
 const getGoogleProfileFailureMessage = (error) => {
   if (error.response?.data?.message) return error.response.data.message;
   if (error.request) {
-    return "Could not reach the sign-in service. Check your connection and try again.";
+    return "Could not reach the login service. Check your connection and try again.";
   }
-  return "Google sign-in could not be completed. Please try again.";
+  return "Google login could not be completed. Please try again.";
 };
 
 const getGoogleRegistrationNotice = (message = "") => {
@@ -65,6 +65,7 @@ const Login = () => {
   const [agreeTerms, setAgreeTerms] = useState(false);
   const [isTermsOpen, setIsTermsOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [googleLoginLoading, setGoogleLoginLoading] = useState(false);
   const [showForgotPassword, setShowForgotPassword] = useState(false);
   const [showExistingClient, setShowExistingClient] = useState(false);
   const [existingCustomerPhone, setExistingCustomerPhone] = useState("");
@@ -130,6 +131,7 @@ const Login = () => {
     let googleProfile = {};
     try {
       setLoading(true);
+      setGoogleLoginLoading(true);
       const exchangeResponse = await axios.post(
         `${backendUrl}/api/auth/google/customer`,
         { code },
@@ -137,7 +139,7 @@ const Login = () => {
       );
       if (exchangeResponse.data?.success && !exchangeResponse.data?.requiresRegistration) {
         completeCustomerLogin(exchangeResponse.data);
-        toast.success("Signed in with Google!");
+        toast.success("Logged in with Google!");
         return;
       }
 
@@ -236,13 +238,14 @@ const Login = () => {
       }
     } finally {
       setLoading(false);
+      setGoogleLoginLoading(false);
     }
   };
 
   const requestGoogleAuthorizationCode = () => {
     const initCodeClient = window.google?.accounts?.oauth2?.initCodeClient;
     if (!googleClientId || !initCodeClient) {
-      toast.error("Google sign-in is unavailable. Please try again later.");
+      toast.error("Google login is unavailable. Please try again later.");
       return;
     }
 
@@ -254,16 +257,18 @@ const Login = () => {
         callback: (response) => {
           if (response?.error || !response?.code) {
             setLoading(false);
-            toast.error("Google authorization was not completed. You can try again or use email sign-in.");
+            setGoogleLoginLoading(false);
+            toast.error("Google authorization was not completed. You can try again or use email login.");
             return;
           }
           void handleGoogleAuthorizationCode(response.code);
         },
         error_callback: (error) => {
           setLoading(false);
+          setGoogleLoginLoading(false);
           if (error?.type === "popup_closed") {
             toast.error(
-              "We couldn't finish signing you in with Google. Please try again, or use email sign-in.",
+              "We couldn't finish logging you in with Google. Please try again, or use email login.",
             );
             return;
           }
@@ -273,10 +278,12 @@ const Login = () => {
         },
       });
       setLoading(true);
+      setGoogleLoginLoading(true);
       codeClient.requestCode();
     } catch (error) {
       setLoading(false);
-      toast.error(error.message || "Unable to start Google sign-in.");
+      setGoogleLoginLoading(false);
+      toast.error(error.message || "Unable to start Google login.");
     }
   };
 
@@ -572,7 +579,7 @@ const Login = () => {
         onComplete={() => {
           setShowForgotPassword(false);
           setPassword("");
-          toast.success("Password reset successfully. Sign in with your new password.");
+          toast.success("Password reset successfully. Log in with your new password.");
         }}
       />
     );
@@ -691,7 +698,7 @@ const Login = () => {
               }}
               className="google-registration-back"
             >
-              Use a different sign-in method
+              Use a different login method
             </button>
           </div>
         )}
@@ -897,7 +904,7 @@ const Login = () => {
             <p className="mt-1 text-xs text-gray-500">
               {isExistingCustomerEmailLocked
                 ? "This email was provided with your original order and cannot be changed."
-                : "No email was saved with your original order. Enter or confirm the email you want to use for account sign-in."}
+                : "No email was saved with your original order. Enter or confirm the email you want to use to log in."}
             </p>
           </div>
         )}
@@ -974,41 +981,6 @@ const Login = () => {
         </div>
         )}
 
-        {googleClientId && !googleRegistrationCredential && !showExistingClient && (
-          <div className="w-full flex flex-col items-center gap-3">
-            <div className="flex w-full items-center gap-3 text-xs text-gray-400">
-              <hr className="flex-1 border-gray-200" />
-              <span>or sign in with Google</span>
-              <hr className="flex-1 border-gray-200" />
-            </div>
-            <button
-              type="button"
-              onClick={requestGoogleAuthorizationCode}
-              disabled={loading || !googleScriptReady}
-              className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm font-semibold text-gray-800 hover:bg-gray-50 disabled:cursor-wait disabled:opacity-60"
-            >
-              {loading
-                ? "Connecting to Google..."
-                : googleScriptFailed
-                  ? "Google sign-in unavailable"
-                  : googleScriptReady
-                    ? "Continue with Google"
-                    : "Loading Google sign-in..."}
-            </button>
-            <p className="text-center text-[11px] leading-relaxed text-gray-500">
-              By continuing, you agree to the current{" "}
-              <button
-                type="button"
-                onClick={() => setIsTermsOpen(true)}
-                className="font-semibold underline underline-offset-2"
-              >
-                Terms & Conditions
-              </button>
-              . Google sign-in and available profile details are requested together.
-            </p>
-          </div>
-        )}
-
         {/* Submit Button */}
         <button
           disabled={loading}
@@ -1022,13 +994,48 @@ const Login = () => {
           {googleRegistrationCredential
             ? "Complete Google Sign Up"
             : currentState === "Login"
-            ? "Sign In"
+            ? "Login"
             : showExistingClient && !validatedExistingCustomer
               ? "Verify Customer"
               : showExistingClient
                 ? "Finish Account Setup"
                 : "Create Account"}
         </button>
+
+        {googleClientId && !googleRegistrationCredential && !showExistingClient && (
+          <div className="w-full flex flex-col items-center gap-3">
+            <div className="flex w-full items-center gap-3 text-xs text-gray-400">
+              <hr className="flex-1 border-gray-200" />
+              <span>or log in with Google</span>
+              <hr className="flex-1 border-gray-200" />
+            </div>
+            <button
+              type="button"
+              onClick={requestGoogleAuthorizationCode}
+              disabled={loading || !googleScriptReady}
+              className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm font-semibold text-gray-800 hover:bg-gray-50 disabled:cursor-wait disabled:opacity-60"
+            >
+              {googleLoginLoading
+                ? "Connecting to Google..."
+                : googleScriptFailed
+                  ? "Google login unavailable"
+                  : googleScriptReady
+                    ? "Continue with Google"
+                    : "Loading Google login..."}
+            </button>
+            <p className="text-center text-[11px] leading-relaxed text-gray-500">
+              By continuing, you agree to the current{" "}
+              <button
+                type="button"
+                onClick={() => setIsTermsOpen(true)}
+                className="font-semibold underline underline-offset-2"
+              >
+                Terms & Conditions
+              </button>
+              . Google login and available profile details are requested together.
+            </p>
+          </div>
+        )}
       </form>
 
       {/* Terms and Conditions Modal */}

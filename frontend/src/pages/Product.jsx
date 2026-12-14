@@ -172,10 +172,6 @@ const Product = () => {
 
   const mainActionRef = useRef(null);
   const carouselRef = useRef(null);
-  // Touch tracking refs for mobile swipe
-  const touchStartX = useRef(0);
-  const touchStartY = useRef(0);
-  const isDragging = useRef(false);
 
   const initializeProductData = (matched) => {
     setProductLoadError("");
@@ -210,6 +206,24 @@ const Product = () => {
         Number(variant?.quantity || 0) > 0
       );
       initialImg = getColorImage(matched, initialColor) || availableVariant?.image || initialImg;
+    }
+
+    const availableVariants = parsedVariants.filter((variant) => Number(variant?.quantity || 0) > 0);
+    if (availableVariants.length > 0) {
+      const matchesSelection = (variantValue, selectedValue) => (
+        !selectedValue ||
+        String(variantValue || "").trim().toLowerCase() === String(selectedValue).trim().toLowerCase()
+      );
+      const selectedAvailableVariant = availableVariants.find((variant) =>
+        matchesSelection(variant.size, initialSize) &&
+        matchesSelection(variant.color, initialColor)
+      ) || availableVariants.find((variant) => variant === featuredVariant) || availableVariants[0];
+
+      initialSize = selectedAvailableVariant.size || initialSize;
+      initialColor = selectedAvailableVariant.color || initialColor;
+      initialImg = selectedAvailableVariant.image ||
+        getColorImage(matched, selectedAvailableVariant.color) ||
+        initialImg;
     }
 
     setImage(initialImg);
@@ -671,27 +685,6 @@ const Product = () => {
               ref={carouselRef}
               className="flex overflow-x-auto snap-x snap-mandatory scrollbar-none rounded-2xl"
               style={{ scrollSnapType: "x mandatory", WebkitOverflowScrolling: "touch" }}
-              onTouchStart={(e) => {
-                touchStartX.current = e.touches[0].clientX;
-                touchStartY.current = e.touches[0].clientY;
-                isDragging.current = false;
-              }}
-              onTouchMove={(e) => {
-                const dx = Math.abs(e.touches[0].clientX - touchStartX.current);
-                const dy = Math.abs(e.touches[0].clientY - touchStartY.current);
-                if (dx > dy) isDragging.current = true;
-              }}
-              onTouchEnd={(e) => {
-                if (!isDragging.current) return;
-                const dx = e.changedTouches[0].clientX - touchStartX.current;
-                if (Math.abs(dx) > 40) {
-                  const nextIdx = dx < 0
-                    ? Math.min(activeImageIndex + 1, imageList.length - 1)
-                    : Math.max(activeImageIndex - 1, 0);
-                  handleThumbnailClick(imageList[nextIdx], nextIdx);
-                }
-                isDragging.current = false;
-              }}
               onScroll={(e) => {
                 const containerWidth = e.currentTarget.offsetWidth;
                 if (containerWidth === 0) return;
@@ -768,7 +761,7 @@ const Product = () => {
             {imageList.length > 1 && (
               <>
                 <button
-                  onClick={handlePrevImage}
+                  onClick={() => scrollCarouselToIndex(Math.max(activeImageIndex - 1, 0))}
                   disabled={activeImageIndex === 0}
                   className="absolute left-2.5 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-white/85 text-black border border-stone-200 shadow-md flex items-center justify-center cursor-pointer disabled:opacity-30 active:scale-95 transition-all"
                   aria-label="Previous image"
@@ -776,7 +769,7 @@ const Product = () => {
                   <ChevronLeft size={18} strokeWidth={2.5} />
                 </button>
                 <button
-                  onClick={handleNextImage}
+                  onClick={() => scrollCarouselToIndex(Math.min(activeImageIndex + 1, imageList.length - 1))}
                   disabled={activeImageIndex === imageList.length - 1}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-white/85 text-black border border-stone-200 shadow-md flex items-center justify-center cursor-pointer disabled:opacity-30 active:scale-95 transition-all"
                   aria-label="Next image"
@@ -791,7 +784,7 @@ const Product = () => {
               {imageList.map((_, idx) => (
                 <button
                   key={idx}
-                  onClick={() => handleThumbnailClick(imageList[idx], idx)}
+                  onClick={() => scrollCarouselToIndex(idx)}
                   className={`rounded-full transition-all duration-200 cursor-pointer ${
                     idx === activeImageIndex
                       ? "w-5 h-2 bg-white shadow-md"

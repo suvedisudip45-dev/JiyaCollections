@@ -70,6 +70,10 @@ export const assertCardNotPreviouslyScanned = (card) => {
   throw error;
 };
 
+export const isCustomerCardScanResumable = (card, customerId) => (
+  card.customerLinks?.some((link) => link.customerId === customerId && link.status !== "CANCELLED") || false
+);
+
 export const isDistributorOrderRewardCard = (card) => Boolean(
   card?.campaign?.isOwnStore &&
   card.assignedDistributorId &&
@@ -572,7 +576,7 @@ export const verifyCustomerQr = async ({ customerId, cardCode, token }) => {
       : { qrTokenHash: hashToken(rawToken) },
     include: {
       orderLink: { include: { order: true } },
-      customerLinks: { take: 1, select: { id: true } },
+      customerLinks: { take: 1, select: { id: true, customerId: true, status: true } },
       benefit: {
         include: {
           redemptions: { where: { customerId, status: { in: ["CLAIMED", "REDEEMED", "SUSPENDED"] } }, orderBy: { redeemedAt: "desc" }, take: 1 },
@@ -608,19 +612,22 @@ export const verifyCustomerQr = async ({ customerId, cardCode, token }) => {
     },
   });
 
-  assertCardNotPreviouslyScanned(card);
+  const canResumeExistingScan = isCustomerCardScanResumable(card, customerId);
+  if (card.customerLinks.length && !canResumeExistingScan) {
+    assertCardNotPreviouslyScanned(card);
+  }
 
   // Partner campaign cards remain tied to their delivered order and customer.
   assertCardOrderEligibility(card, customerId, {
     ownershipMessage: "This card is not allocated to your customer account.",
     deliveryMessage: "This card is not eligible until it is attached to your delivered order.",
   });
-  if (
+  if (!canResumeExistingScan && (
     card.campaign.status !== "ACTIVE" ||
     (card.campaign.startsAt && new Date() < new Date(card.campaign.startsAt)) ||
     (card.campaign.endsAt && new Date() > new Date(card.campaign.endsAt)) ||
     !cardExpiryIsValid(card.campaign)
-  ) {
+  )) {
     throw new Error("This card or its campaign is no longer valid.");
   }
 
@@ -647,6 +654,18 @@ export const verifyCustomerQr = async ({ customerId, cardCode, token }) => {
         ownershipMessage: "This card is not allocated to your customer account.",
         deliveryMessage: "This card is not eligible until it is attached to your delivered order.",
       });
+      const existingLink = await tx.marketingCardCustomer.findUnique({ where: { cardId: card.id } });
+      if (existingLink) {
+        if (!isCustomerCardScanResumable({ customerLinks: [existingLink] }, customerId)) {
+          assertCardNotPreviouslyScanned({ customerLinks: [existingLink] });
+        }
+        return {
+          link: existingLink,
+          quotas: null,
+          isDistributorOrderReward: isDistributorOrderRewardCard(latestCard),
+          reused: true,
+        };
+      }
       if (
         latestCard.campaign.status !== "ACTIVE" ||
         (latestCard.campaign.startsAt && new Date() < new Date(latestCard.campaign.startsAt)) ||
@@ -655,9 +674,6 @@ export const verifyCustomerQr = async ({ customerId, cardCode, token }) => {
       ) {
         throw new Error("This card or its campaign is no longer valid.");
       }
-
-      const existingLink = await tx.marketingCardCustomer.findUnique({ where: { cardId: card.id } });
-      assertCardNotPreviouslyScanned({ customerLinks: existingLink ? [existingLink] : [] });
 
       const currentOrganization = organizationForCard(latestCard);
       let quotas = null;
@@ -728,17 +744,29 @@ export const verifyCustomerQr = async ({ customerId, cardCode, token }) => {
           },
         },
       });
-      return { link, quotas, isDistributorOrderReward: distributorOrderReward };
+      return { link, quotas, isDistributorOrderReward: distributorOrderReward, reused: false };
     }, { isolationLevel: "Serializable" });
   } catch (error) {
     if (error.code === "P2002" || error.code === "P2034") {
       const existingLink = await prisma.marketingCardCustomer.findUnique({ where: { cardId: card.id } });
-      if (existingLink) assertCardNotPreviouslyScanned({ customerLinks: [existingLink] });
+      if (existingLink && isCustomerCardScanResumable({ customerLinks: [existingLink] }, customerId)) {
+        scanResult = {
+          link: existingLink,
+          quotas: null,
+          isDistributorOrderReward: isDistributorOrderRewardCard(card),
+          reused: true,
+        };
+      } else if (existingLink) {
+        assertCardNotPreviouslyScanned({ customerLinks: [existingLink] });
+      } else {
+        throw error;
+      }
+    } else {
+      throw error;
     }
-    throw error;
   }
   const link = scanResult.link;
-  if (card.campaign.isOwnStore && !scanResult.isDistributorOrderReward) {
+  if (!scanResult.reused && card.campaign.isOwnStore && !scanResult.isDistributorOrderReward) {
     scanLimits = scanResult.quotas
       ? incrementScanLimits(scanResult.quotas)
       : await scanQuotaFor({
@@ -779,7 +807,9 @@ export const verifyCustomerQr = async ({ customerId, cardCode, token }) => {
       description: card.campaign.adDescription || "",
       externalLink: card.campaign.adExternalLink || "",
     } : null,
-    message: "Card validated. Scratch to reveal your reward.",
+    message: scanResult.reused
+      ? "Previously scanned card resumed. Scratch to reveal your reward."
+      : "Card validated. Scratch to reveal your reward.",
   };
 };
 

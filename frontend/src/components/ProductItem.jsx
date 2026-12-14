@@ -1,6 +1,6 @@
 /* eslint-disable no-unused-vars */
 /* eslint-disable react/prop-types */
-import React, { useContext, useState } from "react";
+import React, { useContext, useEffect, useRef, useState } from "react";
 import { ShopContext } from "../context/ShopContext";
 import { Link } from "react-router-dom";
 import { Heart, Plus, X } from "lucide-react";
@@ -43,9 +43,13 @@ const ProductItem = ({
   const { products, currency, wishlist, toggleWishlist, addToCart, getMaxStock } =
     useContext(ShopContext);
   const [isImageHovered, setIsImageHovered] = useState(false);
+  const [mobileImageIndex, setMobileImageIndex] = useState(0);
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
   const [quickAddSize, setQuickAddSize] = useState("");
   const [quickAddColor, setQuickAddColor] = useState("");
+  const touchGestureRef = useRef(null);
+  const longPressTimerRef = useRef(null);
+  const suppressImageClickRef = useRef(false);
   const product = products.find(
     (item) => String(item._id || item.id) === String(id)
   );
@@ -93,6 +97,8 @@ const ProductItem = ({
   const hoverImage = audienceImages?.hover || (
     audienceImages?.cover ? audienceImages.cover : coverImages[1] || primaryImage
   );
+  const previewImages = [...new Set([primaryImage, hoverImage, ...coverImages].filter(Boolean))];
+  const currentPreviewImage = previewImages[mobileImageIndex] || primaryImage;
   const sizeOptions = [...new Set(
     parseArray(product?.sizes).map(getOptionName).filter(Boolean)
   )];
@@ -103,6 +109,64 @@ const ProductItem = ({
     product && quickAddSize && quickAddColor
       ? getMaxStock(product, quickAddSize, quickAddColor)
       : 0;
+
+  useEffect(() => () => {
+    if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+  }, []);
+
+  const handleImagePointerDown = (event) => {
+    if (
+      event.pointerType !== "touch" ||
+      previewImages.length < 2 ||
+      event.target.closest("button")
+    ) return;
+    setIsImageHovered(false);
+    suppressImageClickRef.current = false;
+    const gesture = {
+      startX: event.clientX,
+      startY: event.clientY,
+      moved: false,
+      swiped: false,
+      longPressed: false,
+    };
+    touchGestureRef.current = gesture;
+    longPressTimerRef.current = window.setTimeout(() => {
+      if (touchGestureRef.current !== gesture || gesture.moved) return;
+      gesture.longPressed = true;
+      suppressImageClickRef.current = true;
+      setMobileImageIndex((current) => (current + 1) % previewImages.length);
+    }, 450);
+  };
+
+  const handleImagePointerMove = (event) => {
+    const gesture = touchGestureRef.current;
+    if (!gesture || gesture.swiped || gesture.longPressed) return;
+    const deltaX = event.clientX - gesture.startX;
+    const deltaY = event.clientY - gesture.startY;
+    if (Math.abs(deltaX) > 12 || Math.abs(deltaY) > 12) {
+      gesture.moved = true;
+      if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+    }
+    if (Math.abs(deltaX) < 35 || Math.abs(deltaX) <= Math.abs(deltaY)) return;
+
+    gesture.swiped = true;
+    suppressImageClickRef.current = true;
+    setMobileImageIndex((current) => (
+      (current + (deltaX < 0 ? 1 : -1) + previewImages.length) % previewImages.length
+    ));
+  };
+
+  const finishImagePointerGesture = () => {
+    if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+    touchGestureRef.current = null;
+  };
+
+  const handleImageClickCapture = (event) => {
+    if (!suppressImageClickRef.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    suppressImageClickRef.current = false;
+  };
 
   const handleWishlistToggle = (event) => {
     event.preventDefault();
@@ -127,7 +191,14 @@ const ProductItem = ({
   return (
     <article className="group relative block cursor-pointer text-[var(--ink)]">
       <div
-        className="product-card-image relative aspect-[3/4] overflow-hidden bg-stone-100"
+        className="product-card-image relative aspect-[3/4] overflow-hidden bg-stone-100 touch-pan-y"
+        onPointerDown={handleImagePointerDown}
+        onPointerMove={handleImagePointerMove}
+        onPointerUp={finishImagePointerGesture}
+        onPointerCancel={finishImagePointerGesture}
+        onContextMenu={(event) => {
+          if (suppressImageClickRef.current) event.preventDefault();
+        }}
         onMouseEnter={() => setIsImageHovered(true)}
         onMouseLeave={() => {
           setIsImageHovered(false);
@@ -139,12 +210,13 @@ const ProductItem = ({
           className="absolute inset-0 z-0"
           to={`/product/${id}`}
           tabIndex={-1}
+          onClickCapture={handleImageClickCapture}
         >
           <img
             className={`h-full w-full object-cover transition duration-500 ease-out ${
               isImageHovered ? "scale-105" : ""
             } ${isOutOfStock ? "opacity-60 grayscale" : ""}`}
-            src={isImageHovered ? hoverImage : primaryImage}
+            src={isImageHovered ? hoverImage : currentPreviewImage}
             alt={name}
             loading="lazy"
           />

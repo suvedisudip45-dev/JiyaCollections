@@ -146,6 +146,19 @@ async function runTest() {
   assert.deepEqual(pendingCard.benefits, []);
   console.log("✅ Direct QR scan validates eligibility without revealing reward details.");
 
+  const resumedScan = await verifyCustomerQr({
+    customerId: customer.id,
+    token: cardObj.qrToken,
+  });
+  assert.equal(resumedScan.success, true);
+  assert.equal(resumedScan.cardId, cardObj.id);
+  assert.match(resumedScan.message, /resumed/i);
+  await assert.rejects(
+    verifyCustomerQr({ customerId: "another-customer", token: cardObj.qrToken }),
+    { code: "MARKETING_CARD_ALREADY_SCANNED" }
+  );
+  console.log("✅ A customer can safely resume their own scan without allowing another customer to reuse it.");
+
   const revealResult = await revealCustomerQr({
     customerId: customer.id,
     cardId: cardObj.id,
