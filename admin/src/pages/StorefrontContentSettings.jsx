@@ -256,7 +256,7 @@ const StorefrontContentSettings = ({ token }) => {
       <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
         <div>
           <h2 className="text-base font-bold text-slate-900">Storefront name</h2>
-          <p className="mt-1 text-xs text-slate-500">Used across the customer storefront, page titles, sharing metadata, and customer invoices. Admin and other portals keep their own names.</p>
+          <p className="mt-1 text-xs text-slate-500">Used across the customer storefront, Admin, Manufacturer/Distributor, and Marketing Partner portals, plus page titles, sharing metadata, and customer invoices.</p>
         </div>
         <label className="block text-sm font-semibold text-slate-700">
           Company or store name

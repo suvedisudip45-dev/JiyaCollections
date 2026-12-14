@@ -16,6 +16,7 @@ import { getPagination, paginatedResponse } from "../utils/pagination.js";
 import { createOrderIdentity } from "../utils/orderReference.js";
 import { directOrderReceiptRequiredError } from "../utils/directOrderReceiptPolicy.js";
 import { createCustomerOrderNotification } from "../services/portalNotificationService.js";
+import { logger } from "../utils/logger.js";
 import {
   addDecimals,
 
@@ -44,8 +45,14 @@ const parseJSON = (value, fallback = {}) => {
   }
 };
 
-const errorResponse = (res, error, action) => {
+const errorResponse = (req, res, error, action) => {
   console.error(`${action} error:`, error);
+  logger.error(`${action} failed`, {
+    correlationId: req.correlationId || null,
+    prismaCode: error.code || null,
+    databaseConstraint: error.meta?.field_name || null,
+    databaseTarget: error.meta?.target || null,
+  });
   return res.status(error.statusCode || 500).json({
     success: false,
     message: error.statusCode ? error.message : "The distributor direct order could not be completed.",
@@ -92,7 +99,7 @@ export const getDistributorDirectOrders = async (req, res) => {
     }));
     return res.json(paginatedResponse("orders", formatted, pagination, total));
   } catch (error) {
-    return errorResponse(res, error, "getDistributorDirectOrders");
+    return errorResponse(req, res, error, "getDistributorDirectOrders");
   }
 };
 
@@ -450,7 +457,7 @@ export const createDistributorDirectOrder = async (req, res) => {
       loyaltyDiscountAmt: Number(loyaltyDiscount.toString()),
     });
   } catch (error) {
-    return errorResponse(res, error, "createDistributorDirectOrder");
+    return errorResponse(req, res, error, "createDistributorDirectOrder");
   }
 };
 
@@ -565,6 +572,6 @@ export const updateDistributorDirectOrderStatus = async (req, res) => {
       order: { ...updated, ...exactPricingApiFields(updated) },
     });
   } catch (error) {
-    return errorResponse(res, error, "updateDistributorDirectOrderStatus");
+    return errorResponse(req, res, error, "updateDistributorDirectOrderStatus");
   }
 };

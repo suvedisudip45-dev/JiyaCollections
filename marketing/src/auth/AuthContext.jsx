@@ -68,29 +68,30 @@ export const AuthProvider = ({ children }) => {
 
   useEffect(() => { refreshUser(); }, [refreshUser]);
 
-  useEffect(() => {
-    let active = true;
-    api.get("/api/storefront-content")
-      .then((response) => {
-        if (!response.data?.success || !response.data.content) {
-          throw new Error(response.data?.message || "Platform branding could not be loaded.");
-        }
-        if (active) {
-          setStorefrontBranding({
-            storeName: typeof response.data.content.storeName === "string" && response.data.content.storeName.trim()
-              ? response.data.content.storeName.trim()
-              : DEFAULT_STOREFRONT_BRANDING.storeName,
-            logoImage: response.data.content.logoImage || "",
-          });
-        }
-      })
-      .catch((error) => {
-        console.error("Unable to load platform branding:", error);
+  const refreshStorefrontBranding = useCallback(async () => {
+    try {
+      const response = await api.get("/api/storefront-content");
+      if (!response.data?.success || !response.data.content) {
+        throw new Error(response.data?.message || "Platform branding could not be loaded.");
+      }
+      setStorefrontBranding({
+        storeName: typeof response.data.content.storeName === "string" && response.data.content.storeName.trim()
+          ? response.data.content.storeName.trim()
+          : DEFAULT_STOREFRONT_BRANDING.storeName,
+        logoImage: response.data.content.logoImage || "",
       });
-    return () => {
-      active = false;
-    };
+    } catch (error) {
+      console.error("Unable to load platform branding:", error);
+    }
   }, []);
+
+  useEffect(() => {
+    refreshStorefrontBranding();
+    window.addEventListener("focus", refreshStorefrontBranding);
+    return () => {
+      window.removeEventListener("focus", refreshStorefrontBranding);
+    };
+  }, [refreshStorefrontBranding]);
 
   useEffect(() => {
     document.title = `Marketing Partner Portal — ${storefrontBranding.storeName}`;
