@@ -21,6 +21,8 @@ import {
   Trash2,
 } from "lucide-react";
 import StructuredDescriptionEditor from "../components/StructuredDescriptionEditor";
+import CategoryImageSelector from "../components/CategoryImageSelector";
+import { buildCategoryImagePayload } from "../utils/categoryImageSelections";
 import { getSizeChartValidationError, transliterateText } from "../utils/transliteration";
 
 const Add = ({ token }) => {
@@ -31,9 +33,11 @@ const Add = ({ token }) => {
   const [image4, setImage4] = useState(false);
   const [image5, setImage5] = useState(false);
   const [image6, setImage6] = useState(false);
+  const galleryPreviewUrls = useRef({});
 
   // Featured image selection state: index of the gallery image selected as Cover
   const [featuredGalleryIndex, setFeaturedGalleryIndex] = useState(0);
+  const [categoryImageSelections, setCategoryImageSelections] = useState({});
 
   const [name, setName] = useState("");
   const [nepaliName, setNepaliName] = useState("");
@@ -77,6 +81,10 @@ const Add = ({ token }) => {
   const [selectedCollectionIds, setSelectedCollectionIds] = useState([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const isSubmittingRef = useRef(false);
+
+  useEffect(() => () => {
+    Object.values(galleryPreviewUrls.current).forEach((url) => URL.revokeObjectURL(url));
+  }, []);
 
   const fetchOptions = async () => {
     try {
@@ -372,6 +380,10 @@ const Add = ({ token }) => {
       });
 
       formData.append("published", published);
+      formData.append(
+        "categoryImages",
+        JSON.stringify(buildCategoryImagePayload(selectedCategories, categoryImageSelections))
+      );
 
       // Merchandising Rules: Cover is strictly from gallery
       formData.append("featuredType", "gallery");
@@ -497,12 +509,16 @@ const Add = ({ token }) => {
                 >
                   <img
                     className="w-full h-full object-cover"
-                    src={!img ? assets.upload_area : URL.createObjectURL(img)}
+                    src={!img ? assets.upload_area : galleryPreviewUrls.current[id]}
                     alt={`Upload slot ${idx + 1}`}
                   />
                   <input
                     onChange={(e) => {
                       if (e.target.files[0]) {
+                        if (galleryPreviewUrls.current[id]) {
+                          URL.revokeObjectURL(galleryPreviewUrls.current[id]);
+                        }
+                        galleryPreviewUrls.current[id] = URL.createObjectURL(e.target.files[0]);
                         setImg(e.target.files[0]);
                         // If this is the first image uploaded, auto-set as cover
                         if (!image1 && idx === 0) {
@@ -543,6 +559,19 @@ const Add = ({ token }) => {
             );
           })}
         </div>
+
+        <CategoryImageSelector
+          categories={selectedCategories}
+          selections={categoryImageSelections}
+          onChange={setCategoryImageSelections}
+          images={galleryInputs
+            .filter(({ img }) => img)
+            .map(({ img, id, idx }) => ({
+              value: `upload:${id}`,
+              url: galleryPreviewUrls.current[id],
+              label: `Gallery photo ${idx + 1}`,
+            }))}
+        />
 
         <div className="bg-amber-50/60 border border-amber-200/80 rounded-2xl p-3 flex items-start gap-2.5">
           <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />

@@ -186,6 +186,8 @@ const CategoryShowcase = () => {
                     key={item._id}
                     id={item._id}
                     image={item.image}
+                    categoryImages={item.categoryImages}
+                    audienceCategory={catName}
                     name={item.name}
                     price={item.price}
                     discount={item.discount}

@@ -43,6 +43,24 @@ const getColorImage = (product, selectedColor) => {
   return colorImages.find((entry) => String(entry?.color || "").trim().toLowerCase() === key)?.image || "";
 };
 
+const getAvailableColorNames = (product) => {
+  const variants = parseJsonArray(product?.variants);
+  const productColors = parseJsonArray(product?.colors)
+    .map((color) => typeof color === "object" ? color?.name : color)
+    .filter((color) => typeof color === "string" && color.trim());
+  const colorNames = [...new Map(
+    [...productColors, ...variants.map((variant) => variant?.color)]
+      .filter((color) => typeof color === "string" && color.trim())
+      .map((color) => [color.trim().toLowerCase(), color.trim()])
+  ).values()];
+
+  if (!variants.length) return colorNames;
+  return colorNames.filter((color) => variants.some((variant) =>
+    String(variant?.color || "").trim().toLowerCase() === color.toLowerCase() &&
+    Number(variant?.quantity || 0) > 0
+  ));
+};
+
 const getDescriptionSummary = (section) => {
   if (typeof section === "string") return section;
   if (!section || typeof section !== "object" || !Array.isArray(section.blocks)) return "";
@@ -179,6 +197,19 @@ const Product = () => {
         : matched.colors[0];
       initialColor = firstColor;
       initialImg = getColorImage(matched, firstColor) || initialImg;
+    }
+    const availableColors = getAvailableColorNames(matched);
+    if (availableColors.length === 1) {
+      initialColor = availableColors[0];
+      const availableVariant = parsedVariants.find((variant) =>
+        String(variant?.color || "").trim().toLowerCase() === initialColor.toLowerCase() &&
+        Number(variant?.quantity || 0) > 0 &&
+        String(variant?.size || "").trim().toLowerCase() === String(initialSize || "").trim().toLowerCase()
+      ) || parsedVariants.find((variant) =>
+        String(variant?.color || "").trim().toLowerCase() === initialColor.toLowerCase() &&
+        Number(variant?.quantity || 0) > 0
+      );
+      initialImg = getColorImage(matched, initialColor) || availableVariant?.image || initialImg;
     }
 
     setImage(initialImg);
@@ -492,6 +523,7 @@ const Product = () => {
         0
       )
     : Math.max(0, Number(productData.stockQuantity || 0));
+  const availableColorNames = getAvailableColorNames(productData);
 
   let currentVariant = null;
   if (hasVariants && size && color) {
@@ -1003,7 +1035,7 @@ const Product = () => {
           <hr className="border-stone-200" />
 
           {/* ================= VARIETY 1: COLOR SWATCHES ================= */}
-          {productData.colors && productData.colors.length > 0 && (
+          {productData.colors && productData.colors.length > 0 && availableColorNames.length !== 1 && (
             <div className="space-y-3">
               <div className="flex justify-between items-center">
                 <div className="flex items-center gap-2">
@@ -1159,7 +1191,10 @@ const Product = () => {
             {isOutOfStock ? (
               <div className="p-3 bg-red-50 border border-red-200 rounded-xl flex items-center gap-2 text-xs font-bold text-red-700">
                 <span className="w-2 h-2 rounded-full bg-red-500 animate-ping"></span>
-                <span>Currently out of stock for this size/color combination.</span>
+                <span>
+                  Currently out of stock for this{" "}
+                  {availableColorNames.length === 1 ? "size" : "size/color combination"}.
+                </span>
               </div>
             ) : showLowStock ? (
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-center gap-2 text-xs font-bold text-amber-900">
