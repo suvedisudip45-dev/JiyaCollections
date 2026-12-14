@@ -93,14 +93,9 @@ const hashOtp = (challengeId, otp, secret) => crypto
 const DEV_STATIC_OTP = "111111";
 
 const isDevStaticOtpEligible = (env = process.env, portal = null) => {
-  const isCustomEnv = env !== process.env;
-  const devOtpConfigured = isCustomEnv
-    ? Boolean(env.ADMIN_2FA_DEVELOPMENT_OTP)
-    : Boolean(env.ADMIN_2FA_DEVELOPMENT_OTP || env.NODE_ENV === "development" || process.env.NODE_ENV !== "production");
-
-  if (!devOtpConfigured) return false;
+  if (env.NODE_ENV !== "development") return false;
   if (!portal) return true;
-  return ["ADMIN", "MANUFACTURER", "DISTRIBUTOR", "DRIVER"].includes(portal);
+  return ["ADMIN", "MARKETING_PARTNER", "MANUFACTURER", "DISTRIBUTOR", "DRIVER"].includes(portal);
 };
 
 const compareOtp = (challengeId, otp, storedHash, secret, portal = null, env = process.env) => {
@@ -124,7 +119,7 @@ const portalLabelFor = (portal) => ({
 
 const generateConfiguredOtp = (config, env = process.env, portal) => {
   if (isDevStaticOtpEligible(env, portal)) {
-    return String(env.ADMIN_2FA_DEVELOPMENT_OTP || process.env.ADMIN_2FA_DEVELOPMENT_OTP || DEV_STATIC_OTP);
+    return String(env.ADMIN_2FA_DEVELOPMENT_OTP || DEV_STATIC_OTP);
   }
   return generateOtp(config.length);
 };

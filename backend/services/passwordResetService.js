@@ -23,7 +23,19 @@ const DEVELOPMENT_PASSWORD_RESET_OTP_LENGTH = DEVELOPMENT_PASSWORD_RESET_OTP.len
 const PASSWORD_RESET_MAX_RESENDS = 3;
 const PASSWORD_RESET_RESEND_COOLDOWN_SECONDS = 60;
 
+const isPasswordResetEnabled = (env) => {
+  const value = env.PASSWORD_RESET_ENABLED;
+  if (value == null || String(value).trim() === "") return true;
+  const normalized = String(value).trim().toLowerCase();
+  if (normalized === "true") return true;
+  if (normalized === "false") return false;
+  throw fail("PASSWORD_RESET_ENABLED must be set to true or false.", 500, "PASSWORD_RESET_CONFIG_INVALID");
+};
+
 const ensurePasswordResetAvailable = (env) => {
+  if (!isPasswordResetEnabled(env)) {
+    throw fail("Password recovery is disabled by configuration.", 503, "PASSWORD_RESET_DISABLED");
+  }
   const nodeEnv = String(env.NODE_ENV || "").toLowerCase();
   if (!["development", "test", "staging", "production"].includes(nodeEnv)) {
     throw fail(

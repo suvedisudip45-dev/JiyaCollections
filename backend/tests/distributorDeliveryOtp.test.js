@@ -142,6 +142,7 @@ test("delivery OTP issues an encrypted SMS challenge bound to the distributor an
       distributorId: "distributor-1",
       orderId: "order-1",
       client: harness.client,
+      env: { SELF_DELIVERY_OTP_ENABLED: "true" },
       notificationConfig,
       otpConfig: { length: 6, expiryMinutes: 5 },
       otpGenerator: (length) => {
@@ -171,6 +172,7 @@ test("delivery OTP issues an encrypted SMS challenge bound to the distributor an
       order: { id: "order-1", amount: 1500, deliveryFee: 100 },
       code,
       paymentMethod: "cash",
+      env: { SELF_DELIVERY_OTP_ENABLED: "true" },
       now: new Date("2026-01-01T00:01:00.000Z"),
     });
     assert.equal(verified.verified, true);
@@ -206,6 +208,7 @@ test("delivery OTP is invalidated when attempt quantities change after code issu
       orderId: "order-1",
       deliveredItems: selectedItems,
       client: harness.client,
+      env: { SELF_DELIVERY_OTP_ENABLED: "true" },
       notificationConfig,
       otpConfig: { length: 6, expiryMinutes: 5 },
       otpGenerator: () => "654321",
@@ -220,6 +223,7 @@ test("delivery OTP is invalidated when attempt quantities change after code issu
       collectionAmount: "100.00",
       code: "654321",
       paymentMethod: "CASH",
+      env: { SELF_DELIVERY_OTP_ENABLED: "true" },
       now: new Date("2026-01-01T00:01:00.000Z"),
     });
 
@@ -250,6 +254,41 @@ test("delivery OTP falls back to distributor collection confirmation when SMS is
   assert.equal(harness.state.notification, null);
 });
 
+test("SELF_DELIVERY_OTP_ENABLED=false bypasses issuance and rejects pending OTPs", async () => {
+  const env = { SELF_DELIVERY_OTP_ENABLED: "false" };
+  const harness = createHarness({
+    activeChallenge: {
+      id: "challenge-1",
+      distributorId: "distributor-1",
+      status: "PENDING",
+      activeOrderKey: "order-1:ACTIVE",
+      collectionAmount: "1600.00",
+      codeHash: "0".repeat(64),
+      attemptCount: 0,
+      maxAttempts: 5,
+      expiresAt: new Date("2026-01-01T00:05:00.000Z"),
+    },
+  });
+  const issueResult = await issueDistributorDeliveryOtp({
+    distributorId: "distributor-1",
+    orderId: "order-1",
+    client: harness.client,
+    env,
+    notificationConfig,
+  });
+  const verification = await verifyDistributorDeliveryOtp({
+    tx: harness.tx,
+    distributorId: "distributor-1",
+    order: { id: "order-1", amount: 1500, deliveryFee: 100 },
+    code: "123456",
+    env,
+  });
+
+  assert.equal(issueResult.otpRequired, false);
+  assert.equal(verification.error.code, "DELIVERY_OTP_DISABLED");
+  assert.equal(harness.state.challenge.status, "PENDING");
+});
+
 test("failed delivery OTP attempts are committed and become locked at the limit", async () => {
   const previousSecret = process.env.OTP_SERVER_SECRET;
   process.env.OTP_SERVER_SECRET = secret;
@@ -272,6 +311,7 @@ test("failed delivery OTP attempts are committed and become locked at the limit"
       distributorId: "distributor-1",
       order: { id: "order-1", amount: 1500, deliveryFee: 100 },
       code: "111111",
+      env: { SELF_DELIVERY_OTP_ENABLED: "true" },
       now: new Date("2026-01-01T00:01:00.000Z"),
     });
     assert.equal(result.error.code, "DELIVERY_OTP_LOCKED");

@@ -362,6 +362,21 @@ test("fixed OTP is available only through explicit development configuration", a
   );
   assert.equal(manufacturerChallenge.otp, "111111");
 
+  const marketingHarness = createHarness("MARKETING_PARTNER");
+  const marketingChallenge = await createChallengeAndSendCode(
+    marketingHarness,
+    new Date(),
+    "MARKETING_PARTNER",
+    developmentEnvironment,
+  );
+  assert.equal(marketingChallenge.otp, "111111");
+  const marketingResult = await verifyPortalTwoFactorCode(marketingChallenge, {
+    client: marketingHarness.client,
+    env: developmentEnvironment,
+    now: marketingChallenge.now,
+  });
+  assert.equal(marketingResult.account.role, "MARKETING_PARTNER");
+
   await assert.rejects(() => sendPortalTwoFactorCode({
     challengeId: "123e4567-e89b-12d3-a456-426614174000",
     method: "EMAIL",

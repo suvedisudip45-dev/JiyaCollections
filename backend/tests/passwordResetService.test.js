@@ -25,6 +25,37 @@ const requestPasswordResetOtp = (input) => requestPasswordResetOtpService({
   ...input,
 });
 
+test("PASSWORD_RESET_ENABLED=false blocks every password recovery operation", async () => {
+  const env = { ...TEST_ENV, PASSWORD_RESET_ENABLED: "false" };
+  const expectedError = { code: "PASSWORD_RESET_DISABLED", statusCode: 503 };
+
+  await assert.rejects(() => requestPasswordResetOtp({
+    email: "customer@example.test",
+    phone: "9812345678",
+    portal: "CUSTOMER",
+    env,
+  }), expectedError);
+  await assert.rejects(() => resendPasswordResetOtp({
+    challengeId: "123e4567-e89b-12d3-a456-426614174000",
+    portal: "CUSTOMER",
+    env,
+  }), expectedError);
+  await assert.rejects(() => verifyPasswordResetOtp({
+    challengeId: "123e4567-e89b-12d3-a456-426614174000",
+    otp: TEST_OTP,
+    portal: "CUSTOMER",
+    env,
+  }), expectedError);
+  await assert.rejects(() => completePasswordReset({
+    challengeId: "123e4567-e89b-12d3-a456-426614174000",
+    tfaToken: "a".repeat(43),
+    newPassword: "Password123!",
+    confirmPassword: "Password123!",
+    portal: "CUSTOMER",
+    env,
+  }), expectedError);
+});
+
 const makeClient = () => {
   const account = {
     id: "account-1",
@@ -1068,7 +1099,7 @@ test("production manufacturer password recovery works without legacy enablement 
   const productionEnv = {
     ...TEST_ENV,
     NODE_ENV: "production",
-    PASSWORD_RESET_ENABLED: "false",
+    PASSWORD_RESET_ENABLED: "true",
     PASSWORD_RESET_MAX_ATTEMPTS: "5",
     PASSWORD_RESET_MAX_RESENDS: "3",
     PASSWORD_RESET_RESEND_COOLDOWN_SECONDS: "60",

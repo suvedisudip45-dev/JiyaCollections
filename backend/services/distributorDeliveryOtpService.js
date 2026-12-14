@@ -81,7 +81,20 @@ const isCodUnpaidOrder = (order) => (
   String(order.paymentMethod || "COD").trim().toUpperCase() === "COD" && !order.payment
 );
 
-export const isDistributorDeliveryOtpEnabled = (notificationConfig = loadNotificationConfig()) => (
+const isSelfDeliveryOtpFeatureEnabled = (env = process.env) => {
+  const value = env.SELF_DELIVERY_OTP_ENABLED;
+  if (value == null || String(value).trim() === "") return true;
+  const normalized = String(value).trim().toLowerCase();
+  if (normalized === "true") return true;
+  if (normalized === "false") return false;
+  throw fail("SELF_DELIVERY_OTP_ENABLED must be set to true or false.", 500, "DELIVERY_OTP_CONFIG_INVALID");
+};
+
+export const isDistributorDeliveryOtpEnabled = (
+  notificationConfig = loadNotificationConfig(),
+  env = process.env,
+) => (
+  isSelfDeliveryOtpFeatureEnabled(env) &&
   Boolean(notificationConfig.enabled && notificationConfig.sms.enabled)
 );
 
@@ -174,13 +187,14 @@ export const issueDistributorDeliveryOtp = async ({
   actorId = null,
   requestIp = null,
   client = prisma,
-  notificationConfig = loadNotificationConfig(),
-  otpConfig = loadOtpConfig(),
+  env = process.env,
+  notificationConfig = loadNotificationConfig(env),
+  otpConfig = loadOtpConfig(env),
   otpGenerator = generateSecureOtp,
   now = new Date(),
 } = {}) => {
   if (!distributorId || !orderId) throw fail("Distributor and order IDs are required.");
-  const otpRequired = isDistributorDeliveryOtpEnabled(notificationConfig);
+  const otpRequired = isDistributorDeliveryOtpEnabled(notificationConfig, env);
   if (!otpRequired) {
     const expectedAmount = await client.$transaction(async (tx) => {
       const { expectedAmount } = await getAssignedOrder({
@@ -196,7 +210,7 @@ export const issueDistributorDeliveryOtp = async ({
     return {
       success: true,
       otpRequired: false,
-      message: "SMS verification is disabled. Confirm customer collection of the attempt COD amount.",
+      message: "Customer delivery OTP is disabled. Confirm customer collection of the attempt COD amount.",
       expectedCollectionAmount: expectedAmount,
     };
   }
@@ -297,9 +311,13 @@ export const verifyDistributorDeliveryOtp = async ({
   code,
   paymentMethod = "CASH",
   actorId = null,
+  env = process.env,
   now = new Date(),
 } = {}) => {
   if (!tx || !order?.id || !distributorId) throw fail("Delivery verification context is incomplete.", 500);
+  if (!isSelfDeliveryOtpFeatureEnabled(env)) {
+    return { error: fail("Customer delivery verification is disabled.", 409, "DELIVERY_OTP_DISABLED") };
+  }
   const normalizedPaymentMethod = String(paymentMethod).trim().toUpperCase();
   if (normalizedPaymentMethod !== "CASH") {
     return { error: fail("COD collection at delivery must be recorded as cash.", 400, "INVALID_PAYMENT_METHOD") };
