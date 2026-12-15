@@ -96,7 +96,10 @@ hub sales with the seven-day default so later setting changes do not rewrite
 their return deadline. An accepted hub return credits the company receivable
 from the distributor and reverses the remaining counter-sale and stock-transfer
 compensation for that sale in full; the distributor refunds the customer, with
-no separate company reimbursement.
+no separate company reimbursement. Hub Visit returns and exchanges are routed
+to the selling distributor, validated against the original order assignment;
+Admin-created exchanges can retain guest walk-in contact details without a
+customer account.
 
 The distributor's Direct Hub Orders page records only platform-owned SKU sales;
 unrelated merchandise sold by the partner shop remains outside this system.
@@ -108,9 +111,15 @@ shop has remitted funds to the company; company receivables remain open until
 remittance is separately submitted and verified. Existing ledger-backed
 returns restock good units in sellable hub inventory, where they can serve
 later online allocations or counter sales, and keep damaged units quarantined
-with discrepancy records. The distributor can scan each returned unit's QR in
-the approved return inspection, classify each scan as good or damaged, and
-submit the recorded quantities with the existing required condition photo.
+with discrepancy records. Online order pick/pack requires scans of the exact
+order variants and quantities before the final packing checklist. Approved
+customer returns, NCM returns after confirmed warehouse receipt, and exchange
+returns are scanned against their approved request; the good/damaged choice
+for each scan must match the submitted inspection quantities. Exchange
+replacement units are scanned before distributor dispatch or NCM submission.
+Scans only record verification progress; existing confirmation paths remain
+the only operations that move stock or post refund/accounting effects. The QR
+contains a variant SKU, not a unique per-garment serial.
 
 The Inventory section supports a separate distributor-stock-return
 authorization workflow. `GET /:id/stock-returns` lists requests;

@@ -40,6 +40,7 @@ import {
   resolveReturnExchangeSettlementRate,
 } from "./returnExchangeSettlementService.js";
 import { resolveOrderTaxPoint, resolveOutputVatRatePercent } from "./sellerTaxProfileService.js";
+import { assertDistributorOrderScansComplete } from "./distributorOrderScanService.js";
 import {
   createAdminPortalNotifications,
   createCustomerOrderNotification,
@@ -282,7 +283,11 @@ const getOrderForRequest = async ({ orderId, customerId }) => {
     throw fail("Returns can only be requested for delivered orders.", "ORDER_NOT_DELIVERED", 409);
   }
   const assignment = await prisma.orderAssignment.findUnique({ where: { orderId: order.id } });
-  const delivery = resolveReturnExchangeRoute({ assignment, deliveryOrder: order.deliveryOrder });
+  const delivery = resolveReturnExchangeRoute({
+    assignment,
+    deliveryOrder: order.deliveryOrder,
+    order,
+  });
   if (!delivery) {
     throw fail("The delivered order has no supported return route.", "RETURN_ROUTE_UNAVAILABLE", 409);
   }
@@ -841,6 +846,13 @@ export const inspectDistributorNcmCustomerReturn = async ({
     if (!locked) {
       throw fail("This return was updated by another user. Refresh before recording inspection.", "RETURN_INSPECTION_CONFLICT", 409);
     }
+    await assertDistributorOrderScansComplete({
+      tx,
+      distributorId,
+      contextType: "NCM_RETURN",
+      contextId: returnId,
+      inspectedItems: inspectedResult,
+    });
     await recordCustomerReturnStockTransferReceipt(tx, {
       returnRecord: locked,
       inspection,
@@ -1618,9 +1630,24 @@ export const decideCustomerReturnRequest = async ({
       const deliveryOrder = current.orderId
         ? await tx.deliveryOrder.findUnique({ where: { orderId: current.orderId } })
         : null;
+      const orderPricing = current.orderId
+        ? await tx.order.findUnique({
+            where: { id: current.orderId },
+            select: {
+              id: true,
+              deliveryFee: true,
+              date: true,
+              orderType: true,
+              directOrderType: true,
+              distributorId: true,
+              hubSaleReturnWindowDaysSnapshot: true,
+            },
+          })
+        : null;
       const route = resolveReturnExchangeRoute({
         assignment,
         deliveryOrder,
+        order: orderPricing,
       });
       if (!route || (current.deliveryRoute && current.deliveryRoute !== route.route)) {
         throw fail("The original delivery route has changed or is unavailable. Review the order before approving this return.", "RETURN_ROUTE_CHANGED", 409);
@@ -1654,20 +1681,6 @@ export const decideCustomerReturnRequest = async ({
       }
       const approvedStatus = route.route === "DISTRIBUTOR" ? "DISTRIBUTOR_RETURN_PENDING" : "APPROVED_BY_ADMIN";
       const shippingConfig = await tx.shippingConfig.findFirst();
-      const orderPricing = current.orderId
-        ? await tx.order.findUnique({
-            where: { id: current.orderId },
-            select: {
-              id: true,
-              deliveryFee: true,
-              date: true,
-              orderType: true,
-              directOrderType: true,
-              distributorId: true,
-              hubSaleReturnWindowDaysSnapshot: true,
-            },
-          })
-        : null;
       await assertHubSaleReturnWithinWindow({ order: orderPricing, at: new Date(), client: tx });
       const taxPoint = orderPricing
         ? await resolveOrderTaxPoint(orderPricing, { client: tx })

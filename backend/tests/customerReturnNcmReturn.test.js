@@ -848,6 +848,47 @@ test("distributor NCM return inspection splits good and damaged units into the c
     inventorySku: {
       upsert: async () => ({ id: "sku-1" }),
       findUnique: async () => ({ id: "sku-1", isActive: true }),
+      findMany: async () => [{
+        id: "sku-1",
+        productId: "product-123",
+        size: "S",
+        color: "Red",
+        sizeKey: "s",
+        colorKey: "red",
+        isActive: true,
+        product: { name: "Shirt" },
+      }],
+    },
+    warehouseScanEvent: {
+      findMany: async ({ where }) => [
+        {
+          id: "return-scan-1",
+          distributorId: "distributor-123",
+          inventorySkuId: "sku-1",
+          operation: "RECEIVE",
+          quantity: 1,
+          matched: true,
+          referenceType: "NCM_RETURN",
+          referenceId: returnRecord.id,
+          details: { condition: "GOOD" },
+        },
+        {
+          id: "return-scan-2",
+          distributorId: "distributor-123",
+          inventorySkuId: "sku-1",
+          operation: "RECEIVE",
+          quantity: 1,
+          matched: true,
+          referenceType: "NCM_RETURN",
+          referenceId: returnRecord.id,
+          details: { condition: "DAMAGED" },
+        },
+      ].filter((event) => (
+        event.distributorId === where.distributorId &&
+        event.referenceType === where.referenceType &&
+        event.referenceId === where.referenceId &&
+        where.operation.in.includes(event.operation)
+      )),
     },
     inventoryLocation: {
       findUnique: async ({ where }) => locations.find((location) =>

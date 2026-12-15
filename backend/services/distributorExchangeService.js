@@ -17,6 +17,7 @@ import {
   receiveExchangeItemsIntoHold,
   restockExchangeItemsFromHold,
 } from "./exchangeInventoryService.js";
+import { assertDistributorOrderScansComplete } from "./distributorOrderScanService.js";
 
 const parseArray = (value) => {
   if (Array.isArray(value)) return value;
@@ -127,6 +128,13 @@ export const processDistributorExchange = async ({
         }
       }
       const items = validateInspectionItems(parseArray(request.items), inspectedItems);
+      await assertDistributorOrderScansComplete({
+        tx,
+        distributorId,
+        contextType: "EXCHANGE_RETURN",
+        contextId: request.id,
+        inspectedItems: items,
+      });
       const reason = String(notes || "").trim();
       const damagedItems = items.filter((item) => String(item.condition).toUpperCase() === "DAMAGED");
       if (damagedItems.length && reason.length < 3) {
@@ -223,6 +231,12 @@ export const processDistributorExchange = async ({
       if (!request.replacementStockReservedAt) {
         throw fail("Replacement stock was not reserved during admin approval.", "EXCHANGE_RESERVATION_MISSING", 409);
       }
+      await assertDistributorOrderScansComplete({
+        tx,
+        distributorId,
+        contextType: "EXCHANGE_REPLACEMENT",
+        contextId: request.id,
+      });
       const assignment = await tx.orderAssignment.findFirst({
         where: { orderId: request.orderId, distributorId },
         select: { id: true },

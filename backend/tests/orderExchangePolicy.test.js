@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { isBeforeNcmHandoff } from "../services/orderCancellationService.js";
 import { calculateCustomerReturnRefundPolicy, decideCustomerReturnRequest, nextCustomerReturnNcmState, resolveCustomerReturnNcmState, returnItemsFromOrder } from "../services/customerReturnWorkflowService.js";
-import { applyExchangeNcmStatus, buildExchangeNcmReturnComment, calculateExchangeCancellationSettlement, decideCustomerExchangeRequest, dispatchExchangeOriginalItemToCustomer, isExchangeReturnReceiptConfirmed, listAdminExchangeRequests, mapExchangeNcmStatus, normalizeNcmExchangeCodAmount, reconcileCustomerExchange, recordExchangeReplacementRecovery, registerNcmExchangeWaybills, requestHashFor, resolveCustomerExchangeException, snapshotReplacementItems, snapshotRequestedItems, submitApprovedExchange, submitDistributorApprovedExchange, toAdminExchangeRequestDto } from "../services/orderExchangeService.js";
+import { applyExchangeNcmStatus, buildExchangeNcmReturnComment, calculateExchangeCancellationSettlement, createAdminExchangeRequest, decideCustomerExchangeRequest, dispatchExchangeOriginalItemToCustomer, isExchangeReturnReceiptConfirmed, listAdminExchangeRequests, mapExchangeNcmStatus, normalizeNcmExchangeCodAmount, reconcileCustomerExchange, recordExchangeReplacementRecovery, registerNcmExchangeWaybills, requestHashFor, resolveCustomerExchangeException, snapshotReplacementItems, snapshotRequestedItems, submitApprovedExchange, submitDistributorApprovedExchange, toAdminExchangeRequestDto } from "../services/orderExchangeService.js";
 import { getOriginalDeliveryDistributorId, resolveReturnExchangeRoute } from "../services/returnExchangeRouting.js";
 import { lockAndGetOrderReturnExchangeClaims } from "../services/returnExchangeClaims.js";
 import { canAutomaticallyCreateNcmExchange, compareNcmReplacementItems } from "../services/ncmExchangeReplacementVerification.js";
@@ -40,10 +40,105 @@ test("return and exchange routing follows the completed delivery channel", () =>
     deliveryOrder: { ncmOrderId: 123, deliveryType: "Door2Door" },
   }), { route: "NCM", distributorId: null });
 
+  assert.deepEqual(resolveReturnExchangeRoute({
+    assignment: { distributorId: "dist-1", deliveryType: null },
+    deliveryOrder: null,
+    order: {
+      orderType: "DIRECT_DISTRIBUTOR",
+      directOrderType: "HUB_VISIT",
+      distributorId: "dist-1",
+    },
+  }), { route: "DISTRIBUTOR", distributorId: "dist-1" });
+
+  assert.equal(resolveReturnExchangeRoute({
+    assignment: { distributorId: "dist-1", deliveryType: null },
+    deliveryOrder: null,
+    order: {
+      orderType: "DIRECT_DISTRIBUTOR",
+      directOrderType: "PHONE_ORDER",
+      distributorId: "dist-1",
+    },
+  }), null);
+
+  assert.equal(resolveReturnExchangeRoute({
+    assignment: { distributorId: "dist-2", deliveryType: null },
+    deliveryOrder: null,
+    order: {
+      orderType: "DIRECT_DISTRIBUTOR",
+      directOrderType: "HUB_VISIT",
+      distributorId: "dist-1",
+    },
+  }), null);
+
   assert.equal(resolveReturnExchangeRoute({
     assignment: { distributorId: null, deliveryType: "SELF_DELIVERY" },
     deliveryOrder: null,
   }), null);
+});
+
+test("Admin can create an exchange for a guest Hub Visit sale using its recorded contact", async (t) => {
+  const order = {
+    id: "hub-order-guest",
+    userId: "GUEST_WALK_IN",
+    address: { firstName: "Walk-in", lastName: "Customer", phone: "9800000000" },
+    items: [{
+      productId: "product-1",
+      name: "Shirt",
+      size: "M",
+      color: "Blue",
+      quantity: 1,
+      purchasedUnitPrice: 100,
+      unitCostPrice: 50,
+    }],
+    status: "Delivered",
+    date: BigInt(Date.now()),
+    orderType: "DIRECT_DISTRIBUTOR",
+    directOrderType: "HUB_VISIT",
+    distributorId: "dist-1",
+    manufacturerId: null,
+    deliveryOrder: null,
+    marketingCardOrder: null,
+  };
+  const product = { id: "product-1", name: "Shirt", price: 100, costPrice: 50 };
+  const createdRequests = [];
+  const tx = {
+    $queryRaw: async () => [{ id: order.id }],
+    order: { findFirst: async () => order },
+    orderAssignment: { findUnique: async () => ({ distributorId: "dist-1" }) },
+    customerReturn: { findMany: async () => [] },
+    orderExchangeRequest: {
+      findMany: async () => [],
+      create: async ({ data }) => {
+        const request = { id: "exchange-guest", ...data };
+        createdRequests.push(request);
+        return request;
+      },
+    },
+    product: { findMany: async () => [product] },
+    orderExchangeEvent: { create: async ({ data }) => data },
+  };
+  stubMethod(t, prisma, "$transaction", async (callback) => callback(tx));
+  stubMethod(t, prisma.orderExchangeRequest, "findUnique", async () => null);
+  stubMethod(t, prisma.order, "findUnique", async () => ({
+    userId: "GUEST_WALK_IN",
+    address: order.address,
+  }));
+  stubMethod(t, prisma.user, "findUnique", async () => null);
+
+  const result = await createAdminExchangeRequest({
+    adminId: "admin-1",
+    orderId: order.id,
+    requestKey: "guest-hub-exchange",
+    reasonCode: "SIZE_OR_FIT",
+    items: [{ productId: "product-1", size: "M", color: "Blue", quantity: 1 }],
+  });
+
+  assert.equal(result.request.customerId, null);
+  assert.equal(result.request.customerName, "Walk-in Customer");
+  assert.equal(result.request.customerPhone, "9800000000");
+  assert.equal(result.request.deliveryRoute, "DISTRIBUTOR");
+  assert.equal(result.request.distributorId, "dist-1");
+  assert.equal(createdRequests.length, 1);
 });
 
 test("return and exchange use the distributor recorded on the original delivery", () => {
@@ -1376,6 +1471,7 @@ test("assigned distributor submits standard NCM exchange legs with its package d
   const tx = {
     orderExchangeRequest: {
       findUnique: async () => ({ ...request, order: request.order }),
+      findFirst: async () => ({ ...request, order: request.order }),
       updateMany: async ({ where, data }) => {
         if (where.status && request.status !== where.status) return { count: 0 };
         if (where.ncmReturnOrderId === null && request.ncmReturnOrderId) return { count: 0 };
@@ -1388,6 +1484,33 @@ test("assigned distributor submits standard NCM exchange legs with its package d
       },
     },
     orderAssignment: { findUnique: async () => ({ distributorId: "dist-1", deliveryType: "NCM" }) },
+    inventorySku: {
+      findMany: async () => [{
+        id: "replacement-sku",
+        productId: "shirt-1",
+        size: "M",
+        color: "Blue",
+        sizeKey: "m",
+        colorKey: "blue",
+        isActive: true,
+        product: { name: "Shirt" },
+      }],
+    },
+    warehouseScanEvent: {
+      findMany: async ({ where }) => where.referenceType === "EXCHANGE_REPLACEMENT" &&
+        where.referenceId === request.id &&
+        where.distributorId === "dist-1" &&
+        where.operation.in.includes("PACK")
+        ? [{
+          id: "replacement-scan-1",
+          inventorySkuId: "replacement-sku",
+          operation: "PACK",
+          quantity: 1,
+          matched: true,
+          details: {},
+        }]
+        : [],
+    },
     distributor: { findUnique: async () => distributor },
     distributorCashEvent: { findFirst: async () => null },
     returnExchangeNcmAttempt: {
@@ -2210,6 +2333,66 @@ test("admin approval routes a self-delivery return to the original distributor w
   assert.equal(updateData.logisticsSettlementAmount, 17);
   assert.equal(updateData.approvedRefundAmount.toFixed(2), "1000.00");
   assert.equal(updateData.refundPolicySnapshot.originalDeliveryFeeRefunded, "0.00");
+});
+
+test("admin approval routes a Hub Visit return to the selling distributor", async (t) => {
+  const current = {
+    id: "hub-return-1",
+    orderId: "hub-order-1",
+    lifecycleStatus: "PENDING_ADMIN_REVIEW",
+    deliveryRoute: "DISTRIBUTOR",
+    distributorId: "dist-1",
+    totalRefundAmount: 1000,
+  };
+  const orderPricing = {
+    id: current.orderId,
+    deliveryFee: 0,
+    date: BigInt(Date.now()),
+    orderType: "DIRECT_DISTRIBUTOR",
+    directOrderType: "HUB_VISIT",
+    distributorId: "dist-1",
+    hubSaleReturnWindowDaysSnapshot: 7,
+  };
+  let updateData;
+  stubMethod(t, prisma.customerReturn, "findUnique", async () => ({ ...current, ...updateData }));
+
+  stubMethod(t, prisma, "$transaction", (callback) => callback({
+    distributor: {
+      findUnique: async () => ({ accountId: "distributor-account-1" }),
+    },
+    portalNotification: { createMany: async () => ({ count: 1 }) },
+    shippingConfig: {
+      findFirst: async () => ({ distributorReturnSettlementRate: 17 }),
+    },
+    customerReturn: {
+      findUnique: async () => current,
+      updateMany: async ({ data }) => {
+        updateData = data;
+        return { count: 1 };
+      },
+    },
+    order: { findUnique: async () => orderPricing },
+    vatRateVersion: { findFirst: async () => null },
+    taxConfiguration: { findUnique: async () => ({ vatRate: 13 }) },
+    orderAssignment: {
+      findUnique: async () => ({ distributorId: "dist-1", deliveryType: null }),
+    },
+    deliveryOrder: { findUnique: async () => null },
+    customerReturnEvent: { create: async () => ({ id: "hub-return-event-1" }) },
+    systemAuditOutbox: { create: async () => ({ id: "hub-return-audit-1" }) },
+  }));
+
+  const result = await decideCustomerReturnRequest({
+    returnId: current.id,
+    adminId: "admin-1",
+    decision: "APPROVE",
+    reason: "Approved after hub inspection",
+  });
+
+  assert.equal(result.lifecycleStatus, "DISTRIBUTOR_RETURN_PENDING");
+  assert.equal(updateData.deliveryRoute, "DISTRIBUTOR");
+  assert.equal(updateData.distributorId, "dist-1");
+  assert.equal(updateData.logisticsSettlementAmount, 17);
 });
 
 test("admin approval persists the selected NCM refund payer", async (t) => {

@@ -918,6 +918,22 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
       },
       inventorySku: {
         findFirst: async ({ where }) => (where.productId === "prod-1" ? mockSku1 : mockSku2),
+        findMany: async () => [
+          { ...mockSku1, size: "M", color: "Black", product: { name: "Product One" } },
+          { ...mockSku2, size: "L", color: "Blue", product: { name: "Product Two" } },
+        ],
+      },
+      warehouseScanEvent: {
+        findMany: async ({ where }) => [
+          { id: "return-scan-1", distributorId: "dist-1", inventorySkuId: "sku-1", operation: "RECEIVE", quantity: 1, matched: true, referenceType: "CUSTOMER_RETURN", referenceId: "return-1", details: { condition: "GOOD" } },
+          { id: "return-scan-2", distributorId: "dist-1", inventorySkuId: "sku-2", operation: "RECEIVE", quantity: 1, matched: true, referenceType: "CUSTOMER_RETURN", referenceId: "return-1", details: { condition: "DAMAGED" } },
+          { id: "return-scan-3", distributorId: "dist-1", inventorySkuId: "sku-2", operation: "RECEIVE", quantity: 1, matched: true, referenceType: "CUSTOMER_RETURN", referenceId: "return-1", details: { condition: "DAMAGED" } },
+        ].filter((event) => (
+          event.distributorId === where.distributorId &&
+          event.referenceType === where.referenceType &&
+          event.referenceId === where.referenceId &&
+          where.operation.in.includes(event.operation)
+        )),
       },
       inventoryBalance: {
         upsert: async () => ({ id: "bal" }),
@@ -935,6 +951,18 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
         },
       },
       customerReturn: {
+        findFirst: async () => ({
+          id: "return-1",
+          orderId: "order-1",
+          distributorId: "dist-1",
+          deliveryRoute: "DISTRIBUTOR",
+          lifecycleStatus: "DISTRIBUTOR_RETURN_PENDING",
+          inspectedAt: null,
+          items: [
+            { productId: "prod-1", size: "M", color: "Black", quantity: 1 },
+            { productId: "prod-2", size: "L", color: "Blue", quantity: 2 },
+          ],
+        }),
         updateMany: async () => ({ count: 1 }),
         findMany: async () => [],
         update: async ({ data }) => Object.assign(updatedCustomerReturn, data),
@@ -946,6 +974,7 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
       },
       customerReturnEvent: { create: async () => ({ id: "event-1" }) },
       orderAssignment: {
+        findFirst: async () => ({ id: "assign-1" }),
         update: async ({ data }) => {
           assignmentUpdates.push(data);
           return { id: "assign-1", ...data };

@@ -5,6 +5,7 @@ import { buildNcmCustomerPickupInstruction, createExchangeOrder, createNcmVendor
 import { syncProductStock } from "./stockSyncService.js";
 import { postAdminCustomerRefundAccounting } from "./customerRefundAccountingService.js";
 import { calculateCustomerReturnRefundPolicy } from "./customerReturnWorkflowService.js";
+import { assertDistributorOrderScansComplete } from "./distributorOrderScanService.js";
 import { getOriginalDeliveryDistributorId, resolveReturnExchangeRoute } from "./returnExchangeRouting.js";
 import { cancelUnfulfilledMarketingCardGiftForReturn } from "./giftService.js";
 import { recordSystemAudit } from "./auditService.js";
@@ -600,12 +601,25 @@ const releaseDistributorReplacementInventory = async ({ tx, request }) => {
   await releaseExchangeReplacementInventory({ tx, reservations, requestId: request.id });
 };
 
-export const createCustomerExchangeRequest = async ({ customerId, orderId, requestKey, reasonCode, reasonDetails, items, replacementItems, actorRole = "CUSTOMER", actorId }) => {
+export const createCustomerExchangeRequest = async ({
+  customerId,
+  orderId,
+  requestKey,
+  reasonCode,
+  reasonDetails,
+  items,
+  replacementItems,
+  actorRole = "CUSTOMER",
+  actorId,
+  customerName: customerNameSnapshot,
+  customerPhone: customerPhoneSnapshot,
+}) => {
   const code = String(reasonCode || "").trim().toUpperCase();
   const details = String(reasonDetails || "").trim();
   const key = String(requestKey || randomUUID()).trim();
   const requestHash = requestHashFor({ orderId, reasonCode: code, reasonDetails: details, items, replacementItems });
-  if (!customerId || !orderId || key.length > 128 || !REASONS.has(code)) {
+  const isAdminRequest = String(actorRole || "").trim().toUpperCase() === "ADMIN";
+  if ((!customerId && !isAdminRequest) || !orderId || key.length > 128 || !REASONS.has(code)) {
     throw fail("Order and a valid exchange reason are required.", "INVALID_EXCHANGE_REQUEST");
   }
   if (details.length > 1000 || !Array.isArray(items) || items.length === 0 || items.length > 100) {
@@ -621,10 +635,10 @@ export const createCustomerExchangeRequest = async ({ customerId, orderId, reque
   let result;
   try {
     result = await prisma.$transaction(async (tx) => {
-    const order = await tx.order.findFirst({
-      where: { id: orderId, userId: customerId },
-      include: { deliveryOrder: true, marketingCardOrder: { include: { card: true } } },
-    });
+      const order = await tx.order.findFirst({
+        where: { id: orderId, ...(isAdminRequest ? {} : { userId: customerId }) },
+        include: { deliveryOrder: true, marketingCardOrder: { include: { card: true } } },
+      });
     if (!order) throw fail("Order not found.", "ORDER_NOT_FOUND", 404);
     const delivered = normalized(order.status) === "delivered" || order.deliveryOrder?.state === "DELIVERED";
     if (!delivered) throw fail("Exchanges can only be requested for delivered orders.", "ORDER_NOT_DELIVERED", 409);
@@ -644,7 +658,11 @@ export const createCustomerExchangeRequest = async ({ customerId, orderId, reque
       );
     }
     const assignment = await tx.orderAssignment.findUnique({ where: { orderId } });
-    const delivery = resolveReturnExchangeRoute({ assignment, deliveryOrder: order.deliveryOrder });
+    const delivery = resolveReturnExchangeRoute({
+      assignment,
+      deliveryOrder: order.deliveryOrder,
+      order,
+    });
     if (!delivery) throw fail("The delivered order has no supported exchange route.", "EXCHANGE_ROUTE_UNAVAILABLE", 409);
     if (delivery.route === "NCM" && (!Number.isInteger(Number(order.deliveryOrder?.ncmOrderId)) || Number(order.deliveryOrder.ncmOrderId) <= 0)) {
       throw fail("The original delivery has no NCM order ID, so a carrier exchange cannot be created.", "NCM_ORDER_ID_MISSING", 409);
@@ -737,7 +755,9 @@ export const createCustomerExchangeRequest = async ({ customerId, orderId, reque
     const variantOnly = requestedQuantitiesByProduct.size === replacementQuantitiesByProduct.size
       && [...requestedQuantitiesByProduct].every(([productId, quantity]) => replacementQuantitiesByProduct.get(productId) === quantity);
     const [customer, manufacturer] = await Promise.all([
-      tx.user.findUnique({ where: { id: customerId }, select: { name: true, phone: true } }),
+      customerId
+        ? tx.user.findUnique({ where: { id: customerId }, select: { name: true, phone: true } })
+        : null,
       order.manufacturerId ? tx.manufacturer.findUnique({ where: { id: order.manufacturerId }, select: { name: true } }) : null,
     ]);
 
@@ -747,8 +767,8 @@ export const createCustomerExchangeRequest = async ({ customerId, orderId, reque
         requestHash,
         orderId,
         customerId,
-        customerName: customer?.name || "Customer",
-        customerPhone: customer?.phone || "",
+        customerName: customer?.name || String(customerNameSnapshot || "").trim() || "Customer",
+        customerPhone: customer?.phone || String(customerPhoneSnapshot || "").trim(),
         manufacturerId: order.manufacturerId || null,
         distributorId: originalDistributorId,
         settlementDistributorId,
@@ -862,12 +882,27 @@ export const createCustomerExchangeRequest = async ({ customerId, orderId, reque
 };
 
 export const createAdminExchangeRequest = async ({ adminId, orderId, ...details }) => {
-  const order = await prisma.order.findUnique({ where: { id: orderId }, select: { userId: true } });
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: { userId: true, address: true },
+  });
   if (!order) throw fail("Order not found.", "ORDER_NOT_FOUND", 404);
+  const customer = order.userId
+    ? await prisma.user.findUnique({ where: { id: order.userId }, select: { id: true } })
+    : null;
+  const address = order.address && typeof order.address === "object" && !Array.isArray(order.address)
+    ? order.address
+    : {};
+  const customerName = [address.firstName, address.lastName]
+    .map((part) => String(part || "").trim())
+    .filter(Boolean)
+    .join(" ");
   return createCustomerExchangeRequest({
     ...details,
     orderId,
-    customerId: order.userId,
+    customerId: customer?.id || null,
+    customerName,
+    customerPhone: address.phone,
     actorRole: "ADMIN",
     actorId: adminId,
   });
@@ -1171,7 +1206,11 @@ export const decideCustomerExchangeRequest = async ({
 
     const assignment = await tx.orderAssignment.findUnique({ where: { orderId: current.orderId } });
     const route = normalizedDecision === "APPROVE"
-      ? resolveReturnExchangeRoute({ assignment, deliveryOrder: current.order.deliveryOrder })
+      ? resolveReturnExchangeRoute({
+        assignment,
+        deliveryOrder: current.order.deliveryOrder,
+        order: current.order,
+      })
       : null;
     const originalDistributorId = route?.route === "NCM"
       ? getOriginalDeliveryDistributorId({
@@ -1413,6 +1452,14 @@ export const submitApprovedExchange = async (
       (request.distributorId !== distributorId && request.settlementDistributorId !== distributorId)
     )) {
       throw fail("This NCM exchange is not assigned to your distributor hub.", "EXCHANGE_NOT_FOUND", 404);
+    }
+    if (requireDistributorControl && ["APPROVED", "NCM_REJECTED"].includes(request.status)) {
+      await assertDistributorOrderScansComplete({
+        tx,
+        distributorId,
+        contextType: "EXCHANGE_REPLACEMENT",
+        contextId: request.id,
+      });
     }
     if (adminNormalizationOnly && (
       request.status !== "NCM_CREATED" ||
@@ -2378,6 +2425,14 @@ export const registerNcmExchangeWaybills = async ({
           409,
         );
       }
+    }
+    if (request.deliveryRoute === "NCM") {
+      await assertDistributorOrderScansComplete({
+        tx,
+        distributorId: request.distributorId || request.settlementDistributorId,
+        contextType: "EXCHANGE_REPLACEMENT",
+        contextId: request.id,
+      });
     }
     if (
       request.status === "SUBMITTING" &&

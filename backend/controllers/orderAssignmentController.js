@@ -18,6 +18,7 @@ import { isDistributorLocalDeliveryEligible } from "../services/deliveryLocation
 import { resolveLocationEntry } from "../utils/nepalLocationData.js";
 import { resolveSellerTaxTreatment } from "../services/sellerTaxProfileService.js";
 import { validatePaperBillChoice } from "../services/paperBillService.js";
+import { assertDistributorOrderScansComplete } from "../services/distributorOrderScanService.js";
 import {
   createCustomerOrderNotification,
   createPortalNotificationForProfile,
@@ -1754,6 +1755,14 @@ const updateAssignmentStatus = async (req, res) => {
           throw Object.assign(new Error("Assignment not found while recording the customer bill choice."), {
             code: "ASSIGNMENT_NOT_FOUND",
             statusCode: 404,
+          });
+        }
+        if (normalizedStatus === "checklist_complete") {
+          await assertDistributorOrderScansComplete({
+            tx,
+            distributorId: assignment.distributorId,
+            contextType: "ORDER_PICK",
+            contextId: assignment.id,
           });
         }
         if (["packed", "package_details_complete"].includes(normalizedStatus) &&

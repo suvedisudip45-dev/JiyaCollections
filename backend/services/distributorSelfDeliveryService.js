@@ -28,6 +28,7 @@ import {
   postDistributorReturnInventoryAccounting,
 } from "./accountingPostingEngine.js";
 import { createCustomerOrderNotification } from "./portalNotificationService.js";
+import { assertDistributorOrderScansComplete } from "./distributorOrderScanService.js";
 import {
   formatCollectionAmount,
   isDistributorDeliveryOtpEnabled,
@@ -1037,6 +1038,13 @@ export const processSelfDeliveryReturn = async ({
   const customerPhone = customerAddress.phone || "";
 
   const result = await client.$transaction(async (tx) => {
+    await assertDistributorOrderScansComplete({
+      tx,
+      distributorId,
+      contextType: "CUSTOMER_RETURN",
+      contextId: approvedReturn.id,
+      inspectedItems: items,
+    });
     const claimedReturn = await tx.customerReturn.updateMany({
       where: {
         id: approvedReturn.id,

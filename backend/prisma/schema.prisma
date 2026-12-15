@@ -1700,7 +1700,7 @@ model OrderExchangeRequest {
   requestKey                       String                     @unique @db.VarChar(128)
   requestHash                      String                     @db.Char(64)
   orderId                          String
-  customerId                       String
+  customerId                       String?
   customerName                     String
   customerPhone                    String?                    @default("")
   manufacturerId                   String?
@@ -1765,7 +1765,7 @@ model OrderExchangeRequest {
   createdAt                        DateTime                   @default(now())
   updatedAt                        DateTime                   @updatedAt
   order                            Order                      @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  customer                         User                       @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  customer                         User?                      @relation(fields: [customerId], references: [id], onDelete: Restrict)
   manufacturer                     Manufacturer?              @relation(fields: [manufacturerId], references: [id], onDelete: SetNull)
   card                             MarketingCard?             @relation(fields: [cardId], references: [id], onDelete: SetNull)
   events                           OrderExchangeEvent[]

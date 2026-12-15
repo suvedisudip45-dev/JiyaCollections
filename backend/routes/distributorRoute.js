@@ -66,6 +66,10 @@ import {
   recordDistributorWarehouseScan,
 } from "../controllers/distributorWarehouseController.js";
 import {
+  getDistributorOrderScanProgressController,
+  recordDistributorOrderScanController,
+} from "../controllers/distributorOrderScanController.js";
+import {
   assignLogisticsManifest,
   cancelPeerTransfer,
   completeLogisticsStop,
@@ -251,6 +255,20 @@ distributorRouter.post(
   authorize("distributor:inventory_read"),
   setDistributorContext,
   recordDistributorWarehouseScan,
+);
+distributorRouter.get(
+  "/warehouse/order-scans/:contextType/:contextId",
+  authenticate,
+  authorize("distributor:inventory_read"),
+  setDistributorContext,
+  getDistributorOrderScanProgressController,
+);
+distributorRouter.post(
+  "/warehouse/order-scans",
+  authenticate,
+  authorize("distributor:inventory_read"),
+  setDistributorContext,
+  recordDistributorOrderScanController,
 );
 distributorRouter.get(
   "/warehouse/cycle-counts",

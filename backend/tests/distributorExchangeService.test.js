@@ -16,6 +16,7 @@ const createCustodyInventoryMocks = () => {
   const locations = new Map();
   const balances = new Map();
   const ledgerEntries = new Map();
+  const scanEvents = [];
   const stockSyncLocationKinds = [];
   let nextLocationId = 0;
   const balanceKey = (locationId, inventorySkuId) => `${locationId}:${inventorySkuId}`;
@@ -34,6 +35,18 @@ const createCustodyInventoryMocks = () => {
     inventorySku: {
       upsert: async () => ({ id: "sku-1", productId: "product-1", size: "S", color: "Red", sizeKey: "s", colorKey: "red", isActive: true }),
       findUnique: async () => ({ id: "sku-1", productId: "product-1", size: "S", color: "Red", sizeKey: "s", colorKey: "red", isActive: true }),
+      findMany: async () => [
+        { id: "sku-1", productId: "product-1", size: "S", color: "Red", sizeKey: "s", colorKey: "red", isActive: true, product: { name: "Shirt" } },
+        { id: "sku-m-black", productId: "product-1", size: "M", color: "Black", sizeKey: "m", colorKey: "black", isActive: true, product: { name: "Shirt" } },
+      ],
+    },
+    warehouseScanEvent: {
+      findMany: async ({ where }) => scanEvents.filter((event) => (
+        event.distributorId === where.distributorId &&
+        event.referenceType === where.referenceType &&
+        event.referenceId === where.referenceId &&
+        where.operation.in.includes(event.operation)
+      )),
     },
     inventoryBalance: {
       upsert: async ({ where }) => {
@@ -120,7 +133,23 @@ const createCustodyInventoryMocks = () => {
     assert.deepEqual(capturedWhere.OR[1].ncmReturnOrderId, { not: null });
     assert.deepEqual(capturedWhere.OR[1].ncmReplacementOrderId, { not: null });
   });
-  return { tx, balances, ledgerEntries, stockSyncLocationKinds };
+  const seedWarehouseScans = (contextType, contextId, scans) => {
+    const operation = contextType === "EXCHANGE_RETURN" ? "RECEIVE" : "PACK";
+    scans.forEach((scan, index) => {
+      scanEvents.push({
+        id: `${contextId}-scan-${index + 1}`,
+        distributorId: "dist-1",
+        inventorySkuId: scan.inventorySkuId,
+        operation,
+        quantity: 1,
+        matched: true,
+        referenceType: contextType,
+        referenceId: contextId,
+        details: scan.condition ? { condition: scan.condition } : {},
+      });
+    });
+  };
+  return { tx, balances, ledgerEntries, stockSyncLocationKinds, seedWarehouseScans };
 };
 
 test("distributor cannot process an exchange owned by another hub", async (t) => {
@@ -169,7 +198,11 @@ test("distributor receives and records a good exchange return before replacement
   let updatedRequest;
   const inventory = createCustodyInventoryMocks();
   const inventoryTx = inventory.tx;
-  const { stockSyncLocationKinds } = inventory;
+  const { stockSyncLocationKinds, seedWarehouseScans } = inventory;
+  seedWarehouseScans("EXCHANGE_RETURN", "exchange-1", [
+    { inventorySkuId: "sku-1", condition: "GOOD" },
+    { inventorySkuId: "sku-1", condition: "GOOD" },
+  ]);
   const ledgerEntries = [];
   let transferData;
   inventoryTx.stockTransfer.create = async ({ data }) => {
@@ -238,6 +271,10 @@ test("distributor receives and records a good exchange return before replacement
 test("distributor inspects and restocks NCM exchange returns after Admin reconciliation", async (t) => {
   let updatedRequest;
   const inventory = createCustodyInventoryMocks();
+  inventory.seedWarehouseScans("EXCHANGE_RETURN", "ncm-exchange-1", [
+    { inventorySkuId: "sku-1", condition: "GOOD" },
+    { inventorySkuId: "sku-1", condition: "DAMAGED" },
+  ]);
   const ledgerEntries = [];
   const baseInventoryEntryCreate = inventory.tx.inventoryLedgerEntry.create;
   inventory.tx.inventoryLedgerEntry.create = async ({ data }) => {
@@ -291,6 +328,17 @@ test("distributor inspects and restocks NCM exchange returns after Admin reconci
 
 test("dispatch consumes reserved stock without issuing another bill", async (t) => {
   const ledgerEntries = [];
+  const scanEvents = [{
+    id: "replacement-scan-1",
+    distributorId: "dist-1",
+    inventorySkuId: "sku-m-black",
+    operation: "PACK",
+    quantity: 1,
+    matched: true,
+    referenceType: "EXCHANGE_REPLACEMENT",
+    referenceId: "exchange-1",
+    details: {},
+  }];
   let updatedRequest;
   const tx = {
     taxRegistrationVersion: {
@@ -338,6 +386,24 @@ test("dispatch consumes reserved stock without issuing another bill", async (t) 
         colorKey: "black",
         isActive: true,
       }),
+      findMany: async () => [{
+        id: "sku-m-black",
+        productId: "product-1",
+        size: "M",
+        color: "Black",
+        sizeKey: "m",
+        colorKey: "black",
+        isActive: true,
+        product: { name: "Shirt" },
+      }],
+    },
+    warehouseScanEvent: {
+      findMany: async ({ where }) => scanEvents.filter((event) => (
+        event.distributorId === where.distributorId &&
+        event.referenceType === where.referenceType &&
+        event.referenceId === where.referenceId &&
+        where.operation.in.includes(event.operation)
+      )),
     },
     inventoryBalance: {
       findUnique: async () => ({ id: "balance-1", quantityOnHand: 2, reservedQuantity: 1 }),

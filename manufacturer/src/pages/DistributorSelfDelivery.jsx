@@ -17,8 +17,7 @@ import { backendUrl, useManufacturer, currency } from "../context/ManufacturerCo
 import DistributorCourierSlip from "../components/DistributorCourierSlip";
 import DistributorDamageClaimsPanel from "../components/DistributorDamageClaimsPanel";
 import OtpInput from "../components/OtpInput";
-
-const QRCodeScannerModal = React.lazy(() => import("../components/QRCodeScannerModal"));
+import OrderBoundScanPanel from "../components/OrderBoundScanPanel";
 
 const PAGE_SIZE = 25;
 const DISPATCHABLE_STATUSES = new Set([
@@ -76,6 +75,17 @@ const formatNcmStatusEvent = (event) => {
   };
 };
 
+const inspectionItemsFromScanProgress = (progress) => progress.lines.flatMap((line) => ["GOOD", "DAMAGED"]
+  .filter((condition) => Number(line.conditionCounts?.[condition] || 0) > 0)
+  .map((condition) => ({
+    productId: line.productId,
+    name: line.productName,
+    size: line.size,
+    color: line.color,
+    quantity: Number(line.conditionCounts[condition] || 0),
+    condition,
+  })));
+
 const DistributorSelfDelivery = () => {
   const { token, manufacturer: distributor } = useManufacturer();
   const [orders, setOrders] = useState([]);
@@ -113,8 +123,6 @@ const DistributorSelfDelivery = () => {
   const [refundPayer, setRefundPayer] = useState("");
   const [returnItems, setReturnItems] = useState([]);
   const returnItemsRef = useRef([]);
-  const [returnQrScannerOpen, setReturnQrScannerOpen] = useState(false);
-  const [returnScanCondition, setReturnScanCondition] = useState("GOOD");
   const [returnEvidenceFile, setReturnEvidenceFile] = useState(null);
   const [damageType, setDamageType] = useState("DELIVERY_DAMAGE");
   const [damageNotes, setDamageNotes] = useState("");
@@ -150,13 +158,45 @@ const DistributorSelfDelivery = () => {
     idempotencyKey: "",
   });
   const [submittingExchangePayment, setSubmittingExchangePayment] = useState(false);
+  const [scanProgressByContext, setScanProgressByContext] = useState({});
 
-  const updateReturnItems = (updater) => {
+  const updateScanProgress = useCallback((contextType, contextId, progress) => {
+    setScanProgressByContext((current) => ({
+      ...current,
+      [`${contextType}:${contextId}`]: progress,
+    }));
+  }, []);
+  const handleBoundScanProgress = useCallback((progress) => {
+    updateScanProgress(progress.contextType, progress.contextId, progress);
+  }, [updateScanProgress]);
+
+
+  const updateReturnItems = useCallback((updater) => {
     const next = typeof updater === "function" ? updater(returnItemsRef.current) : updater;
     returnItemsRef.current = next;
     setReturnItems(next);
-  };
+  }, []);
 
+  const handleReturnScanProgress = useCallback((progress) => {
+    updateScanProgress("CUSTOMER_RETURN", returnRequestId, progress);
+    const scannedItems = inspectionItemsFromScanProgress(progress).map((item) => ({
+      ...item,
+      maxQuantity: progress.lines.find((line) =>
+        line.productId === item.productId && line.size === item.size && line.color === item.color
+      )?.expectedQuantity || 0,
+    }));
+    updateReturnItems(scannedItems);
+  }, [returnRequestId, updateScanProgress, updateReturnItems]);
+
+  const handleNcmReturnScanProgress = useCallback((progress) => {
+    updateScanProgress("NCM_RETURN", progress.contextId, progress);
+    setNcmReturnInspectionItems(inspectionItemsFromScanProgress(progress));
+  }, [updateScanProgress]);
+
+  const handleExchangeReturnScanProgress = useCallback((progress) => {
+    updateScanProgress("EXCHANGE_RETURN", progress.contextId, progress);
+    setExchangeInspectionItems(inspectionItemsFromScanProgress(progress));
+  }, [updateScanProgress]);
   const loadOrders = useCallback(async ({ preserveBatchResults = false } = {}) => {
     if (!preserveBatchResults) setBatchResults([]);
     setLoading(true);
@@ -376,8 +416,6 @@ const DistributorSelfDelivery = () => {
 
   const openReturnModal = (orderRef, approvedReturn) => {
     setReturnOrder(orderRef);
-    setReturnQrScannerOpen(false);
-    setReturnScanCondition("GOOD");
     setReturnEvidenceFile(null);
     setReturnRequestId(approvedReturn?.id || "");
     setReturnReason(approvedReturn?.reason || "Customer Return Request");
@@ -396,61 +434,6 @@ const DistributorSelfDelivery = () => {
     updateReturnItems(items);
   };
 
-  const updateReturnItem = (idx, field, val) => {
-    updateReturnItems((prev) => prev.map((item, i) => {
-      if (i !== idx) return item;
-      if (field !== "quantity") return { ...item, [field]: val };
-      return { ...item, quantity: Math.max(0, Number.parseInt(val, 10) || 0) };
-    }));
-  };
-
-  const handleScannedReturnCode = async (code) => {
-    try {
-      const response = await axios.get(
-        `${backendUrl}/api/distributor/inventory/barcode/${encodeURIComponent(code)}`,
-        { headers: { token } },
-      );
-      const sku = response.data.sku;
-      const normalize = (value) => String(value || "Standard").trim().replace(/\s+/g, " ").toLowerCase();
-      const matchesVariant = (item) =>
-        item.productId === sku.productId &&
-        normalize(item.size) === normalize(sku.size) &&
-        normalize(item.color) === normalize(sku.color);
-      const currentItems = returnItemsRef.current;
-      const approvedItem = currentItems.find(matchesVariant);
-      if (!approvedItem) {
-        toast.error(`${sku.productName} (${sku.size} / ${sku.color}) is not part of this approved return.`);
-        return;
-      }
-      const scannedQuantity = currentItems
-        .filter(matchesVariant)
-        .reduce((total, item) => total + Number(item.quantity || 0), 0);
-      if (scannedQuantity >= approvedItem.maxQuantity) {
-        toast.warning(`All ${approvedItem.maxQuantity} approved unit(s) of this variant are already recorded.`);
-        return;
-      }
-      const existingConditionIndex = currentItems.findIndex((item) =>
-        matchesVariant(item) && item.condition === returnScanCondition
-      );
-      if (existingConditionIndex >= 0) {
-        updateReturnItems((current) => current.map((item, index) => (
-          index === existingConditionIndex
-            ? { ...item, quantity: Number(item.quantity || 0) + 1 }
-            : item
-        )));
-      } else {
-        updateReturnItems((current) => [...current, {
-          ...approvedItem,
-          quantity: 1,
-          condition: returnScanCondition,
-        }]);
-      }
-      toast.success(`Recorded ${sku.productName} (${sku.size} / ${sku.color}) as ${returnScanCondition === "GOOD" ? "good" : "damaged"}.`);
-    } catch (error) {
-      toast.error(error.response?.data?.message || "QR code does not match an active product variant.");
-    }
-  };
-
   const handleReturnSubmit = async (e) => {
     e.preventDefault();
     if (!returnOrder || !returnEvidenceFile) {
@@ -458,6 +441,10 @@ const DistributorSelfDelivery = () => {
       return;
     }
     const submittedReturnItems = returnItemsRef.current;
+    if (!scanProgressByContext[`CUSTOMER_RETURN:${returnRequestId}`]?.complete) {
+      toast.error("Scan every Admin-approved returned unit before submitting the inspection.");
+      return;
+    }
     const approvedQuantities = new Map();
     const returnedQuantities = new Map();
     const variantKey = (item) => JSON.stringify([
@@ -497,7 +484,6 @@ const DistributorSelfDelivery = () => {
       );
       toast.success(response.data.message || "Customer return and QA recorded successfully.");
       setReturnOrder(null);
-      setReturnQrScannerOpen(false);
       setReturnRequestId("");
       setRefundPayer("");
       setReturnEvidenceFile(null);
@@ -593,6 +579,10 @@ const DistributorSelfDelivery = () => {
   };
 
   const handleExchangeAction = async (request, action, items, notes) => {
+    if (action === "DISPATCH" && !scanProgressByContext[`EXCHANGE_REPLACEMENT:${request.id}`]?.complete) {
+      toast.error("Scan every approved replacement unit before dispatch.");
+      return;
+    }
     setUpdatingId(request.id);
     try {
       const response = await axios.post(
@@ -617,6 +607,10 @@ const DistributorSelfDelivery = () => {
   const submitExchangeInspection = async (event) => {
     event.preventDefault();
     if (!exchangeToInspect) return;
+    if (!scanProgressByContext[`EXCHANGE_RETURN:${exchangeToInspect.id}`]?.complete) {
+      toast.error("Scan every approved returned exchange unit before inspection.");
+      return;
+    }
     setSubmittingExchange(true);
     await handleExchangeAction(
       exchangeToInspect,
@@ -627,6 +621,10 @@ const DistributorSelfDelivery = () => {
   };
 
   const submitNcmExchangeBooking = async (request) => {
+    if (!scanProgressByContext[`EXCHANGE_REPLACEMENT:${request.id}`]?.complete) {
+      toast.error("Scan every approved replacement unit before submitting the exchange to NCM.");
+      return;
+    }
     const form = ncmExchangePackageForms[request.id] || {};
     const packageDetails = {
       packageWeight: form.packageWeight || "1",
@@ -663,6 +661,10 @@ const DistributorSelfDelivery = () => {
   };
 
   const beginExchangeDispatch = (request) => {
+    if (!scanProgressByContext[`EXCHANGE_REPLACEMENT:${request.id}`]?.complete) {
+      toast.error("Scan every approved replacement unit before dispatch.");
+      return;
+    }
     handleExchangeAction(request, "DISPATCH");
   };
 
@@ -782,6 +784,10 @@ const DistributorSelfDelivery = () => {
   const submitNcmReturnInspection = async (event) => {
     event.preventDefault();
     if (!ncmReturnToInspect || submittingNcmReturnInspection) return;
+    if (!scanProgressByContext[`NCM_RETURN:${ncmReturnToInspect.id}`]?.complete) {
+      toast.error("Scan every approved NCM return unit before inspection.");
+      return;
+    }
     if (ncmReturnInspectionItems.some((item) => item.condition === "DAMAGED") && ncmReturnInspectionNotes.trim().length < 5) {
       toast.error("Add inspection notes when a returned item is damaged.");
       return;
@@ -953,20 +959,18 @@ const DistributorSelfDelivery = () => {
                 {ncmReturnToInspect?.id === request.id && (
                   <form onSubmit={submitNcmReturnInspection} className="mt-3 space-y-3 rounded-xl border border-rose-200 bg-white p-3">
                     <p className="text-[11px] font-bold text-rose-950">Confirm physical receipt and inspect each returned variant</p>
+                    <OrderBoundScanPanel
+                      key={`NCM_RETURN:${request.id}`}
+                      contextType="NCM_RETURN"
+                      contextId={request.id}
+                      conditionRequired
+                      onProgress={handleNcmReturnScanProgress}
+                    />
                     <div className="space-y-2">
                       {ncmReturnInspectionItems.map((item, index) => (
                         <label key={`${item.productId}-${item.size}-${item.color}-${index}`} className="grid gap-2 text-[11px] sm:grid-cols-[1fr_auto] sm:items-center">
                           <span className="font-semibold text-slate-800">{item.name} · {item.size}/{item.color} · Qty {item.quantity}</span>
-                          <select
-                            value={item.condition}
-                            onChange={(event) => setNcmReturnInspectionItems((current) => current.map((line, lineIndex) => (
-                              lineIndex === index ? { ...line, condition: event.target.value } : line
-                            )))}
-                            className="rounded-lg border border-slate-300 px-2 py-1.5"
-                          >
-                            <option value="GOOD">Good · restock to hub</option>
-                            <option value="DAMAGED">Damaged · quarantine</option>
-                          </select>
+                          <span className={`font-bold ${item.condition === "GOOD" ? "text-emerald-700" : "text-rose-700"}`}>{item.condition === "GOOD" ? "Good · restock" : "Damaged · quarantine"}</span>
                         </label>
                       ))}
                     </div>
@@ -982,7 +986,7 @@ const DistributorSelfDelivery = () => {
                     )}
                     <div className="flex justify-end gap-2">
                       <button type="button" onClick={() => setNcmReturnToInspect(null)} className="rounded-lg border border-slate-300 px-3 py-2 text-[10px] font-bold text-slate-700">Cancel</button>
-                      <button type="submit" disabled={submittingNcmReturnInspection} className="rounded-lg bg-rose-700 px-3 py-2 text-[10px] font-bold text-white disabled:opacity-50">
+                      <button type="submit" disabled={submittingNcmReturnInspection || !scanProgressByContext[`NCM_RETURN:${request.id}`]?.complete} className="rounded-lg bg-rose-700 px-3 py-2 text-[10px] font-bold text-white disabled:opacity-50">
                         {submittingNcmReturnInspection ? "Saving..." : "Confirm receipt & inspection"}
                       </button>
                     </div>
@@ -1234,6 +1238,12 @@ const DistributorSelfDelivery = () => {
                 {canSubmitNcmBooking && (
                   <div className="mt-3 space-y-2 rounded-lg border border-blue-200 bg-white p-3">
                     <p className="text-[11px] font-bold text-blue-950">Create NCM return and replacement waybills</p>
+                    <OrderBoundScanPanel
+                      key={`EXCHANGE_REPLACEMENT:${request.id}`}
+                      contextType="EXCHANGE_REPLACEMENT"
+                      contextId={request.id}
+                      onProgress={handleBoundScanProgress}
+                    />
                     {isNcmDowngradeRefund && !verifiedDowngradeRefund && (
                       <p className="text-[10px] text-amber-900">Admin must verify the exact customer refund before booking.</p>
                     )}
@@ -1285,7 +1295,7 @@ const DistributorSelfDelivery = () => {
                     </label>
                     <button
                       type="button"
-                      disabled={submittingNcmExchangeId === request.id}
+                      disabled={submittingNcmExchangeId === request.id || !scanProgressByContext[`EXCHANGE_REPLACEMENT:${request.id}`]?.complete}
                       onClick={() => submitNcmExchangeBooking(request)}
                       className="rounded-md bg-blue-800 px-3 py-2 text-[10px] font-bold text-white disabled:opacity-50"
                     >
@@ -1347,14 +1357,22 @@ const DistributorSelfDelivery = () => {
                   </p>
                 )}
                 {!isNcmExchange && request.inspectedAt && !request.replacementStockConsumedAt && (
-                  <button
-                    type="button"
-                    onClick={() => beginExchangeDispatch(request)}
-                    disabled={updatingId === request.id}
-                    className="mt-3 rounded-lg bg-indigo-700 px-3 py-2 text-[10px] font-bold text-white hover:bg-indigo-800 disabled:opacity-50"
-                  >
-                    {updatingId === request.id ? "Updating..." : "Dispatch reserved replacement"}
-                  </button>
+                  <>
+                    <OrderBoundScanPanel
+                      key={`EXCHANGE_REPLACEMENT:${request.id}`}
+                      contextType="EXCHANGE_REPLACEMENT"
+                      contextId={request.id}
+                      onProgress={handleBoundScanProgress}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => beginExchangeDispatch(request)}
+                      disabled={updatingId === request.id || !scanProgressByContext[`EXCHANGE_REPLACEMENT:${request.id}`]?.complete}
+                      className="mt-3 rounded-lg bg-indigo-700 px-3 py-2 text-[10px] font-bold text-white hover:bg-indigo-800 disabled:opacity-50"
+                    >
+                      {updatingId === request.id ? "Updating..." : "Dispatch reserved replacement"}
+                    </button>
+                  </>
                 )}
                 {request.replacementStatus === "DISPATCHED" && !isNcmExchange && (
                   <button
@@ -1831,20 +1849,18 @@ const DistributorSelfDelivery = () => {
               <h2 className="text-base font-bold text-[#171717]">Receive and inspect exchange return</h2>
               <p className="mt-1 text-xs text-[#575757]">Classify every approved return item. Replacement stock is already reserved and can be dispatched after inspection.</p>
             </div>
+            <OrderBoundScanPanel
+              key={`EXCHANGE_RETURN:${exchangeToInspect.id}`}
+              contextType="EXCHANGE_RETURN"
+              contextId={exchangeToInspect.id}
+              conditionRequired
+              onProgress={handleExchangeReturnScanProgress}
+            />
             <div className="space-y-2">
-              {exchangeInspectionItems.map((item, index) => (
+              {exchangeInspectionItems.map((item) => (
                 <div key={`${item.productId}-${item.size}-${item.color}`} className="flex items-center justify-between gap-3 rounded-xl border border-[#dedbd3] p-3 text-xs">
                   <span className="font-semibold text-[#171717]">{item.quantity} × {item.name} ({item.size}/{item.color})</span>
-                  <select
-                    value={item.condition}
-                    onChange={(event) => setExchangeInspectionItems((current) =>
-                      current.map((entry, itemIndex) => itemIndex === index ? { ...entry, condition: event.target.value } : entry)
-                    )}
-                    className="rounded-lg border border-[#dedbd3] bg-white p-2"
-                  >
-                    <option value="GOOD">Good · restock</option>
-                    <option value="DAMAGED">Damaged · record discrepancy</option>
-                  </select>
+                  <span className={`font-bold ${item.condition === "GOOD" ? "text-emerald-700" : "text-rose-700"}`}>{item.condition === "GOOD" ? "Good · restock" : "Damaged · record discrepancy"}</span>
                 </div>
               ))}
             </div>
@@ -1856,7 +1872,7 @@ const DistributorSelfDelivery = () => {
             />
             <div className="flex justify-end gap-2 border-t border-[#dedbd3] pt-3">
               <button type="button" onClick={() => setExchangeToInspect(null)} className="rounded-lg border border-[#dedbd3] px-3 py-2 text-xs text-[#575757]">Cancel</button>
-              <button type="submit" disabled={submittingExchange} className="rounded-lg bg-indigo-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-50">
+              <button type="submit" disabled={submittingExchange || !scanProgressByContext[`EXCHANGE_RETURN:${exchangeToInspect.id}`]?.complete} className="rounded-lg bg-indigo-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-50">
                 {submittingExchange ? "Processing..." : "Confirm receipt & inspection"}
               </button>
             </div>
@@ -1925,7 +1941,6 @@ const DistributorSelfDelivery = () => {
                 type="button"
                 onClick={() => {
                   setReturnOrder(null);
-                  setReturnQrScannerOpen(false);
                 }}
                 className="text-[#575757] p-1"
               >
@@ -1975,30 +1990,13 @@ const DistributorSelfDelivery = () => {
               </div>
 
               <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
-                <div className="flex flex-wrap items-end justify-between gap-3">
-                  <label className="block font-bold text-emerald-950">
-                    Condition for next scanned item
-                    <select
-                      value={returnScanCondition}
-                      onChange={(event) => setReturnScanCondition(event.target.value)}
-                      className="mt-1 block w-full rounded-lg border border-emerald-200 bg-white p-2 text-xs"
-                    >
-                      <option value="GOOD">Good — restock</option>
-                      <option value="DAMAGED">Damaged / defective — quarantine</option>
-                    </select>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setReturnQrScannerOpen(true)}
-                    className="inline-flex items-center gap-2 rounded-lg bg-emerald-800 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-900"
-                  >
-                    <Printer className="h-4 w-4" />
-                    Scan returned item QR
-                  </button>
-                </div>
-                <p className="mt-2 text-[10px] text-emerald-900">
-                  Each scan records one unit. Change the condition before scanning mixed good and defective units; move a label out of view between scans.
-                </p>
+                <OrderBoundScanPanel
+                  key={`CUSTOMER_RETURN:${returnRequestId}`}
+                  contextType="CUSTOMER_RETURN"
+                  contextId={returnRequestId}
+                  conditionRequired
+                  onProgress={handleReturnScanProgress}
+                />
               </div>
 
               <div>
@@ -2011,39 +2009,8 @@ const DistributorSelfDelivery = () => {
                           {item.name} ({item.size}/{item.color})
                         </span>
                         <span className="text-[11px] text-[#575757]">
-                          {item.condition === "GOOD" ? "Good / restock" : "Damaged / quarantine"} · Approved: {item.maxQuantity}
+                          {item.condition === "GOOD" ? "Good / restock" : "Damaged / quarantine"} · Scanned: {item.quantity}
                         </span>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <div className="w-24">
-                          <label className="block text-[10px] text-[#575757]">Qty received</label>
-                          <input
-                            type="number"
-                            min="0"
-                            max={Math.max(0, item.maxQuantity - returnItems
-                              .filter((other, otherIndex) => otherIndex !== idx &&
-                                other.productId === item.productId &&
-                                other.size === item.size &&
-                                other.color === item.color)
-                              .reduce((sum, other) => sum + Number(other.quantity || 0), 0))}
-                            value={item.quantity}
-                            onChange={(e) => updateReturnItem(idx, "quantity", e.target.value)}
-                            className="w-full p-1.5 border border-[#dedbd3] rounded-lg text-center font-bold bg-[#ffffff]"
-                          />
-                        </div>
-
-                        <div className="flex-1">
-                          <label className="block text-[10px] text-[#575757]">QA Decision</label>
-                          <select
-                            value={item.condition}
-                            onChange={(e) => updateReturnItem(idx, "condition", e.target.value)}
-                            className="w-full p-1.5 border border-[#dedbd3] rounded-lg bg-[#ffffff] font-semibold"
-                          >
-                            <option value="GOOD">Good Condition (Restock)</option>
-                            <option value="DAMAGED">Damaged / Defect (Write-off)</option>
-                          </select>
-                        </div>
                       </div>
                     </div>
                   ))}
@@ -2094,7 +2061,6 @@ const DistributorSelfDelivery = () => {
                   type="button"
                   onClick={() => {
                     setReturnOrder(null);
-                    setReturnQrScannerOpen(false);
                     setReturnEvidenceFile(null);
                   }}
                   className="px-3.5 py-1.5 border border-[#dedbd3] rounded-lg text-[#575757]"
@@ -2103,7 +2069,7 @@ const DistributorSelfDelivery = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={submittingReturn}
+                  disabled={submittingReturn || !scanProgressByContext[`CUSTOMER_RETURN:${returnRequestId}`]?.complete}
                   className="px-4 py-1.5 bg-[#171717] text-white font-bold rounded-lg hover:bg-[#262626] transition-colors disabled:opacity-50"
                 >
                   {submittingReturn ? "Processing..." : "Process Return & Restock"}
@@ -2112,16 +2078,6 @@ const DistributorSelfDelivery = () => {
             </form>
           </div>
         </div>
-      )}
-
-      {returnQrScannerOpen && (
-        <React.Suspense fallback={<div className="fixed inset-0 z-[80] grid place-items-center bg-black/70 text-sm text-white">Opening camera scanner...</div>}>
-          <QRCodeScannerModal
-            title="Scan returned product QR"
-            onScan={handleScannedReturnCode}
-            onClose={() => setReturnQrScannerOpen(false)}
-          />
-        </React.Suspense>
       )}
 
     </div>

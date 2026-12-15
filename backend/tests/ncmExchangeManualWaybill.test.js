@@ -23,6 +23,8 @@ test("manual exchange waybills are label-verified before registration", async ()
     priceDifferenceCodAmount: 20,
     ncmReturnOrderId: null,
     ncmReplacementOrderId: null,
+    items: [{ productId: "product-1", size: "S", color: "Red", quantity: 1 }],
+    replacementItems: [{ productId: "product-1", size: "M", color: "Blue", quantity: 1 }],
     ncmSubmissionAttemptedAt: new Date("2026-12-01T00:00:00.000Z"),
     updatedAt: new Date("2026-12-01T00:00:00.000Z"),
     order: {
@@ -70,7 +72,7 @@ test("manual exchange waybills are label-verified before registration", async ()
   const transactionClient = {
     orderExchangeRequest: {
       findUnique: async () => ({ ...request }),
-      findFirst: async () => null,
+      findFirst: async ({ where }) => where.id === request.id ? { ...request } : null,
       updateMany: async ({ where, data }) => {
         if (request.status !== where.status) return { count: 0 };
         Object.assign(request, data);
@@ -82,6 +84,33 @@ test("manual exchange waybills are label-verified before registration", async ()
       },
     },
     customerReturn: { findFirst: async () => null },
+    inventorySku: {
+      findMany: async () => [{
+        id: "replacement-sku",
+        productId: "product-1",
+        size: "M",
+        color: "Blue",
+        sizeKey: "m",
+        colorKey: "blue",
+        isActive: true,
+        product: { name: "Shirt" },
+      }],
+    },
+    warehouseScanEvent: {
+      findMany: async ({ where }) => where.referenceType === "EXCHANGE_REPLACEMENT" &&
+        where.referenceId === request.id &&
+        where.distributorId === "original-distributor" &&
+        where.operation.in.includes("PACK")
+        ? [{
+          id: "replacement-scan-1",
+          inventorySkuId: "replacement-sku",
+          operation: "PACK",
+          quantity: 1,
+          matched: true,
+          details: {},
+        }]
+        : [],
+    },
     stockTransferShipment: { findFirst: async () => null },
     deliveryOrder: { findFirst: async () => null },
     returnExchangeNcmAttempt: {
