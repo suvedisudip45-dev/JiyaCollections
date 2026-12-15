@@ -24,11 +24,15 @@ import {
   Square,
   Sparkles,
   RefreshCw,
+  Camera,
+  Trash2,
 } from "lucide-react";
 import { useManufacturer } from "../context/ManufacturerContext";
 import StatusBadge from "../components/StatusBadge";
 import FulfillmentProgressStepper from "../components/FulfillmentProgressStepper";
 import FulfillmentChecklistModal from "../components/FulfillmentChecklistModal";
+
+const QRCodeScannerModal = React.lazy(() => import("../components/QRCodeScannerModal"));
 
 const parseBoolean = (value) => {
   if (typeof value === "boolean") return value;
@@ -73,6 +77,11 @@ const OrderDetail = () => {
   const [giftOptions, setGiftOptions] = useState(null);
   const [giftOptionsLoading, setGiftOptionsLoading] = useState(false);
   const [giftOptionsError, setGiftOptionsError] = useState("");
+  const [orderScanProgress, setOrderScanProgress] = useState(null);
+  const [orderScanError, setOrderScanError] = useState("");
+  const [orderScanCode, setOrderScanCode] = useState("");
+  const [orderScanBusy, setOrderScanBusy] = useState(false);
+  const [orderQrScannerOpen, setOrderQrScannerOpen] = useState(false);
 
   // Pre-Dispatch Packaging Checklist State
   const [checklist, setChecklist] = useState({
@@ -92,6 +101,16 @@ const OrderDetail = () => {
     marketingCardId: "",
     qualityCheck: false,
   });
+
+  const fetchOrderScanProgress = useCallback(async (assignmentId) => {
+    const response = await axios.get(
+      `${backendUrl}/api/distributor/warehouse/order-scans/ORDER_PICK/${encodeURIComponent(assignmentId)}`,
+      { headers: { token } },
+    );
+    setOrderScanProgress(response.data.progress);
+    setOrderScanError("");
+    return response.data.progress;
+  }, [backendUrl, token]);
 
   const fetchAssignment = useCallback(async (silent = false) => {
     if (!token) return;
@@ -118,6 +137,21 @@ const OrderDetail = () => {
           const itemsList = Array.isArray(order?.items) ? order.items : [];
           const fallbackItem = itemsList[0] || null;
           setAssignment(found);
+          if (
+            isDistributor &&
+            order?.orderType !== "DIRECT_DISTRIBUTOR" &&
+            ["letter_ready", "checklist_complete", "packed", "package_details_complete"].includes(String(found.status || "").toLowerCase())
+          ) {
+            try {
+              await fetchOrderScanProgress(found.id);
+            } catch (scanError) {
+              setOrderScanProgress(null);
+              setOrderScanError(scanError.response?.data?.message || "Could not load required QR scan progress.");
+            }
+          } else {
+            setOrderScanProgress(null);
+            setOrderScanError("");
+          }
           setPackageWeight(notes.packageWeight || found.packageWeight || "");
           setPackageDimensions(notes.packageDimensions || found.packageDimensions || "");
           setPackagingNotes(notes.packagingNotes || found.packagingNotes || "");
@@ -173,7 +207,7 @@ const OrderDetail = () => {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [id, token, backendUrl, navigate, isDistributor]);
+  }, [id, token, backendUrl, navigate, isDistributor, fetchOrderScanProgress]);
 
   const fetchStoryLetterStatus = useCallback(async () => {
     if (!isDistributor || !lettersEnabled) {
@@ -350,6 +384,70 @@ const OrderDetail = () => {
     } finally {
       setActionLoading(false);
     }
+  };
+
+  const handleOrderPickScan = async (scanCode) => {
+    const code = String(scanCode || "").trim();
+    if (!code || !assignment || orderScanBusy) return;
+    setOrderScanBusy(true);
+    try {
+      const response = await axios.post(
+        `${backendUrl}/api/distributor/warehouse/order-scans`,
+        {
+          action: "SCAN",
+          contextType: "ORDER_PICK",
+          contextId: assignment.id,
+          scanCode: code,
+          idempotencyKey: globalThis.crypto?.randomUUID?.() || `pick-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+        },
+        { headers: { token } },
+      );
+      setOrderScanProgress(response.data.progress);
+      setOrderScanError("");
+      setOrderScanCode("");
+      toast.success(`${response.data.progress.scannedQuantity}/${response.data.progress.expectedQuantity} order units scanned.`);
+    } catch (error) {
+      const message = error.response?.data?.message || "Could not record this order item scan.";
+      setOrderScanError(message);
+      toast.error(message);
+    } finally {
+      setOrderScanBusy(false);
+    }
+  };
+
+  const handleUndoOrderPickScan = async (scanId) => {
+    if (!assignment || orderScanBusy) return;
+    setOrderScanBusy(true);
+    try {
+      const response = await axios.post(
+        `${backendUrl}/api/distributor/warehouse/order-scans`,
+        {
+          action: "UNDO",
+          contextType: "ORDER_PICK",
+          contextId: assignment.id,
+          scanId,
+        },
+        { headers: { token } },
+      );
+      setOrderScanProgress(response.data.progress);
+      setOrderScanError("");
+    } catch (error) {
+      const message = error.response?.data?.message || "Could not remove this scan.";
+      setOrderScanError(message);
+      toast.error(message);
+    } finally {
+      setOrderScanBusy(false);
+    }
+  };
+
+  const openFinalChecklist = () => {
+    if (isDistributor && !orderScanProgress?.complete) {
+      toast.warning("Scan every required order unit before opening the final packing checklist.");
+      return;
+    }
+    setGiftOptions(null);
+    fetchGiftOptions();
+    setChecklistModalOpen(true);
   };
 
   const handleMarkReadyForPickup = async () => {
@@ -695,10 +793,7 @@ const OrderDetail = () => {
       return handleStatusChange("letter_ready", { packagingChecklist: letterChecklist });
     }
     if (workflowStatus === "letter_ready") {
-      setGiftOptions(null);
-      fetchGiftOptions();
-      setChecklistModalOpen(true);
-      return;
+      return openFinalChecklist();
     }
     if (workflowStatus === "checklist_complete") return handleStatusChange("packed");
     if (workflowStatus === "packed") return handleStatusChange("package_details_complete");
@@ -711,6 +806,10 @@ const OrderDetail = () => {
   };
 
   const handleChecklistConfirm = async (confirmedChecklist) => {
+    if (isDistributor && !orderScanProgress?.complete) {
+      toast.warning("Scan every required order unit before confirming packing.");
+      return;
+    }
     const {
       paperBillRequested,
       paperBillNumber,
@@ -783,7 +882,67 @@ const OrderDetail = () => {
             <span className="mt-1 block text-[10px] font-normal text-rose-700">{isDistributor ? "Use this only when your hub cannot accept or fulfill the order." : "Use this only when your hub cannot produce or accept the order."}</span>
           </button>
         )}
-        {workflowStatus === "letter_ready" && <button type="button" onClick={() => setChecklistModalOpen(true)} className="w-full rounded-2xl border border-indigo-200 bg-indigo-50 px-4 py-4 text-left text-xs font-semibold text-indigo-950 transition hover:border-indigo-300 hover:bg-indigo-100">Open the final checklist to verify every required item before packing.</button>}
+        {workflowStatus === "letter_ready" && isDistributor && order?.orderType !== "DIRECT_DISTRIBUTOR" && (
+          <section className="space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-black text-emerald-950">Scan online order items while picking</h2>
+                <p className="mt-1 text-[11px] text-emerald-900">Only this order&apos;s SKU variants and remaining quantities are accepted. Scanning records pick progress; it does not change stock or order status.</p>
+              </div>
+              <strong className="rounded-full bg-white px-3 py-1 text-xs text-emerald-900">
+                {orderScanProgress?.scannedQuantity || 0}/{orderScanProgress?.expectedQuantity || 0} units
+              </strong>
+            </div>
+            {orderScanError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-800">{orderScanError}</p>}
+            {!orderScanProgress && !orderScanError && <p className="text-xs text-slate-600">Loading order scan requirements…</p>}
+            {orderScanProgress && (
+              <>
+                <div className="space-y-1">
+                  {orderScanProgress.lines.map((line) => (
+                    <p key={line.inventorySkuId} className="flex justify-between gap-3 rounded-lg bg-white px-3 py-2 text-[11px] text-slate-700">
+                      <span>{line.productName} · {line.size}/{line.color}</span>
+                      <strong>{line.scannedQuantity}/{line.expectedQuantity}</strong>
+                    </p>
+                  ))}
+                </div>
+                <form onSubmit={(event) => {
+                  event.preventDefault();
+                  handleOrderPickScan(orderScanCode);
+                }} className="flex flex-wrap gap-2">
+                  <input
+                    value={orderScanCode}
+                    onChange={(event) => setOrderScanCode(event.target.value)}
+                    disabled={orderScanBusy || orderScanProgress.complete}
+                    placeholder="Scan QR or type/paste a SKU code"
+                    className="min-w-0 flex-1 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs disabled:opacity-60"
+                  />
+                  <button type="submit" disabled={orderScanBusy || orderScanProgress.complete || !orderScanCode.trim()} className="rounded-lg bg-emerald-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
+                    {orderScanBusy ? "Recording…" : "Record scan"}
+                  </button>
+                  <button type="button" onClick={() => setOrderQrScannerOpen(true)} disabled={orderScanBusy || orderScanProgress.complete} className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-2 text-xs font-bold text-emerald-900 disabled:opacity-50">
+                    <Camera className="h-4 w-4" /> Camera
+                  </button>
+                </form>
+                {orderScanProgress.scans.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {orderScanProgress.scans.map((scan) => {
+                      const line = orderScanProgress.lines.find((item) => item.inventorySkuId === scan.inventorySkuId);
+                      return (
+                        <button key={scan.id} type="button" onClick={() => handleUndoOrderPickScan(scan.id)} disabled={orderScanBusy} className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-1 text-[10px] text-slate-700 disabled:opacity-50" title="Remove accidental scan">
+                          {line?.size}/{line?.color} <Trash2 className="h-3 w-3 text-rose-600" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            )}
+            <button type="button" onClick={openFinalChecklist} disabled={!orderScanProgress?.complete || actionLoading} className="rounded-lg bg-indigo-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
+              Open final packing checklist
+            </button>
+          </section>
+        )}
+        {workflowStatus === "letter_ready" && (!isDistributor || order?.orderType === "DIRECT_DISTRIBUTOR") && <button type="button" onClick={() => setChecklistModalOpen(true)} className="w-full rounded-2xl border border-indigo-200 bg-indigo-50 px-4 py-4 text-left text-xs font-semibold text-indigo-950 transition hover:border-indigo-300 hover:bg-indigo-100">Open the final checklist to verify every required item before packing.</button>}
         {workflowStatus === "package_details_complete" && isDistributor && (
           <div className="space-y-2.5">
             <p className="text-sm font-semibold text-slate-900">Delivery method</p>
@@ -1732,6 +1891,15 @@ const OrderDetail = () => {
         allowMarketingCardRefresh={!isDispatchLocked}
         platformFeatures={{ loyaltyEnabled, marketingCardsEnabled, lettersEnabled }}
       />
+      {orderQrScannerOpen && (
+        <React.Suspense fallback={<div className="fixed inset-0 z-[80] grid place-items-center bg-black/70 text-sm text-white">Opening camera scanner...</div>}>
+          <QRCodeScannerModal
+            title="Scan order item QR labels"
+            onScan={handleOrderPickScan}
+            onClose={() => setOrderQrScannerOpen(false)}
+          />
+        </React.Suspense>
+      )}
     </div>
   );
 };

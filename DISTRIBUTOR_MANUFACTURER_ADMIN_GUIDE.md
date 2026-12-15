@@ -96,7 +96,30 @@ hub sales with the seven-day default so later setting changes do not rewrite
 their return deadline. An accepted hub return credits the company receivable
 from the distributor and reverses the remaining counter-sale and stock-transfer
 compensation for that sale in full; the distributor refunds the customer, with
-no separate company reimbursement.
+no separate company reimbursement. Hub Visit returns and exchanges are routed
+to the selling distributor, validated against the original order assignment;
+Admin-created exchanges can retain guest walk-in contact details without a
+customer account.
+
+The distributor's Direct Hub Orders page records only platform-owned SKU sales;
+unrelated merchandise sold by the partner shop remains outside this system.
+Walk-in sales require full cash, QR, or card payment at the counter, with a
+transaction reference for QR/card. The tender is recorded as a
+`HUB_SALE_CUSTOMER_TENDER` event and appears in a Kathmandu-local daily shop
+summary. It is customer-payment evidence held by the shop, not proof that the
+shop has remitted funds to the company; company receivables remain open until
+remittance is separately submitted and verified. Existing ledger-backed
+returns restock good units in sellable hub inventory, where they can serve
+later online allocations or counter sales, and keep damaged units quarantined
+with discrepancy records. Online order pick/pack requires scans of the exact
+order variants and quantities before the final packing checklist. Approved
+customer returns, NCM returns after confirmed warehouse receipt, and exchange
+returns are scanned against their approved request; the good/damaged choice
+for each scan must match the submitted inspection quantities. Exchange
+replacement units are scanned before distributor dispatch or NCM submission.
+Scans only record verification progress; existing confirmation paths remain
+the only operations that move stock or post refund/accounting effects. The QR
+contains a variant SKU, not a unique per-garment serial.
 
 The Inventory section supports a separate distributor-stock-return
 authorization workflow. `GET /:id/stock-returns` lists requests;
@@ -406,6 +429,11 @@ inventory changes continue to use their separately protected operations.
   `DistributorLocation`; admins can manage additional service districts in the
   Service-area coverage tab. Admin review controls activation. Status values
   include `PENDING_APPROVAL`, `ACTIVE`, `SUSPENDED`, and `REJECTED`.
+  Linked distributor accounts also appear under Admin Portal users. The
+  activate/suspend action uses the same application-review transition and
+  permission checks; pending applications remain subject to the approval
+  workflow, and suspending a dual-role account removes only its Distributor
+  workspace access.
   An approved `ACTIVE` status controls distributor workspace access; `isActive`
   controls whether the distributor is currently available for order allocation.
   Going offline therefore does not block the distributor from signing in or
@@ -651,6 +679,10 @@ Approval recognizes input VAT only when the supplier and buyer VAT checks pass;
 rejection retains the gross purchase cost and releases the stock without an
 input-VAT claim. Admin updates product description, price, and other selling
 details separately in Product Catalog.
+Each recent purchase record in Admin Hub Goods can print one QR label per
+purchased unit, including stock pending VAT review. The QR encodes the existing
+inventory SKU ID and the label shows the product title, size, and color. Printing
+does not change stock or release VAT-held inventory.
 Purchasing an unpublished product is allowed, but it cannot be requested for
 transfer until it is published. Invoice references are checked against prior
 Admin goods and gift purchases regardless of their VAT-review status.
@@ -908,6 +940,11 @@ transfer flow:
    `InventoryLedgerEntry`, SKU/cost-layer, and legacy inventory records. The
    legacy `POST /api/manufacturer-production/requests/:id/complete` route
    submits for this same Admin acceptance; it does not complete receipt itself.
+   After acceptance, the manufacturer can print QR labels from its Production
+   page. Each accepted good unit gets a printed copy of its variant's QR; the
+   label also shows product title, size, and color. All units of the same
+   product/size/color share one SKU QR value. Damaged production units do not
+   receive sellable-stock labels.
 5. For local/manual transfer dispatch, a positive freight charge is recorded
    as a manufacturer logistics expense and payable. NCM booking remains a
    separate carrier flow. Manufacturer finance is available from
@@ -1047,6 +1084,7 @@ Relevant endpoints:
 | `GET /api/distributor/paper-bills/allocations` | Distributor | `distributor:profile_read` | List this distributor's pending and active physical bill ranges. |
 | `POST /api/distributor/paper-bills/allocations/:id/accept` | Distributor | `distributor:profile_read` | Confirm physical receipt of an assigned range; the range becomes active for billing. |
 | `GET /manufacturer-production/requests` | Manufacturer | `manufacturer:production_manage` | List own production requests. |
+| `GET /manufacturer-production/requests/:id/qr-labels` | Manufacturer | `manufacturer:production_manage` | Return per-variant label data only for an Admin-accepted production order, using accepted good counts and the existing SKU ID. |
 | `POST /manufacturer-production/requests/:id/start` | Manufacturer | `manufacturer:production_manage` | Start approved request. |
 | `POST /manufacturer-production/requests/:id/complete` | Manufacturer | `manufacturer:production_manage` | Submit post-production counts for Admin acceptance; no stock receipt is recorded yet. |
 | `GET /manufacturer-production/admin/requests` | Admin | `manufacturer:production_admin` | Review queue. |

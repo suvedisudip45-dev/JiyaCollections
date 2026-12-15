@@ -10,7 +10,7 @@ import {
   listManufacturerCustomerReturns,
   markCustomerReturnRefunded,
   reconcileCustomerReturnNcmStatus,
-  retryNcmCustomerReturn,
+  registerCustomerReturnNcmWaybills,
   resolveCustomerReturnException,
   resolveUnknownCustomerReturn,
 } from "../services/customerReturnWorkflowService.js";
@@ -157,7 +157,7 @@ export const adminDecideReturnRequest = async (req, res) => {
       actorContext: actorContextFromRequest(req),
       decision: req.body.decision,
       reason: req.body.reason,
-      handoffMethod: req.body.ncmHandoffMethod,
+      refundPayer: req.body.refundPayer,
     });
     return res.json({ success: true, returnRecord });
   } catch (error) {
@@ -165,13 +165,14 @@ export const adminDecideReturnRequest = async (req, res) => {
   }
 };
 
-export const adminRetryCustomerReturnNcm = async (req, res) => {
+export const adminRegisterCustomerReturnNcmWaybills = async (req, res) => {
   try {
-    const returnRecord = await retryNcmCustomerReturn({
+    const returnRecord = await registerCustomerReturnNcmWaybills({
       returnId: req.params.id,
       adminId: req.adminId,
+      pickupOrderId: req.body.pickupOrderId,
+      dropoffOrderId: req.body.dropoffOrderId,
       reason: req.body.reason,
-      handoffMethod: req.body.ncmHandoffMethod,
     });
     return res.json({ success: true, returnRecord });
   } catch (error) {

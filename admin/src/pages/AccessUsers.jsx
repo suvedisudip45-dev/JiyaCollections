@@ -12,6 +12,7 @@ const PORTALS = [
   { key: "ADMIN", path: "admin", label: "Admin", read: "access:admin_users_read", update: "access:admin_users_update", deactivate: "access:admin_users_deactivate" },
   { key: "MARKETING_PARTNER", path: "marketing-partners", label: "Marketing partners", read: "access:marketing_users_read", update: "access:marketing_users_update", deactivate: "access:marketing_users_deactivate" },
   { key: "MANUFACTURER", path: "manufacturers", label: "Manufacturers", read: "access:manufacturer_users_read", update: "access:manufacturer_users_update", deactivate: "access:manufacturer_users_deactivate" },
+  { key: "DISTRIBUTOR", path: "distributors", label: "Distributors", read: "distributor:admin_list", update: null, deactivate: "distributor:admin_review" },
   { key: "CUSTOMER", path: "customers", label: "Customers", read: "access:customer_users_read", update: "access:customer_users_update", deactivate: "access:customer_users_deactivate" },
 ];
 
@@ -118,6 +119,33 @@ const AccessUsers = ({ token }) => {
       setLoading(true);
       setError("");
       try {
+        if (portal.key === "DISTRIBUTOR") {
+          const response = await axios.get(`${backendUrl}/api/distributor/admin/applications`, {
+            params: { search, page, limit: 10, linkedAccountsOnly: true },
+            headers: { token },
+          });
+          if (current && response.data.success) {
+            setUsers((response.data.applications || []).map((distributor) => ({
+              id: distributor.id,
+              accountId: distributor.accountId,
+              portal: "DISTRIBUTOR",
+              displayName: distributor.name || distributor.account?.email || "Distributor",
+              email: distributor.account?.email || "",
+              contactNumber: distributor.phone || distributor.account?.phone || "",
+              status: distributor.status === "SUSPENDED" ? "INACTIVE" : distributor.status,
+              distributorStatus: distributor.status,
+              lastLoginAt: distributor.account?.lastLoginAt || null,
+              createdAt: distributor.createdAt,
+            })));
+            setPagination({
+              page: response.data.page,
+              limit: response.data.limit,
+              total: response.data.total,
+              totalPages: Math.ceil(response.data.total / response.data.limit),
+            });
+          }
+          return;
+        }
         const response = await axios.get(`${backendUrl}/api/admin/access/users/${portal.path}`, {
           params: { search, page, limit: 10 },
           headers: { token },
@@ -178,6 +206,11 @@ const AccessUsers = ({ token }) => {
   };
 
   const openDetails = async (user) => {
+    if (portal.key === "DISTRIBUTOR") {
+      setDetail(user);
+      setDialog({ type: "detail", user });
+      return;
+    }
     try {
       const response = await axios.get(`${backendUrl}/api/admin/access/users/${portal.path}/${user.id}`, { headers: { token } });
       setDetail(response.data.user);
@@ -243,10 +276,20 @@ const AccessUsers = ({ token }) => {
   const toggleStatus = async (user) => {
     const active = user.status !== "ACTIVE";
     const action = active ? "activate" : "deactivate";
-    if (!window.confirm(`${action === "deactivate" ? "Deactivate" : "Activate"} ${user.displayName}? ${active ? "They will be able to sign in again." : "Their active sessions will be revoked."}`)) return;
+    const confirmation = portal.key === "DISTRIBUTOR"
+      ? `${active ? "Activate" : "Suspend"} the distributor workspace for ${user.displayName}?`
+      : `${action === "deactivate" ? "Deactivate" : "Activate"} ${user.displayName}? ${active ? "They will be able to sign in again." : "Their active sessions will be revoked."}`;
+    if (!window.confirm(confirmation)) return;
     try {
-      await axios.patch(`${backendUrl}/api/admin/access/users/${portal.path}/${user.id}/status`, { active }, { headers: { token } });
-      toast.success(`Account ${active ? "activated" : "deactivated"}.`);
+      if (portal.key === "DISTRIBUTOR") {
+        await axios.patch(`${backendUrl}/api/distributor/admin/applications/${user.id}/review`, {
+          status: active ? "ACTIVE" : "SUSPENDED",
+        }, { headers: { token } });
+        toast.success(`Distributor workspace ${active ? "activated" : "suspended"}.`);
+      } else {
+        await axios.patch(`${backendUrl}/api/admin/access/users/${portal.path}/${user.id}/status`, { active }, { headers: { token } });
+        toast.success(`Account ${active ? "activated" : "deactivated"}.`);
+      }
       setRefreshKey((value) => value + 1);
     } catch (requestError) {
       toast.error(errorMessage(requestError, "Account status could not be changed."));
@@ -259,7 +302,9 @@ const AccessUsers = ({ token }) => {
       : [...current, roleId]);
   };
 
-  const isSelf = (user) => isAdminPortal && user.id === actorAccountId;
+  const isSelf = (user) => isAdminPortal
+    ? user.id === actorAccountId
+    : portal.key === "DISTRIBUTOR" && user.accountId === actorAccountId;
 
   if (!readablePortals.length) {
     return <div className="rounded-lg border border-amber-200 bg-amber-50 p-5 text-sm text-amber-900">You do not have permission to view portal accounts.</div>;
@@ -341,7 +386,7 @@ const AccessUsers = ({ token }) => {
                       <button type="button" title="View details" aria-label={`View ${user.displayName}`} onClick={() => openDetails(user)} className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><Eye size={16} /></button>
                       {can(portal.update) && (!isAdminPortal || isPrimaryAdmin) && !isSelf(user) && <button type="button" title="Edit account" aria-label={`Edit ${user.displayName}`} onClick={() => openEdit(user)} className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><Pencil size={16} /></button>}
                       {mayAssignRoles && !isSelf(user) && !user.isPrimaryAdmin && <button type="button" title="Assign Admin roles" aria-label={`Assign roles to ${user.displayName}`} onClick={() => openRoles(user)} className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"><ShieldCheck size={16} /></button>}
-                      {can(portal.deactivate) && (!isAdminPortal || isPrimaryAdmin) && !isSelf(user) && !(isAdminPortal && user.isPrimaryAdmin) && ["ACTIVE", "INACTIVE"].includes(user.status) && <button type="button" title={user.status === "ACTIVE" ? "Deactivate account" : "Activate account"} aria-label={`${user.status === "ACTIVE" ? "Deactivate" : "Activate"} ${user.displayName}`} onClick={() => toggleStatus(user)} className={`rounded-md p-2 ${user.status === "ACTIVE" ? "text-slate-500 hover:bg-red-50 hover:text-red-700" : "text-emerald-700 hover:bg-emerald-50"}`}>
+                      {can(portal.deactivate) && (!isAdminPortal || isPrimaryAdmin) && !isSelf(user) && !(isAdminPortal && user.isPrimaryAdmin) && ["ACTIVE", "INACTIVE"].includes(user.status) && <button type="button" title={user.status === "ACTIVE" ? (portal.key === "DISTRIBUTOR" ? "Suspend distributor workspace" : "Deactivate account") : (portal.key === "DISTRIBUTOR" ? "Activate distributor workspace" : "Activate account")} aria-label={`${user.status === "ACTIVE" ? (portal.key === "DISTRIBUTOR" ? "Suspend" : "Deactivate") : "Activate"} ${user.displayName}`} onClick={() => toggleStatus(user)} className={`rounded-md p-2 ${user.status === "ACTIVE" ? "text-slate-500 hover:bg-red-50 hover:text-red-700" : "text-emerald-700 hover:bg-emerald-50"}`}>
                         {user.status === "ACTIVE" ? <UserRoundX size={16} /> : <UserRoundCog size={16} />}
                       </button>}
                     </div>

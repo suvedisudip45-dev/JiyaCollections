@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { prisma } from "../config/db.js";
 import { allocateExchangeSettlementOverride } from "../services/exchangeCustomerSettlement.js";
 import {
   calculateAdjustedReturnRefund,
+  updateCustomerReturnApprovedRefund,
   validateExchangeSettlementAmount,
 } from "../services/returnExchangeAdminAmountService.js";
 
@@ -54,6 +56,54 @@ test("return refund adjustments reject amounts above returned value and exchange
     }),
     { code: "EXCHANGE_CONVERTED_RETURN_ADJUSTMENT_REQUIRED" },
   );
+});
+
+test("NCM refund amount cannot be changed after successful pickup status", async (t) => {
+  let updateAttempted = false;
+  const current = {
+    id: "return-ncm-adjusted",
+    approvedAt: new Date(),
+    approvedRefundAmount: "1700.00",
+    totalRefundAmount: 1850,
+    refundStatus: "PENDING",
+    refundPayer: "NCM",
+    ncmReturnPickupOrderId: 3001,
+    lifecycleStatus: "NCM_RETURN_INITIATED",
+    refundPolicySnapshot: {
+      returnedProductValue: "1850.00",
+      vatRatePercent: "13.00",
+    },
+  };
+  const originalTransaction = prisma.$transaction;
+  prisma.$transaction = async (callback) => callback({
+    customerReturn: {
+      findUnique: async () => current,
+      updateMany: async () => {
+        updateAttempted = true;
+        return { count: 1 };
+      },
+    },
+    accountPayable: { findFirst: async () => null },
+    distributorCashEvent: { findFirst: async () => null },
+    journalEntry: { findFirst: async () => null },
+    ncmStatusHistory: {
+      findFirst: async () => ({ status: "Pickup Complete", event: null }),
+    },
+  });
+  t.after(() => {
+    prisma.$transaction = originalTransaction;
+  });
+
+  await assert.rejects(
+    updateCustomerReturnApprovedRefund({
+      returnId: current.id,
+      amount: "1600.00",
+      reason: "NCM amount correction",
+      adminId: "admin-1",
+    }),
+    { code: "RETURN_REFUND_ADJUSTMENT_LOCKED" },
+  );
+  assert.equal(updateAttempted, false);
 });
 
 test("exchange settlement adjustments preserve the approved signed bounds", () => {

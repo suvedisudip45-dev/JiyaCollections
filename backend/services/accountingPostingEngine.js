@@ -2429,6 +2429,8 @@ export const buildCustomerReturnAccountingLines = ({
   restockedInventoryCost,
   damagedInventoryCost,
   customerRefundPayableAmount = totalRefund,
+  ncmReturnPickupCodCharge = null,
+  ncmPartyId = null,
   customerReceivableAmount = 0,
   distributorRefundPayableAmount = 0,
   distributorCollectionReceivableAmount = 0,
@@ -2437,7 +2439,30 @@ export const buildCustomerReturnAccountingLines = ({
   distributorName = "",
 }) => {
   const netReturn = Number((totalRefund - vat).toFixed(2));
-  const creditAccount = isPayable ? "2110" : refundMethod === "BANK_TRANSFER" ? "1120" : refundMethod === "CASH" ? "1110" : "2140";
+  const creditAccount = isPayable
+    ? "2110"
+    : refundMethod === "BANK_TRANSFER"
+      ? "1120"
+      : refundMethod === "CASH"
+        ? "1110"
+        : refundMethod === "NCM"
+          ? "1170"
+          : "2140";
+  const isNcmRefund = refundMethod === "NCM";
+  const refundAmountDecimal = new Prisma.Decimal(String(totalRefund))
+    .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  const ncmExpectedRefund = isNcmRefund
+    ? (ncmReturnPickupCodCharge === null || ncmReturnPickupCodCharge === undefined
+      ? refundAmountDecimal
+      : new Prisma.Decimal(String(ncmReturnPickupCodCharge)).abs()
+        .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP))
+    : new Prisma.Decimal(0);
+  if (!ncmExpectedRefund.isFinite() || ncmExpectedRefund.isNegative()) {
+    throw new Error("NCM pickup COD must be a valid amount for return accounting.");
+  }
+  const ncmRefundVariance = isNcmRefund
+    ? refundAmountDecimal.minus(ncmExpectedRefund).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
+    : new Prisma.Decimal(0);
   const lines = [
     {
       accountCode: "4500",
@@ -2452,7 +2477,28 @@ export const buildCustomerReturnAccountingLines = ({
       credit: 0,
       description: `Output VAT adjustment for RMA #${returnId ? returnId.slice(-6) : ""}`,
     },
-    ...(Number(customerRefundPayableAmount) > 0 ? [{
+    ...(isNcmRefund && ncmExpectedRefund.greaterThan(0) ? [{
+      mappingKey: "NCM_COD_RECEIVABLE",
+      debit: 0,
+      credit: ncmExpectedRefund,
+      description: `NCM pickup-waybill refund amount for RMA #${returnId ? returnId.slice(-6) : ""}`,
+      accountingPartyId: ncmPartyId,
+    }] : []),
+    ...(isNcmRefund && ncmRefundVariance.isNegative() ? [{
+      mappingKey: "NCM_COD_RECEIVABLE",
+      debit: ncmRefundVariance.abs(),
+      credit: 0,
+      description: `NCM refund shortfall pending reconciliation for RMA #${returnId ? returnId.slice(-6) : ""}`,
+      accountingPartyId: ncmPartyId,
+    }] : []),
+    ...(isNcmRefund && ncmRefundVariance.isPositive() ? [{
+      mappingKey: "NCM_REMITTANCE_VARIANCE_PAYABLE",
+      debit: 0,
+      credit: ncmRefundVariance,
+      description: `NCM refund overpayment held in suspense for RMA #${returnId ? returnId.slice(-6) : ""}`,
+      accountingPartyId: ncmPartyId,
+    }] : []),
+    ...(!isNcmRefund && Number(customerRefundPayableAmount) > 0 ? [{
       ...(treasuryGlAccountId ? { accountId: treasuryGlAccountId } : { accountCode: creditAccount }),
       debit: 0,
       credit: customerRefundPayableAmount,
@@ -2824,6 +2870,15 @@ export const postCustomerReturnAccounting = async (returnOrParams, opts = {}) =>
     if (!isPayable && selectedTreasuryAccountId) {
       treasuryGlAccountId = await resolveCustomerReturnTreasuryGlAccountId(client, selectedTreasuryAccountId);
     }
+    let ncmPartyId = null;
+    if (refundMethod === "NCM") {
+      const ncmParty = await ensureAccountingParty({
+        partyType: "CARRIER",
+        sourceEntityId: "NCM",
+        displayName: "Nepal Can Move (NCM)",
+      }, { client });
+      ncmPartyId = ncmParty.id;
+    }
     let settlementParties = { distributorPartyId: null, distributorName: "" };
     if (exchangeSettlement?.distributorId) {
       const distributor = await client.distributor.findUnique({
@@ -2879,6 +2934,8 @@ export const postCustomerReturnAccounting = async (returnOrParams, opts = {}) =>
       treasuryGlAccountId,
       restockedInventoryCost: returnOrParams.restockedInventoryCost,
       damagedInventoryCost: returnOrParams.damagedInventoryCost,
+      ncmReturnPickupCodCharge: returnOrParams.ncmReturnPickupCodCharge,
+      ncmPartyId,
       ...settlementAmounts,
       ...settlementParties,
       customerId: returnOrParams.userId || null,
@@ -2886,7 +2943,13 @@ export const postCustomerReturnAccounting = async (returnOrParams, opts = {}) =>
     const hasInventoryAdjustment = Number(returnOrParams.restockedInventoryCost) > 0
       || Number(returnOrParams.damagedInventoryCost) > 0;
     const hasExchangeSettlement = Boolean(exchangeSettlement?.exchangeRequestId);
-    if (totalRefund === 0 && !hasInventoryAdjustment && !hasExchangeSettlement) return null;
+    const hasNcmRefundVariance = refundMethod === "NCM"
+      && returnOrParams.ncmReturnPickupCodCharge != null
+      && !new Prisma.Decimal(String(totalRefund))
+        .minus(new Prisma.Decimal(String(returnOrParams.ncmReturnPickupCodCharge)).abs())
+        .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
+        .isZero();
+    if (totalRefund === 0 && !hasInventoryAdjustment && !hasExchangeSettlement && !hasNcmRefundVariance) return null;
 
     return await postJournalEntry({
       transactionDate: new Date(returnOrParams.inspectedAt || returnOrParams.completedAt || new Date()),
@@ -2894,7 +2957,7 @@ export const postCustomerReturnAccounting = async (returnOrParams, opts = {}) =>
       sourceId: returnId,
       idempotencyKey: `SALES_RETURN:${returnId}`,
       referenceNumber: `RMA-${returnId ? returnId.slice(-6) : ""}`,
-      description: `Customer Return RMA refund and revenue reversal for ${customerName}`,
+      description: `Customer Return RMA refund and revenue reversal for ${customerName}${hasNcmRefundVariance ? "; NCM COD variance posted for reconciliation" : ""}`,
       lines,
       client,
       afterPost: async (tx, postedEntry) => {

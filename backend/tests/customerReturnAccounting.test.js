@@ -94,6 +94,54 @@ test("exchange cancellation reversals balance with no product refund", () => {
   }
 });
 
+test("NCM return refund variances use pickup COD and post to receivable or suspense", () => {
+  const scenarios = [
+    {
+      totalRefund: 100,
+      ncmReturnPickupCodCharge: "-120",
+      expectedReceivableDebit: 20,
+      expectedReceivableCredit: 120,
+      expectedSuspenseCredit: 0,
+    },
+    {
+      totalRefund: 120,
+      ncmReturnPickupCodCharge: "100",
+      expectedReceivableDebit: 0,
+      expectedReceivableCredit: 100,
+      expectedSuspenseCredit: 20,
+    },
+    {
+      totalRefund: 100,
+      ncmReturnPickupCodCharge: "100",
+      expectedReceivableDebit: 0,
+      expectedReceivableCredit: 100,
+      expectedSuspenseCredit: 0,
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    const lines = buildCustomerReturnAccountingLines({
+      ...baseReturn,
+      ...scenario,
+      vat: 0,
+      refundMethod: "NCM",
+      ncmPartyId: "ncm-party",
+    });
+    const receivableLines = lines.filter((line) => line.mappingKey === "NCM_COD_RECEIVABLE");
+    const suspenseLine = lines.find((line) => line.mappingKey === "NCM_REMITTANCE_VARIANCE_PAYABLE");
+
+    assert.equal(receivableLines.reduce((total, line) => total + Number(line.debit || 0), 0), scenario.expectedReceivableDebit);
+    assert.equal(receivableLines.reduce((total, line) => total + Number(line.credit || 0), 0), scenario.expectedReceivableCredit);
+    assert.equal(Number(suspenseLine?.credit || 0), scenario.expectedSuspenseCredit);
+    assert.ok(receivableLines.every((line) => line.accountingPartyId === "ncm-party"));
+    if (suspenseLine) assert.equal(suspenseLine.accountingPartyId, "ncm-party");
+    assert.equal(
+      lines.reduce((total, line) => total + Number(line.debit || 0), 0),
+      lines.reduce((total, line) => total + Number(line.credit || 0), 0),
+    );
+  }
+});
+
 test("customer return resolves the selected treasury record to its linked GL account", async () => {
   let queriedId;
   const treasuryGlAccountId = await resolveCustomerReturnTreasuryGlAccountId({

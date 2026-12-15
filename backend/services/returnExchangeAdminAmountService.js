@@ -9,6 +9,7 @@ import {
   verifyNcmCodReceiptWindow,
 } from "./ncmReturnPickupService.js";
 import { getNcmCustomerRecipient } from "./ncmExchangeRecipient.js";
+import { isSuccessfulNcmCustomerReturnPickupStatus } from "./ncmCustomerReturnRefundStatus.js";
 
 const fail = (message, code, statusCode = 409) =>
   Object.assign(new Error(message), { code, statusCode });
@@ -226,6 +227,21 @@ export const updateCustomerReturnApprovedRefund = async ({
     if (!current) throw fail("Customer return not found.", "RETURN_NOT_FOUND", 404);
     if (!current.approvedAt) throw fail("Approve the return before adjusting its refund amount.", "RETURN_NOT_APPROVED");
     await assertRefundNotSettled(tx, current);
+    if (current.refundPayer === "NCM" && current.ncmReturnPickupOrderId) {
+      const pickupStatus = await tx.ncmStatusHistory.findFirst({
+        where: {
+          customerReturnId: returnId,
+          contextType: "CUSTOMER_RETURN",
+          leg: "PICKUP",
+          ncmOrderId: Number(current.ncmReturnPickupOrderId),
+        },
+        orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }],
+        select: { status: true, event: true },
+      });
+      if (isSuccessfulNcmCustomerReturnPickupStatus(pickupStatus?.status, pickupStatus?.event)) {
+        throw fail("The NCM pickup status indicates the customer refund has been paid; its amount can no longer be changed.", "RETURN_REFUND_ADJUSTMENT_LOCKED");
+      }
+    }
     const update = calculateAdjustedReturnRefund({
       returnRecord: current,
       amount: requestedAmount,
@@ -263,7 +279,12 @@ export const updateCustomerReturnApprovedRefund = async ({
         ),
         approvedRefundAmount: update.approvedRefundAmount.toFixed(2),
         vatRefunded: update.vatRefunded,
-        ncmReturnWaybillCod: "UNCHANGED_ZERO",
+        ncmReturnWaybillCod: current.refundPayer === "NCM"
+          ? {
+              pickup: current.ncmReturnPickupCodCharge == null ? null : String(current.ncmReturnPickupCodCharge),
+              dropoff: current.ncmReturnDropoffCodCharge == null ? null : String(current.ncmReturnDropoffCodCharge),
+            }
+          : "UNCHANGED_ZERO",
       },
     });
     await recordSystemAudit(actorContext, {
@@ -281,7 +302,7 @@ export const updateCustomerReturnApprovedRefund = async ({
       },
     }, { client: tx });
     return tx.customerReturn.findUnique({ where: { id: returnId } });
-  });
+  }, { isolationLevel: "Serializable" });
 };
 
 const exchangeSettlementType = (amount) => (

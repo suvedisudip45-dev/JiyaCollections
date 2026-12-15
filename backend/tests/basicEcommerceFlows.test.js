@@ -266,3 +266,78 @@ test("markCustomerReturnRefunded completes a zero-value return without a payable
 
   assert.equal(completed, true);
 });
+
+test("NCM-funded refund completion uses pickup status and does not require an Admin payable", async (t) => {
+  let completed = false;
+  stubMethod(t, prisma, "$transaction", async (callback) => callback({
+    customerReturn: {
+      findUnique: async () => ({
+        id: "return-ncm-paid",
+        lifecycleStatus: "REFUND_PENDING",
+        refundStatus: "PENDING",
+        refundPayer: "NCM",
+        approvedRefundAmount: "1700.00",
+        ncmReturnPickupOrderId: 3001,
+        ncmReturnPickupCodCharge: "-1850.00",
+        ncmReturnDropoffCodCharge: "1850.00",
+        userId: null,
+        orderId: null,
+      }),
+      updateMany: async ({ data }) => {
+        completed = data.lifecycleStatus === "REFUNDED" && data.refundStatus === "COMPLETED";
+        return { count: 1 };
+      },
+    },
+    ncmStatusHistory: {
+      findFirst: async ({ where }) => {
+        assert.equal(where.ncmOrderId, 3001);
+        assert.equal(where.leg, "PICKUP");
+        return { status: "Pickup Complete", event: null, occurredAt: new Date() };
+      },
+    },
+    accountPayable: {
+      findFirst: async () => assert.fail("NCM-funded refunds must not require an Admin payable."),
+    },
+    customerReturnEvent: { create: async () => ({ id: "event-ncm-paid" }) },
+    systemAuditOutbox: { create: async () => ({ id: "audit-ncm-paid" }) },
+  }));
+
+  await markCustomerReturnRefunded({
+    returnId: "return-ncm-paid",
+    adminId: "admin-1",
+    actorContext: { actorId: "admin-1", actorRole: "ADMIN" },
+  });
+
+  assert.equal(completed, true);
+});
+
+test("NCM-funded refund cannot complete before a successful pickup status", async (t) => {
+  let completed = false;
+  stubMethod(t, prisma, "$transaction", async (callback) => callback({
+    customerReturn: {
+      findUnique: async () => ({
+        id: "return-ncm-pending",
+        lifecycleStatus: "REFUND_PENDING",
+        refundStatus: "PENDING",
+        refundPayer: "NCM",
+        approvedRefundAmount: "1700.00",
+        ncmReturnPickupOrderId: 3002,
+      }),
+      updateMany: async () => {
+        completed = true;
+        return { count: 1 };
+      },
+    },
+    ncmStatusHistory: { findFirst: async () => ({ status: "Pickup Order Created", event: null }) },
+  }));
+
+  await assert.rejects(
+    markCustomerReturnRefunded({
+      returnId: "return-ncm-pending",
+      adminId: "admin-1",
+      actorContext: { actorId: "admin-1", actorRole: "ADMIN" },
+    }),
+    { code: "NCM_REFUND_PICKUP_NOT_COMPLETED" },
+  );
+  assert.equal(completed, false);
+});

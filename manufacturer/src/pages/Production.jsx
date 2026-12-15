@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useState } from "react";
 import axios from "axios";
-import { CheckCircle2, Factory, Play, RefreshCw, ShieldCheck } from "lucide-react";
+import { CheckCircle2, Factory, Play, Printer, RefreshCw, ShieldCheck } from "lucide-react";
 import { toast } from "react-toastify";
 import { useManufacturer } from "../context/ManufacturerContext";
 import { PreProductionChecklistModal, PostProductionChecklistModal } from "../components/ProductionChecklistModal";
+import ProductionQrLabelPrintModal from "../components/ProductionQrLabelPrintModal";
 
 const statusStyle = {
   PENDING_MANUFACTURER_QUOTE: "bg-amber-50 text-amber-800 border-amber-200",
@@ -56,6 +57,8 @@ const Production = () => {
   const [savingId, setSavingId] = useState("");
   const [preCheckRequest, setPreCheckRequest] = useState(null);
   const [postCheckRequest, setPostCheckRequest] = useState(null);
+  const [qrLabelModal, setQrLabelModal] = useState(null);
+  const [loadingLabelsId, setLoadingLabelsId] = useState("");
 
   const loadData = useCallback(async () => {
     if (!token) return;
@@ -116,6 +119,25 @@ const Production = () => {
       toast.error(error.response?.data?.message || "Unable to start production.");
     } finally {
       setSavingId("");
+    }
+  };
+
+  const openQrLabels = async (request) => {
+    setLoadingLabelsId(request.id);
+    try {
+      const response = await axios.get(
+        `${backendUrl}/api/manufacturer-production/requests/${request.id}/qr-labels`,
+        { headers: { token } },
+      );
+      if (!response.data.labels?.length) {
+        toast.info("This production order has no accepted good units to label.");
+        return;
+      }
+      setQrLabelModal({ request, labels: response.data.labels });
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Unable to prepare product QR labels.");
+    } finally {
+      setLoadingLabelsId("");
     }
   };
 
@@ -264,6 +286,17 @@ const Production = () => {
                   )}
 
                   <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {request.status === "COMPLETED" && (
+                      <button
+                        type="button"
+                        disabled={loadingLabelsId === request.id}
+                        onClick={() => openQrLabels(request)}
+                        className="flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 disabled:opacity-50"
+                      >
+                        <Printer className="h-3.5 w-3.5" />
+                        {loadingLabelsId === request.id ? "Preparing labels..." : "Print product QR labels"}
+                      </button>
+                    )}
                     {["APPROVED", "PRE_CHECK_FAILED"].includes(request.status) && (
                       <button onClick={() => setPreCheckRequest(request)} className="flex items-center gap-1 rounded-lg border border-[#dedbd3] bg-[#f8f7f4] px-3 py-1.5 text-xs font-bold text-[#171717]">
                         <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
@@ -313,6 +346,13 @@ const Production = () => {
           token={token}
           onClose={() => setPostCheckRequest(null)}
           onSuccess={loadData}
+        />
+      )}
+      {qrLabelModal && (
+        <ProductionQrLabelPrintModal
+          request={qrLabelModal.request}
+          labels={qrLabelModal.labels}
+          onClose={() => setQrLabelModal(null)}
         />
       )}
     </div>

@@ -806,18 +806,30 @@ export const updateDistributorAdminProfile = async (req, res) => {
 export const listDistributorApplications = async (req, res) => {
   try {
     const status = clean(req.query?.status).toUpperCase();
+    const search = clean(req.query?.search);
     const allowedStatuses = ["PENDING_APPROVAL", "ACTIVE", "SUSPENDED", "REJECTED"];
     if (status && !allowedStatuses.includes(status)) {
       return res.status(400).json({ success: false, message: "Invalid distributor application status." });
     }
     const page = Math.max(1, Number.parseInt(req.query?.page, 10) || 1);
     const limit = Math.min(100, Math.max(1, Number.parseInt(req.query?.limit, 10) || 25));
-    const where = status ? { status } : {};
+    const where = {
+      ...(status ? { status } : {}),
+      ...(req.query?.linkedAccountsOnly === "true" ? { accountId: { not: null } } : {}),
+      ...(search ? {
+        OR: [
+          { name: { contains: search } },
+          { phone: { contains: search } },
+          { account: { is: { email: { contains: search } } } },
+          { account: { is: { phone: { contains: search } } } },
+        ],
+      } : {}),
+    };
     const [applications, total] = await prisma.$transaction([
       prisma.distributor.findMany({
         where,
         include: {
-          account: { select: { email: true, phone: true, role: true, status: true } },
+          account: { select: { id: true, email: true, phone: true, role: true, status: true, lastLoginAt: true } },
         },
         orderBy: { appliedAt: "desc" },
         skip: (page - 1) * limit,

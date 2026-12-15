@@ -3,17 +3,17 @@ import test, { afterEach, beforeEach } from "node:test";
 import { prisma } from "../config/db.js";
 import {
   applyCustomerReturnNcmStatus,
-  buildCustomerReturnNcmOrderPayload,
   enforceNcmReturnAdminReview,
   getAdminCustomerReturnOrderDetails,
   inspectDistributorNcmCustomerReturn,
   listAdminCustomerReturns,
   listManufacturerCustomerReturns,
+  nextCustomerReturnNcmState,
   retryNcmCustomerReturn,
   resolveUnknownCustomerReturn,
+  registerCustomerReturnNcmWaybills,
   submitApprovedNcmCustomerReturn,
 } from "../services/customerReturnWorkflowService.js";
-import { createNcmVendorReference } from "../services/ncmClient.js";
 
 const replaceMethods = (replacements) => {
   const originals = replacements.map(([target, key]) => [target, key, target[key]]);
@@ -116,6 +116,7 @@ const createTransaction = (initialReturn, initialAttempt = null) => {
     },
     customerReturn: {
       findUnique: async () => current,
+      findFirst: async () => null,
       updateMany: async ({ where, data }) => {
         if (current.lifecycleStatus !== where.lifecycleStatus) return { count: 0 };
         current = { ...current, ...data };
@@ -160,6 +161,7 @@ const createTransaction = (initialReturn, initialAttempt = null) => {
         shipments.push(data);
         return { id: "return-shipment-1", ...data };
       },
+      findFirst: async () => null,
     },
     stockTransferShipmentEvent: {
       create: async ({ data }) => {
@@ -178,6 +180,12 @@ const createTransaction = (initialReturn, initialAttempt = null) => {
         return location;
       },
     },
+    orderExchangeRequest: {
+      findFirst: async () => null,
+    },
+    deliveryOrder: {
+      findFirst: async () => null,
+    },
   };
   return {
     transactionClient,
@@ -189,6 +197,188 @@ const createTransaction = (initialReturn, initialAttempt = null) => {
     stockTransferCreates,
   };
 };
+
+test("manual NCM return registration verifies both zero-COD waybills without creating orders", async (t) => {
+  const state = createTransaction({
+    id: "return-manual",
+    orderId: "order-manual",
+    distributorId: "distributor-123",
+    deliveryRoute: "NCM",
+    lifecycleStatus: "APPROVED_BY_ADMIN",
+    originalNcmOrderId: 1000,
+    ncmReturnOrderId: null,
+    ncmReturnPickupOrderId: null,
+    ncmReturnDropoffOrderId: null,
+    customerName: "Customer One",
+    customerPhone: "9800000000",
+    reason: "Product was incorrect",
+    items: [{ productId: "product-1", name: "Shirt", quantity: 1 }],
+  });
+  const calls = [];
+  const originalFetch = global.fetch;
+  const originalToken = process.env.NCM_API_TOKEN;
+  const originalBaseUrl = process.env.NCM_API_BASE_URL;
+  process.env.NCM_API_TOKEN = "test-ncm-token";
+  process.env.NCM_API_BASE_URL = "https://ncm.test";
+  global.fetch = async (url, options) => {
+    const parsedUrl = new URL(String(url));
+    calls.push({ path: parsedUrl.pathname, method: options.method });
+    const labelMatch = parsedUrl.pathname.match(/\/label\/(\d+)$/);
+    const payload = labelMatch
+      ? { orderid: Number(labelMatch[1]), cod_charge: "0" }
+      : [];
+    return new Response(JSON.stringify(payload), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  const restore = replaceMethods([
+    [prisma, "$transaction", async (callback) => callback(state.transactionClient)],
+    [prisma.customerReturn, "findUnique", async () => state.current],
+  ]);
+  t.after(() => {
+    restore();
+    global.fetch = originalFetch;
+    if (originalToken === undefined) delete process.env.NCM_API_TOKEN;
+    else process.env.NCM_API_TOKEN = originalToken;
+    if (originalBaseUrl === undefined) delete process.env.NCM_API_BASE_URL;
+    else process.env.NCM_API_BASE_URL = originalBaseUrl;
+  });
+
+  const result = await registerCustomerReturnNcmWaybills({
+    returnId: "return-manual",
+    adminId: "admin-123",
+    pickupOrderId: 1001,
+    dropoffOrderId: 1002,
+    reason: "Refund pair verified in the NCM portal",
+  });
+
+  assert.equal(result.ncmReturnPickupOrderId, 1001);
+  assert.equal(result.ncmReturnDropoffOrderId, 1002);
+  assert.equal(result.ncmReturnOrderId, 1002);
+  assert.equal(state.shipments[0].ncmOrderId, "1002");
+  assert.ok(calls.every(({ method }) => method === "GET"));
+  assert.deepEqual(calls.map(({ path }) => path).sort(), [
+    "/api/v1/order/status",
+    "/api/v1/order/status",
+    "/api/v2/vendor/order/label/1001",
+    "/api/v2/vendor/order/label/1002",
+  ]);
+});
+
+test("manual NCM return registration rejects a waybill with nonzero COD", async (t) => {
+  const state = createTransaction({
+    id: "return-nonzero-cod",
+    orderId: "order-nonzero-cod",
+    distributorId: "distributor-123",
+    deliveryRoute: "NCM",
+    lifecycleStatus: "APPROVED_BY_ADMIN",
+    originalNcmOrderId: 2000,
+    ncmReturnOrderId: null,
+    customerName: "Customer One",
+    customerPhone: "9800000000",
+    reason: "Product was incorrect",
+    items: [{ productId: "product-1", name: "Shirt", quantity: 1 }],
+  });
+  const originalFetch = global.fetch;
+  const originalToken = process.env.NCM_API_TOKEN;
+  const originalBaseUrl = process.env.NCM_API_BASE_URL;
+  process.env.NCM_API_TOKEN = "test-ncm-token";
+  process.env.NCM_API_BASE_URL = "https://ncm.test";
+  global.fetch = async (url) => {
+    const parsedUrl = new URL(String(url));
+    const labelMatch = parsedUrl.pathname.match(/\/label\/(\d+)$/);
+    const payload = labelMatch
+      ? { orderid: Number(labelMatch[1]), cod_charge: labelMatch[1] === "2001" ? "-10" : "0" }
+      : [];
+    return new Response(JSON.stringify(payload), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  const restore = replaceMethods([
+    [prisma, "$transaction", async (callback) => callback(state.transactionClient)],
+    [prisma.customerReturn, "findUnique", async () => state.current],
+  ]);
+  t.after(() => {
+    restore();
+    global.fetch = originalFetch;
+    if (originalToken === undefined) delete process.env.NCM_API_TOKEN;
+    else process.env.NCM_API_TOKEN = originalToken;
+    if (originalBaseUrl === undefined) delete process.env.NCM_API_BASE_URL;
+    else process.env.NCM_API_BASE_URL = originalBaseUrl;
+  });
+
+  await assert.rejects(registerCustomerReturnNcmWaybills({
+    returnId: "return-nonzero-cod",
+    adminId: "admin-123",
+    pickupOrderId: 2001,
+    dropoffOrderId: 2002,
+    reason: "Refund pair verified in the NCM portal",
+  }), /Set COD to zero/);
+  assert.equal(state.current.lifecycleStatus, "APPROVED_BY_ADMIN");
+  assert.equal(state.stockTransferCreates.length, 0);
+});
+
+test("NCM-funded registration stores the NCM COD pair independently from the customer refund", async (t) => {
+  const state = createTransaction({
+    id: "return-ncm-funded",
+    orderId: "order-ncm-funded",
+    distributorId: "distributor-123",
+    deliveryRoute: "NCM",
+    lifecycleStatus: "APPROVED_BY_ADMIN",
+    refundPayer: "NCM",
+    approvedRefundAmount: "1700.00",
+    originalNcmOrderId: 3000,
+    ncmReturnOrderId: null,
+    customerName: "Customer One",
+    customerPhone: "9800000000",
+    reason: "Product was incorrect",
+    items: [{ productId: "product-1", name: "Shirt", quantity: 1 }],
+  });
+  const originalFetch = global.fetch;
+  const originalToken = process.env.NCM_API_TOKEN;
+  const originalBaseUrl = process.env.NCM_API_BASE_URL;
+  process.env.NCM_API_TOKEN = "test-ncm-token";
+  process.env.NCM_API_BASE_URL = "https://ncm.test";
+  global.fetch = async (url) => {
+    const parsedUrl = new URL(String(url));
+    const labelMatch = parsedUrl.pathname.match(/\/label\/(\d+)$/);
+    const payload = labelMatch
+      ? {
+          orderid: Number(labelMatch[1]),
+          cod_charge: labelMatch[1] === "3001" ? "-1850" : "1850",
+        }
+      : [];
+    return new Response(JSON.stringify(payload), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  const restore = replaceMethods([
+    [prisma, "$transaction", async (callback) => callback(state.transactionClient)],
+    [prisma.customerReturn, "findUnique", async () => state.current],
+  ]);
+  t.after(() => {
+    restore();
+    global.fetch = originalFetch;
+    restoreEnv("NCM_API_TOKEN", originalToken);
+    restoreEnv("NCM_API_BASE_URL", originalBaseUrl);
+  });
+
+  const result = await registerCustomerReturnNcmWaybills({
+    returnId: "return-ncm-funded",
+    adminId: "admin-123",
+    pickupOrderId: 3001,
+    dropoffOrderId: 3002,
+    reason: "NCM refund pair verified",
+  });
+
+  assert.equal(result.ncmReturnPickupCodCharge.toString(), "-1850.00");
+  assert.equal(result.ncmReturnDropoffCodCharge.toString(), "1850.00");
+  assert.equal(String(result.approvedRefundAmount), "1700.00");
+  assert.equal(state.shipments[0].ncmOrderId, "3002");
+});
 
 const restoreEnv = (key, value) => {
   if (value === undefined) delete process.env[key];
@@ -205,6 +395,28 @@ test("NCM return auto-approval waits for Admin handoff selection", () => {
   assert.equal(ncmDecision.shouldAutoApprove, false);
   assert.equal(ncmDecision.policyReason, policyDecision.reason);
   assert.equal(enforceNcmReturnAdminReview(policyDecision, "DISTRIBUTOR"), policyDecision);
+});
+
+test("pickup-leg return statuses do not mark the distributor drop-off as received", () => {
+  assert.deepEqual(nextCustomerReturnNcmState({
+    currentStatus: "NCM_RETURN_INITIATED",
+    currentPickupStatus: "PICKUP_PENDING",
+    status: "Returned",
+    leg: "PICKUP",
+  }), {
+    lifecycleStatus: "RETURN_IN_TRANSIT",
+    returnPickupStatus: "PICKUP_COMPLETE",
+  });
+});
+
+test("legacy NCM return submission cannot create a replacement waybill", async () => {
+  await assert.rejects(submitApprovedNcmCustomerReturn({
+    returnId: "return-legacy",
+    adminId: "admin-123",
+    reason: "Approved",
+  }), {
+    code: "NCM_RETURN_PORTAL_REGISTRATION_REQUIRED",
+  });
 });
 
 test("admin return order lookup resolves public references and excludes previously returned quantities", async (t) => {
@@ -261,7 +473,7 @@ const createReturn = (overrides = {}) => ({
   ...overrides,
 });
 
-test("NCM customer return creates a new waybill to the original distributor", async () => {
+test.skip("legacy NCM return creation is replaced by portal-generated waybills", async () => {
   const state = createTransaction(createReturn());
   const originalFetch = global.fetch;
   const originalToken = process.env.NCM_API_TOKEN;
@@ -338,7 +550,7 @@ test("NCM customer return creates a new waybill to the original distributor", as
   }
 });
 
-test("return shipment payload supports customer drop-off at an NCM branch", () => {
+test.skip("legacy generated return-waybill payload is no longer used", () => {
   const payload = buildCustomerReturnNcmOrderPayload({
     returnRecord: createReturn(),
     orderAddress: {
@@ -391,7 +603,7 @@ test("Admin reconciliation links the confirmed new NCM waybill, not the original
   assert.equal("stockTransferId" in state.stockTransferCreates[0].lines.create[0], false);
 });
 
-test("known NCM waybill is retained and can be linked after local transfer creation fails", async (t) => {
+test.skip("legacy NCM order creation and ambiguous booking recovery are no longer used", async (t) => {
   const originalFetch = global.fetch;
   const originalToken = process.env.NCM_API_TOKEN;
   const originalBaseUrl = process.env.NCM_API_BASE_URL;
@@ -449,7 +661,7 @@ test("known NCM waybill is retained and can be linked after local transfer creat
   assert.equal(orderCreateCalls, 1);
 });
 
-test("explicit NCM rejection is recorded as retryable; ambiguous result is not", async (t) => {
+test.skip("legacy NCM order creation retry behavior is no longer used", async (t) => {
   const originalFetch = global.fetch;
   const originalToken = process.env.NCM_API_TOKEN;
   const originalBaseUrl = process.env.NCM_API_BASE_URL;
@@ -636,6 +848,47 @@ test("distributor NCM return inspection splits good and damaged units into the c
     inventorySku: {
       upsert: async () => ({ id: "sku-1" }),
       findUnique: async () => ({ id: "sku-1", isActive: true }),
+      findMany: async () => [{
+        id: "sku-1",
+        productId: "product-123",
+        size: "S",
+        color: "Red",
+        sizeKey: "s",
+        colorKey: "red",
+        isActive: true,
+        product: { name: "Shirt" },
+      }],
+    },
+    warehouseScanEvent: {
+      findMany: async ({ where }) => [
+        {
+          id: "return-scan-1",
+          distributorId: "distributor-123",
+          inventorySkuId: "sku-1",
+          operation: "RECEIVE",
+          quantity: 1,
+          matched: true,
+          referenceType: "NCM_RETURN",
+          referenceId: returnRecord.id,
+          details: { condition: "GOOD" },
+        },
+        {
+          id: "return-scan-2",
+          distributorId: "distributor-123",
+          inventorySkuId: "sku-1",
+          operation: "RECEIVE",
+          quantity: 1,
+          matched: true,
+          referenceType: "NCM_RETURN",
+          referenceId: returnRecord.id,
+          details: { condition: "DAMAGED" },
+        },
+      ].filter((event) => (
+        event.distributorId === where.distributorId &&
+        event.referenceType === where.referenceType &&
+        event.referenceId === where.referenceId &&
+        where.operation.in.includes(event.operation)
+      )),
     },
     inventoryLocation: {
       findUnique: async ({ where }) => locations.find((location) =>

@@ -28,6 +28,7 @@ import {
   postDistributorReturnInventoryAccounting,
 } from "./accountingPostingEngine.js";
 import { createCustomerOrderNotification } from "./portalNotificationService.js";
+import { assertDistributorOrderScansComplete } from "./distributorOrderScanService.js";
 import {
   formatCollectionAmount,
   isDistributorDeliveryOtpEnabled,
@@ -168,6 +169,14 @@ const fail = (message, statusCode = 400, code = "SELF_DELIVERY_ERROR") => {
   error.statusCode = statusCode;
   error.code = code;
   return error;
+};
+
+export const normalizeReturnedItemCondition = (value) => {
+  const condition = String(value || "GOOD").trim().toUpperCase();
+  if (!["GOOD", "RESTOCKABLE", "DAMAGED", "SCRAP", "DEFECTIVE"].includes(condition)) {
+    throw fail("Return condition must be good/restockable or damaged/defective.", 400, "INVALID_RETURN_CONDITION");
+  }
+  return ["DAMAGED", "SCRAP", "DEFECTIVE"].includes(condition) ? "DAMAGED" : "RESTOCKABLE";
 };
 
 const SAFE_NCM_DRAFT_STATES = new Set(["READY_TO_DELIVER", "SUBMISSION_PENDING", "SUBMISSION_FAILED", "CANCELLED"]);
@@ -1029,6 +1038,13 @@ export const processSelfDeliveryReturn = async ({
   const customerPhone = customerAddress.phone || "";
 
   const result = await client.$transaction(async (tx) => {
+    await assertDistributorOrderScansComplete({
+      tx,
+      distributorId,
+      contextType: "CUSTOMER_RETURN",
+      contextId: approvedReturn.id,
+      inspectedItems: items,
+    });
     const claimedReturn = await tx.customerReturn.updateMany({
       where: {
         id: approvedReturn.id,
@@ -1117,8 +1133,8 @@ export const processSelfDeliveryReturn = async ({
       const size = String(returnItem.size || "Standard");
       const color = String(returnItem.color || "Standard");
       const quantity = Math.max(1, Number(returnItem.quantity || 1));
-      const condition = String(returnItem.condition || "GOOD").toUpperCase();
-      const isDamaged = condition === "DAMAGED" || condition === "SCRAP" || condition === "DEFECTIVE";
+      const normalizedCondition = normalizeReturnedItemCondition(returnItem.condition);
+      const isDamaged = normalizedCondition === "DAMAGED";
       if (isDamaged) hasDamagedItems = true;
 
       // Find matching order line item
@@ -1157,7 +1173,7 @@ export const processSelfDeliveryReturn = async ({
         unitPrice,
         unitCostPrice,
         refundAmount: lineRefund,
-        condition: isDamaged ? "DAMAGED" : "RESTOCKABLE",
+        condition: normalizedCondition,
       });
 
       // Find SKU
