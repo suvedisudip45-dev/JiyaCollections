@@ -406,6 +406,11 @@ inventory changes continue to use their separately protected operations.
   `DistributorLocation`; admins can manage additional service districts in the
   Service-area coverage tab. Admin review controls activation. Status values
   include `PENDING_APPROVAL`, `ACTIVE`, `SUSPENDED`, and `REJECTED`.
+  Linked distributor accounts also appear under Admin Portal users. The
+  activate/suspend action uses the same application-review transition and
+  permission checks; pending applications remain subject to the approval
+  workflow, and suspending a dual-role account removes only its Distributor
+  workspace access.
   An approved `ACTIVE` status controls distributor workspace access; `isActive`
   controls whether the distributor is currently available for order allocation.
   Going offline therefore does not block the distributor from signing in or
