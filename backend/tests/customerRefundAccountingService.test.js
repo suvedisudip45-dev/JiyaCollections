@@ -73,6 +73,29 @@ test("Admin refund accounting refuses a distributor-funded return", async () => 
   );
 });
 
+test("NCM-funded customer refund posts against NCM COD without creating an Admin payable", async () => {
+  let posted;
+  const result = await postAdminCustomerRefundAccounting({
+    client: {},
+    returnRecord: {
+      id: "return-ncm-funded",
+      refundPayer: "NCM",
+      approvedRefundAmount: "1700.00",
+      totalRefundAmount: "1850.00",
+    },
+    postAccounting: async (returnRecord, options) => {
+      posted = { returnRecord, options };
+      return { id: "journal-ncm" };
+    },
+  });
+
+  assert.equal(result.payable, null);
+  assert.equal(result.journalEntry.id, "journal-ncm");
+  assert.equal(posted.returnRecord.totalRefundAmount.toString(), "1700");
+  assert.equal(posted.returnRecord.refundMethod, "NCM");
+  assert.equal(posted.options.recordAsPayable, false);
+});
+
 test("zero-value return does not create a customer refund payable", async () => {
   let payableLookupCount = 0;
   const result = await postAdminCustomerRefundAccounting({

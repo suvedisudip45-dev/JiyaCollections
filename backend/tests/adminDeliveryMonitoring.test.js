@@ -119,6 +119,8 @@ test("NCM records include linked return and exchange waybills with initial order
         id: "return-1",
         orderId: "order-1",
         ncmReturnOrderId: 9001,
+        ncmReturnPickupOrderId: 9000,
+        ncmReturnDropoffOrderId: 9001,
         returnPickupStatus: "Delivered",
         returnPickupCompletedAt: new Date("2026-10-02T10:00:00Z"),
         lifecycleStatus: "COMPLETED",
@@ -154,9 +156,12 @@ test("NCM records include linked return and exchange waybills with initial order
   const linked = result.deliveries.filter((row) =>
     ["NCM_RETURN", "NCM_EXCHANGE_RETURN", "NCM_EXCHANGE_REPLACEMENT"].includes(row.recordKind)
   );
-  assert.equal(linked.length, 3);
+  assert.equal(linked.length, 4);
   assert.ok(linked.every((row) => row.initialOrderReference === "ORD-0001"));
-  assert.equal(linked.find((row) => row.recordKind === "NCM_RETURN").ncmOrderId, 9001);
+  assert.deepEqual(
+    linked.filter((row) => row.recordKind === "NCM_RETURN").map((row) => [row.ncmOrderId, row.deliveryLocation]),
+    [[9000, "Customer pickup waybill"], [9001, "Distributor drop-off waybill"]],
+  );
   assert.equal(linked.find((row) => row.recordKind === "NCM_EXCHANGE_RETURN").ncmOrderId, 9011);
   assert.equal(linked.find((row) => row.recordKind === "NCM_EXCHANGE_REPLACEMENT").ncmOrderId, 9012);
 });

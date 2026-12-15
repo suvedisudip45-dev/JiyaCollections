@@ -16,6 +16,7 @@ export const postAdminCustomerRefundAccounting = async ({
   if (returnRecord.refundPayer === "DISTRIBUTOR") {
     throw fail("A distributor-funded return must not create a customer refund payable; verify the distributor payment first.", "DISTRIBUTOR_REFUND_ACCOUNTING_REQUIRED");
   }
+  const ncmFunded = returnRecord.refundPayer === "NCM";
   const refundAmount = new Prisma.Decimal(String(
     returnRecord.approvedRefundAmount ?? returnRecord.totalRefundAmount ?? 0,
   )).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
@@ -32,7 +33,7 @@ export const postAdminCustomerRefundAccounting = async ({
 
   let payable = null;
   const customerName = returnRecord.customerName || "Customer";
-  if (customerPayableAmount.greaterThan(0)) {
+  if (customerPayableAmount.greaterThan(0) && !ncmFunded) {
     payable = await client.accountPayable.findFirst({
       where: { referenceType: "CUSTOMER_REFUND", referenceId: returnRecord.id },
     });
@@ -64,10 +65,11 @@ export const postAdminCustomerRefundAccounting = async ({
   const journalEntry = await postAccounting({
     ...returnRecord,
     totalRefundAmount: refundAmount,
+    refundMethod: ncmFunded ? "NCM" : returnRecord.refundMethod,
     restockedInventoryCost,
     damagedInventoryCost,
     exchangeSettlement,
-  }, { recordAsPayable: true, client, exchangeSettlement });
+  }, { recordAsPayable: !ncmFunded, client, exchangeSettlement });
 
   return { payable, journalEntry };
 };

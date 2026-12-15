@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState, useRef } from "react";
 import { Link } from "react-router-dom";
 import axios from "axios";
 import { toast } from "react-toastify";
@@ -10,12 +10,15 @@ import {
   Clock3,
   ExternalLink,
   Package,
+  Camera,
   Printer,
 } from "lucide-react";
 import { backendUrl, useManufacturer, currency } from "../context/ManufacturerContext";
 import DistributorCourierSlip from "../components/DistributorCourierSlip";
 import DistributorDamageClaimsPanel from "../components/DistributorDamageClaimsPanel";
 import OtpInput from "../components/OtpInput";
+
+const QRCodeScannerModal = React.lazy(() => import("../components/QRCodeScannerModal"));
 
 const PAGE_SIZE = 25;
 const DISPATCHABLE_STATUSES = new Set([
@@ -109,6 +112,9 @@ const DistributorSelfDelivery = () => {
   const [returnReason, setReturnReason] = useState("");
   const [refundPayer, setRefundPayer] = useState("");
   const [returnItems, setReturnItems] = useState([]);
+  const returnItemsRef = useRef([]);
+  const [returnQrScannerOpen, setReturnQrScannerOpen] = useState(false);
+  const [returnScanCondition, setReturnScanCondition] = useState("GOOD");
   const [returnEvidenceFile, setReturnEvidenceFile] = useState(null);
   const [damageType, setDamageType] = useState("DELIVERY_DAMAGE");
   const [damageNotes, setDamageNotes] = useState("");
@@ -144,6 +150,12 @@ const DistributorSelfDelivery = () => {
     idempotencyKey: "",
   });
   const [submittingExchangePayment, setSubmittingExchangePayment] = useState(false);
+
+  const updateReturnItems = (updater) => {
+    const next = typeof updater === "function" ? updater(returnItemsRef.current) : updater;
+    returnItemsRef.current = next;
+    setReturnItems(next);
+  };
 
   const loadOrders = useCallback(async ({ preserveBatchResults = false } = {}) => {
     if (!preserveBatchResults) setBatchResults([]);
@@ -364,6 +376,8 @@ const DistributorSelfDelivery = () => {
 
   const openReturnModal = (orderRef, approvedReturn) => {
     setReturnOrder(orderRef);
+    setReturnQrScannerOpen(false);
+    setReturnScanCondition("GOOD");
     setReturnEvidenceFile(null);
     setReturnRequestId(approvedReturn?.id || "");
     setReturnReason(approvedReturn?.reason || "Customer Return Request");
@@ -375,23 +389,89 @@ const DistributorSelfDelivery = () => {
       name: item.name || "Product",
       size: item.size || "Standard",
       color: item.color || "Standard",
-      quantity: Number(item.quantity || 1),
+      quantity: 0,
       maxQuantity: Number(item.quantity || 1),
       condition: "GOOD",
     }));
-    setReturnItems(items);
+    updateReturnItems(items);
   };
 
   const updateReturnItem = (idx, field, val) => {
-    setReturnItems((prev) =>
-      prev.map((item, i) => (i === idx ? { ...item, [field]: val } : item))
-    );
+    updateReturnItems((prev) => prev.map((item, i) => {
+      if (i !== idx) return item;
+      if (field !== "quantity") return { ...item, [field]: val };
+      return { ...item, quantity: Math.max(0, Number.parseInt(val, 10) || 0) };
+    }));
+  };
+
+  const handleScannedReturnCode = async (code) => {
+    try {
+      const response = await axios.get(
+        `${backendUrl}/api/distributor/inventory/barcode/${encodeURIComponent(code)}`,
+        { headers: { token } },
+      );
+      const sku = response.data.sku;
+      const normalize = (value) => String(value || "Standard").trim().replace(/\s+/g, " ").toLowerCase();
+      const matchesVariant = (item) =>
+        item.productId === sku.productId &&
+        normalize(item.size) === normalize(sku.size) &&
+        normalize(item.color) === normalize(sku.color);
+      const currentItems = returnItemsRef.current;
+      const approvedItem = currentItems.find(matchesVariant);
+      if (!approvedItem) {
+        toast.error(`${sku.productName} (${sku.size} / ${sku.color}) is not part of this approved return.`);
+        return;
+      }
+      const scannedQuantity = currentItems
+        .filter(matchesVariant)
+        .reduce((total, item) => total + Number(item.quantity || 0), 0);
+      if (scannedQuantity >= approvedItem.maxQuantity) {
+        toast.warning(`All ${approvedItem.maxQuantity} approved unit(s) of this variant are already recorded.`);
+        return;
+      }
+      const existingConditionIndex = currentItems.findIndex((item) =>
+        matchesVariant(item) && item.condition === returnScanCondition
+      );
+      if (existingConditionIndex >= 0) {
+        updateReturnItems((current) => current.map((item, index) => (
+          index === existingConditionIndex
+            ? { ...item, quantity: Number(item.quantity || 0) + 1 }
+            : item
+        )));
+      } else {
+        updateReturnItems((current) => [...current, {
+          ...approvedItem,
+          quantity: 1,
+          condition: returnScanCondition,
+        }]);
+      }
+      toast.success(`Recorded ${sku.productName} (${sku.size} / ${sku.color}) as ${returnScanCondition === "GOOD" ? "good" : "damaged"}.`);
+    } catch (error) {
+      toast.error(error.response?.data?.message || "QR code does not match an active product variant.");
+    }
   };
 
   const handleReturnSubmit = async (e) => {
     e.preventDefault();
     if (!returnOrder || !returnEvidenceFile) {
       toast.error("Upload a JPG or PNG photo of the returned goods.");
+      return;
+    }
+    const submittedReturnItems = returnItemsRef.current;
+    const approvedQuantities = new Map();
+    const returnedQuantities = new Map();
+    const variantKey = (item) => JSON.stringify([
+      item.productId,
+      String(item.size || "Standard").trim().replace(/\s+/g, " ").toLowerCase(),
+      String(item.color || "Standard").trim().replace(/\s+/g, " ").toLowerCase(),
+    ]);
+    submittedReturnItems.forEach((item) => {
+      const key = variantKey(item);
+      if (!approvedQuantities.has(key)) approvedQuantities.set(key, Number(item.maxQuantity || 0));
+      returnedQuantities.set(key, (returnedQuantities.get(key) || 0) + Number(item.quantity || 0));
+    });
+    if ([...approvedQuantities].some(([key, quantity]) => returnedQuantities.get(key) !== quantity)) {
+      toast.error("Scan or enter the full Admin-approved return quantity for every product variant.");
       return;
     }
     setSubmittingReturn(true);
@@ -402,7 +482,7 @@ const DistributorSelfDelivery = () => {
       formData.append("reason", returnReason);
       formData.append("damageType", damageType);
       if (damageNotes) formData.append("damageNotes", damageNotes);
-      formData.append("items", JSON.stringify(returnItems.map((item) => ({
+      formData.append("items", JSON.stringify(submittedReturnItems.filter((item) => Number(item.quantity) > 0).map((item) => ({
         productId: item.productId,
         size: item.size,
         color: item.color,
@@ -417,6 +497,7 @@ const DistributorSelfDelivery = () => {
       );
       toast.success(response.data.message || "Customer return and QA recorded successfully.");
       setReturnOrder(null);
+      setReturnQrScannerOpen(false);
       setReturnRequestId("");
       setRefundPayer("");
       setReturnEvidenceFile(null);
@@ -1353,7 +1434,7 @@ const DistributorSelfDelivery = () => {
           disabled={!selectedIds.size || creatingManifest}
           className="inline-flex items-center gap-2 rounded-xl bg-sky-800 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50"
         >
-          <Printer className="h-4 w-4" />
+          <Camera className="h-4 w-4" />
           {creatingManifest ? "Creating..." : "Create route manifest"}
         </button>
       </div>
@@ -1840,7 +1921,14 @@ const DistributorSelfDelivery = () => {
                   Process Customer Return QA (Order #{returnOrder.orderId?.slice(0, 8)})
                 </h3>
               </div>
-              <button onClick={() => setReturnOrder(null)} className="text-[#575757] p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setReturnOrder(null);
+                  setReturnQrScannerOpen(false);
+                }}
+                className="text-[#575757] p-1"
+              >
                 ✕
               </button>
             </div>
@@ -1886,6 +1974,33 @@ const DistributorSelfDelivery = () => {
                 )}
               </div>
 
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                  <label className="block font-bold text-emerald-950">
+                    Condition for next scanned item
+                    <select
+                      value={returnScanCondition}
+                      onChange={(event) => setReturnScanCondition(event.target.value)}
+                      className="mt-1 block w-full rounded-lg border border-emerald-200 bg-white p-2 text-xs"
+                    >
+                      <option value="GOOD">Good — restock</option>
+                      <option value="DAMAGED">Damaged / defective — quarantine</option>
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setReturnQrScannerOpen(true)}
+                    className="inline-flex items-center gap-2 rounded-lg bg-emerald-800 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-900"
+                  >
+                    <Printer className="h-4 w-4" />
+                    Scan returned item QR
+                  </button>
+                </div>
+                <p className="mt-2 text-[10px] text-emerald-900">
+                  Each scan records one unit. Change the condition before scanning mixed good and defective units; move a label out of view between scans.
+                </p>
+              </div>
+
               <div>
                 <label className="block font-bold text-[#171717] mb-1.5">Inspected Return Items &amp; QA Condition</label>
                 <div className="space-y-2 max-h-48 overflow-y-auto">
@@ -1895,16 +2010,23 @@ const DistributorSelfDelivery = () => {
                         <span className="font-semibold text-[#171717]">
                           {item.name} ({item.size}/{item.color})
                         </span>
-                        <span className="text-[11px] text-[#575757]">Purchased: {item.maxQuantity}</span>
+                        <span className="text-[11px] text-[#575757]">
+                          {item.condition === "GOOD" ? "Good / restock" : "Damaged / quarantine"} · Approved: {item.maxQuantity}
+                        </span>
                       </div>
 
                       <div className="flex items-center gap-2">
                         <div className="w-24">
-                          <label className="block text-[10px] text-[#575757]">Qty to Return</label>
+                          <label className="block text-[10px] text-[#575757]">Qty received</label>
                           <input
                             type="number"
-                            min="1"
-                            max={item.maxQuantity}
+                            min="0"
+                            max={Math.max(0, item.maxQuantity - returnItems
+                              .filter((other, otherIndex) => otherIndex !== idx &&
+                                other.productId === item.productId &&
+                                other.size === item.size &&
+                                other.color === item.color)
+                              .reduce((sum, other) => sum + Number(other.quantity || 0), 0))}
                             value={item.quantity}
                             onChange={(e) => updateReturnItem(idx, "quantity", e.target.value)}
                             className="w-full p-1.5 border border-[#dedbd3] rounded-lg text-center font-bold bg-[#ffffff]"
@@ -1928,7 +2050,7 @@ const DistributorSelfDelivery = () => {
                 </div>
               </div>
 
-              {returnItems.some((i) => i.condition === "DAMAGED") && (
+              {returnItems.some((i) => i.condition === "DAMAGED" && Number(i.quantity) > 0) && (
                 <div className="space-y-2">
                   <div>
                     <label className="block font-bold text-rose-600 mb-1">Damage Classification</label>
@@ -1972,6 +2094,7 @@ const DistributorSelfDelivery = () => {
                   type="button"
                   onClick={() => {
                     setReturnOrder(null);
+                    setReturnQrScannerOpen(false);
                     setReturnEvidenceFile(null);
                   }}
                   className="px-3.5 py-1.5 border border-[#dedbd3] rounded-lg text-[#575757]"
@@ -1989,6 +2112,16 @@ const DistributorSelfDelivery = () => {
             </form>
           </div>
         </div>
+      )}
+
+      {returnQrScannerOpen && (
+        <React.Suspense fallback={<div className="fixed inset-0 z-[80] grid place-items-center bg-black/70 text-sm text-white">Opening camera scanner...</div>}>
+          <QRCodeScannerModal
+            title="Scan returned product QR"
+            onScan={handleScannedReturnCode}
+            onClose={() => setReturnQrScannerOpen(false)}
+          />
+        </React.Suspense>
       )}
 
     </div>

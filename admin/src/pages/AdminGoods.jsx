@@ -1,8 +1,10 @@
 /* eslint-disable react/prop-types */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
+import { Printer } from "lucide-react";
 import { toast } from "react-toastify";
 import { backendUrl } from "../App";
+import AdminGoodsQrLabelPrintModal from "../components/AdminGoodsQrLabelPrintModal";
 import {
   addDecimalStrings,
   compareDecimalStrings,
@@ -41,6 +43,7 @@ const AdminGoods = ({ token }) => {
   const [reviewReasons, setReviewReasons] = useState({});
   const [freightForms, setFreightForms] = useState({});
   const [submittingFreightId, setSubmittingFreightId] = useState("");
+  const [printingPurchase, setPrintingPurchase] = useState(null);
   const purchaseIdempotencyKey = useRef("");
 
   const selectedProduct = products.find((product) => product.id === draftLine.productId);
@@ -442,9 +445,20 @@ const AdminGoods = ({ token }) => {
                 <p className="mt-1 text-sm text-slate-700">Goods Rs {money(purchase.grossAmount)} · landed Rs {money(purchase.landedCostAmount)} · total Rs {money(Number(purchase.grossAmount) + Number(purchase.landedCostAmount))} · paid Rs {money(purchase.paidAmount)} · payable Rs {money(purchase.payableAmount)}</p>
                 {purchase.journalEntryId && <p className="text-xs text-slate-500">Journal: {purchase.journalEntryId}</p>}
               </div>
-              <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${purchase.vatStatus === "PENDING_REVIEW" ? "bg-amber-100 text-amber-900" : purchase.vatStatus === "VERIFIED" ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-700"}`}>
-                VAT {purchase.vatStatus.replaceAll("_", " ")}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${purchase.vatStatus === "PENDING_REVIEW" ? "bg-amber-100 text-amber-900" : purchase.vatStatus === "VERIFIED" ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-700"}`}>
+                  VAT {purchase.vatStatus.replaceAll("_", " ")}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPrintingPurchase(purchase)}
+                  disabled={!purchase.lines?.length}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <Printer className="h-4 w-4" />
+                  Print QR labels
+                </button>
+              </div>
             </div>
             {purchase.vatStatus === "PENDING_REVIEW" && (
               <div className="mt-3 flex flex-wrap gap-2">
@@ -504,6 +518,12 @@ const AdminGoods = ({ token }) => {
           </article>
         ))}
       </section>
+      {printingPurchase && (
+        <AdminGoodsQrLabelPrintModal
+          purchase={printingPurchase}
+          onClose={() => setPrintingPurchase(null)}
+        />
+      )}
     </main>
   );
 };

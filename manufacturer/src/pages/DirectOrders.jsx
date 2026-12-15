@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import axios from "axios";
 import { toast } from "react-toastify";
 import {
@@ -19,10 +19,24 @@ import {
   PackageCheck,
   CreditCard,
   Layers,
+  Camera,
 } from "lucide-react";
 import { useManufacturer } from "../context/ManufacturerContext";
 import Pagination from "../components/Pagination";
 import ApparelMatrixGrid from "../components/ApparelMatrixGrid";
+
+const QRCodeScannerModal = React.lazy(() => import("../components/QRCodeScannerModal"));
+
+const getKathmanduDateKey = () => {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kathmandu",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return `${values.year}-${values.month}-${values.day}`;
+};
 
 const DirectOrders = () => {
   const { token, backendUrl, currency, distributor, storefrontBranding } = useManufacturer();
@@ -48,24 +62,43 @@ const DirectOrders = () => {
   const [streetAddress, setStreetAddress] = useState("");
   const [city, setCity] = useState(distributor?.city || "Kathmandu");
   const [paymentMethod, setPaymentMethod] = useState("CASH"); // "CASH", "QR_PAYMENT", "COD", "CARD"
+  const [tenderReference, setTenderReference] = useState("");
   const [orderNotes, setOrderNotes] = useState("");
+  const [dailySummary, setDailySummary] = useState({
+    receiptCount: 0,
+    totalAmount: "0.00",
+    pendingVerificationAmount: "0.00",
+    paymentMethods: [],
+  });
 
   // Cart / Line Items in Direct Order Form
   const [cartItems, setCartItems] = useState([]);
+  const cartItemsRef = useRef([]);
   const [selectedProductId, setSelectedProductId] = useState("");
   const [selectedVariantIdx, setSelectedVariantIdx] = useState(0);
   const [itemQty, setItemQty] = useState(1);
   const [barcodeCode, setBarcodeCode] = useState("");
+  const [qrScannerOpen, setQrScannerOpen] = useState(false);
+
+  const updateCartItems = (updater) => {
+    const next = typeof updater === "function" ? updater(cartItemsRef.current) : updater;
+    cartItemsRef.current = next;
+    setCartItems(next);
+  };
 
   const fetchDirectOrders = useCallback(async () => {
     if (!token) return;
     setLoading(true);
     try {
-      const [ordersRes, invRes] = await Promise.all([
+      const date = getKathmanduDateKey();
+      const [ordersRes, invRes, summaryRes] = await Promise.all([
         axios.get(`${backendUrl}/api/distributor/orders/direct?page=${page}&limit=10`, {
           headers: { token },
         }),
         axios.get(`${backendUrl}/api/distributor/inventory?page=1&limit=100`, {
+          headers: { token },
+        }),
+        axios.get(`${backendUrl}/api/distributor/orders/direct/daily-summary?date=${date}`, {
           headers: { token },
         }),
       ]);
@@ -105,6 +138,7 @@ const DirectOrders = () => {
         });
         setInventory([...productsById.values()]);
       }
+      if (summaryRes.data.success) setDailySummary(summaryRes.data);
     } catch (err) {
       toast.error("Failed to load direct orders");
     } finally {
@@ -117,6 +151,11 @@ const DirectOrders = () => {
   }, [fetchDirectOrders]);
 
   const handlePageChange = (nextPage) => setPage(nextPage);
+  const setOrderChannel = (nextType) => {
+    setOrderType(nextType);
+    setTenderReference("");
+    if (nextType === "HUB_VISIT" && paymentMethod === "COD") setPaymentMethod("CASH");
+  };
 
   const selectedProduct = inventory.find((i) => i.productId === selectedProductId);
   const selectedProductVariants = selectedProduct?.variantsStock || [];
@@ -146,12 +185,60 @@ const DirectOrders = () => {
     }
   };
 
+  const handleScannedSaleCode = async (code) => {
+    try {
+      const response = await axios.get(
+        `${backendUrl}/api/distributor/inventory/barcode/${encodeURIComponent(code)}`,
+        { headers: { token } },
+      );
+      const sku = response.data.sku;
+      const available = Number(sku.availableQuantity || 0);
+      if (available < 1) {
+        toast.warning(`${sku.productName} (${sku.size} / ${sku.color}) is not available in hub stock.`);
+        return;
+      }
+      const current = cartItemsRef.current;
+      const existingIndex = current.findIndex((item) => item.inventorySkuId === sku.inventorySkuId);
+      if (existingIndex >= 0 && Number(current[existingIndex].quantity) >= available) {
+        toast.warning(`No more ${sku.productName} (${sku.size} / ${sku.color}) is available in hub stock.`);
+        return;
+      }
+      if (existingIndex >= 0) {
+        const nextQuantity = Number(current[existingIndex].quantity) + 1;
+        const next = [...current];
+        next[existingIndex] = {
+          ...next[existingIndex],
+          quantity: nextQuantity,
+          lineTotal: nextQuantity * Number(next[existingIndex].price || 0),
+          maxAvailable: available,
+        };
+        updateCartItems(next);
+      } else {
+        updateCartItems([...current, {
+          productId: sku.productId,
+          inventorySkuId: sku.inventorySkuId,
+          name: sku.productName,
+          image: sku.image,
+          size: sku.size,
+          color: sku.color,
+          price: Number(sku.price || 0),
+          quantity: 1,
+          lineTotal: Number(sku.price || 0),
+          maxAvailable: available,
+        }]);
+      }
+      toast.success(`Added ${sku.productName} (${sku.size} / ${sku.color}) to the bill.`);
+    } catch (error) {
+      toast.error(error.response?.data?.message || "QR code does not match an active SKU in hub stock.");
+    }
+  };
+
   const applyMatrixQuantities = (matrixLines) => {
     if (!matrixLines.length) {
       toast.error("Enter at least one available size/color quantity.");
       return;
     }
-    setCartItems((current) => {
+    updateCartItems((current) => {
       const next = [...current];
       for (const line of matrixLines) {
         const existingIndex = next.findIndex((item) =>
@@ -230,9 +317,9 @@ const DirectOrders = () => {
       const updated = [...cartItems];
       updated[existingIdx].quantity += qtyNum;
       updated[existingIdx].lineTotal = updated[existingIdx].quantity * unitPrice;
-      setCartItems(updated);
+      updateCartItems(updated);
     } else {
-      setCartItems([
+      updateCartItems([
         ...cartItems,
         {
           productId: selectedProduct.productId,
@@ -254,7 +341,7 @@ const DirectOrders = () => {
   };
 
   const handleRemoveCartItem = (index) => {
-    setCartItems(cartItems.filter((_, i) => i !== index));
+    updateCartItems(cartItems.filter((_, i) => i !== index));
   };
 
   const subtotal = cartItems.reduce((sum, item) => sum + item.lineTotal, 0);
@@ -262,7 +349,8 @@ const DirectOrders = () => {
 
   const handleCreateDirectOrder = async (e) => {
     e.preventDefault();
-    if (cartItems.length === 0) {
+    const itemsToSubmit = cartItemsRef.current;
+    if (itemsToSubmit.length === 0) {
       toast.error("Please add at least 1 garment to the order.");
       return;
     }
@@ -272,6 +360,10 @@ const DirectOrders = () => {
     }
     if (customerEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail.trim())) {
       toast.error("Please enter a valid customer email address.");
+      return;
+    }
+    if (orderType === "HUB_VISIT" && paymentMethod !== "CASH" && !tenderReference.trim()) {
+      toast.error("Enter the QR or card transaction reference.");
       return;
     }
 
@@ -285,8 +377,9 @@ const DirectOrders = () => {
         street: streetAddress.trim() || undefined,
         city: city.trim() || distributor?.city || "Kathmandu",
         paymentMethod,
+        tenderReference: tenderReference.trim() || undefined,
         notes: orderNotes.trim(),
-        items: cartItems.map((c) => ({
+        items: itemsToSubmit.map((c) => ({
           productId: c.productId,
           size: c.size,
           color: c.color,
@@ -305,11 +398,12 @@ const DirectOrders = () => {
         setActiveReceiptOrder(res.data.order);
         setReceiptModalOpen(true);
         // Reset form
-        setCartItems([]);
+        updateCartItems([]);
         setCustomerName("");
         setCustomerPhone("");
         setCustomerEmail("");
         setStreetAddress("");
+        setTenderReference("");
         setDiscountAmount("");
         setOrderNotes("");
         fetchDirectOrders();
@@ -358,9 +452,6 @@ const DirectOrders = () => {
 
   const totalWalkInSales = directOrders.filter((o) => o.directOrderType === "HUB_VISIT").length;
   const totalPhoneSales = directOrders.filter((o) => o.directOrderType === "PHONE_ORDER").length;
-  const totalRevenue = directOrders
-    .filter((o) => o.payment)
-    .reduce((sum, o) => sum + (o.amount || 0), 0);
 
   return (
     <div className="space-y-6">
@@ -372,7 +463,7 @@ const DirectOrders = () => {
             Direct Hub Orders &amp; Counter Sales
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Generate direct sales for physical hub walk-ins (over-the-counter) or phone orders delivered directly by your manufacturing hub.
+            Register sales of platform stock at your local shop or by phone. Other shop merchandise is not tracked here.
           </p>
         </div>
 
@@ -385,7 +476,10 @@ const DirectOrders = () => {
             Refresh
           </button>
           <button
-            onClick={() => setCreateModalOpen(true)}
+            onClick={() => {
+              setTenderReference("");
+              setCreateModalOpen(true);
+            }}
             className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs cursor-pointer transition-colors"
           >
             <Plus className="w-4 h-4" />
@@ -425,14 +519,19 @@ const DirectOrders = () => {
 
         <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs">
           <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-            Paid-Order Total on Loaded Page
+            Today’s Shop Collections
           </span>
           <p className="text-2xl font-black text-slate-900 mt-1">
-            {currency}{totalRevenue.toLocaleString()}
+            {currency}{Number(dailySummary.totalAmount || 0).toLocaleString()}
           </p>
           <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
-            Sum of order amounts with payment=true on this loaded page; not posted sales or company Treasury receipts.
+            {dailySummary.receiptCount} shop-reported receipts • company remittance is tracked separately
           </p>
+          <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-slate-600">
+            {(dailySummary.paymentMethods || []).map(({ method, amount }) => (
+              <span key={method}>{method.replaceAll("_", " ")}: {currency}{Number(amount).toLocaleString()}</span>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -530,7 +629,7 @@ const DirectOrders = () => {
                       <td className="py-3.5 px-4 align-top">
                         <p className="font-bold text-slate-800 flex items-center gap-1">
                           <User className="w-3 h-3 text-slate-400" />
-                          {address.name || "Counter Customer"}
+                          {[address.firstName, address.lastName].filter(Boolean).join(" ") || address.name || "Counter Customer"}
                         </p>
                         <p className="text-[11px] text-slate-500 font-mono mt-0.5">
                           📞 {address.phone || "N/A"}
@@ -565,13 +664,22 @@ const DirectOrders = () => {
                         </span>
                         <span
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold mt-1 ${
-                            o.payment
+                            o.customerTender
+                              ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                              : o.payment
                               ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
                               : "bg-amber-50 text-amber-700 border border-amber-200"
                           }`}
                         >
-                          {o.payment ? "✓ Paid (" + o.paymentMethod + ")" : "Pending " + o.paymentMethod}
+                          {o.customerTender
+                            ? `Collected at shop (${o.customerTender.paymentMethod || o.paymentMethod})`
+                            : o.payment ? "✓ Company receipt posted" : "Payment not recorded"}
                         </span>
+                        {o.customerTender && (
+                          <span className="block mt-1 text-[9px] text-slate-500">
+                            Company remittance due separately
+                          </span>
+                        )}
                       </td>
 
                       {/* Fulfillment Status */}
@@ -638,7 +746,7 @@ const DirectOrders = () => {
                   Create Direct Sale / Order
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Sell directly from your physical hub inventory with instant stock deduction.
+                  Record only platform stock; each sale reduces the shop’s available system inventory.
                 </p>
               </div>
               <button
@@ -653,7 +761,7 @@ const DirectOrders = () => {
             <div className="grid grid-cols-2 gap-3">
               <button
                 type="button"
-                onClick={() => setOrderType("HUB_VISIT")}
+                onClick={() => setOrderChannel("HUB_VISIT")}
                 className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${
                   orderType === "HUB_VISIT"
                     ? "bg-emerald-50 border-emerald-500 ring-2 ring-emerald-500/20 shadow-xs"
@@ -665,13 +773,13 @@ const DirectOrders = () => {
                   <span className="font-bold text-xs text-slate-900">Hub Walk-in Purchase</span>
                 </div>
                 <p className="text-[11px] text-slate-500 mt-1">
-                  Customer at manufacturing hub counter. Instant handoff. <strong>No delivery partner needed.</strong>
+                  Customer at the local shop counter. Full payment and instant handoff. <strong>No delivery partner needed.</strong>
                 </p>
               </button>
 
               <button
                 type="button"
-                onClick={() => setOrderType("PHONE_ORDER")}
+                onClick={() => setOrderChannel("PHONE_ORDER")}
                 className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${
                   orderType === "PHONE_ORDER"
                     ? "bg-indigo-50 border-indigo-500 ring-2 ring-indigo-500/20 shadow-xs"
@@ -683,7 +791,7 @@ const DirectOrders = () => {
                   <span className="font-bold text-xs text-slate-900">Direct Phone Order</span>
                 </div>
                 <p className="text-[11px] text-slate-500 mt-1">
-                  Customer phoned the hub directly. <strong>Delivered directly by your hub staff.</strong>
+                  Customer phoned the shop directly. <strong>Delivered by shop staff.</strong>
                 </p>
               </button>
             </div>
@@ -700,13 +808,21 @@ const DirectOrders = () => {
                   <input
                     value={barcodeCode}
                     onChange={(event) => setBarcodeCode(event.target.value)}
-                    placeholder="Scan or enter barcode / SKU"
+                    placeholder="Scan or enter QR / barcode / SKU"
                     className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-emerald-500"
                   />
                   <button type="submit" className="rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white">
                     Match
                   </button>
                 </form>
+                <button
+                  type="button"
+                  onClick={() => setQrScannerOpen(true)}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                >
+                  <Camera className="h-4 w-4" />
+                  Scan QR and add item
+                </button>
               </div>
 
               {inventory.length > 0 && (
@@ -877,7 +993,10 @@ const DirectOrders = () => {
                   </label>
                   <select
                     value={paymentMethod}
-                    onChange={(e) => setPaymentMethod(e.target.value)}
+                    onChange={(e) => {
+                      setPaymentMethod(e.target.value);
+                      setTenderReference("");
+                    }}
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-emerald-500"
                   >
                     <option value="CASH">Cash at Counter</option>
@@ -895,9 +1014,28 @@ const DirectOrders = () => {
                     {currency}{totalAmount}
                   </span>
                   <span className="text-[10px] text-emerald-800">Prices follow the admin catalog. Eligible customer loyalty discounts are applied automatically.</span>
-                  <span className="mt-1 text-[10px] text-amber-800">Tender choice is not a receipt. Payment remains unrecorded until an approved receipt workflow is available.</span>
+                  <span className="mt-1 text-[10px] text-amber-800">
+                    Walk-in tender is recorded as paid to the shop. This does not mark the shop’s remittance to the company as settled.
+                  </span>
                 </div>
               </div>
+
+              {orderType === "HUB_VISIT" && paymentMethod !== "CASH" && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    QR / Card Transaction Reference *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={191}
+                    value={tenderReference}
+                    onChange={(event) => setTenderReference(event.target.value)}
+                    placeholder="Enter the payment provider reference"
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              )}
 
               {/* Submit Buttons */}
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
@@ -944,14 +1082,17 @@ const DirectOrders = () => {
                 <p className="font-bold text-sm text-slate-900">{distributor?.name || `${storefrontBranding.storeName} Hub`}</p>
                 <p className="text-[10px] text-slate-500">{distributor?.city}, Nepal • Phone: {distributor?.phone}</p>
                 <p className="text-[10px] text-slate-400 mt-1">
-                  Receipt: #{activeReceiptOrder.id?.slice(-8).toUpperCase()} •{" "}
-                  {new Date().toLocaleDateString()}
+                  Receipt: {activeReceiptOrder.orderReference || `#${activeReceiptOrder.id?.slice(-8).toUpperCase()}`} •{" "}
+                  {new Date(activeReceiptOrder.customerTender?.occurredAt || activeReceiptOrder.date || Date.now()).toLocaleDateString()}
                 </p>
               </div>
 
               <div>
                 <p className="text-[11px] text-slate-700">
-                  <strong>Customer:</strong> {activeReceiptOrder.address?.name}
+                  <strong>Customer:</strong> {[
+                    activeReceiptOrder.address?.firstName,
+                    activeReceiptOrder.address?.lastName,
+                  ].filter(Boolean).join(" ") || activeReceiptOrder.address?.name || "Counter Customer"}
                 </p>
                 <p className="text-[11px] text-slate-700">
                   <strong>Phone:</strong> {activeReceiptOrder.address?.phone}
@@ -976,9 +1117,18 @@ const DirectOrders = () => {
               </div>
 
               <div className="flex justify-between items-center font-bold text-sm text-slate-900 pt-1">
-                <span>TOTAL PAID:</span>
+                <span>{activeReceiptOrder.customerTender ? "RECEIVED AT SHOP:" : "AMOUNT TO COLLECT:"}</span>
                 <span>{currency}{activeReceiptOrder.amount}</span>
               </div>
+              {activeReceiptOrder.customerTender && (
+                <div className="border-t border-dashed border-slate-300 pt-2 text-[10px] text-slate-600">
+                  <p><strong>Tender:</strong> {activeReceiptOrder.customerTender.paymentMethod}</p>
+                  {activeReceiptOrder.customerTender.externalReference && (
+                    <p><strong>Transaction reference:</strong> {activeReceiptOrder.customerTender.externalReference}</p>
+                  )}
+                  <p className="mt-1">Customer payment received by the shop.</p>
+                </div>
+              )}
               <p className="text-[10px] text-center text-slate-400 italic">
                 Thank you for choosing {storefrontBranding.storeName}!
               </p>
@@ -1003,6 +1153,15 @@ const DirectOrders = () => {
             </div>
           </div>
         </div>
+      )}
+      {qrScannerOpen && (
+        <React.Suspense fallback={<div className="fixed inset-0 z-[80] grid place-items-center bg-black/70 text-sm text-white">Opening camera scanner...</div>}>
+          <QRCodeScannerModal
+            title="Scan product QR labels"
+            onScan={handleScannedSaleCode}
+            onClose={() => setQrScannerOpen(false)}
+          />
+        </React.Suspense>
       )}
     </div>
   );

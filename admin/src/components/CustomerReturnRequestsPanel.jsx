@@ -13,6 +13,7 @@ const formatDate = (value) => value ? new Date(value).toLocaleString() : "Not re
 const formatAttemptOperation = (operation) => ({
   CREATE_RETURN_ORDER: "Create return waybill",
   MARK_ORDER_FOR_RETURN: "Mark original order for return",
+  REGISTER_RETURN_WAYBILLS: "Register NCM refund waybills",
   RETURN: "Return status reconciliation",
 }[operation] || readable(operation));
 const addressLabel = (value) => {
@@ -30,6 +31,24 @@ const formatOrderDate = (date) => date ? new Date(Number(date)).toLocaleDateStri
 const periodLabel = (journalEntry) => journalEntry
   ? `${journalEntry.accountingPeriod?.periodName || "Period unavailable"}${journalEntry.fiscalYear?.name ? ` ${journalEntry.fiscalYear.name}` : ""}`
   : null;
+const successfulNcmPickupRefundStatuses = new Set([
+  "pickup complete",
+  "pickup completed",
+  "returned",
+  "returned to vendor",
+  "sent to vendor",
+  "delivered",
+  "delivery complete",
+  "delivery completed",
+]);
+const latestNcmPickupStatus = (record) => (record.ncmStatusHistory || [])
+  .filter((entry) => entry.leg === "PICKUP")
+  .at(-1);
+const isNcmPickupRefundComplete = (record) => {
+  const entry = latestNcmPickupStatus(record);
+  const status = String(entry?.status || entry?.event || "").trim().toLowerCase().replace(/[_-]+/g, " ");
+  return successfulNcmPickupRefundStatuses.has(status);
+};
 
 const CustomerReturnRequestsPanel = ({ token }) => {
   const [returns, setReturns] = useState([]);
@@ -37,9 +56,10 @@ const CustomerReturnRequestsPanel = ({ token }) => {
   const [busyId, setBusyId] = useState("");
   const [batchReconciling, setBatchReconciling] = useState(false);
   const [decisionNotes, setDecisionNotes] = useState({});
+  const [refundPayers, setRefundPayers] = useState({});
   const [inspections, setInspections] = useState({});
   const [resolutions, setResolutions] = useState({});
-  const [ncmHandoffMethods, setNcmHandoffMethods] = useState({});
+  const [ncmWaybills, setNcmWaybills] = useState({});
   const [refundAdjustmentForms, setRefundAdjustmentForms] = useState({});
   const [page, setPage] = useState(1);
   const [pagination, setPagination] = useState({ page: 1, limit: PAGE_SIZE, total: 0, totalPages: 0 });
@@ -158,9 +178,15 @@ const CustomerReturnRequestsPanel = ({ token }) => {
         };
         const latestNcmAttempt = (record.ncmAttempts || []).slice(-1)[0];
         const requiresReturnWaybillId = latestNcmAttempt?.operation === "CREATE_RETURN_ORDER";
-        const ncmHandoffMethod = ncmHandoffMethods[record.id] || "DOORSTEP_PICKUP";
+        const ncmWaybillForm = ncmWaybills[record.id] || { pickupOrderId: "", dropoffOrderId: "", reason: "" };
         const isNcmRoute = record.deliveryRoute === "NCM";
         const isDistributorRoute = record.deliveryRoute === "DISTRIBUTOR";
+        const selectedRefundPayer = refundPayers[record.id] || "ADMIN";
+        const isNcmRefund = record.refundPayer === "NCM";
+        const refundAmount = Number(record.approvedRefundAmount ?? record.totalRefundAmount ?? 0);
+        const pickupCod = record.ncmReturnPickupCodCharge == null ? null : Number(record.ncmReturnPickupCodCharge);
+        const dropoffCod = record.ncmReturnDropoffCodCharge == null ? null : Number(record.ncmReturnDropoffCodCharge);
+        const latestPickupStatus = latestNcmPickupStatus(record);
         const canResolve = isNcmRoute && (record.lifecycleStatus === "NCM_SUBMISSION_UNKNOWN" || (
           record.lifecycleStatus === "SUBMITTING" && Date.now() - new Date(record.ncmSubmissionAttemptedAt || 0).getTime() >= 120000
         ));
@@ -199,6 +225,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
           !record.accountingJournalEntryId &&
           !record.inventoryAccountingJournalEntryId &&
           !hasRefundPaymentEvidence &&
+          !(isNcmRefund && isNcmPickupRefundComplete(record)) &&
           !["REFUND_PENDING", "REFUNDED", "COMPLETED", "REJECTED_BY_ADMIN", "CLOSED_UNFULFILLED", "DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW"].includes(record.lifecycleStatus);
         const refundAdjustmentAmountValid =
           /^\d{1,18}(?:\.\d{1,2})?$/.test(String(refundAdjustment.amount).trim()) &&
@@ -234,7 +261,9 @@ const CustomerReturnRequestsPanel = ({ token }) => {
               </p>
               <p className="mt-1">
                 {isNcmRoute
-                  ? "After approval, a separate NCM shipment is booked from the customer's return location to the original distributor. Choose NCM doorstep pickup or customer drop-off at an NCM branch; Admin continues to handle the refund separately."
+                  ? isNcmRefund
+                    ? "NCM is selected to pay the customer refund. Register the NCM refund pair; its COD values are recorded separately and may differ from the actual customer refund amount entered in this system."
+                    : "Admin is selected to pay the customer refund. Create the return pair in the NCM portal with COD set to zero on both waybills; Admin then settles the approved refund through the system."
                   : isDistributorRoute
                     ? `Approval assigns the return to distributor ${record.distributorId || "(profile unavailable)"} for customer pickup, receipt, QA, and inventory/refund processing.`
                     : "The original delivery route is not recorded on this request. Verify the delivered order route before approving."}
@@ -278,8 +307,11 @@ const CustomerReturnRequestsPanel = ({ token }) => {
               <p><span className="text-slate-400">Cause</span><br /><span className="text-slate-800">{record.reason}</span></p>
               {isNcmRoute && <>
                 <p><span className="text-slate-400">NCM original order ID</span><br /><span className="font-mono text-slate-800">{record.originalNcmOrderId || "Not linked"}</span></p>
-                <p><span className="text-slate-400">NCM return shipment order</span><br /><span className="font-mono text-slate-800">{record.ncmReturnOrderId || "Not booked"}</span></p>
-                <p><span className="text-slate-400">NCM shipment booking</span><br /><span className="font-semibold text-slate-800">{record.ncmReturnOrderId ? "New waybill booked" : "Not booked"}</span></p>
+                <p><span className="text-slate-400">NCM pickup waybill</span><br /><span className="font-mono text-slate-800">{record.ncmReturnPickupOrderId || "Not registered"}</span></p>
+                <p><span className="text-slate-400">NCM drop-off waybill</span><br /><span className="font-mono text-slate-800">{record.ncmReturnDropoffOrderId || record.ncmReturnOrderId || "Not registered"}</span></p>
+                <p><span className="text-slate-400">NCM pickup COD</span><br /><span className="font-semibold text-slate-800">{pickupCod == null ? "Not recorded" : money(pickupCod)}</span></p>
+                <p><span className="text-slate-400">NCM drop-off COD</span><br /><span className="font-semibold text-slate-800">{dropoffCod == null ? "Not recorded" : money(dropoffCod)}</span></p>
+                {isNcmRefund && pickupCod != null && <p><span className="text-slate-400">Refund vs pickup COD</span><br /><span className="font-semibold text-slate-800">{money(refundAmount - Math.abs(pickupCod))}</span></p>}
                 <p><span className="text-slate-400">NCM pickup status</span><br /><span className="font-semibold text-slate-800">{readable(record.returnPickupStatus || "AWAITING_PICKUP")}</span></p>
                 <p><span className="text-slate-400">Distributor receipt</span><br /><span className="font-mono text-slate-800">{record.distributorReceivedAt ? new Date(record.distributorReceivedAt).toLocaleString() : "Awaiting receipt"}</span></p>
                 <p><span className="text-slate-400">NCM return freight</span><br /><span className="font-semibold text-slate-800">{record.ncmDeliveryCharge == null ? "Carrier quote not recorded; configured estimate applies" : `${money(record.ncmDeliveryCharge)} · carrier`} · merchant payable</span></p>
@@ -290,11 +322,15 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                 <p className="font-bold">Complete NCM return record</p>
                 <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
                   <p><span className="text-blue-700">Original delivery waybill</span><br /><span className="font-mono font-semibold">{record.originalNcmOrderId || "Not recorded"}</span></p>
-                  <p><span className="text-blue-700">Return waybill</span><br /><span className="font-mono font-semibold">{record.ncmReturnOrderId || "Not booked"}</span></p>
+                  <p><span className="text-blue-700">Pickup waybill</span><br /><span className="font-mono font-semibold">{record.ncmReturnPickupOrderId || "Not registered"}</span></p>
+                  <p><span className="text-blue-700">Drop-off waybill</span><br /><span className="font-mono font-semibold">{record.ncmReturnDropoffOrderId || record.ncmReturnOrderId || "Not registered"}</span></p>
                   <p><span className="text-blue-700">Pickup status</span><br /><span className="font-semibold">{readable(record.returnPickupStatus || "AWAITING_PICKUP")}</span></p>
                   <p><span className="text-blue-700">Pickup completed</span><br /><span className="font-semibold">{formatDate(record.returnPickupCompletedAt)}</span></p>
                   <p><span className="text-blue-700">Distributor received</span><br /><span className="font-semibold">{formatDate(record.distributorReceivedAt)}</span></p>
                   <p><span className="text-blue-700">Inspected</span><br /><span className="font-semibold">{formatDate(record.inspectedAt)}</span></p>
+                  <p><span className="text-blue-700">Pickup waybill COD</span><br /><span className="font-semibold">{pickupCod == null ? "Not recorded" : money(pickupCod)}</span></p>
+                  <p><span className="text-blue-700">Drop-off waybill COD</span><br /><span className="font-semibold">{dropoffCod == null ? "Not recorded" : money(dropoffCod)}</span></p>
+                  {isNcmRefund && pickupCod != null && <p><span className="text-blue-700">Refund amount less pickup COD</span><br /><span className="font-semibold">{money(refundAmount - Math.abs(pickupCod))}</span></p>}
                   <p><span className="text-blue-700">Carrier charge</span><br /><span className="font-semibold">{record.ncmDeliveryCharge == null ? "Not supplied" : money(record.ncmDeliveryCharge)}</span></p>
                   <p><span className="text-blue-700">Charge source</span><br /><span className="font-semibold">{readable(record.ncmChargeSource || "Not recorded")}</span></p>
                   <p><span className="text-blue-700">Charge payer</span><br /><span className="font-semibold">{readable(record.ncmChargePayer || "MERCHANT")}</span></p>
@@ -319,8 +355,8 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                   {adjustmentReview && <> · Admin {readable(adjustmentReview.eventType)}: {adjustmentReview.reason || "No review reason recorded"}</>}
                 </p>
               )}
-              {Number(record.approvedRefundAmount ?? record.totalRefundAmount ?? 0) > 0
-                && record.refundPayer !== "DISTRIBUTOR"
+              {refundAmount > 0
+                && (record.refundPayer || "ADMIN") === "ADMIN"
                 && ["REFUND_PENDING", "REFUNDED"].includes(record.lifecycleStatus) && (
                   <Link
                     to={`/payables?search=${encodeURIComponent(`RMA #${record.id.slice(0, 8)}`)}`}
@@ -348,7 +384,9 @@ const CustomerReturnRequestsPanel = ({ token }) => {
               <div className="space-y-2 rounded-md border border-blue-200 bg-blue-50 p-3">
                 <p className="text-xs font-bold text-blue-950">Adjust approved customer refund</p>
                 <p className="text-[11px] text-blue-900">
-                  Maximum {money(record.totalRefundAmount)}. This changes the customer refund only; an NCM return waybill remains zero COD.
+                  Maximum {money(record.totalRefundAmount)}. This sets the actual amount to the customer. {isNcmRefund
+                    ? "NCM COD remains as recorded on the labels; any difference is shown for reconciliation."
+                    : "For Admin settlement, both NCM waybills must remain at zero COD."}
                 </p>
                 <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto]">
                   <input
@@ -468,39 +506,61 @@ const CustomerReturnRequestsPanel = ({ token }) => {
             )}
             {record.lifecycleStatus === "PENDING_ADMIN_REVIEW" && (
               <div className="grid gap-2 border-t border-slate-100 pt-3 sm:grid-cols-[1fr_auto]">
-                {isNcmRoute && (
-                  <select
-                    value={ncmHandoffMethod}
-                    onChange={(event) => setNcmHandoffMethods({ ...ncmHandoffMethods, [record.id]: event.target.value })}
-                    className="min-w-0 border border-slate-300 rounded-md px-3 py-2 text-xs sm:col-span-2"
-                  >
-                    <option value="DOORSTEP_PICKUP">NCM picks up from the customer address</option>
-                    <option value="BRANCH_DROPOFF">Customer drops the parcel at an NCM branch</option>
-                  </select>
-                )}
                 <input value={note} onChange={(event) => setDecisionNotes({ ...decisionNotes, [record.id]: event.target.value })} className="min-w-0 border border-slate-300 rounded-md px-3 py-2 text-xs" placeholder="Decision reason (required)" />
                 <div className="flex gap-2">
-                  <button disabled={busyId === record.id || note.trim().length < 3 || (!isNcmRoute && !isDistributorRoute)} onClick={() => postAction(record.id, "decision", { decision: "APPROVE", reason: note, ncmHandoffMethod }, isDistributorRoute ? "Return approved and assigned to the distributor" : "New NCM return shipment booked")} className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-bold disabled:opacity-50">Approve</button>
+                  {isNcmRoute && (
+                    <select
+                      value={selectedRefundPayer}
+                      onChange={(event) => setRefundPayers({ ...refundPayers, [record.id]: event.target.value })}
+                      className="min-w-0 rounded-md border border-slate-300 px-2 py-2 text-xs"
+                      aria-label="Customer return refund payer"
+                    >
+                      <option value="ADMIN">Admin settles refund (zero COD)</option>
+                      <option value="NCM">NCM refund waybill pair pays customer</option>
+                    </select>
+                  )}
+                  <button disabled={busyId === record.id || note.trim().length < 3 || (!isNcmRoute && !isDistributorRoute)} onClick={() => postAction(record.id, "decision", { decision: "APPROVE", reason: note, ...(isNcmRoute ? { refundPayer: selectedRefundPayer } : {}) }, isDistributorRoute ? "Return approved and assigned to the distributor" : "Return approved; register the NCM refund waybills")} className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-bold disabled:opacity-50">Approve</button>
                   <button disabled={busyId === record.id || note.trim().length < 3} onClick={() => postAction(record.id, "decision", { decision: "REJECT", reason: note }, "Return rejected")} className="px-3 py-2 rounded-md bg-rose-700 text-white text-xs font-bold disabled:opacity-50">Reject</button>
                 </div>
               </div>
             )}
-            {isNcmRoute && record.lifecycleStatus === "NCM_REJECTED" && (
-              <div className="grid gap-2 rounded-md border border-blue-200 bg-blue-50 p-3 sm:grid-cols-[1fr_auto]">
-                <p className="text-[11px] text-blue-900">The previous NCM booking failed explicitly. Retry creates a separate return waybill to the original distributor; it does not re-submit the delivered order ID.</p>
-                <select
-                  value={ncmHandoffMethod}
-                  onChange={(event) => setNcmHandoffMethods({ ...ncmHandoffMethods, [record.id]: event.target.value })}
-                  className="min-w-0 border border-blue-300 rounded-md px-3 py-2 text-xs sm:col-span-2"
-                >
-                  <option value="DOORSTEP_PICKUP">NCM picks up from the customer address</option>
-                  <option value="BRANCH_DROPOFF">Customer drops the parcel at an NCM branch</option>
-                </select>
-                <button disabled={busyId === record.id || note.trim().length < 3} onClick={() => postAction(record.id, "retry-ncm", { reason: note, ncmHandoffMethod }, "NCM return shipment booking retried")} className="px-3 py-2 rounded-md bg-blue-800 text-white text-xs font-bold disabled:opacity-50">Retry NCM booking</button>
-                <div className="flex gap-2 sm:col-span-2">
-                  <input value={note} onChange={(event) => setDecisionNotes({ ...decisionNotes, [record.id]: event.target.value })} className="min-w-0 flex-1 border border-slate-300 rounded-md px-3 py-2 text-xs" placeholder="Reason for retrying or closing this request" />
-                  <button disabled={busyId === record.id || note.trim().length < 3} onClick={() => postAction(record.id, "decision", { decision: "REJECT", reason: note }, "Return request closed")} className="px-3 py-2 rounded-md border border-rose-300 text-rose-800 text-xs font-bold disabled:opacity-50">Close request</button>
+            {isNcmRoute && ["APPROVED_BY_ADMIN", "NCM_REJECTED"].includes(record.lifecycleStatus) && !record.ncmReturnOrderId && (
+              <div className="space-y-2 rounded-md border border-blue-200 bg-blue-50 p-3">
+                <p className="text-xs font-bold text-blue-950">Register the existing NCM refund waybills</p>
+                <p className="text-[11px] text-blue-900">
+                  {isNcmRefund
+                    ? "Register the pickup and drop-off IDs created by NCM's refund flow. The backend records both label COD values; the approved refund amount is the actual amount to the customer and may differ. Successful pickup status is required before Admin can complete the NCM refund."
+                    : "Set COD to zero on both NCM waybills. The backend verifies both labels and statuses; Admin pays the approved refund separately."}
+                </p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <input
+                    value={ncmWaybillForm.pickupOrderId}
+                    onChange={(event) => setNcmWaybills({ ...ncmWaybills, [record.id]: { ...ncmWaybillForm, pickupOrderId: event.target.value } })}
+                    className="min-w-0 border border-blue-300 rounded-md px-3 py-2 text-xs"
+                    placeholder="Customer pickup waybill ID"
+                    inputMode="numeric"
+                  />
+                  <input
+                    value={ncmWaybillForm.dropoffOrderId}
+                    onChange={(event) => setNcmWaybills({ ...ncmWaybills, [record.id]: { ...ncmWaybillForm, dropoffOrderId: event.target.value } })}
+                    className="min-w-0 border border-blue-300 rounded-md px-3 py-2 text-xs"
+                    placeholder="Distributor drop-off waybill ID"
+                    inputMode="numeric"
+                  />
+                  <input
+                    value={ncmWaybillForm.reason}
+                    onChange={(event) => setNcmWaybills({ ...ncmWaybills, [record.id]: { ...ncmWaybillForm, reason: event.target.value } })}
+                    className="min-w-0 border border-blue-300 rounded-md px-3 py-2 text-xs sm:col-span-2"
+                    placeholder="NCM portal verification note (required)"
+                  />
                 </div>
+                <button
+                  disabled={busyId === record.id || !/^\d+$/.test(ncmWaybillForm.pickupOrderId) || !/^\d+$/.test(ncmWaybillForm.dropoffOrderId) || ncmWaybillForm.reason.trim().length < 5}
+                  onClick={() => postAction(record.id, "ncm-waybills", ncmWaybillForm, "NCM refund waybills verified and registered")}
+                  className="px-3 py-2 rounded-md bg-blue-800 text-white text-xs font-bold disabled:opacity-50"
+                >
+                  Verify and register waybills
+                </button>
               </div>
             )}
             {canResolve && (
@@ -598,9 +658,24 @@ const CustomerReturnRequestsPanel = ({ token }) => {
               </div>
             )}
             {record.lifecycleStatus === "REFUND_PENDING" && record.refundPayer !== "DISTRIBUTOR" && (
-              <button disabled={busyId === record.id} onClick={() => postAction(record.id, "refunded", {}, "Return refund completed")} className="px-3 py-2 rounded-md border border-emerald-300 text-emerald-800 text-xs font-bold disabled:opacity-50">
-                {Number(record.approvedRefundAmount ?? record.totalRefundAmount ?? 0) > 0 ? "Confirm payable settled" : "Complete return (no refund due)"}
-              </button>
+              <div className="space-y-1">
+                <button
+                  disabled={busyId === record.id || (isNcmRefund && refundAmount > 0 && !isNcmPickupRefundComplete(record))}
+                  onClick={() => postAction(record.id, "refunded", {}, "Return refund completed")}
+                  className="px-3 py-2 rounded-md border border-emerald-300 text-emerald-800 text-xs font-bold disabled:opacity-50"
+                >
+                  {refundAmount <= 0
+                    ? "Complete return (no refund due)"
+                    : isNcmRefund
+                      ? "Confirm NCM pickup refund status"
+                      : "Confirm Admin payable settled"}
+                </button>
+                {isNcmRefund && refundAmount > 0 && !isNcmPickupRefundComplete(record) && (
+                  <p className="text-[11px] text-amber-800">
+                    Waiting for a successful NCM pickup status{latestPickupStatus ? `; latest: ${readable(latestPickupStatus.status || latestPickupStatus.event)}` : ""}.
+                  </p>
+                )}
+              </div>
             )}
             </div>
           </details>

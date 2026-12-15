@@ -662,6 +662,83 @@ test("PAN-only sales return does not reverse output VAT", async () => {
   assert.equal(journal.totalDebit.toFixed(2), journal.totalCredit.toFixed(2));
 });
 
+test("NCM-funded return refund credits NCM COD receivable rather than Admin cash or payable", async () => {
+  const { client } = createComprehensiveHarness();
+  const journal = await postCustomerReturnAccounting({
+    id: "return-ncm-funded-001",
+    customerName: "Customer",
+    totalRefundAmount: 1700,
+    vatRefunded: 0,
+    refundMethod: "NCM",
+    inspectedAt: new Date("2026-11-04T10:00:00.000Z"),
+  }, { recordAsPayable: false, client });
+
+  const ncmReceivable = journal.lines.find((line) => line.account.accountCode === "1170");
+  assert.equal(ncmReceivable.credit.toFixed(2), "1700.00");
+  assert.equal(journal.lines.some((line) => ["1110", "1120", "2110"].includes(line.account.accountCode)), false);
+  assert.equal(journal.totalDebit.toFixed(2), journal.totalCredit.toFixed(2));
+});
+
+test("NCM-funded return refund posts pickup-COD variance to receivable or suspense", async () => {
+  const scenarios = [
+    {
+      id: "return-ncm-shortfall-001",
+      totalRefundAmount: 1700,
+      ncmReturnPickupCodCharge: "-1850.00",
+      ncmReturnDropoffCodCharge: "1850.00",
+      expectedReceivableDebit: "150.00",
+      expectedReceivableCredit: "1850.00",
+      expectedSuspenseCredit: null,
+    },
+    {
+      id: "return-ncm-overpayment-001",
+      totalRefundAmount: 2000,
+      ncmReturnPickupCodCharge: "-1850.00",
+      ncmReturnDropoffCodCharge: "100000.00",
+      expectedReceivableDebit: null,
+      expectedReceivableCredit: "1850.00",
+      expectedSuspenseCredit: "150.00",
+    },
+    {
+      id: "return-ncm-matched-001",
+      totalRefundAmount: 1850,
+      ncmReturnPickupCodCharge: "-1850.00",
+      ncmReturnDropoffCodCharge: "500.00",
+      expectedReceivableDebit: null,
+      expectedReceivableCredit: "1850.00",
+      expectedSuspenseCredit: null,
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    const { client } = createComprehensiveHarness();
+    const journal = await postCustomerReturnAccounting({
+      ...scenario,
+      vatRefunded: 0,
+      refundMethod: "NCM",
+      inspectedAt: new Date("2026-11-04T10:00:00.000Z"),
+    }, { recordAsPayable: false, client });
+    const receivableLines = journal.lines.filter((line) => line.account.accountCode === "1170");
+    const suspense = journal.lines.find((line) => line.account.accountCode === "2185");
+
+    const receivableDebit = receivableLines.reduce((total, line) => total.plus(line.debit), new Prisma.Decimal(0));
+    const receivableCredit = receivableLines.reduce((total, line) => total.plus(line.credit), new Prisma.Decimal(0));
+    assert.equal(receivableDebit.isZero() ? null : receivableDebit.toFixed(2), scenario.expectedReceivableDebit);
+    assert.equal(receivableCredit.isZero() ? null : receivableCredit.toFixed(2), scenario.expectedReceivableCredit);
+    assert.equal(suspense?.credit.toFixed(2) || null, scenario.expectedSuspenseCredit);
+    assert.ok(journal.lines.filter((line) => ["1170", "2185"].includes(line.account.accountCode))
+      .every((line) => line.accountingPartyId));
+    assert.equal(journal.totalDebit.toFixed(2), journal.totalCredit.toFixed(2));
+    const retry = await postCustomerReturnAccounting({
+      ...scenario,
+      vatRefunded: 0,
+      refundMethod: "NCM",
+      inspectedAt: new Date("2026-11-04T10:00:00.000Z"),
+    }, { recordAsPayable: false, client });
+    assert.equal(retry.id, journal.id);
+  }
+});
+
 test("delivered sales use the VAT rate effective on the source order date", async () => {
   const { client, state } = createComprehensiveHarness();
   state.vatRateVersions.push({

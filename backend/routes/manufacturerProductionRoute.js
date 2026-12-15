@@ -1,6 +1,7 @@
 import express from "express";
 import {
   completeProduction,
+  getManufacturerProductionQrLabels,
   getAdminProductionOptions,
   getManufacturerProductionDashboard,
   listProductionRequests,
@@ -25,6 +26,7 @@ const requireAdminRole = (req, res, next) => {
 
 router.get("/dashboard", authenticate, authorize("manufacturer:production_manage"), setManufacturerContext, getManufacturerProductionDashboard);
 router.get("/requests", authenticate, authorize("manufacturer:production_manage"), setManufacturerContext, listProductionRequests);
+router.get("/requests/:id/qr-labels", authenticate, authorize("manufacturer:production_manage"), setManufacturerContext, getManufacturerProductionQrLabels);
 router.post("/requests/:id/start", authenticate, authorize("manufacturer:production_manage"), setManufacturerContext, startProduction);
 router.post("/requests/:id/complete", authenticate, authorize("manufacturer:production_manage"), setManufacturerContext, submitProductionForAdminAcceptance);
 

@@ -1942,12 +1942,20 @@ test("NCM replacement waybills require matching item, variant, and quantity deta
   assert.equal(compareNcmReplacementItems(expected, { data: { status: "created" } }).result, "UNVERIFIABLE");
 });
 
-test("return webhooks ignore original delivery completion until the return leg starts", () => {
+test("return webhooks keep customer pickup and distributor drop-off legs separate", () => {
   assert.deepEqual(nextCustomerReturnNcmState({ currentStatus: "PENDING_ADMIN_REVIEW", status: "Delivered" }), {
     lifecycleStatus: "PENDING_ADMIN_REVIEW",
     returnPickupStatus: undefined,
   });
   assert.deepEqual(nextCustomerReturnNcmState({ currentStatus: "NCM_RETURN_INITIATED", status: "Drop off Order Created" }), {
+    lifecycleStatus: "NCM_RETURN_INITIATED",
+    returnPickupStatus: undefined,
+  });
+  assert.deepEqual(nextCustomerReturnNcmState({
+    currentStatus: "NCM_RETURN_INITIATED",
+    status: "Pickup Order Created",
+    leg: "PICKUP",
+  }), {
     lifecycleStatus: "NCM_RETURN_INITIATED",
     returnPickupStatus: "PICKUP_PENDING",
   });
@@ -1966,6 +1974,15 @@ test("return webhooks ignore original delivery completion until the return leg s
   }), {
     lifecycleStatus: "RECEIVED_AT_WAREHOUSE",
     returnPickupStatus: "DELIVERED_TO_DISTRIBUTOR",
+  });
+  assert.deepEqual(nextCustomerReturnNcmState({
+    currentStatus: "RETURN_IN_TRANSIT",
+    currentPickupStatus: "PICKUP_COMPLETE",
+    status: "Delivered",
+    leg: "PICKUP",
+  }), {
+    lifecycleStatus: "RETURN_IN_TRANSIT",
+    returnPickupStatus: "PICKUP_COMPLETE",
   });
   assert.deepEqual(nextCustomerReturnNcmState({ currentStatus: "NCM_RETURN_INITIATED", status: "Sent to Vendor" }), {
     lifecycleStatus: "RECEIVED_AT_WAREHOUSE",
@@ -2193,4 +2210,66 @@ test("admin approval routes a self-delivery return to the original distributor w
   assert.equal(updateData.logisticsSettlementAmount, 17);
   assert.equal(updateData.approvedRefundAmount.toFixed(2), "1000.00");
   assert.equal(updateData.refundPolicySnapshot.originalDeliveryFeeRefunded, "0.00");
+});
+
+test("admin approval persists the selected NCM refund payer", async (t) => {
+  const current = {
+    id: "return-ncm-1",
+    orderId: "order-ncm-1",
+    userId: null,
+    lifecycleStatus: "PENDING_ADMIN_REVIEW",
+    deliveryRoute: "NCM",
+    distributorId: "dist-ncm-1",
+    totalRefundAmount: 1850,
+  };
+  let updateData;
+
+  stubMethod(t, prisma.customerReturn, "findUnique", async () => ({ ...current, ...updateData }));
+  stubMethod(t, prisma, "$transaction", (callback) => callback({
+    customerReturn: {
+      findUnique: async () => current,
+      updateMany: async ({ data }) => {
+        updateData = data;
+        return { count: 1 };
+      },
+    },
+    orderAssignment: {
+      findUnique: async () => ({ distributorId: "dist-ncm-1", deliveryType: "NCM" }),
+    },
+    deliveryOrder: {
+      findUnique: async () => ({
+        ncmOrderId: 4567,
+        distributorId: "dist-ncm-1",
+        deliveryType: "NCM",
+      }),
+    },
+    distributor: { findUnique: async () => ({ id: "dist-ncm-1" }) },
+    shippingConfig: { findFirst: async () => ({ customerReturnChargeRate: 0 }) },
+    order: {
+      findUnique: async () => ({
+        id: "order-ncm-1",
+        deliveryFee: 0,
+        date: BigInt(Date.now()),
+        orderType: "ONLINE_STORE",
+        directOrderType: null,
+        distributorId: "dist-ncm-1",
+        hubSaleReturnWindowDaysSnapshot: null,
+      }),
+    },
+    vatRateVersion: { findFirst: async () => null },
+    taxConfiguration: { findUnique: async () => ({ vatRate: 13 }) },
+    customerReturnEvent: { create: async () => ({ id: "return-event-ncm-1" }) },
+    systemAuditOutbox: { create: async () => ({ id: "audit-ncm-1" }) },
+  }));
+
+  await decideCustomerReturnRequest({
+    returnId: current.id,
+    adminId: "admin-1",
+    decision: "APPROVE",
+    reason: "NCM refund selected",
+    refundPayer: "NCM",
+  });
+
+  assert.equal(updateData.refundPayer, "NCM");
+  assert.equal(updateData.lifecycleStatus, "APPROVED_BY_ADMIN");
 });

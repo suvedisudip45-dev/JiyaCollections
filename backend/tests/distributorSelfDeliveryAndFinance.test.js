@@ -10,6 +10,7 @@ import {
   hasFullyReturnedAllOrderItems,
   updateSelfDeliveryStatus,
   processSelfDeliveryReturn,
+  normalizeReturnedItemCondition,
 } from "../services/distributorSelfDeliveryService.js";
 import {
   recordDistributorRateCard,
@@ -32,6 +33,15 @@ const stubMethod = (t, target, name, implementation) => {
     target[name] = original;
   });
 };
+
+test("return condition normalization never treats an unknown condition as saleable", () => {
+  assert.equal(normalizeReturnedItemCondition("GOOD"), "RESTOCKABLE");
+  assert.equal(normalizeReturnedItemCondition("DEFECTIVE"), "DAMAGED");
+  assert.throws(
+    () => normalizeReturnedItemCondition("unknown"),
+    { code: "INVALID_RETURN_CONDITION", statusCode: 400 },
+  );
+});
 
 test("Admin payout initiation resolves the accounting party for subledger-backed settlements", async () => {
   let partyUpsertArgs;

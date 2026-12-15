@@ -340,14 +340,20 @@ export const listAdminNcmDeliveries = async (query = {}, client = prisma) => {
     typeof client.customerReturn?.findMany === "function"
       ? client.customerReturn.findMany({
           where: {
-            ncmReturnOrderId: { not: null },
+            OR: [
+              { ncmReturnOrderId: { not: null } },
+              { ncmReturnPickupOrderId: { not: null } },
+              { ncmReturnDropoffOrderId: { not: null } },
+            ],
             ...(search ? {
-              OR: [
-                { orderId: { contains: search } },
-                { ncmReturnOrderId: Number.isSafeInteger(Number(search)) && Number(search) > 0
-                  ? Number(search)
-                  : -1 },
-              ],
+              AND: [{
+                OR: [
+                  { orderId: { contains: search } },
+                  { ncmReturnOrderId: Number.isSafeInteger(Number(search)) && Number(search) > 0 ? Number(search) : -1 },
+                  { ncmReturnPickupOrderId: Number.isSafeInteger(Number(search)) && Number(search) > 0 ? Number(search) : -1 },
+                  { ncmReturnDropoffOrderId: Number.isSafeInteger(Number(search)) && Number(search) > 0 ? Number(search) : -1 },
+                ],
+              }],
             } : {}),
             ...(!reconciliationQueue && range
               ? { returnPickupCompletedAt: { gte: range.start, lt: range.endExclusive } }
@@ -357,6 +363,8 @@ export const listAdminNcmDeliveries = async (query = {}, client = prisma) => {
             id: true,
             orderId: true,
             ncmReturnOrderId: true,
+            ncmReturnPickupOrderId: true,
+            ncmReturnDropoffOrderId: true,
             returnPickupStatus: true,
             returnPickupCompletedAt: true,
             lifecycleStatus: true,
@@ -467,14 +475,23 @@ export const listAdminNcmDeliveries = async (query = {}, client = prisma) => {
       manufacturerName: transfer.manufacturer?.name || null,
     };
   });
-  const returnWaybills = returnRecords.map((record) => {
+  const returnWaybills = returnRecords.flatMap((record) => {
     const linkedOrder = linkedOrdersById.get(record.orderId);
-    return {
-      id: `return:${record.id}`,
+    const legs = [
+      ...(record.ncmReturnPickupOrderId && record.ncmReturnPickupOrderId !== record.ncmReturnDropoffOrderId
+        ? [{ ncmOrderId: record.ncmReturnPickupOrderId, deliveryLocation: "Customer pickup waybill" }]
+        : []),
+      {
+        ncmOrderId: record.ncmReturnDropoffOrderId || record.ncmReturnOrderId,
+        deliveryLocation: "Distributor drop-off waybill",
+      },
+    ].filter(({ ncmOrderId }) => ncmOrderId);
+    return legs.map((leg) => ({
+      id: `return:${record.id}:${leg.ncmOrderId}`,
       recordKind: "NCM_RETURN",
       orderId: record.orderId,
       initialOrderReference: linkedOrder?.orderReference || record.orderId,
-      ncmOrderId: record.ncmReturnOrderId,
+      ncmOrderId: leg.ncmOrderId,
       state: record.returnPickupStatus || record.lifecycleStatus || "NCM_RETURN",
       ncmStatus: record.returnPickupStatus,
       ncmReconciliationRequired: false,
@@ -483,9 +500,9 @@ export const listAdminNcmDeliveries = async (query = {}, client = prisma) => {
       deliveredAt: record.returnPickupCompletedAt,
       customerName: "NCM return",
       orderStatus: linkedOrder?.status || record.lifecycleStatus,
-      deliveryLocation: "Return waybill",
+      deliveryLocation: leg.deliveryLocation,
       returnRequestId: record.id,
-    };
+    }));
   });
   const exchangeWaybills = exchangeRecords.flatMap((record) => {
     const linkedOrder = linkedOrdersById.get(record.orderId);
@@ -628,6 +645,8 @@ export const getAdminNcmDeliveryDetails = async (deliveryId, client = prisma) =>
         reason: true,
         originalNcmOrderId: true,
         ncmReturnOrderId: true,
+        ncmReturnPickupOrderId: true,
+        ncmReturnDropoffOrderId: true,
         returnPickupStatus: true,
         returnPickupCompletedAt: true,
         manufacturerReceivedAt: true,

@@ -1644,7 +1644,7 @@ model CustomerReturn {
   totalRefundAmount                 Float                      @default(0)
   vatRefunded                       Float                      @default(0) // 13% VAT portion reversed
   refundMethod                      String                     @default("CASH") // CASH, BANK_TRANSFER, WALLET, STORE_CREDIT
-  refundPayer                       String                     @default("ADMIN") @db.VarChar(16) // ADMIN | DISTRIBUTOR
+  refundPayer                       String                     @default("ADMIN") @db.VarChar(16) // ADMIN | NCM | DISTRIBUTOR
   refundStatus                      String                     @default("COMPLETED") // PENDING, PROCESSING, COMPLETED, REJECTED
   inventoryAction                   String                     @default("RESTOCKED") // RESTOCKED, WRITTEN_OFF_DAMAGED, PARTIAL
   reason                            String                     @db.Text
@@ -1655,6 +1655,10 @@ model CustomerReturn {
   approvedAt                        DateTime?
   originalNcmOrderId                Int?
   ncmReturnOrderId                  Int?
+  ncmReturnPickupOrderId            Int?
+  ncmReturnDropoffOrderId           Int?
+  ncmReturnPickupCodCharge          Decimal?                   @db.Decimal(20, 2)
+  ncmReturnDropoffCodCharge         Decimal?                   @db.Decimal(20, 2)
   ncmDeliveryCharge                 Float?
   ncmChargeSource                   String?                    @db.VarChar(32)
   ncmChargePayer                    String                     @default("MERCHANT") @db.VarChar(16)
@@ -1845,7 +1849,7 @@ model NcmStatusHistory {
   eventKey          String                @unique @db.VarChar(191)
   ncmOrderId        Int
   contextType       String                @db.VarChar(32) // CUSTOMER_RETURN | ORDER_EXCHANGE
-  leg               String                @db.VarChar(32) // RETURN | REPLACEMENT
+  leg               String                @db.VarChar(32) // PICKUP | RETURN | REPLACEMENT
   source            String                @db.VarChar(32) // NCM_WEBHOOK | NCM_POLL
   status            String?
   event             String?

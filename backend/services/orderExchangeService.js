@@ -2424,7 +2424,13 @@ export const registerNcmExchangeWaybills = async ({
         select: { id: true },
       }),
       tx.customerReturn.findFirst({
-        where: { ncmReturnOrderId: { in: [returnId, replacementId] } },
+        where: {
+          OR: [
+            { ncmReturnOrderId: { in: [returnId, replacementId] } },
+            { ncmReturnPickupOrderId: { in: [returnId, replacementId] } },
+            { ncmReturnDropoffOrderId: { in: [returnId, replacementId] } },
+          ],
+        },
         select: { id: true },
       }),
       tx.stockTransferShipment.findFirst({
@@ -2566,7 +2572,13 @@ export const registerNcmExchangeWaybills = async ({
           select: { id: true },
         }),
         tx.customerReturn.findFirst({
-          where: { ncmReturnOrderId: { in: [returnId, replacementId] } },
+          where: {
+            OR: [
+              { ncmReturnOrderId: { in: [returnId, replacementId] } },
+              { ncmReturnPickupOrderId: { in: [returnId, replacementId] } },
+              { ncmReturnDropoffOrderId: { in: [returnId, replacementId] } },
+            ],
+          },
           select: { id: true },
         }),
         tx.stockTransferShipment.findFirst({

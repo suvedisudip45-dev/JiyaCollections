@@ -1119,7 +1119,11 @@ const findOtherCustomerNcmRecords = async (ncmId) => {
         lifecycleStatus: {
           in: ["APPROVED_BY_ADMIN", "SUBMITTING", "NCM_SUBMISSION_UNKNOWN", "NCM_RETURN_INITIATED", "RETURN_IN_TRANSIT"],
         },
-        ncmReturnOrderId: numericId,
+        OR: [
+          { ncmReturnOrderId: numericId },
+          { ncmReturnPickupOrderId: numericId },
+          { ncmReturnDropoffOrderId: numericId },
+        ],
       },
       select: { id: true },
       take: 2,

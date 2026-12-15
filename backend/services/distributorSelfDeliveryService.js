@@ -170,6 +170,14 @@ const fail = (message, statusCode = 400, code = "SELF_DELIVERY_ERROR") => {
   return error;
 };
 
+export const normalizeReturnedItemCondition = (value) => {
+  const condition = String(value || "GOOD").trim().toUpperCase();
+  if (!["GOOD", "RESTOCKABLE", "DAMAGED", "SCRAP", "DEFECTIVE"].includes(condition)) {
+    throw fail("Return condition must be good/restockable or damaged/defective.", 400, "INVALID_RETURN_CONDITION");
+  }
+  return ["DAMAGED", "SCRAP", "DEFECTIVE"].includes(condition) ? "DAMAGED" : "RESTOCKABLE";
+};
+
 const SAFE_NCM_DRAFT_STATES = new Set(["READY_TO_DELIVER", "SUBMISSION_PENDING", "SUBMISSION_FAILED", "CANCELLED"]);
 const ncmSubmissionMayHaveReachedCarrier = async (deliveryOrderId, client) => client.ncmRequestAttempt.findFirst({
   where: {
@@ -1117,8 +1125,8 @@ export const processSelfDeliveryReturn = async ({
       const size = String(returnItem.size || "Standard");
       const color = String(returnItem.color || "Standard");
       const quantity = Math.max(1, Number(returnItem.quantity || 1));
-      const condition = String(returnItem.condition || "GOOD").toUpperCase();
-      const isDamaged = condition === "DAMAGED" || condition === "SCRAP" || condition === "DEFECTIVE";
+      const normalizedCondition = normalizeReturnedItemCondition(returnItem.condition);
+      const isDamaged = normalizedCondition === "DAMAGED";
       if (isDamaged) hasDamagedItems = true;
 
       // Find matching order line item
@@ -1157,7 +1165,7 @@ export const processSelfDeliveryReturn = async ({
         unitPrice,
         unitCostPrice,
         refundAmount: lineRefund,
-        condition: isDamaged ? "DAMAGED" : "RESTOCKABLE",
+        condition: normalizedCondition,
       });
 
       // Find SKU

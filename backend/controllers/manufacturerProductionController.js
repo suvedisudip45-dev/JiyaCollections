@@ -3,7 +3,7 @@ import { prisma } from "../config/db.js";
 import { recordSystemAudit } from "../services/auditService.js";
 import { syncProductStock } from "../services/stockSyncService.js";
 import { buildManufacturerStockMovements, normalizeStockAdjustmentReason } from "../services/manufacturerInventoryAudit.js";
-import { ensureInventoryLocation, receiveCompletedProductionLine } from "../services/inventoryLedgerService.js";
+import { ensureInventoryLocation, normalizeSkuOption, receiveCompletedProductionLine } from "../services/inventoryLedgerService.js";
 import { postManufacturerProductionAccounting } from "../services/accountingPostingEngine.js";
 import { hasValidVatSupplierIdentity } from "../services/manufacturerTaxIdentity.js";
 import { resolveSellerTaxTreatment } from "../services/sellerTaxProfileService.js";
@@ -27,6 +27,7 @@ import {
   summarizeAcceptedProductionCounts,
   validatePreProductionChecklist,
 } from "../services/manufacturerProductionWorkflowService.js";
+import { buildManufacturerProductionQrLabels } from "../services/manufacturerProductionQrLabelService.js";
 
 const parseArray = (value) => {
   if (Array.isArray(value)) return value;
@@ -135,6 +136,7 @@ export const listProductionRequests = async (req, res) => {
           : {}),
       ...(status && status !== "ALL" ? { status } : {}),
     };
+
     const [requests, total] = await prisma.$transaction([
       prisma.manufacturerProductionRequest.findMany({
         where,
@@ -184,6 +186,69 @@ export const listProductionRequests = async (req, res) => {
   } catch (error) {
     console.error("listProductionRequests error:", error);
     return res.status(500).json({ success: false, message: "Unable to load production requests." });
+  }
+};
+
+export const getManufacturerProductionQrLabels = async (req, res) => {
+  try {
+    const request = await prisma.manufacturerProductionRequest.findFirst({
+      where: {
+        id: String(req.params.id || "").trim(),
+        manufacturerId: req.manufacturerId,
+        status: "COMPLETED",
+      },
+      select: {
+        id: true,
+        productId: true,
+        postProductionChecklist: true,
+        product: { select: { name: true } },
+      },
+    });
+    if (!request) {
+      return res.status(404).json({
+        success: false,
+        message: "Completed production order not found for this manufacturer.",
+        code: "PRODUCTION_QR_REQUEST_NOT_FOUND",
+      });
+    }
+    const actualCounts = request.postProductionChecklist?.actualCounts;
+    if (!Array.isArray(actualCounts)) {
+      return res.status(409).json({
+        success: false,
+        message: "Accepted production counts are unavailable for QR label printing.",
+        code: "PRODUCTION_QR_LABEL_DATA_MISSING",
+      });
+    }
+    const variants = actualCounts
+      .filter((line) => Number(line.quantity) > Number(line.damagedQuantity || 0))
+      .map((line) => ({ size: line.size, color: line.color }));
+    const inventorySkus = variants.length
+      ? await prisma.inventorySku.findMany({
+        where: {
+          productId: request.productId,
+          isActive: true,
+          OR: variants.map(({ size, color }) => ({
+            sizeKey: normalizeSkuOption(size).key,
+            colorKey: normalizeSkuOption(color).key,
+          })),
+        },
+        select: { id: true, productId: true, size: true, color: true, skuCode: true },
+      })
+      : [];
+    const labels = buildManufacturerProductionQrLabels({
+      productId: request.productId,
+      productName: request.product.name,
+      actualCounts,
+      inventorySkus,
+    });
+    return res.json({ success: true, requestId: request.id, labels });
+  } catch (error) {
+    console.error("getManufacturerProductionQrLabels error:", error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message || "Unable to prepare production QR labels.",
+      code: error.code || "PRODUCTION_QR_LABEL_ERROR",
+    });
   }
 };
 

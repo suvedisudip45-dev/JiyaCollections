@@ -34,6 +34,13 @@ import {
   toLegacyFloatMirror,
   withOrderPricingSnapshot,
 } from "../services/checkoutPricingService.js";
+import {
+  getDistributorHubSaleDailySummary,
+  getKathmanduDateKey,
+  HUB_SALE_TENDER_EVENT_TYPE,
+  normalizeDistributorDirectTender,
+  recordDistributorHubSaleTender,
+} from "../services/distributorHubSaleTenderService.js";
 
 const parseJSON = (value, fallback = {}) => {
   if (!value) return fallback;
@@ -76,6 +83,23 @@ const normalizeOrderLines = (items) => {
   });
 };
 
+export const getDistributorDirectSaleDailySummary = async (req, res) => {
+  try {
+    const date = String(req.query.date || getKathmanduDateKey()).trim();
+    const summary = await getDistributorHubSaleDailySummary({
+      client: prisma,
+      distributorId: req.distributorId,
+      date,
+    });
+    return res.json({
+      success: true,
+      ...summary,
+    });
+  } catch (error) {
+    return errorResponse(req, res, error, "getDistributorDirectSaleDailySummary");
+  }
+};
+
 export const getDistributorDirectOrders = async (req, res) => {
   try {
     const pagination = getPagination(req.query);
@@ -86,17 +110,36 @@ export const getDistributorDirectOrders = async (req, res) => {
         orderBy: { date: "desc" },
         skip: pagination.skip,
         take: pagination.limit,
+        include: {
+          distributorCashEvents: {
+            where: { eventType: HUB_SALE_TENDER_EVENT_TYPE },
+            orderBy: { occurredAt: "desc" },
+            take: 1,
+            select: {
+              id: true,
+              amount: true,
+              status: true,
+              paymentMethod: true,
+              externalReference: true,
+              occurredAt: true,
+            },
+          },
+        },
       }),
       prisma.order.count({ where }),
     ]);
-    const formatted = orders.map((order) => ({
-      ...order,
-      items: parseJSON(order.items, []),
-      address: parseJSON(order.address, {}),
-      rewardApplied: parseJSON(order.rewardApplied, null),
-      date: Number(order.date),
-      ...exactPricingApiFields(order),
-    }));
+    const formatted = orders.map((order) => {
+      const { distributorCashEvents, ...orderFields } = order;
+      return {
+        ...orderFields,
+        customerTender: distributorCashEvents?.[0] || null,
+        items: parseJSON(order.items, []),
+        address: parseJSON(order.address, {}),
+        rewardApplied: parseJSON(order.rewardApplied, null),
+        date: Number(order.date),
+        ...exactPricingApiFields(order),
+      };
+    });
     return res.json(paginatedResponse("orders", formatted, pagination, total));
   } catch (error) {
     return errorResponse(req, res, error, "getDistributorDirectOrders");
@@ -115,6 +158,7 @@ export const createDistributorDirectOrder = async (req, res) => {
       street,
       city,
       paymentMethod = "CASH",
+      tenderReference,
       isPaid = false,
       discountAmount = "0",
       notes = "",
@@ -139,6 +183,9 @@ export const createDistributorDirectOrder = async (req, res) => {
     if (!["HUB_VISIT", "PHONE_ORDER"].includes(directOrderType)) {
       return res.status(400).json({ success: false, message: "directOrderType must be HUB_VISIT or PHONE_ORDER." });
     }
+    const isWalkIn = directOrderType === "HUB_VISIT";
+    const tender = normalizeDistributorDirectTender({ directOrderType, paymentMethod, tenderReference });
+    const normalizedPaymentMethod = tender.paymentMethod;
     if (!String(customerName || "").trim() || !String(customerPhone || "").trim()) {
       return res.status(400).json({ success: false, message: "Customer name and phone are required." });
     }
@@ -302,7 +349,6 @@ export const createDistributorDirectOrder = async (req, res) => {
       ],
       calculatedAt: acceptedAt,
     });
-    const isWalkIn = directOrderType === "HUB_VISIT";
     const distributor = await prisma.distributor.findFirst({
       where: { id: distributorId, status: "ACTIVE", isActive: true },
       select: { id: true, name: true, city: true, hubSaleReturnWindowDays: true },
@@ -335,7 +381,7 @@ export const createDistributorDirectOrder = async (req, res) => {
             district: "",
           },
           status: isWalkIn ? "Delivered" : "Order Placed",
-          paymentMethod,
+          paymentMethod: normalizedPaymentMethod,
           payment: false,
           date: BigInt(acceptedAt.getTime()),
           fulfillmentStatus: isWalkIn ? "delivered" : "accepted",
@@ -383,6 +429,18 @@ export const createDistributorDirectOrder = async (req, res) => {
         where: { id: created.id },
         data: { assignmentId: assignment.id, items: accountingItems },
       });
+      const customerTender = isWalkIn
+        ? await recordDistributorHubSaleTender({
+            client: tx,
+            distributorId,
+            orderId: created.id,
+            amount,
+            paymentMethod: normalizedPaymentMethod,
+            externalReference: tender.externalReference,
+            recordedByAccountId: req.auth.accountId,
+            occurredAt: acceptedAt,
+          })
+        : null;
       if (isWalkIn) {
         await postDeliveredOrderAccounting({ order: finalized, client: tx });
         await accrueCollaborationSalesForOrder({ orderId: created.id, deliveredAt: acceptedAt, client: tx });
@@ -438,7 +496,7 @@ export const createDistributorDirectOrder = async (req, res) => {
           dedupeKey: `DISTRIBUTOR_DIRECT_ORDER_PLACED:${created.id}`,
         });
       }
-      return finalized;
+      return { ...finalized, customerTender };
     }, { isolationLevel: "Serializable" });
 
     return res.status(201).json({

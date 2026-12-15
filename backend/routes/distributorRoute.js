@@ -15,6 +15,7 @@ import {
 } from "../controllers/distributorInventoryController.js";
 import {
   createDistributorDirectOrder,
+  getDistributorDirectSaleDailySummary,
   getDistributorDirectOrders,
   updateDistributorDirectOrderStatus,
 } from "../controllers/distributorDirectOrderController.js";
@@ -276,6 +277,13 @@ distributorRouter.post("/intelligence/replenishment/:suggestionId/create-demand"
 distributorRouter.get("/intelligence/profitability", authenticate, authorize("distributor:finance_dashboard"), setDistributorContext, getDistributorProfitability);
 distributorRouter.get("/intelligence/forecast", authenticate, authorize("distributor:product_sales_read"), setDistributorContext, getDistributorForecast);
 distributorRouter.get("/intelligence/statement/monthly", authenticate, authorize("distributor:finance_dashboard"), setDistributorContext, getDistributorMonthlyStatement);
+distributorRouter.get(
+  "/orders/direct/daily-summary",
+  authenticate,
+  authorize("distributor:direct_order_read"),
+  setDistributorContext,
+  getDistributorDirectSaleDailySummary,
+);
 distributorRouter.get(
   "/orders/direct",
   authenticate,
