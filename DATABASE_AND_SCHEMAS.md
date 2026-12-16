@@ -572,7 +572,10 @@ The schema includes a full accounting engine with:
 The standard chart of accounts and accounting mappings are idempotently seeded
 into `Account` and `AccountingAccountMapping`; database rows are used at
 runtime, and existing account balances and configured mapping choices are
-preserved. Monthly close checklist definitions are stored as versioned
+preserved. The `20261216140000_distributor_hub_compensation_account_mappings`
+migration adds missing hub counter-sale and distributor-commission mappings for
+existing seeded charts without replacing administrator-configured mappings.
+Monthly close checklist definitions are stored as versioned
 `AccountingPeriodCloseChecklistTemplate` rows. Each close submission snapshots
 its template version and completed items into `AccountingPeriodCloseEvent`, so
 later checklist versions do not rewrite historical close evidence. Apply

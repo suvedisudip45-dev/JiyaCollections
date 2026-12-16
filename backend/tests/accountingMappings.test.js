@@ -46,6 +46,8 @@ test("standard semantic account mappings seed idempotently", async () => {
   assert.equal(mappings.get("DISTRIBUTOR_DAMAGE_RECEIVABLE").accountId, "account-1195");
   assert.equal(mappings.get("INVENTORY_DAMAGE_LOSS").accountId, "account-5500");
   assert.equal(mappings.get("DISTRIBUTOR_PAYABLE").accountId, "account-2190");
+  assert.equal(mappings.get("DISTRIBUTOR_COUNTER_SALE_EXPENSE").accountId, "account-6450");
+  assert.equal(mappings.get("DISTRIBUTOR_COMMISSION_EXPENSE").accountId, "account-6460");
 });
 
 test("existing admin account remaps are not overwritten by standard mapping seeding", async () => {
