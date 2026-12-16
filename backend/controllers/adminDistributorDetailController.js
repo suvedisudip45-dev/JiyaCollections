@@ -607,19 +607,19 @@ export const getAdminDistributorProfile = async (req, res) => {
             refundedAt: true,
             notes: true,
           },
-          salaryPlans: {
-            orderBy: [{ effectiveFrom: "desc" }, { createdAt: "desc" }],
-            take: 10,
-            select: {
-              id: true,
-              periodType: true,
-              monthlyAmount: true,
-              status: true,
-              effectiveFrom: true,
-              effectiveUntil: true,
-              notes: true,
-              createdAt: true,
-            },
+        },
+        salaryPlans: {
+          orderBy: [{ effectiveFrom: "desc" }, { createdAt: "desc" }],
+          take: 10,
+          select: {
+            id: true,
+            periodType: true,
+            monthlyAmount: true,
+            status: true,
+            effectiveFrom: true,
+            effectiveUntil: true,
+            notes: true,
+            createdAt: true,
           },
         },
         deliveryChargeNegotiations: {

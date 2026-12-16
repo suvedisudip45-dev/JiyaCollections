@@ -113,6 +113,99 @@ const TaxCompliance = ({ token }) => {
       : "Unregistered";
   const canViewStorefrontOrders = canAny(["order:control", "order:list_all"]);
   const canViewAdminOrders = canAny(["order:control", "order:list_admin"]);
+  const formatTaxAmount = (value) => {
+    const amount = Number(value);
+    return Number.isFinite(amount)
+      ? `${currency}${amount.toLocaleString(undefined, {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`
+      : "—";
+  };
+  const getSalesInvoiceChannel = (invoice) => {
+    const order = invoice.order || {};
+    const hubName = order.assignedDistributor?.name || order.distributor?.name;
+    if (order.orderType === "DIRECT_DISTRIBUTOR") {
+      return {
+        label: order.directOrderType === "PHONE_ORDER" ? "Hub phone order" : "Hub walk-in sale",
+        detail: hubName || "Distributor hub",
+      };
+    }
+    if (order.orderType === "ONLINE_STORE") {
+      return {
+        label: "Online storefront",
+        detail: hubName ? `Fulfilled by ${hubName}` : "No distributor hub assigned",
+      };
+    }
+    return {
+      label: order.orderType === "DIRECT_MANUFACTURER" ? "Manufacturer direct sale" : order.orderType || "Sale",
+      detail: hubName || "—",
+    };
+  };
+  const getSalesInvoiceStatusLabel = (status) => ({
+    PAPER_ISSUED: "Physical bill issued",
+    PENDING_PAPER_DETAILS: "Paper bill details pending",
+    ELECTRONIC_PENDING: "E-bill pending IRD confirmation",
+    ELECTRONIC_ISSUED: "E-bill issued",
+    NO_PHYSICAL_COPY: "No physical copy",
+    INTERNAL_ONLY: "Internal record only",
+    PAPER_BILL_TYPE_MISMATCH: "Tax type mismatch — review required",
+  }[status] || String(status || "Unknown").replaceAll("_", " "));
+  const getBillMediumLabel = (medium) => ({
+    PHYSICAL: "Physical",
+    ELECTRONIC: "Electronic",
+    NONE: "No statutory bill",
+    NOT_SELECTED: "Not recorded",
+    LEGACY_NO_PHYSICAL: "Legacy: no physical copy; e-bill unknown",
+  }[medium] || String(medium || "Unknown").replaceAll("_", " "));
+  const getProviderStatusLabel = (status) => ({
+    NOT_CONFIGURED: "Integration not configured",
+    NOT_SUBMITTED: "Not submitted",
+    QUEUED: "Queued",
+    PROCESSING: "Submitting",
+    SUCCEEDED: "IRD confirmed",
+    FAILED: "Submission failed",
+    UNKNOWN: "Outcome unknown — reconcile",
+  }[status] || String(status || "Unknown").replaceAll("_", " "));
+  const getSalesDocumentTypeLabel = (invoice) => {
+    if (invoice.documentType === "VAT_TAX_INVOICE" && invoice.billMedium === "NONE") {
+      return "VAT-rated sale record (no statutory bill)";
+    }
+    if (invoice.documentType === "VAT_TAX_INVOICE" && invoice.billMedium === "ELECTRONIC") {
+      return "VAT electronic invoice";
+    }
+    if (invoice.documentType === "VAT_TAX_INVOICE") return "VAT tax invoice";
+    if (invoice.documentType === "PAN_BILL" && invoice.billMedium === "NONE") {
+      return "PAN-taxable sale record (no statutory bill)";
+    }
+    return invoice.documentType === "PAN_BILL"
+      ? "PAN bill"
+      : "Internal sales record (not a statutory invoice)";
+  };
+  const getPaperBillReportChannel = (record) => {
+    if (record.orderType === "ONLINE_STORE") return "Online storefront";
+    if (record.orderType === "DIRECT_DISTRIBUTOR") {
+      return record.directOrderType === "PHONE_ORDER" ? "Hub phone order" : "Hub walk-in sale";
+    }
+    if (record.orderType === "DIRECT_MANUFACTURER") return "Manufacturer direct sale";
+    return record.orderType || "Other sale";
+  };
+  const getPaperBillReportStatus = (record) => {
+    if (record.salesInvoice?.status === "PAPER_BILL_TYPE_MISMATCH") {
+      return "Tax type mismatch — review required";
+    }
+    if (record.billStatus === "VOIDED") return "Bill voided / reverted";
+    if (record.billStatus === "ELECTRONIC_PENDING") return "Electronic e-bill pending IRD confirmation";
+    if (record.billStatus === "ELECTRONIC_ISSUED") return "Electronic e-bill issued";
+    if (record.billClassification === "VAT_BILL") return "VAT bill issued";
+    if (record.billClassification === "PAN_BILL") return "PAN bill issued";
+    if (record.billStatus === "PENDING_PAPER_DETAILS") return "Paper bill details pending";
+    if (record.billStatus === "NOT_SELECTED") return "Bill choice not recorded";
+    if (["NO_PHYSICAL_COPY", "INTERNAL_ONLY"].includes(record.billStatus)) {
+      return record.billMedium === "LEGACY_NO_PHYSICAL" ? "Legacy: no physical copy; e-bill status unknown" : "No statutory bill";
+    }
+    return "No bill issued";
+  };
   const [selectedMonth, setSelectedMonth] = useState(() => {
     return initialBsDate.slice(0, 7);
   });
@@ -1059,8 +1152,8 @@ const TaxCompliance = ({ token }) => {
 
       <section className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs">
         <div className="border-b border-slate-100 pb-4">
-          <h2 className="text-base font-bold text-slate-900">Paper sales bills</h2>
-          <p className="mt-1 text-xs text-slate-500">Delivered sales create an internal tax snapshot. Record the matching paper bill number and date after issuing the physical PAN bill or VAT tax invoice.</p>
+          <h2 className="text-base font-bold text-slate-900">Sales VAT and bill issue status</h2>
+          <p className="mt-1 text-xs text-slate-500">Each delivered sale records its taxable base, effective VAT rate, VAT amount, total, bill medium, issuance state, and IRD submission state. VAT remains included in settlement even when a bill is pending or no physical copy was requested.</p>
         </div>
         {paperBill.invoiceId && canConfigureVat && (
           <form onSubmit={submitPaperBill} className="mt-4 grid grid-cols-1 gap-3 rounded-xl bg-slate-50 p-4 sm:grid-cols-2 lg:grid-cols-4 lg:items-end">
@@ -1072,30 +1165,49 @@ const TaxCompliance = ({ token }) => {
         )}
         <div className="mt-4 overflow-x-auto">
           <table className="min-w-full text-left text-xs">
-            <thead className="text-[10px] uppercase tracking-wide text-slate-500"><tr><th className="py-2 pr-4">Order</th><th className="py-2 pr-4">Bill type</th><th className="py-2 pr-4">Tax point</th><th className="py-2 pr-4">Total</th><th className="py-2 pr-4">VAT</th><th className="py-2 pr-4">Paper number</th><th className="py-2 pr-4">Status</th>{canConfigureVat && <th className="py-2 text-right">Action</th>}</tr></thead>
+            <thead className="text-[10px] uppercase tracking-wide text-slate-500"><tr><th className="py-2 pr-4">Order</th><th className="py-2 pr-4">Sales channel / hub</th><th className="py-2 pr-4">Bill type</th><th className="py-2 pr-4">Bill medium</th><th className="py-2 pr-4">Tax point</th><th className="py-2 pr-4">Taxable amount</th><th className="py-2 pr-4">VAT rate</th><th className="py-2 pr-4">VAT amount</th><th className="py-2 pr-4">Gross total</th><th className="py-2 pr-4">Bill number</th><th className="py-2 pr-4">Issue status</th><th className="py-2 pr-4">IRD/API status</th><th className="py-2 pr-4">Return/exchange reversals</th>{canConfigureVat && <th className="py-2 text-right">Action</th>}</tr></thead>
             <tbody className="divide-y divide-slate-100">
               {salesInvoices.map((invoice) => (
                 <tr key={invoice.id} className="text-slate-700">
-                  <td className="py-3 pr-4">{invoice.order?.orderReference || invoice.documentNumber}</td>
-                  <td className="py-3 pr-4 font-semibold">{invoice.documentType === "VAT_TAX_INVOICE" ? "VAT tax invoice" : invoice.documentType === "PAN_BILL" ? "PAN bill" : "Internal sales record (not a statutory invoice)"}</td>
+                  <td className="py-3 pr-4">{invoice.order?.orderReference || invoice.documentNumber}{invoice.order?.orderReference && <span className="mt-1 block text-[10px] text-slate-500">{invoice.documentNumber}</span>}</td>
+                  <td className="py-3 pr-4">
+                    <span className="font-semibold">{getSalesInvoiceChannel(invoice).label}</span>
+                    <span className="mt-1 block text-[10px] text-slate-500">{getSalesInvoiceChannel(invoice).detail}</span>
+                  </td>
+                  <td className="py-3 pr-4 font-semibold">{getSalesDocumentTypeLabel(invoice)}</td>
+                  <td className="py-3 pr-4">{getBillMediumLabel(invoice.billMedium)}</td>
                   <td className="py-3 pr-4">{formatNepaliDate(invoice.taxPoint, calendarYears)}</td>
-                  <td className="py-3 pr-4">{currency}{Number(invoice.totalAmount).toLocaleString()}</td>
-                  <td className="py-3 pr-4">{currency}{Number(invoice.vatAmount).toLocaleString()}</td>
-                  <td className="py-3 pr-4">{invoice.invoiceNumber || "Not recorded"}</td>
-                  <td className="py-3 pr-4">{invoice.status}</td>
-                  {canConfigureVat && <td className="py-3 text-right">{invoice.status === "PENDING_PAPER_DETAILS" && <button type="button" onClick={() => setPaperBill((current) => ({ ...current, invoiceId: invoice.id }))} className="font-semibold text-indigo-700 hover:text-indigo-900">Record paper bill</button>}</td>}
+                  <td className="py-3 pr-4">{formatTaxAmount(invoice.taxableAmount)}</td>
+                  <td className="py-3 pr-4">{Number(invoice.vatRate || 0).toFixed(2)}%<span className="mt-1 block text-[10px] text-slate-500">{String(invoice.taxStatus || "").replaceAll("_", " ")}</span></td>
+                  <td className="py-3 pr-4 font-semibold">{formatTaxAmount(invoice.vatAmount)}</td>
+                  <td className="py-3 pr-4">{formatTaxAmount(invoice.totalAmount)}</td>
+                  <td className="py-3 pr-4 font-mono">{invoice.invoiceNumber || "Not recorded"}{invoice.issueDate && <span className="mt-1 block font-sans text-[10px] text-slate-500">Issued {formatNepaliDate(invoice.issueDate, calendarYears)}</span>}</td>
+                  <td className="py-3 pr-4">{getSalesInvoiceStatusLabel(invoice.status)}</td>
+                  <td className="py-3 pr-4">{getProviderStatusLabel(invoice.providerStatus)}</td>
+                  <td className="py-3 pr-4">{(invoice.adjustments || []).length === 0 ? "None" : invoice.adjustments.map((adjustment) => (
+                    <span key={adjustment.id} className="mb-1 block">
+                      {adjustment.sourceType.replaceAll("_", " ")} · {adjustment.adjustmentType.replaceAll("_", " ")} · VAT {formatTaxAmount(adjustment.vatAmount)}
+                      {(adjustment.taxDocumentOperations || []).map((operation) => (
+                        <span key={operation.id} className="block text-[10px] text-slate-500">
+                          IRD reversal: {getProviderStatusLabel(operation.status)}{operation.providerDocumentNumber ? ` · ${operation.providerDocumentNumber}` : ""}
+                        </span>
+                      ))}
+                    </span>
+                  ))}</td>
+                  {canConfigureVat && <td className="py-3 text-right">{invoice.issueChannel === "PAPER" && invoice.status === "PENDING_PAPER_DETAILS" && <button type="button" onClick={() => setPaperBill((current) => ({ ...current, invoiceId: invoice.id }))} className="font-semibold text-indigo-700 hover:text-indigo-900">Record physical bill</button>}</td>}
                 </tr>
               ))}
-              {salesInvoices.length === 0 && <tr><td colSpan={canConfigureVat ? 8 : 7} className="py-6 text-center text-slate-400">No delivered-sale bill snapshots are available.</td></tr>}
+              {salesInvoices.length === 0 && <tr><td colSpan={canConfigureVat ? 14 : 13} className="py-6 text-center text-slate-400">No delivered-sale bill snapshots are available.</td></tr>}
             </tbody>
           </table>
+          <p className="mt-2 text-[10px] text-slate-500">Showing the 100 most recent sales invoices. Use the date-filtered order paper-bill report below for historical issue status.</p>
         </div>
       </section>
 
       <section className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs">
         <div className="border-b border-slate-100 pb-4">
-          <h2 className="text-base font-bold text-slate-900">Distributor order paper-bill report</h2>
-          <p className="mt-1 text-xs text-slate-500">The report includes assigned and unassigned orders and uses Nepal-local order placement dates. Issued PAN/VAT bills require a recorded physical number; voided and credited bills remain identifiable as previously issued.</p>
+          <h2 className="text-base font-bold text-slate-900">Order bill issuance by channel and hub</h2>
+          <p className="mt-1 text-xs text-slate-500">Includes online storefront and direct hub orders, identifies the assigned hub where available, and uses Nepal-local order placement dates. Online issue status falls back to the sales invoice when no assignment bill record exists.</p>
         </div>
         <div className="mt-4 flex flex-wrap gap-2">
           {[
@@ -1139,14 +1251,17 @@ const TaxCompliance = ({ token }) => {
         </p>
         <div className="mt-4 overflow-x-auto">
           <table className="min-w-full text-left text-xs">
-            <thead className="text-[10px] uppercase tracking-wide text-slate-500"><tr><th className="py-2 pr-3">Order / placed</th><th className="py-2 pr-3">Customer</th><th className="py-2 pr-3">Distributor</th><th className="py-2 pr-3">Physical bill</th><th className="py-2 pr-3">Bill number</th><th className="py-2 pr-3">Adjustment</th><th className="py-2 pr-3">Order status</th></tr></thead>
+            <thead className="text-[10px] uppercase tracking-wide text-slate-500"><tr><th className="py-2 pr-3">Order / placed</th><th className="py-2 pr-3">Sales channel</th><th className="py-2 pr-3">Customer</th><th className="py-2 pr-3">Hub / distributor</th><th className="py-2 pr-3">Bill medium</th><th className="py-2 pr-3">Issue status</th><th className="py-2 pr-3">IRD/API status</th><th className="py-2 pr-3">Bill number</th><th className="py-2 pr-3">Adjustment</th><th className="py-2 pr-3">Order status</th></tr></thead>
             <tbody className="divide-y divide-slate-100">
               {paperBillReport.map((record) => (
                 <tr key={record.orderId} className="text-slate-700">
                   <td className="py-3 pr-3 font-semibold">{(record.orderType === "ADMIN_DIRECT" ? canViewAdminOrders : canViewStorefrontOrders) ? <Link to={`/orders/${encodeURIComponent(record.orderId)}?source=${record.orderType === "ADMIN_DIRECT" ? "admin" : "monitor"}`} className="text-indigo-700 hover:underline">{record.orderReference}</Link> : record.orderReference}<span className="mt-1 block text-[10px] font-normal text-slate-500">{formatNepaliDate(record.orderDate, calendarYears)}</span></td>
+                  <td className="py-3 pr-3">{getPaperBillReportChannel(record)}</td>
                   <td className="py-3 pr-3">{record.customerName || "—"}</td>
                   <td className="py-3 pr-3">{record.distributor?.name || "—"}</td>
-                  <td className="py-3 pr-3">{record.billStatus === "VOIDED" ? "Bill voided / reverted" : record.billClassification === "VAT_BILL" ? "VAT bill issued" : record.billClassification === "PAN_BILL" ? "PAN bill issued" : record.billStatus === "NOT_SELECTED" ? "Choice not recorded" : "No bill issued"}<span className="mt-1 block text-[10px] text-slate-500">{record.salesInvoice?.status === "PAPER_BILL_TYPE_MISMATCH" ? "Tax registration mismatch — review required" : record.billStatus}</span></td>
+                  <td className="py-3 pr-3">{getBillMediumLabel(record.billMedium)}</td>
+                  <td className="py-3 pr-3">{getPaperBillReportStatus(record)}<span className="mt-1 block text-[10px] text-slate-500">{record.billType || record.billStatus}{record.billIssuedAt ? ` · ${formatNepaliDate(record.billIssuedAt, calendarYears)}` : ""}</span></td>
+                  <td className="py-3 pr-3">{getProviderStatusLabel(record.providerStatus)}</td>
                   <td className="py-3 pr-3 font-mono">{record.billNumber || "—"}</td>
                   <td className="py-3 pr-3">{[
                     ...(record.salesInvoice?.adjustments || [])
@@ -1159,7 +1274,7 @@ const TaxCompliance = ({ token }) => {
                   <td className="py-3 pr-3">{record.orderStatus}</td>
                 </tr>
               ))}
-              {paperBillReport.length === 0 && <tr><td colSpan={7} className="py-6 text-center text-slate-400">{paperBillReportLoading ? "Loading bill records..." : "No orders found for this period and bill filter."}</td></tr>}
+              {paperBillReport.length === 0 && <tr><td colSpan={10} className="py-6 text-center text-slate-400">{paperBillReportLoading ? "Loading bill records..." : "No orders found for this period and bill filter."}</td></tr>}
             </tbody>
           </table>
         </div>
@@ -1243,6 +1358,21 @@ const TaxCompliance = ({ token }) => {
                   <td className="py-3 pr-4" title={`Source VAT: ${currency}${Number(filing.sourceReconciliation?.sourceOutputVatAfterAdjustments || 0).toLocaleString()} · GL VAT: ${currency}${Number(filing.sourceReconciliation?.postedOutputVat || 0).toLocaleString()}`}>
                     {filing.sourceReconciliation ? `${filing.sourceReconciliation.salesInvoices.count} sales invoice(s)` : "No source summary"}
                     <span className="mt-1 block text-[10px] text-slate-500">VAT variance: {currency}{Number(filing.sourceReconciliation?.outputVatVariance || 0).toLocaleString()}</span>
+                    {Object.entries(filing.sourceReconciliation?.salesInvoices?.billMediumBreakdown || {}).map(([medium, summary]) => (
+                      <span key={medium} className="mt-1 block text-[10px] text-slate-600">
+                        {getBillMediumLabel(medium)}: VAT {currency}{Number(summary.outputVat).toLocaleString()} · {summary.issuedCount}/{summary.count} issued
+                      </span>
+                    ))}
+                    {Object.entries(filing.sourceReconciliation?.salesInvoices?.providerStatusBreakdown || {}).map(([status, count]) => (
+                      <span key={status} className="mt-1 block text-[10px] text-slate-500">
+                        IRD {getProviderStatusLabel(status)}: {count}
+                      </span>
+                    ))}
+                    {Object.entries(filing.sourceReconciliation?.salesAdjustments?.reversalStatusBreakdown || {}).map(([status, count]) => (
+                      <span key={status} className="mt-1 block text-[10px] text-slate-500">
+                        IRD reversals {getProviderStatusLabel(status)}: {count}
+                      </span>
+                    ))}
                     <span className="mt-1 block text-[10px] text-amber-700">{filing.sourceReconciliation?.purchaseDocuments?.status || "PURCHASES UNVERIFIED"}</span>
                     {filing.sourceReconciliation?.purchaseDocuments && <span className="mt-1 block text-[10px] text-slate-600">
                       Purchases: {currency}{Number(filing.sourceReconciliation.purchaseDocuments.taxablePurchases || 0).toLocaleString()} · {filing.sourceReconciliation.purchaseDocuments.supplierOperatingExpenses?.count || 0} expenses / {filing.sourceReconciliation.purchaseDocuments.manufacturerProductionInvoices?.count || 0} production invoices

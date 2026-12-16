@@ -86,11 +86,31 @@ const buildSalesInvoiceReconciliation = (invoices, outputVat, period) => {
   let debitNoteVat = new Prisma.Decimal(0);
   let adjustmentCount = 0;
   let unresolvedAdjustmentCount = 0;
+  const billMediumBreakdown = {};
+  const providerStatusBreakdown = {};
+  const reversalStatusBreakdown = {};
+  let periodInvoiceCount = 0;
 
   for (const invoice of invoices) {
     if (invoice.taxPoint && invoice.taxPoint >= period.start && invoice.taxPoint <= period.end) {
+      periodInvoiceCount += 1;
       taxableSales = taxableSales.plus(amountOrZero(invoice.taxableAmount));
       invoiceVat = invoiceVat.plus(amountOrZero(invoice.vatAmount));
+      const medium = String(invoice.billMedium || "NOT_SELECTED").toUpperCase();
+      const mediumSummary = billMediumBreakdown[medium] || {
+        count: 0,
+        taxableSales: new Prisma.Decimal(0),
+        outputVat: new Prisma.Decimal(0),
+        issuedCount: 0,
+      };
+      mediumSummary.count += 1;
+      mediumSummary.taxableSales = mediumSummary.taxableSales.plus(amountOrZero(invoice.taxableAmount));
+      mediumSummary.outputVat = mediumSummary.outputVat.plus(amountOrZero(invoice.vatAmount));
+      if (["PAPER_ISSUED", "ELECTRONIC_ISSUED"].includes(invoice.status)) mediumSummary.issuedCount += 1;
+      billMediumBreakdown[medium] = mediumSummary;
+
+      const providerStatus = String(invoice.providerStatus || "NOT_SUBMITTED").toUpperCase();
+      providerStatusBreakdown[providerStatus] = (providerStatusBreakdown[providerStatus] || 0) + 1;
     }
     for (const adjustment of invoice.adjustments || []) {
       if (adjustment.status === "REVERSED") continue;
@@ -98,20 +118,36 @@ const buildSalesInvoiceReconciliation = (invoices, outputVat, period) => {
       if (adjustment.status?.includes("REQUIRED")) unresolvedAdjustmentCount += 1;
       if (adjustment.adjustmentType === "CREDIT_NOTE") creditNoteVat = creditNoteVat.plus(amountOrZero(adjustment.vatAmount));
       if (adjustment.adjustmentType === "DEBIT_NOTE") debitNoteVat = debitNoteVat.plus(amountOrZero(adjustment.vatAmount));
+      for (const operation of adjustment.taxDocumentOperations || []) {
+        if (operation.operationType !== "REVERSAL") continue;
+        const status = String(operation.status || "UNKNOWN").toUpperCase();
+        reversalStatusBreakdown[status] = (reversalStatusBreakdown[status] || 0) + 1;
+      }
     }
+  }
+  for (const [medium, summary] of Object.entries(billMediumBreakdown)) {
+    billMediumBreakdown[medium] = {
+      count: summary.count,
+      issuedCount: summary.issuedCount,
+      taxableSales: summary.taxableSales.toFixed(2),
+      outputVat: summary.outputVat.toFixed(2),
+    };
   }
   const sourceVat = invoiceVat.minus(creditNoteVat).plus(debitNoteVat);
   return {
     salesInvoices: {
-      count: invoices.filter((invoice) => invoice.taxPoint && invoice.taxPoint >= period.start && invoice.taxPoint <= period.end).length,
+      count: periodInvoiceCount,
       taxableSales: taxableSales.toFixed(2),
       outputVat: invoiceVat.toFixed(2),
+      billMediumBreakdown,
+      providerStatusBreakdown,
     },
     salesAdjustments: {
       count: adjustmentCount,
       creditNoteVat: creditNoteVat.toFixed(2),
       debitNoteVat: debitNoteVat.toFixed(2),
       unresolvedCount: unresolvedAdjustmentCount,
+      reversalStatusBreakdown,
     },
     sourceOutputVatAfterAdjustments: sourceVat.toFixed(2),
     postedOutputVat: amountOrZero(outputVat).toFixed(2),
@@ -314,9 +350,20 @@ export const createVatFilingDraft = async ({
         taxPoint: true,
         taxableAmount: true,
         vatAmount: true,
+        status: true,
+        billMedium: true,
+        providerStatus: true,
         adjustments: {
           where: { occurredAt: { gte: period.start, lte: period.end } },
-          select: { adjustmentType: true, status: true, vatAmount: true },
+          select: {
+            adjustmentType: true,
+            status: true,
+            vatAmount: true,
+            taxDocumentOperations: {
+              where: { operationType: "REVERSAL" },
+              select: { operationType: true, status: true },
+            },
+          },
         },
       },
     });

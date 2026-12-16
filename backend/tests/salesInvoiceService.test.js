@@ -1,6 +1,37 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { recordPaperSalesInvoice } from "../services/salesInvoiceService.js";
+import {
+  listSalesInvoices,
+  recordPaperSalesInvoice,
+} from "../services/salesInvoiceService.js";
+
+test("sales invoice list includes the hub assigned to online orders", async () => {
+  const client = {
+    salesInvoice: {
+      findMany: async () => [{
+        id: "invoice-1",
+        orderId: "order-1",
+        order: {
+          orderReference: "ORD-1",
+          orderType: "ONLINE_STORE",
+          directOrderType: null,
+          distributorId: null,
+          distributor: null,
+        },
+      }],
+    },
+    orderAssignment: {
+      findMany: async () => [{
+        orderId: "order-1",
+        distributor: { id: "dist-1", name: "Hub One" },
+      }],
+    },
+  };
+
+  const records = await listSalesInvoices({ client });
+  assert.equal(records[0].order.assignedDistributor.name, "Hub One");
+  assert.equal(records[0].order.orderType, "ONLINE_STORE");
+});
 
 test("unregistered business cannot record a statutory paper invoice", async () => {
   let updated = false;

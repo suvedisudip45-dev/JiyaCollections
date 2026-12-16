@@ -372,7 +372,12 @@ unmatched statement lines, or external date/amount/currency differences.
 `/paper-bill-orders` provide Admin bill-book/range management and date-filtered
 order reporting with VAT-bill, PAN-bill, no-bill, and voided-bill filters.
 Inclusive order-date ranges use Nepal-local day boundaries and the report
-includes unassigned orders. Admin order-list and order-control details expose
+includes unassigned orders. Bill classification prefers the fulfillment
+assignment and falls back to the linked `SalesInvoice` for online sales without
+an assignment bill record. The tax page displays sale channel/hub, taxable
+amount, effective VAT rate, VAT amount, gross total, paper number, and issue
+status; the separate history report is date-filtered and paginated. Admin
+order-list and order-control details expose
 the recorded physical bill type, number, issue time, and void/adjustment
 metadata. Read operations use `finance:tax_report_read`;
 book creation, allocation, and return use `finance:tax_configure`. Distributor
@@ -381,21 +386,31 @@ book creation, allocation, and return use `finance:tax_configure`. Distributor
 authenticated distributor's allocations and record explicit physical receipt.
 New allocations remain unusable while `PENDING_ACCEPTANCE`; successful
 acceptance records the account/timestamp and activates the serial range.
-Distributor packing records an explicit requested/not-requested physical-copy choice and,
-when requested, the allocated bill number. The backend validates ownership and
-range before accepting it and blocks subsequent packing, NCM handoff, and
-self-delivery dispatch until the choice exists. Delivered-sale posting copies
-the recorded number to `SalesInvoice`; accepted returns append linked
-`SalesInvoiceAdjustment` records without rewriting the original bill. Exchanges
-retain the original bill as the only bill, regardless of the item price
-difference. Exchange COD, refunds, and GL postings remain tracked separately
-from the original bill; exchange approval and dispatch do not issue another
-paper bill or create an invoice adjustment. For NCM exchanges, Admin approval
-records the decision only; a separate Admin action creates/reconciles the NCM
-return and replacement waybills. The assigned distributor is notified and
-inspects/restocks returned units after carrier return confirmation. These
-endpoints do not print or submit statutory invoices/credit notes or call an
-IRD/third-party e-billing provider.
+Hub sales and packing record a bill medium: `PHYSICAL`, `ELECTRONIC`, or
+`NONE`. Physical issuance retains the allocated serial, issuer, and timestamp;
+electronic issuance remains pending until a configured provider confirms it;
+`NONE` records no statutory bill choice without suppressing the internal sale
+or VAT accounting. Online invoices default to electronic pending status.
+`SalesInvoice` retains the immutable tax snapshot and medium/status, while
+idempotent `TaxDocumentOperation` rows represent future issue/reversal requests
+and `TaxDocumentOperationAttempt` rows retain each attempt's outcome and
+provider references. These rows store request hashes and response metadata,
+not raw customer/tax payloads. No IRD connector or live submission is
+configured. Accepted returns append linked `SalesInvoiceAdjustment` records
+and reversal operations without rewriting the original invoice. Exchanges
+record a reversal against the original invoice and a replacement invoice/issue
+operation for the replacement items. For NCM exchanges, Admin approval records
+the decision only; a separate Admin action creates/reconciles the NCM return
+and replacement waybills. The assigned distributor is notified and
+inspects/restocks returned units after carrier return confirmation.
+
+VAT filing derives output VAT from posted accounting and reconciles invoice
+and adjustment sources without filtering by bill medium or provider issuance
+status. The workpaper separately exposes bill-medium, issue-provider, and
+reversal-provider status breakdowns, so pending or failed e-bills remain
+visible without being treated as confirmed issuance or excluded from taxable
+sales. These endpoints do not print or submit statutory invoices/credit notes
+or call an IRD/third-party e-billing provider.
 
 New physical bill-range allocations begin in `PENDING_ACCEPTANCE`. A distributor
 can list only its own ranges and explicitly accept receipt through the
@@ -812,7 +827,7 @@ The Admin UI additionally gates individual category, offer, review, and journal-
 
 Portal users includes linked Distributor accounts through the distributor application list and review endpoints. Activation and suspension continue to follow the distributor status-transition rules; for manufacturer-distributor dual-role accounts, review changes only the Distributor role mapping and preserves the Manufacturer workspace.
 
-The admin-only `platform:features_manage` permission protects changes to the singleton `PlatformFeatureConfig`. The public read endpoint supplies flags for storefront, marketing-partner, and distributor portals. Loyalty, marketing cards, and letters default to enabled for compatibility. Backend order reward logic and customer/distributor feature-sensitive card, loyalty, letter, and fulfillment endpoints enforce the flags; Marketing Partner login and portal routes remain available when marketing cards are disabled. Client-side hiding is only the corresponding UX. Disabling letters skips the required-letter validation without deleting `LetterDelivery` or customer story-assignment progress, so the same persisted progression remains available when letters are re-enabled.
+The admin-only `platform:features_manage` permission protects changes to the singleton `PlatformFeatureConfig`. The public read endpoint supplies flags for storefront, marketing-partner, and distributor portals. Backend order reward logic and customer/distributor feature-sensitive card, loyalty, letter, and fulfillment endpoints enforce their flags; Marketing Partner login and portal routes remain available when marketing cards are disabled. Client-side hiding is only the corresponding UX. Disabling letters skips the required-letter validation without deleting `LetterDelivery` or customer story-assignment progress, so the same persisted progression remains available when letters are re-enabled. IRD online billing has a master switch and a separate all-distributor-hubs switch, both disabled by default; the hub switch is effective only when the master is enabled. Tax-document queue and attempt creation reject work when the applicable switch is off, retaining invoice and reversal records for later. The switches do not configure the provider or submit bills by themselves.
 
 The same permission protects admin updates to the singleton `StorefrontContentConfig`. Admins manage the canonical company/store name and optional light-theme/dark-theme logos there; the public endpoint supplies them to the storefront, Admin, Manufacturer/Distributor, and Marketing portals for shared identity, logos, and page titles. The customer storefront persists its selected theme in local storage and uses the matching logo in the header, footer, and browser icon; legacy `logoImage` remains a fallback. The initial company name is Haven, and the migration updates only the known legacy defaults while preserving custom names. The endpoint also supplies an uncapped ordered list of announcement messages, which the storefront displays together in its existing scrolling marquee; legacy primary/secondary fields remain synchronized for compatibility. It also supplies four fixed homepage carousel portals and up to four optional Explore Shop slides, three policy/benefit cards, footer description/contact details, About page content, and ordered sign-up Terms & Conditions. Carousel slide IDs and destinations are fixed; admins edit each slide's heading, description, desktop image, and optional mobile image. The storefront uses the mobile image below 768px and falls back to the desktop image when no mobile image is set; absent desktop images use the configured text wordmark or catalog imagery. Recommended source sizes are 1920 × 820 px for desktop/tablet and 1080 × 1440 px for mobile. Optional Explore Shop slides appear only after an admin adds them. The new-in-store and featured-product portals omit prices and discounts. Customer registration and social-profile activation require the current terms version and create an append-only `CustomerTermsAcceptance` record in the same transaction as account activation. Each record retains the exact accepted terms snapshot, SHA-256 version, server timestamp, source, IP address, and user agent. Long-form descriptions retain newline and paragraph whitespace through request sanitization and storefront rendering. Each benefit card stores its image URL, title, and description; uploaded images are checked by the secure image-upload middleware and stored in Cloudinary.
 

@@ -26,12 +26,21 @@ test("platform feature updates persist valid boolean settings only", async () =>
   const result = await updatePlatformFeatures({
     loyaltyEnabled: false,
     lettersEnabled: true,
+    irdBillingEnabled: true,
+    irdHubBillingEnabled: true,
     ignored: false,
   }, client);
 
   assert.equal(result.loyaltyEnabled, false);
   assert.equal(result.lettersEnabled, true);
-  assert.deepEqual(saved.update, { loyaltyEnabled: false, lettersEnabled: true });
+  assert.equal(result.irdBillingEnabled, true);
+  assert.equal(result.irdHubBillingEnabled, true);
+  assert.deepEqual(saved.update, {
+    loyaltyEnabled: false,
+    lettersEnabled: true,
+    irdBillingEnabled: true,
+    irdHubBillingEnabled: true,
+  });
 });
 
 test("platform feature updates reject requests without boolean settings", async () => {

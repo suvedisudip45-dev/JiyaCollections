@@ -263,6 +263,8 @@ const AdminDistributorStoreSaleSection = ({ distributorId, token, canCreate, onI
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [notes, setNotes] = useState("");
+  const [billMedium, setBillMedium] = useState("");
+  const [paperBillNumber, setPaperBillNumber] = useState("");
   const [cart, setCart] = useState([]);
   const [saving, setSaving] = useState(false);
   const inventoryEndpoint = `${backendUrl}/api/admin/distributors/${distributorId}/inventory`;
@@ -312,6 +314,14 @@ const AdminDistributorStoreSaleSection = ({ distributorId, token, canCreate, onI
       toast.error("Add at least one SKU to the store sale.");
       return;
     }
+    if (!billMedium) {
+      toast.error("Choose a physical bill, electronic e-bill, or no statutory bill.");
+      return;
+    }
+    if (billMedium === "PHYSICAL" && !paperBillNumber.trim()) {
+      toast.error("Enter the physical bill number from the distributor's active bill range.");
+      return;
+    }
     setSaving(true);
     try {
       const response = await axios.post(`${backendUrl}/api/admin/distributors/${distributorId}/store-sales`, {
@@ -321,6 +331,8 @@ const AdminDistributorStoreSaleSection = ({ distributorId, token, canCreate, onI
         notes: notes.trim(),
         paymentMethod: "CASH",
         isPaid: false,
+        billMedium,
+        paperBillNumber: billMedium === "PHYSICAL" ? paperBillNumber.trim() : undefined,
         items: cart.map((line) => ({
           productId: line.productId,
           size: line.size,
@@ -333,6 +345,8 @@ const AdminDistributorStoreSaleSection = ({ distributorId, token, canCreate, onI
       setCustomerName("");
       setCustomerPhone("");
       setNotes("");
+      setBillMedium("");
+      setPaperBillNumber("");
       setCart([]);
       onInventoryChanged();
     } catch (error) {
@@ -377,6 +391,67 @@ const AdminDistributorStoreSaleSection = ({ distributorId, token, canCreate, onI
         <label className="text-[11px] font-semibold text-slate-700 sm:col-span-2">Sale notes
           <input value={notes} onChange={(event) => setNotes(event.target.value)} maxLength={2000} className="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-xs" />
         </label>
+        <fieldset className="space-y-2 rounded-lg border border-slate-200 p-3 sm:col-span-2">
+          <legend className="px-1 text-[11px] font-semibold text-slate-700">Customer bill choice *</legend>
+          <div className="flex flex-wrap gap-4 text-[11px] text-slate-700">
+            <label className="inline-flex items-center gap-2">
+              <input
+                type="radio"
+                name={`storeSaleBillMedium-${distributorId}`}
+                checked={billMedium === "PHYSICAL"}
+                onChange={() => setBillMedium("PHYSICAL")}
+                required={!billMedium}
+              />
+              Customer wants a physical bill
+            </label>
+            <label className="inline-flex items-center gap-2">
+              <input
+                type="radio"
+                name={`storeSaleBillMedium-${distributorId}`}
+                checked={billMedium === "ELECTRONIC"}
+                onChange={() => {
+                  setBillMedium("ELECTRONIC");
+                  setPaperBillNumber("");
+                }}
+                required={!billMedium}
+              />
+              Electronic e-bill
+            </label>
+            <label className="inline-flex items-center gap-2">
+              <input
+                type="radio"
+                name={`storeSaleBillMedium-${distributorId}`}
+                checked={billMedium === "NONE"}
+                onChange={() => {
+                  setBillMedium("NONE");
+                  setPaperBillNumber("");
+                }}
+                required={!billMedium}
+              />
+              No statutory bill
+            </label>
+          </div>
+          {billMedium === "PHYSICAL" && (
+            <label className="block text-[11px] font-semibold text-slate-700">
+              Physical bill number *
+              <input
+                type="text"
+                value={paperBillNumber}
+                onChange={(event) => setPaperBillNumber(event.target.value)}
+                required
+                maxLength={191}
+                placeholder="Serial from the distributor's active bill range"
+                className="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-xs"
+              />
+            </label>
+          )}
+          <p className="text-[10px] text-slate-500">
+            Physical bill numbers are validated against the active, accepted PAN or VAT bill range assigned to this distributor.
+          </p>
+          {billMedium === "ELECTRONIC" && (
+            <p className="text-[10px] text-amber-700">This records an electronic bill request. It will remain pending until IRD submission is configured and acknowledged.</p>
+          )}
+        </fieldset>
         <button type="submit" disabled={saving || !cart.length} className="justify-self-start rounded-lg bg-indigo-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50 sm:col-span-2">
           {saving ? "Recording sale…" : "Record store sale"}
         </button>

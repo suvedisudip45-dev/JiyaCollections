@@ -35,6 +35,7 @@ import {
   allocateExchangeSettlementOverride,
   getExchangeCustomerSettlementAmount,
 } from "./exchangeCustomerSettlement.js";
+import { ensureTaxDocumentOperation } from "./taxDocumentOperationService.js";
 
 const parseAccountingItems = (items, sourceLabel) => {
   if (items == null || items === "") return [];
@@ -1384,6 +1385,7 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
           distributorId: true,
           paperBillStatus: true,
           paperBillRequested: true,
+          billMedium: true,
           paperBillDocumentType: true,
           paperBillNumber: true,
           paperBillIssuedAt: true,
@@ -1402,6 +1404,17 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
       const paperBillIssued = !fulfillmentAttempt &&
         paperBillAssignment?.paperBillStatus === "ISSUED" &&
         Boolean(paperBillAssignment.paperBillNumber);
+      const requestedBillMedium = String(paperBillAssignment?.billMedium || "").toUpperCase();
+      const billMedium = ["PHYSICAL", "ELECTRONIC", "NONE", "LEGACY_NO_PHYSICAL"].includes(requestedBillMedium)
+        ? requestedBillMedium
+        : paperBillIssued
+          ? "PHYSICAL"
+          : paperBillAssignment?.paperBillStatus === "NO_PHYSICAL_COPY"
+            ? "LEGACY_NO_PHYSICAL"
+            : order.orderType === "DIRECT_DISTRIBUTOR" &&
+                String(order.directOrderType || "").toUpperCase() === "HUB_VISIT"
+              ? "NOT_SELECTED"
+              : "ELECTRONIC";
       const registrationDocumentType = sellerTaxTreatment.taxStatus === "VAT_REGISTERED"
         ? "VAT_TAX_INVOICE"
         : sellerTaxTreatment.taxStatus === "PAN_ONLY"
@@ -1413,13 +1426,14 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
       const paperBillTypeMismatch = paperBillIssued &&
         paperBillAssignment.paperBillDocumentType !== registrationDocumentType;
       const internalOnly = sellerTaxTreatment.taxStatus === "UNREGISTERED" && !paperBillIssued;
+      const effectiveBillMedium = internalOnly ? "NONE" : billMedium;
       const invoiceIdempotencyKey = fulfillmentAttempt
         ? `SALES_INVOICE_ATTEMPT:${fulfillmentAttempt.id}`
         : `SALES_INVOICE_ORDER:${order.id}`;
       const attemptDocumentSuffix = fulfillmentAttempt
         ? `-A${fulfillmentAttempt.attemptNumber}`
         : "";
-      await tx.salesInvoice.upsert({
+      const salesInvoice = await tx.salesInvoice.upsert({
         where: { idempotencyKey: invoiceIdempotencyKey },
         create: {
           orderId: order.id,
@@ -1427,16 +1441,23 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
           ...(fulfillmentAttempt ? { fulfillmentAttemptId: fulfillmentAttempt.id } : {}),
           documentNumber: `SYS-${order.orderReference || order.id}${attemptDocumentSuffix}`,
           documentType: expectedDocumentType,
-          issueChannel: internalOnly ? "INTERNAL" : "PAPER",
+          issueChannel: internalOnly || effectiveBillMedium === "NONE"
+            ? "INTERNAL"
+            : effectiveBillMedium === "ELECTRONIC"
+              ? "ONLINE"
+              : "PAPER",
           status: internalOnly
             ? "INTERNAL_ONLY"
             : paperBillTypeMismatch
               ? "PAPER_BILL_TYPE_MISMATCH"
-              : paperBillIssued
+              : effectiveBillMedium === "PHYSICAL" && paperBillIssued
                 ? "PAPER_ISSUED"
-                : paperBillAssignment?.paperBillStatus === "NO_PHYSICAL_COPY"
+                : effectiveBillMedium === "ELECTRONIC"
+                  ? "ELECTRONIC_PENDING"
+                  : effectiveBillMedium === "NONE" || effectiveBillMedium === "LEGACY_NO_PHYSICAL"
                   ? "NO_PHYSICAL_COPY"
                   : "PENDING_PAPER_DETAILS",
+          billMedium: effectiveBillMedium,
           invoiceNumber: paperBillIssued ? paperBillAssignment.paperBillNumber : null,
           issueDate: paperBillIssued ? paperBillAssignment.paperBillIssuedAt : null,
           taxStatus: sellerTaxTreatment.taxStatus,
@@ -1455,9 +1476,24 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
           buyerSnapshot: parseSnapshot(order.address),
           lineSnapshots: parseItemsForAccounting(order.items),
           issuedBy: paperBillIssued ? paperBillAssignment.paperBillIssuedBy : null,
+          providerStatus: effectiveBillMedium === "PHYSICAL" || effectiveBillMedium === "ELECTRONIC"
+            ? "NOT_CONFIGURED"
+            : "NOT_SUBMITTED",
         },
         update: {},
       });
+      if (
+        ["VAT_TAX_INVOICE", "PAN_BILL"].includes(salesInvoice.documentType) &&
+        ["PHYSICAL", "ELECTRONIC"].includes(salesInvoice.billMedium)
+      ) {
+        await ensureTaxDocumentOperation({
+          client: tx,
+          salesInvoiceId: salesInvoice.id,
+          operationType: "ISSUE",
+          billMedium: salesInvoice.billMedium,
+          createdBy: order.createdBy || null,
+        });
+      }
     },
     client,
   });
@@ -2777,12 +2813,18 @@ const recordSalesInvoiceReturnAdjustment = async ({
   const invoice = await findInvoice({
     where: { orderId },
     orderBy: [{ taxPoint: "desc" }, { createdAt: "desc" }],
-    select: { id: true, status: true, totalAmount: true },
+    select: {
+      id: true,
+      status: true,
+      totalAmount: true,
+      documentType: true,
+      billMedium: true,
+    },
   });
   if (!invoice) return;
   const adjustmentIdempotencyKey = `CUSTOMER_RETURN:${returnId}`;
   const creditNoteNumber = `CN-${journalNumber}`;
-  await client.salesInvoiceAdjustment.upsert({
+  const adjustment = await client.salesInvoiceAdjustment.upsert({
     where: { idempotencyKey: adjustmentIdempotencyKey },
     create: {
       salesInvoiceId: invoice.id,
@@ -2790,7 +2832,10 @@ const recordSalesInvoiceReturnAdjustment = async ({
       sourceId: String(returnId),
       idempotencyKey: adjustmentIdempotencyKey,
       adjustmentType: "CREDIT_NOTE",
-      status: ["PAPER_ISSUED", "PAPER_BILL_TYPE_MISMATCH"].includes(invoice.status)
+      status: (
+        ["PHYSICAL", "ELECTRONIC"].includes(invoice.billMedium) ||
+        ["PAPER_ISSUED", "PAPER_BILL_TYPE_MISMATCH"].includes(invoice.status)
+      )
         ? "CREDIT_NOTE_REQUIRED"
         : "REVERSED",
       amount: new Prisma.Decimal(String(totalRefund)),
@@ -2801,6 +2846,18 @@ const recordSalesInvoiceReturnAdjustment = async ({
     },
     update: {},
   });
+  if (
+    ["VAT_TAX_INVOICE", "PAN_BILL"].includes(invoice.documentType) &&
+    ["PHYSICAL", "ELECTRONIC"].includes(invoice.billMedium)
+  ) {
+    await ensureTaxDocumentOperation({
+      client,
+      salesInvoiceId: invoice.id,
+      salesInvoiceAdjustmentId: adjustment.id,
+      operationType: "REVERSAL",
+      billMedium: invoice.billMedium,
+    });
+  }
   const assignment = await client.orderAssignment?.findUnique?.({
     where: { orderId },
     select: { id: true, paperBillNumber: true, paperBillStatus: true },
@@ -2829,6 +2886,154 @@ const recordSalesInvoiceReturnAdjustment = async ({
     where: { id: invoice.id },
     data: { status: fullyCredited ? "CREDITED" : "PARTIALLY_CREDITED" },
   });
+};
+
+const recordSalesInvoiceExchangeDocuments = async ({
+  client,
+  order,
+  exchangeRequest,
+  originalGross,
+  originalAmounts,
+  replacementAmounts,
+  exchangeChargeAmounts,
+  accountingReplacementGross,
+  accountingExchangeCharge,
+  replacementVatRate,
+  occurredAt,
+}) => {
+  if (!client.salesInvoice?.findFirst || !client.salesInvoiceAdjustment?.upsert) return;
+  const originalInvoice = await client.salesInvoice.findFirst({
+    where: { orderId: order.id },
+    orderBy: [{ taxPoint: "desc" }, { createdAt: "desc" }],
+    select: {
+      id: true,
+      status: true,
+      documentType: true,
+      billMedium: true,
+      buyerSnapshot: true,
+      sellerSnapshot: true,
+    },
+  });
+  if (!originalInvoice) {
+    throw new Error(`Exchange ${exchangeRequest.id} has no source sales invoice to reverse.`);
+  }
+  const medium = ["PHYSICAL", "ELECTRONIC", "NONE", "LEGACY_NO_PHYSICAL"].includes(originalInvoice.billMedium)
+    ? originalInvoice.billMedium
+    : ["PAPER_ISSUED", "PAPER_BILL_TYPE_MISMATCH"].includes(originalInvoice.status)
+      ? "PHYSICAL"
+      : "LEGACY_NO_PHYSICAL";
+  const adjustment = await client.salesInvoiceAdjustment.upsert({
+    where: { idempotencyKey: `ORDER_EXCHANGE:${exchangeRequest.id}:REVERSAL` },
+    create: {
+      salesInvoiceId: originalInvoice.id,
+      sourceType: "ORDER_EXCHANGE",
+      sourceId: String(exchangeRequest.id),
+      idempotencyKey: `ORDER_EXCHANGE:${exchangeRequest.id}:REVERSAL`,
+      adjustmentType: "CREDIT_NOTE",
+      status: ["PHYSICAL", "ELECTRONIC"].includes(medium)
+        ? "CREDIT_NOTE_REQUIRED"
+        : "REVERSED",
+      amount: originalGross,
+      vatAmount: originalAmounts.vat,
+      internalReference: exchangeRequest.exchangeJournalEntryId || null,
+      occurredAt,
+    },
+    update: {},
+  });
+  if (
+    ["VAT_TAX_INVOICE", "PAN_BILL"].includes(originalInvoice.documentType) &&
+    ["PHYSICAL", "ELECTRONIC"].includes(medium)
+  ) {
+    await ensureTaxDocumentOperation({
+      client,
+      salesInvoiceId: originalInvoice.id,
+      salesInvoiceAdjustmentId: adjustment.id,
+      operationType: "REVERSAL",
+      billMedium: medium,
+    });
+  }
+
+  const sellerTaxTreatment = await resolveSellerTaxTreatment(occurredAt, { client });
+  const documentType = sellerTaxTreatment.taxStatus === "VAT_REGISTERED"
+    ? "VAT_TAX_INVOICE"
+    : sellerTaxTreatment.taxStatus === "PAN_ONLY"
+      ? "PAN_BILL"
+      : "INTERNAL_SALES_RECORD";
+  const replacementMedium = sellerTaxTreatment.taxStatus === "UNREGISTERED" ? "NONE" : medium;
+  const replacementNumber = replacementMedium === "PHYSICAL"
+    ? String(exchangeRequest.replacementPaperBillNumber || "").trim() || null
+    : null;
+  const invoiceStatus = replacementMedium === "PHYSICAL"
+    ? replacementNumber ? "PAPER_ISSUED" : "PENDING_PAPER_DETAILS"
+    : replacementMedium === "ELECTRONIC"
+      ? "ELECTRONIC_PENDING"
+      : replacementMedium === "NONE"
+        ? "NO_PHYSICAL_COPY"
+        : "NO_PHYSICAL_COPY";
+  const providerStatus = ["PHYSICAL", "ELECTRONIC"].includes(replacementMedium)
+    ? "NOT_CONFIGURED"
+    : "NOT_SUBMITTED";
+  const documentHash = crypto.createHash("sha256")
+    .update(`ORDER_EXCHANGE:${exchangeRequest.id}`)
+    .digest("hex")
+    .slice(0, 16)
+    .toUpperCase();
+  const replacementInvoice = await client.salesInvoice.upsert({
+    where: { idempotencyKey: `SALES_INVOICE_EXCHANGE:${exchangeRequest.id}` },
+    create: {
+      orderId: order.id,
+      idempotencyKey: `SALES_INVOICE_EXCHANGE:${exchangeRequest.id}`,
+      documentNumber: `SYS-${String(order.orderReference || order.id).slice(0, 35)}-EX-${documentHash}`,
+      invoiceNumber: replacementNumber,
+      documentType,
+      issueChannel: replacementMedium === "ELECTRONIC"
+        ? "ONLINE"
+        : replacementMedium === "NONE"
+          ? "INTERNAL"
+          : "PAPER",
+      status: sellerTaxTreatment.taxStatus === "UNREGISTERED" ? "INTERNAL_ONLY" : invoiceStatus,
+      billMedium: replacementMedium,
+      taxStatus: sellerTaxTreatment.taxStatus,
+      taxTreatment: sellerTaxTreatment.taxTreatment,
+      vatRate: replacementVatRate,
+      taxableAmount: replacementAmounts.net.plus(exchangeChargeAmounts.net),
+      vatAmount: replacementAmounts.vat.plus(exchangeChargeAmounts.vat),
+      totalAmount: accountingReplacementGross.plus(accountingExchangeCharge),
+      taxPoint: occurredAt,
+      issueDate: replacementNumber ? exchangeRequest.replacementPaperBillIssuedAt || occurredAt : null,
+      sellerSnapshot: {
+        legalName: sellerTaxTreatment.legalName,
+        panNumber: sellerTaxTreatment.panNumber,
+        vatNumber: sellerTaxTreatment.vatNumber,
+        address: sellerTaxTreatment.address,
+      },
+      buyerSnapshot: originalInvoice.buyerSnapshot,
+      lineSnapshots: [
+        ...parseItemsForAccounting(exchangeRequest.replacementItems),
+        ...(accountingExchangeCharge.greaterThan(0) ? [{
+          lineType: "EXCHANGE_CHARGE",
+          description: "Customer exchange charge",
+          grossAmount: accountingExchangeCharge.toFixed(2),
+          taxableAmount: exchangeChargeAmounts.net.toFixed(2),
+          vatAmount: exchangeChargeAmounts.vat.toFixed(2),
+        }] : []),
+      ],
+      issuedBy: replacementNumber ? exchangeRequest.replacementPaperBillIssuedBy || null : null,
+      providerStatus,
+    },
+    update: {},
+  });
+  if (
+    ["VAT_TAX_INVOICE", "PAN_BILL"].includes(replacementInvoice.documentType) &&
+    ["PHYSICAL", "ELECTRONIC"].includes(replacementInvoice.billMedium)
+  ) {
+    await ensureTaxDocumentOperation({
+      client,
+      salesInvoiceId: replacementInvoice.id,
+      operationType: "ISSUE",
+      billMedium: replacementInvoice.billMedium,
+    });
+  }
 };
 
 export const postCustomerReturnAccounting = async (returnOrParams, opts = {}) => {
@@ -3676,6 +3881,19 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
           });
         }
       }
+      await recordSalesInvoiceExchangeDocuments({
+        client: tx,
+        order,
+        exchangeRequest,
+        originalGross,
+        originalAmounts,
+        replacementAmounts,
+        exchangeChargeAmounts,
+        accountingReplacementGross,
+        accountingExchangeCharge,
+        replacementVatRate,
+        occurredAt: transactionDate,
+      });
       return postedEntry;
     },
   });

@@ -1,16 +1,56 @@
 import { prisma } from "../config/db.js";
 import { resolveSellerTaxTreatment } from "./sellerTaxProfileService.js";
+import { ensureTaxDocumentOperation } from "./taxDocumentOperationService.js";
 
 const fail = (message, statusCode = 400, code = "SALES_INVOICE_ERROR") =>
   Object.assign(new Error(message), { statusCode, code });
 
-export const listSalesInvoices = async ({ client = prisma } = {}) => client.salesInvoice.findMany({
-  include: {
-    order: { select: { orderReference: true, orderType: true, distributorId: true } },
-  },
-  orderBy: { taxPoint: "desc" },
-  take: 100,
-});
+export const listSalesInvoices = async ({ client = prisma } = {}) => {
+  const invoices = await client.salesInvoice.findMany({
+    include: {
+      order: {
+        select: {
+          orderReference: true,
+          orderType: true,
+          directOrderType: true,
+          distributorId: true,
+          distributor: { select: { id: true, name: true } },
+        },
+      },
+      adjustments: {
+        orderBy: { occurredAt: "desc" },
+        include: {
+          taxDocumentOperations: {
+            orderBy: { createdAt: "desc" },
+          },
+        },
+      },
+    },
+    orderBy: { taxPoint: "desc" },
+    take: 100,
+  });
+  const orderIds = [...new Set(invoices.map((invoice) => invoice.orderId).filter(Boolean))];
+  const assignments = orderIds.length && client.orderAssignment?.findMany
+    ? await client.orderAssignment.findMany({
+      where: { orderId: { in: orderIds } },
+      select: {
+        orderId: true,
+        distributor: { select: { id: true, name: true } },
+      },
+    })
+    : [];
+  const assignmentsByOrder = new Map(assignments.map((assignment) => [assignment.orderId, assignment]));
+
+  return invoices.map((invoice) => invoice.order
+    ? {
+      ...invoice,
+      order: {
+        ...invoice.order,
+        assignedDistributor: assignmentsByOrder.get(invoice.orderId)?.distributor || null,
+      },
+    }
+    : invoice);
+};
 
 export const recordPaperSalesInvoice = async ({
   id,
@@ -62,12 +102,23 @@ export const recordPaperSalesInvoice = async ({
           issueDate: issuedAt,
           evidenceUrl: evidence || null,
           status: "PAPER_ISSUED",
+          billMedium: "PHYSICAL",
+          providerStatus: "NOT_CONFIGURED",
           issuedBy: issuedBy ? String(issuedBy).slice(0, 191) : null,
         },
         include: {
           order: { select: { orderReference: true, orderType: true, distributorId: true } },
         },
       });
+      if (["VAT_TAX_INVOICE", "PAN_BILL"].includes(updated.documentType)) {
+        await ensureTaxDocumentOperation({
+          client: tx,
+          salesInvoiceId: updated.id,
+          operationType: "ISSUE",
+          billMedium: "PHYSICAL",
+          createdBy: issuedBy,
+        });
+      }
       if (afterIssue) await afterIssue(current, updated, tx);
       return updated;
     }, { isolationLevel: "Serializable" });

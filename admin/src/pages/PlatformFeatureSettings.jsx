@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import axios from "axios";
 import { toast } from "react-toastify";
 import { backendUrl } from "../App";
@@ -19,8 +19,20 @@ const FEATURE_OPTIONS = [
     title: "Customer letters",
     description: "Enable personalized letter generation and the letter print/inclusion steps in fulfillment.",
   },
+  {
+    key: "irdBillingEnabled",
+    title: "IRD online billing — master switch",
+    description: "Allow IRD online bill issue and reversal operations across the platform. This does not configure or connect the IRD API.",
+  },
+  {
+    key: "irdHubBillingEnabled",
+    title: "IRD online billing — all distributor hubs",
+    description: "Allow IRD bill operations for direct hub sales and distributor-fulfilled orders. Requires the master switch to be enabled.",
+  },
 ];
 
+// The admin route provides this shared authentication prop.
+// eslint-disable-next-line react/prop-types
 const PlatformFeatureSettings = ({ token }) => {
   const [features, setFeatures] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -72,6 +84,7 @@ const PlatformFeatureSettings = ({ token }) => {
         <p className="text-xs font-bold uppercase tracking-[0.16em] text-indigo-600">Platform settings</p>
         <h1 className="mt-1 text-2xl font-black text-slate-950">Customer &amp; fulfillment features</h1>
         <p className="mt-2 text-sm text-slate-600">Turn customer-facing and distributor fulfillment features on or off. Disabling a feature hides its portal actions and prevents its related API operations. Existing loyalty and letter progress is retained.</p>
+        <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">IRD switches are controls only. They do not connect to IRD or submit bills until the provider integration is configured.</p>
       </header>
 
       <div className="divide-y divide-slate-100 overflow-hidden rounded-2xl border border-slate-200 bg-white">

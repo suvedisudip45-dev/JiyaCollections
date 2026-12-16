@@ -75,6 +75,7 @@ const createComprehensiveHarness = () => {
     entries: [],
     documents: [],
     salesInvoices: [],
+    taxDocumentOperations: [],
     vatRateVersions: [{
       id: "vat-current",
       vatRate: "13.00",
@@ -255,6 +256,16 @@ const createComprehensiveHarness = () => {
         return invoice;
       },
     },
+    taxDocumentOperation: {
+      upsert: async ({ where, create }) => {
+        let operation = state.taxDocumentOperations.find((entry) => entry.idempotencyKey === where.idempotencyKey);
+        if (!operation) {
+          operation = { id: `tax-document-operation-${state.taxDocumentOperations.length + 1}`, ...create };
+          state.taxDocumentOperations.push(operation);
+        }
+        return operation;
+      },
+    },
     $transaction: async (callback) => callback(client),
   };
 
@@ -342,8 +353,12 @@ test("delivered online store order posts balanced sales, VAT, COGS and manufactu
   assert.equal(cogsLine.debit.toFixed(2), "6000.00");
   assert.equal(mfgApLine.credit.toFixed(2), "6000.00");
   assert.equal(state.salesInvoices[0].documentType, "VAT_TAX_INVOICE");
-  assert.equal(state.salesInvoices[0].status, "PENDING_PAPER_DETAILS");
+  assert.equal(state.salesInvoices[0].status, "ELECTRONIC_PENDING");
+  assert.equal(state.salesInvoices[0].billMedium, "ELECTRONIC");
+  assert.equal(state.salesInvoices[0].providerStatus, "NOT_CONFIGURED");
   assert.equal(state.salesInvoices[0].vatAmount.toFixed(2), "1300.00");
+  assert.equal(state.taxDocumentOperations[0].operationType, "ISSUE");
+  assert.equal(state.taxDocumentOperations[0].status, "NOT_CONFIGURED");
 });
 
 test("delivered-sale monetary boundaries use NPR half-even rounding", async () => {
@@ -1448,6 +1463,8 @@ test("unpaid direct distributor hub sales recognize distributor receivable and c
   const receivableLine = journal.lines.find((line) => line.account.accountCode === "1190");
   const cogsLine = journal.lines.find((line) => line.account.accountCode === "5100");
   const inventoryLine = journal.lines.find((line) => line.account.accountCode === "1140");
+  const revenueLine = journal.lines.find((line) => line.account.accountCode === "4100");
+  const vatLine = journal.lines.find((line) => line.account.accountCode === "2120");
   assert.equal(receivableLine.debit.toFixed(2), "2260.00");
   assert.equal(receivableLine.customerId, null);
   assert.equal(state.documents.some((document) =>
@@ -1463,6 +1480,12 @@ test("unpaid direct distributor hub sales recognize distributor receivable and c
   assert.equal(journal.lines.some((line) => line.account.accountCode === "1120"), false);
   assert.equal(cogsLine.debit.toFixed(2), "1000.00");
   assert.equal(inventoryLine.credit.toFixed(2), "1000.00");
+  assert.equal(revenueLine.credit.toFixed(2), "2000.00");
+  assert.equal(vatLine.credit.toFixed(2), "260.00");
+  assert.equal(state.salesInvoices[0].vatRate.toFixed(2), "13.00");
+  assert.equal(state.salesInvoices[0].taxableAmount.toFixed(2), "2000.00");
+  assert.equal(state.salesInvoices[0].vatAmount.toFixed(2), "260.00");
+  assert.equal(state.salesInvoices[0].totalAmount.toFixed(2), "2260.00");
   assert.equal(journal.lines.find((line) => line.account.accountCode === "6430").debit.toFixed(2), "24.00");
   assert.equal(journal.lines.find((line) => line.account.accountCode === "2160").credit.toFixed(2), "24.00");
   assert.equal(journal.totalDebit.toFixed(2), journal.totalCredit.toFixed(2));

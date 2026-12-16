@@ -4,6 +4,7 @@ import { prisma } from "../config/db.js";
 import {
   getAdminDistributorHubSales,
   getAdminDistributorInventory,
+  getAdminDistributorProfile,
 } from "../controllers/adminDistributorDetailController.js";
 
 const stubMethod = (t, target, name, implementation) => {
@@ -13,6 +14,32 @@ const stubMethod = (t, target, name, implementation) => {
     target[name] = original;
   });
 };
+
+test("Admin distributor profile queries salary plans on the distributor relation", async (t) => {
+  const salaryPlans = [{ id: "salary-plan-1", periodType: "MONTHLY", monthlyAmount: "1000.00" }];
+  stubMethod(t, prisma.distributor, "findUnique", async ({ where, include }) => {
+    assert.deepEqual(where, { id: "distributor-1" });
+    assert.ok(include.salaryPlans);
+    assert.equal(include.deposits.salaryPlans, undefined);
+    return { id: "distributor-1", salaryPlans };
+  });
+
+  const response = {
+    statusCode: 200,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(body) {
+      this.body = body;
+      return this;
+    },
+  };
+  await getAdminDistributorProfile({ params: { id: "distributor-1" } }, response);
+
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(response.body.distributor.salaryPlans, salaryPlans);
+});
 
 test("Admin distributor hub-sale history includes customer, unit, return, exchange, and defect details", async (t) => {
   const saleDate = BigInt(new Date("2026-12-01T10:00:00.000Z").getTime());

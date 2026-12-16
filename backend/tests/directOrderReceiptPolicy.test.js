@@ -49,6 +49,15 @@ test("distributor direct-order creation rejects a paid declaration before databa
   }));
 });
 
+test("distributor walk-in sale requires an explicit customer bill choice before database access", async () => {
+  const result = await invoke(createDistributorDirectOrder, {
+    body: { directOrderType: "HUB_VISIT" },
+  });
+
+  assert.equal(result.statusCode, 400);
+  assert.equal(result.body.code, "BILL_MEDIUM_REQUIRED");
+});
+
 test("distributor direct orders reject the removed wholesale billing mode before database access", async () => {
   const result = await invoke(createDistributorDirectOrder, {
     body: { billingMode: "WHOLESALE" },

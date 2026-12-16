@@ -177,6 +177,8 @@ async function main() {
       loyaltyEnabled: false,
       marketingCardsEnabled: false,
       lettersEnabled: false,
+      irdBillingEnabled: false,
+      irdHubBillingEnabled: false,
     },
   });
 
