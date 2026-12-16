@@ -795,10 +795,11 @@ export const DistributorInventorySection = ({ distributorId, token, canManageSto
           Approval removes units from sellable distributor stock and holds them at the distributor. This phase records cost-layer traces for review only; it does not post an impairment, donation, disposal, or general-ledger entry.
         </p>
       </div>
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
         {[
           ["Units on hand", totals?.unitsOnHand ?? "—"],
           ["Available units", totals?.availableUnits ?? "—"],
+          ["Defective pieces in hub", totals?.defectivePieces ?? "—"],
           ["Retail value estimate", totals ? amountText(totals.estimatedRetailValue) : "—"],
           ["Cost value estimate", totals ? amountText(totals.estimatedCostValue) : "—"],
         ].map(([label, value]) => (
@@ -808,6 +809,9 @@ export const DistributorInventorySection = ({ distributorId, token, canManageSto
           </div>
         ))}
       </div>
+      <p className="text-xs text-slate-500">
+        Defective count is current on-hand stock in active, platform-owned DAMAGED locations; items awaiting return or exchange inspection are not included.
+      </p>
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="border-b border-slate-100 px-5 py-4">
           <h2 className="font-bold text-slate-900">Current inventory</h2>
