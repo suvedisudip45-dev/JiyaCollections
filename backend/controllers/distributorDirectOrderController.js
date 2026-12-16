@@ -41,6 +41,7 @@ import {
   normalizeDistributorDirectTender,
   recordDistributorHubSaleTender,
 } from "../services/distributorHubSaleTenderService.js";
+import { prepareDistributorDirectSalePaperBillChoice } from "../services/paperBillService.js";
 
 const parseJSON = (value, fallback = {}) => {
   if (!value) return fallback;
@@ -195,6 +196,9 @@ export const createDistributorDirectOrder = async (req, res) => {
       notes = "",
       billingMode = "RETAIL",
       applyLoyaltyDiscount = false,
+      billMedium,
+      paperBillRequested,
+      paperBillNumber,
     } = req.body || {};
     if (String(billingMode).toUpperCase() !== "RETAIL") {
       return res.status(400).json({
@@ -215,6 +219,25 @@ export const createDistributorDirectOrder = async (req, res) => {
       return res.status(400).json({ success: false, message: "directOrderType must be HUB_VISIT or PHONE_ORDER." });
     }
     const isWalkIn = directOrderType === "HUB_VISIT";
+    const normalizedBillMedium = String(billMedium || "").trim().toUpperCase();
+    if (billMedium && !["PHYSICAL", "ELECTRONIC", "NONE"].includes(normalizedBillMedium)) {
+      return res.status(400).json({
+        success: false,
+        message: "Bill medium must be PHYSICAL, ELECTRONIC, or NONE.",
+        code: "INVALID_BILL_MEDIUM",
+      });
+    }
+    if (
+      isWalkIn &&
+      !["PHYSICAL", "ELECTRONIC", "NONE"].includes(normalizedBillMedium) &&
+      typeof paperBillRequested !== "boolean"
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Choose a physical bill, electronic e-bill, or no statutory bill.",
+        code: "BILL_MEDIUM_REQUIRED",
+      });
+    }
     const tender = normalizeDistributorDirectTender({ directOrderType, paymentMethod, tenderReference });
     const normalizedPaymentMethod = tender.paymentMethod;
     if (!String(customerName || "").trim() || !String(customerPhone || "").trim()) {
@@ -400,6 +423,19 @@ export const createDistributorDirectOrder = async (req, res) => {
         distributorId,
         name: `Distributor ${distributor.name}`,
       });
+      let paperBillChoice = null;
+      if (isWalkIn) {
+        phase = "prepare_paper_bill";
+        paperBillChoice = await prepareDistributorDirectSalePaperBillChoice({
+          client: tx,
+          distributorId,
+          billMedium: normalizedBillMedium,
+          requested: paperBillRequested,
+          billNumber: paperBillNumber,
+          issuedBy: req.auth?.accountId,
+          taxPoint: acceptedAt,
+        });
+      }
       phase = "create_order";
       const created = await tx.order.create({
         data: {
@@ -451,6 +487,7 @@ export const createDistributorDirectOrder = async (req, res) => {
           notes: isWalkIn
             ? "Distributor hub walk-in sale completed at counter."
             : "Distributor direct phone order; fulfill directly to the customer.",
+          ...(paperBillChoice || {}),
         },
       });
       phase = "consume_inventory";

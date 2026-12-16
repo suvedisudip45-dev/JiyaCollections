@@ -190,6 +190,7 @@ test("VAT filing draft reconciles billed sales tax and unresolved credit notes a
         adjustmentType: "CREDIT_NOTE",
         status: "CREDIT_NOTE_REQUIRED",
         vatAmount: new Prisma.Decimal(13),
+        taxDocumentOperations: [{ operationType: "REVERSAL", status: "NOT_CONFIGURED" }],
       }],
     }],
   });
@@ -206,6 +207,59 @@ test("VAT filing draft reconciles billed sales tax and unresolved credit notes a
   assert.equal(filing.sourceReconciliation.sourceOutputVatAfterAdjustments, "117.00");
   assert.equal(filing.sourceReconciliation.postedOutputVat, "130.00");
   assert.equal(filing.sourceReconciliation.outputVatVariance, "13.00");
+  assert.deepEqual(filing.sourceReconciliation.salesAdjustments.reversalStatusBreakdown, {
+    NOT_CONFIGURED: 1,
+  });
+});
+
+test("VAT filing includes physical, electronic, and no-paper-copy sales in output VAT", async () => {
+  const { client } = makeClient({
+    salesInvoices: [
+      {
+        taxPoint: new Date("2026-10-10T12:00:00.000Z"),
+        taxableAmount: new Prisma.Decimal(200),
+        vatAmount: new Prisma.Decimal(26),
+        billMedium: "PHYSICAL",
+        status: "PAPER_ISSUED",
+        providerStatus: "NOT_CONFIGURED",
+        adjustments: [],
+      },
+      {
+        taxPoint: new Date("2026-10-11T12:00:00.000Z"),
+        taxableAmount: new Prisma.Decimal(300),
+        vatAmount: new Prisma.Decimal(39),
+        billMedium: "ELECTRONIC",
+        status: "ELECTRONIC_PENDING",
+        providerStatus: "NOT_CONFIGURED",
+        adjustments: [],
+      },
+      {
+        taxPoint: new Date("2026-10-12T12:00:00.000Z"),
+        taxableAmount: new Prisma.Decimal(500),
+        vatAmount: new Prisma.Decimal(65),
+        billMedium: "NONE",
+        status: "NO_PHYSICAL_COPY",
+        providerStatus: "NOT_SUBMITTED",
+        adjustments: [],
+      },
+    ],
+  });
+  const filing = await createVatFilingDraft({
+    periodKey: "2026-10",
+    periodStart: "2026-10-01",
+    periodEnd: "2026-10-31",
+    client,
+  });
+
+  assert.equal(filing.sourceReconciliation.salesInvoices.taxableSales, "1000.00");
+  assert.equal(filing.sourceReconciliation.salesInvoices.outputVat, "130.00");
+  assert.equal(filing.sourceReconciliation.sourceOutputVatAfterAdjustments, "130.00");
+  assert.equal(filing.sourceReconciliation.outputVatVariance, "0.00");
+  assert.deepEqual(filing.sourceReconciliation.salesInvoices.billMediumBreakdown, {
+    PHYSICAL: { count: 1, issuedCount: 1, taxableSales: "200.00", outputVat: "26.00" },
+    ELECTRONIC: { count: 1, issuedCount: 0, taxableSales: "300.00", outputVat: "39.00" },
+    NONE: { count: 1, issuedCount: 0, taxableSales: "500.00", outputVat: "65.00" },
+  });
 });
 
 test("filing an accountant-adjusted assessment requires a reason and keeps liability separate from payment", async () => {

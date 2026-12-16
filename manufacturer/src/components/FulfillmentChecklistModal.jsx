@@ -24,7 +24,7 @@ const DISTRIBUTOR_REQUIRED_CHECKS = [
 const FulfillmentChecklistModal = ({ isOpen, assignment, checklist, benefits = {}, giftOptions, giftOptionsLoading = false, giftOptionsError = "", onRetryGiftOptions, marketingCard, marketingCardLoading = false, onAttachMarketingCard, allowMarketingCardRefresh = true, currency = "Rs ", onClose, onConfirm, busy = false, isDistributor = false, platformFeatures = { lettersEnabled: true, marketingCardsEnabled: true, loyaltyEnabled: true } }) => {
   const [draft, setDraft] = useState(checklist);
   const [error, setError] = useState("");
-  const [paperBillRequested, setPaperBillRequested] = useState(null);
+  const [billMedium, setBillMedium] = useState("");
   const [paperBillNumber, setPaperBillNumber] = useState("");
   const requiredChecks = (isDistributor ? DISTRIBUTOR_REQUIRED_CHECKS : MANUFACTURER_REQUIRED_CHECKS)
     .filter(([key]) => platformFeatures.lettersEnabled || key !== "customerLetterIncluded");
@@ -46,10 +46,14 @@ const FulfillmentChecklistModal = ({ isOpen, assignment, checklist, benefits = {
     if (isOpen) {
       setDraft(checklist);
       setError("");
-      setPaperBillRequested(
-        assignment?.paperBillStatus === "NOT_SELECTED" || !assignment?.paperBillStatus
-          ? null
-          : Boolean(assignment?.paperBillRequested),
+      setBillMedium(
+        assignment?.billMedium && assignment.billMedium !== "NOT_SELECTED"
+          ? assignment.billMedium
+          : assignment?.paperBillStatus === "ISSUED"
+            ? "PHYSICAL"
+            : assignment?.paperBillStatus === "NO_PHYSICAL_COPY"
+              ? "LEGACY_NO_PHYSICAL"
+              : "",
       );
       setPaperBillNumber(assignment?.paperBillNumber || "");
     }
@@ -96,11 +100,11 @@ const FulfillmentChecklistModal = ({ isOpen, assignment, checklist, benefits = {
       setError(`Complete all required checks. ${requiredChecks.length - completedRequired} remaining.`);
       return;
     }
-    if (isDistributor && paperBillRequested === null) {
-      setError("Record whether the customer requested a physical bill before confirming this checklist.");
+    if (isDistributor && !billMedium) {
+      setError("Choose a physical bill, electronic e-bill, or no statutory bill before confirming this checklist.");
       return;
     }
-    if (isDistributor && paperBillRequested && !paperBillNumber.trim()) {
+    if (isDistributor && billMedium === "PHYSICAL" && !paperBillNumber.trim()) {
       setError("Enter the physical bill number attached to the parcel.");
       return;
     }
@@ -111,8 +115,8 @@ const FulfillmentChecklistModal = ({ isOpen, assignment, checklist, benefits = {
     onConfirm({
       ...draft,
       ...(isDistributor ? {
-        paperBillRequested,
-        paperBillNumber: paperBillRequested ? paperBillNumber.trim() : "",
+        billMedium,
+        paperBillNumber: billMedium === "PHYSICAL" ? paperBillNumber.trim() : "",
       } : {}),
       verifiedAt: new Date().toISOString(),
     });
@@ -160,9 +164,15 @@ const FulfillmentChecklistModal = ({ isOpen, assignment, checklist, benefits = {
                 {paperBillSelectionFinalized ? (
                   <div className="mt-3 rounded-xl border border-sky-200 bg-white px-3 py-3 text-xs text-slate-800">
                     <p className="font-bold">
-                      {paperBillRequested ? `${paperBillTypeLabel} attached` : "No physical copy requested"}
+                      {billMedium === "PHYSICAL"
+                        ? `${paperBillTypeLabel} attached`
+                        : billMedium === "ELECTRONIC"
+                          ? "Electronic e-bill requested; awaiting IRD submission"
+                          : billMedium === "NONE"
+                            ? "No statutory bill requested"
+                            : "Legacy record: no physical copy; electronic issue status unknown"}
                     </p>
-                    {paperBillRequested && <p className="mt-1">Bill number: <span className="font-mono font-bold">{paperBillNumber || "Not recorded"}</span></p>}
+                    {billMedium === "PHYSICAL" && <p className="mt-1">Bill number: <span className="font-mono font-bold">{paperBillNumber || "Not recorded"}</span></p>}
                     <p className="mt-1 text-[10px] text-slate-500">This packing choice is already recorded and cannot be changed here.</p>
                   </div>
                 ) : (
@@ -174,23 +184,32 @@ const FulfillmentChecklistModal = ({ isOpen, assignment, checklist, benefits = {
                       <label className="inline-flex items-center gap-2">
                         <input
                           type="radio"
-                          name="paperBillRequested"
-                          checked={paperBillRequested === true}
-                          onChange={() => { setPaperBillRequested(true); setError(""); }}
+                          name="billMedium"
+                          checked={billMedium === "PHYSICAL"}
+                          onChange={() => { setBillMedium("PHYSICAL"); setError(""); }}
                         />
                         Customer requested a physical bill
                       </label>
                       <label className="inline-flex items-center gap-2">
                         <input
                           type="radio"
-                          name="paperBillRequested"
-                          checked={paperBillRequested === false}
-                          onChange={() => { setPaperBillRequested(false); setPaperBillNumber(""); setError(""); }}
+                          name="billMedium"
+                          checked={billMedium === "ELECTRONIC"}
+                          onChange={() => { setBillMedium("ELECTRONIC"); setPaperBillNumber(""); setError(""); }}
                         />
-                        No physical copy requested
+                        Electronic e-bill
+                      </label>
+                      <label className="inline-flex items-center gap-2">
+                        <input
+                          type="radio"
+                          name="billMedium"
+                          checked={billMedium === "NONE"}
+                          onChange={() => { setBillMedium("NONE"); setPaperBillNumber(""); setError(""); }}
+                        />
+                        No statutory bill
                       </label>
                     </div>
-                    {paperBillRequested && (
+                    {billMedium === "PHYSICAL" && (
                       <label className="mt-3 block text-[11px] font-bold text-sky-950">
                         Number of the physical bill attached
                         <input
@@ -202,6 +221,9 @@ const FulfillmentChecklistModal = ({ isOpen, assignment, checklist, benefits = {
                           placeholder="Enter bill number from the allocated book"
                         />
                       </label>
+                    )}
+                    {billMedium === "ELECTRONIC" && (
+                      <p className="mt-2 text-[10px] text-amber-700">The e-bill remains pending until the IRD submission is configured and acknowledged.</p>
                     )}
                   </>
                 )}

@@ -24,14 +24,28 @@ const ISSUED_PAPER_BILL_STATUSES = new Set([
   "PARTIALLY_CREDITED",
 ]);
 
-const classifyPaperBill = (assignment) => {
-  const isIssued = Boolean(
-    assignment?.paperBillNumber &&
-    ISSUED_PAPER_BILL_STATUSES.has(String(assignment.paperBillStatus || "").toUpperCase()) &&
-    ["VAT_TAX_INVOICE", "PAN_BILL"].includes(assignment.paperBillDocumentType)
-  );
-  if (!isIssued) return "NO_BILL";
-  return assignment.paperBillDocumentType === "VAT_TAX_INVOICE" ? "VAT_BILL" : "PAN_BILL";
+const classifyPaperBill = (assignment, salesInvoice) => {
+  const assignmentStatus = String(assignment?.paperBillStatus || "NOT_SELECTED").toUpperCase();
+  const invoiceStatus = String(salesInvoice?.status || "").toUpperCase();
+  const hasAssignmentChoice = assignment && assignmentStatus !== "NOT_SELECTED";
+  const documentType = hasAssignmentChoice
+    ? assignment.paperBillDocumentType
+    : salesInvoice?.documentType;
+  const billNumber = hasAssignmentChoice
+    ? assignment.paperBillNumber
+    : salesInvoice?.invoiceNumber;
+  const isIssued = hasAssignmentChoice
+    ? Boolean(billNumber && ISSUED_PAPER_BILL_STATUSES.has(assignmentStatus))
+    : Boolean(
+      billNumber &&
+      ["PAPER_ISSUED", "PAPER_BILL_TYPE_MISMATCH", "ELECTRONIC_ISSUED"].includes(invoiceStatus)
+    );
+  if (
+    !isIssued ||
+    !billNumber ||
+    !["VAT_TAX_INVOICE", "PAN_BILL"].includes(documentType)
+  ) return "NO_BILL";
+  return documentType === "VAT_TAX_INVOICE" ? "VAT_BILL" : "PAN_BILL";
 };
 
 const parsePeriodDate = (value, endOfDay = false) => {
@@ -57,8 +71,10 @@ export const validatePaperBillChoice = async ({
   assignmentId,
   exchangeRequestId,
   taxPoint = new Date(),
+  sellerTaxTreatment: suppliedSellerTaxTreatment = null,
 } = {}) => {
-  const sellerTaxTreatment = await resolveSellerTaxTreatment(taxPoint, { client });
+  const sellerTaxTreatment = suppliedSellerTaxTreatment ||
+    await resolveSellerTaxTreatment(taxPoint, { client });
   if (sellerTaxTreatment.taxStatus === "UNREGISTERED") {
     throw fail("A statutory paper bill cannot be issued while the business is unregistered.", 409, "STATUTORY_BILLING_UNAVAILABLE");
   }
@@ -116,6 +132,68 @@ export const validatePaperBillChoice = async ({
     paperBillAllocationId: match.id,
     paperBillNumber: externalNumber,
     paperBillDocumentType: documentType,
+  };
+};
+
+export const prepareDistributorDirectSalePaperBillChoice = async ({
+  client,
+  distributorId,
+  billMedium,
+  requested,
+  billNumber,
+  issuedBy,
+  taxPoint = new Date(),
+} = {}) => {
+  const explicitMedium = String(billMedium || "").trim().toUpperCase();
+  if (explicitMedium && !["PHYSICAL", "ELECTRONIC", "NONE"].includes(explicitMedium)) {
+    throw fail("Bill medium must be PHYSICAL, ELECTRONIC, or NONE.", 400, "INVALID_BILL_MEDIUM");
+  }
+  const normalizedMedium = ["PHYSICAL", "ELECTRONIC", "NONE"].includes(explicitMedium)
+    ? explicitMedium
+    : typeof requested === "boolean"
+      ? requested ? "PHYSICAL" : "NONE"
+      : null;
+  if (!normalizedMedium) {
+    throw fail(
+      "Choose a physical bill, electronic e-bill, or no statutory bill.",
+      400,
+      "BILL_MEDIUM_REQUIRED",
+    );
+  }
+
+  const sellerTaxTreatment = await resolveSellerTaxTreatment(taxPoint, { client });
+  const documentType = sellerTaxTreatment.taxStatus === "VAT_REGISTERED"
+    ? "VAT_TAX_INVOICE"
+    : sellerTaxTreatment.taxStatus === "PAN_ONLY"
+      ? "PAN_BILL"
+      : "INTERNAL_SALES_RECORD";
+  if (normalizedMedium !== "NONE" && sellerTaxTreatment.taxStatus === "UNREGISTERED") {
+    throw fail("A statutory bill cannot be selected while the business is unregistered.", 409, "STATUTORY_BILLING_UNAVAILABLE");
+  }
+  const billDetails = normalizedMedium === "PHYSICAL"
+    ? await validatePaperBillChoice({
+      client,
+      distributorId,
+      documentType,
+      billNumber,
+      taxPoint,
+      sellerTaxTreatment,
+    })
+    : {};
+
+  return {
+    billMedium: normalizedMedium,
+    paperBillRequested: normalizedMedium === "PHYSICAL",
+    paperBillStatus: normalizedMedium === "PHYSICAL"
+      ? "ISSUED"
+      : normalizedMedium === "ELECTRONIC"
+        ? "ELECTRONIC_PENDING"
+        : "NO_PHYSICAL_COPY",
+    paperBillDocumentType: documentType,
+    paperBillAllocationId: billDetails.paperBillAllocationId || null,
+    paperBillNumber: billDetails.paperBillNumber || null,
+    paperBillIssuedAt: normalizedMedium === "PHYSICAL" ? taxPoint : null,
+    paperBillIssuedBy: normalizedMedium === "PHYSICAL" && issuedBy ? String(issuedBy).slice(0, 191) : null,
   };
 };
 
@@ -362,6 +440,7 @@ export const listPaperBillOrderReport = async ({
     amount: true,
     status: true,
     orderType: true,
+    directOrderType: true,
     address: true,
     salesInvoices: {
       select: {
@@ -369,7 +448,17 @@ export const listPaperBillOrderReport = async ({
         invoiceNumber: true,
         documentType: true,
         status: true,
+        billMedium: true,
+        providerStatus: true,
         issueDate: true,
+        issueChannel: true,
+        taxStatus: true,
+        taxTreatment: true,
+        vatRate: true,
+        taxableAmount: true,
+        vatAmount: true,
+        totalAmount: true,
+        taxPoint: true,
         adjustments: {
           select: {
             id: true,
@@ -380,10 +469,14 @@ export const listPaperBillOrderReport = async ({
             vatAmount: true,
             externalDocumentNumber: true,
             occurredAt: true,
+            taxDocumentOperations: {
+              orderBy: { createdAt: "desc" },
+            },
           },
           orderBy: { occurredAt: "desc" },
         },
       },
+      orderBy: { taxPoint: "desc" },
     },
   };
   const skip = (currentPage - 1) * pageSize;
@@ -423,11 +516,17 @@ export const listPaperBillOrderReport = async ({
     }
     for (const order of orders) {
       const assignment = assignmentsByOrder.get(order.id);
-      const billClassification = classifyPaperBill(assignment);
+      const salesInvoice = order.salesInvoices?.[0] || null;
+      const billClassification = classifyPaperBill(assignment, salesInvoice);
+      const assignmentBillStatus = String(assignment?.paperBillStatus || "NOT_SELECTED");
+      const hasAssignmentChoice = Boolean(assignment && assignmentBillStatus !== "NOT_SELECTED");
+      const billStatus = assignmentBillStatus === "NOT_SELECTED"
+        ? salesInvoice?.status || assignmentBillStatus
+        : assignmentBillStatus;
       if (effectiveFilter === "VAT_BILL" && billClassification !== "VAT_BILL") continue;
       if (effectiveFilter === "PAN_BILL" && billClassification !== "PAN_BILL") continue;
       if (effectiveFilter === "NO_BILL" && billClassification !== "NO_BILL") continue;
-      if (effectiveFilter === "VOIDED" && assignment?.paperBillStatus !== "VOIDED") continue;
+      if (effectiveFilter === "VOIDED" && billStatus !== "VOIDED") continue;
       if (effectiveFilter === "NO_VAT_BILL" && billClassification === "VAT_BILL") continue;
       const isBillIssued = billClassification !== "NO_BILL";
       const hasVatBill = billClassification === "VAT_BILL";
@@ -443,11 +542,23 @@ export const listPaperBillOrderReport = async ({
           customerName: String(order.address?.name || `${order.address?.firstName || ""} ${order.address?.lastName || ""}`).trim(),
           distributor: assignment?.distributor || null,
           assignmentStatus: assignment?.status || null,
-          billRequested: assignment?.paperBillRequested || false,
-          billStatus: assignment?.paperBillStatus || "NOT_SELECTED",
-          billType: assignment?.paperBillDocumentType || null,
-          billNumber: assignment?.paperBillNumber || null,
-          billIssuedAt: assignment?.paperBillIssuedAt || null,
+          billRequested: hasAssignmentChoice
+            ? Boolean(assignment.paperBillRequested)
+            : ["PAPER_ISSUED", "PENDING_PAPER_DETAILS", "ELECTRONIC_PENDING", "ELECTRONIC_ISSUED"].includes(salesInvoice?.status),
+          billStatus,
+          billMedium: hasAssignmentChoice
+            ? assignment.billMedium || (assignment.paperBillRequested ? "PHYSICAL" : "LEGACY_NO_PHYSICAL")
+            : salesInvoice?.billMedium || null,
+          providerStatus: salesInvoice?.providerStatus || null,
+          billType: hasAssignmentChoice
+            ? assignment.paperBillDocumentType || null
+            : salesInvoice?.documentType || null,
+          billNumber: hasAssignmentChoice
+            ? assignment.paperBillNumber || null
+            : salesInvoice?.invoiceNumber || null,
+          billIssuedAt: hasAssignmentChoice
+            ? assignment.paperBillIssuedAt || null
+            : salesInvoice?.issueDate || null,
           billVoidedAt: assignment?.paperBillVoidedAt || null,
           billVoidReason: assignment?.paperBillVoidReason || null,
           billAdjustedAt: assignment?.paperBillAdjustedAt || null,
@@ -459,7 +570,7 @@ export const listPaperBillOrderReport = async ({
             rangeStart: assignment.paperBillAllocation.startNumber,
             rangeEnd: assignment.paperBillAllocation.endNumber,
           } : null,
-          salesInvoice: order.salesInvoices?.[0] || null,
+          salesInvoice,
           salesInvoices: order.salesInvoices || [],
           returns: returnsByOrder.get(order.id) || [],
           hasVatBill,

@@ -437,6 +437,7 @@ export const getAdminOrderControlDetails = async (orderId, { client = prisma } =
       returnedAt: true,
       rejectionReason: true,
       paperBillRequested: true,
+      billMedium: true,
       paperBillStatus: true,
       paperBillDocumentType: true,
       paperBillNumber: true,

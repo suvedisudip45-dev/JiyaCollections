@@ -1607,6 +1607,7 @@ const updateAssignmentStatus = async (req, res) => {
       deliveryInstruction,
       instruction,
       packagingChecklist,
+      billMedium,
       paperBillRequested,
       paperBillNumber,
     } = req.body;
@@ -1773,12 +1774,35 @@ const updateAssignmentStatus = async (req, res) => {
           });
         }
         if (normalizedStatus === "checklist_complete") {
-          if (typeof paperBillRequested !== "boolean") {
-            throw Object.assign(new Error("Choose whether the customer requested a physical bill before completing the packing checklist."), {
-              code: "PAPER_BILL_CHOICE_REQUIRED",
+          const requestedMedium = String(billMedium || "").trim().toUpperCase();
+          if (
+            requestedMedium &&
+            !["PHYSICAL", "ELECTRONIC", "NONE"].includes(requestedMedium) &&
+            !(requestedMedium === "LEGACY_NO_PHYSICAL" && currentAssignment.paperBillStatus !== "NOT_SELECTED")
+          ) {
+            throw Object.assign(new Error("Bill medium must be PHYSICAL, ELECTRONIC, or NONE."), {
+              code: "INVALID_BILL_MEDIUM",
               statusCode: 400,
             });
           }
+          let selectedMedium = null;
+          if (["PHYSICAL", "ELECTRONIC", "NONE"].includes(requestedMedium)) {
+            selectedMedium = requestedMedium;
+          } else if (
+            requestedMedium === "LEGACY_NO_PHYSICAL" &&
+            currentAssignment.paperBillStatus !== "NOT_SELECTED"
+          ) {
+            selectedMedium = "LEGACY_NO_PHYSICAL";
+          } else if (typeof paperBillRequested === "boolean") {
+            selectedMedium = paperBillRequested ? "PHYSICAL" : "NONE";
+          }
+          if (!selectedMedium) {
+            throw Object.assign(new Error("Choose a physical bill, electronic e-bill, or no statutory bill before completing the packing checklist."), {
+              code: "BILL_MEDIUM_REQUIRED",
+              statusCode: 400,
+            });
+          }
+          const wantsPhysicalBill = selectedMedium === "PHYSICAL";
           const sellerTaxTreatment = await resolveSellerTaxTreatment(
             new Date(Number(orderBefore.date)),
             { client: tx },
@@ -1790,19 +1814,28 @@ const updateAssignmentStatus = async (req, res) => {
               : "INTERNAL_SALES_RECORD";
           const normalizedPaperNumber = String(paperBillNumber || "").trim();
           if (currentAssignment.paperBillStatus !== "NOT_SELECTED") {
-            const sameChoice = currentAssignment.paperBillRequested === paperBillRequested &&
+            const existingMedium = currentAssignment.billMedium === "NOT_SELECTED"
+              ? currentAssignment.paperBillRequested ? "PHYSICAL" : "LEGACY_NO_PHYSICAL"
+              : currentAssignment.billMedium;
+            const sameChoice = existingMedium === selectedMedium &&
               Boolean(currentAssignment.paperBillDocumentType) &&
-              (paperBillRequested
+              (wantsPhysicalBill
                 ? currentAssignment.paperBillNumber === normalizedPaperNumber
                 : !currentAssignment.paperBillNumber);
             if (!sameChoice) {
-              throw Object.assign(new Error("The recorded paper bill choice is immutable. Use the return/void workflow to correct an issued number."), {
-                code: "PAPER_BILL_CHOICE_IMMUTABLE",
+              throw Object.assign(new Error("The recorded bill medium is immutable. Use the return/reversal workflow to correct an issued document."), {
+                code: "BILL_MEDIUM_IMMUTABLE",
                 statusCode: 409,
               });
             }
           } else {
-            const billDetails = paperBillRequested
+            if (selectedMedium !== "NONE" && sellerTaxTreatment.taxStatus === "UNREGISTERED") {
+              throw Object.assign(new Error("A statutory bill cannot be selected while the business is unregistered."), {
+                code: "STATUTORY_BILLING_UNAVAILABLE",
+                statusCode: 409,
+              });
+            }
+            const billDetails = wantsPhysicalBill
               ? await validatePaperBillChoice({
                 client: tx,
                 distributorId: assignment.distributorId,
@@ -1811,10 +1844,18 @@ const updateAssignmentStatus = async (req, res) => {
                 assignmentId,
                 taxPoint: new Date(Number(orderBefore.date)),
               })
-              : { paperBillAllocationId: null, paperBillNumber: null, paperBillDocumentType: documentType };
-            const issuedAt = paperBillRequested ? new Date() : null;
-            const billStatus = paperBillRequested ? "ISSUED" : "NO_PHYSICAL_COPY";
-            const billIssuedBy = paperBillRequested
+              : {
+                paperBillAllocationId: null,
+                paperBillNumber: null,
+                paperBillDocumentType: documentType,
+              };
+            const issuedAt = wantsPhysicalBill ? new Date() : null;
+            const billStatus = selectedMedium === "PHYSICAL"
+              ? "ISSUED"
+              : selectedMedium === "ELECTRONIC"
+                ? "ELECTRONIC_PENDING"
+                : "NO_PHYSICAL_COPY";
+            const billIssuedBy = wantsPhysicalBill
               ? String(req.auth?.accountId || req.auth?.userId || distributorId).slice(0, 191)
               : null;
             const choiceClaim = await tx.orderAssignment.updateMany({
@@ -1824,7 +1865,8 @@ const updateAssignmentStatus = async (req, res) => {
                 paperBillStatus: "NOT_SELECTED",
               },
               data: {
-                paperBillRequested,
+                billMedium: selectedMedium,
+                paperBillRequested: wantsPhysicalBill,
                 paperBillStatus: billStatus,
                 ...billDetails,
                 paperBillIssuedAt: issuedAt,
@@ -1838,7 +1880,8 @@ const updateAssignmentStatus = async (req, res) => {
               });
             }
             paperBillAuditState = {
-              paperBillRequested,
+              billMedium: selectedMedium,
+              paperBillRequested: wantsPhysicalBill,
               paperBillStatus: billStatus,
               ...billDetails,
             };

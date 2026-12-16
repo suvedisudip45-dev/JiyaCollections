@@ -210,6 +210,7 @@ const getPaperBillSummary = (record = {}) => {
   const bill = record.paperBill || record;
   const status = bill.paperBillStatus || bill.status || "NOT_SELECTED";
   const documentType = bill.paperBillDocumentType || bill.documentType;
+  const billMedium = bill.billMedium || "NOT_SELECTED";
   const number = bill.paperBillNumber || bill.number;
   const requested = bill.paperBillRequested ?? bill.requested ?? false;
   const issued = Boolean(
@@ -225,8 +226,14 @@ const getPaperBillSummary = (record = {}) => {
   let label = "Bill choice not recorded";
   if (issued && status === "VOIDED") label = `${typeLabel} voided / reverted`;
   else if (issued) label = `${typeLabel} issued`;
+  else if (billMedium === "ELECTRONIC" && status === "ELECTRONIC_PENDING") label = "Electronic e-bill pending IRD confirmation";
+  else if (billMedium === "ELECTRONIC" && status === "ELECTRONIC_ISSUED") label = "Electronic e-bill issued";
   else if (requested) label = "Bill requested; number not recorded";
-  else if (status === "NO_PHYSICAL_COPY") label = "No bill issued";
+  else if (billMedium === "NONE" || status === "NO_PHYSICAL_COPY") {
+    label = billMedium === "LEGACY_NO_PHYSICAL"
+      ? "Legacy: no physical copy; e-bill status unknown"
+      : "No statutory bill";
+  }
 
   return {
     label,
@@ -237,6 +244,7 @@ const getPaperBillSummary = (record = {}) => {
     adjustedAt: bill.paperBillAdjustedAt || bill.adjustedAt || null,
     adjustmentReason: bill.paperBillAdjustmentReason || bill.adjustmentReason || null,
     status,
+    billMedium,
   };
 };
 

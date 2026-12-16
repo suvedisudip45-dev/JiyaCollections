@@ -1002,6 +1002,7 @@ export const listAdminExchangeRequests = async ({ status, skip = 0, take = 30, o
     select: {
       orderId: true,
       paperBillRequested: true,
+      billMedium: true,
       paperBillNumber: true,
       paperBillDocumentType: true,
     },
@@ -1067,6 +1068,7 @@ export const listAdminExchangeRequests = async ({ status, skip = 0, take = 30, o
       {
         ...request,
         originalPaperBillRequested: Boolean(assignmentsByOrder.get(request.orderId)?.paperBillRequested),
+        originalBillMedium: assignmentsByOrder.get(request.orderId)?.billMedium || "NOT_SELECTED",
         originalPaperBillNumber: assignmentsByOrder.get(request.orderId)?.paperBillNumber || null,
         originalPaperBillDocumentType: assignmentsByOrder.get(request.orderId)?.paperBillDocumentType || null,
         journalEntry: journalsById.get(request.exchangeJournalEntryId) || null,
@@ -1161,6 +1163,7 @@ export const listDistributorExchangeRequests = async ({ distributorId }) => {
       orderId: true,
       distributorId: true,
       paperBillRequested: true,
+      billMedium: true,
       paperBillNumber: true,
       paperBillDocumentType: true,
     },
@@ -1171,6 +1174,7 @@ export const listDistributorExchangeRequests = async ({ distributorId }) => {
     return {
       ...request,
       originalPaperBillRequested: Boolean(assignment?.paperBillRequested),
+      originalBillMedium: assignment?.billMedium || "NOT_SELECTED",
       originalPaperBillNumber: assignment?.paperBillNumber || null,
       originalPaperBillDocumentType: assignment?.paperBillDocumentType || null,
     };

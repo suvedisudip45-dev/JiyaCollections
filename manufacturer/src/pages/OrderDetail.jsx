@@ -811,7 +811,7 @@ const OrderDetail = () => {
       return;
     }
     const {
-      paperBillRequested,
+      billMedium,
       paperBillNumber,
       ...verifiedChecklist
     } = confirmedChecklist;
@@ -819,7 +819,7 @@ const OrderDetail = () => {
     setChecklistModalOpen(false);
     await handleStatusChange("checklist_complete", {
       packagingChecklist: verifiedChecklist,
-      ...(isDistributor ? { paperBillRequested, paperBillNumber } : {}),
+      ...(isDistributor ? { billMedium, paperBillNumber } : {}),
     });
   };
 

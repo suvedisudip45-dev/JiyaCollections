@@ -61,6 +61,8 @@ const DirectOrders = () => {
   const [paymentMethod, setPaymentMethod] = useState("CASH"); // "CASH", "QR_PAYMENT", "COD", "CARD"
   const [tenderReference, setTenderReference] = useState("");
   const [orderNotes, setOrderNotes] = useState("");
+  const [billMedium, setBillMedium] = useState("");
+  const [paperBillNumber, setPaperBillNumber] = useState("");
   const [dailySummary, setDailySummary] = useState({
     receiptCount: 0,
     totalAmount: "0.00",
@@ -115,6 +117,8 @@ const DirectOrders = () => {
   const setOrderChannel = (nextType) => {
     setOrderType(nextType);
     setTenderReference("");
+    setBillMedium("");
+    setPaperBillNumber("");
     if (nextType === "HUB_VISIT" && paymentMethod === "COD") setPaymentMethod("CASH");
   };
 
@@ -261,6 +265,14 @@ const DirectOrders = () => {
       toast.error("Please enter a valid customer email address.");
       return;
     }
+    if (orderType === "HUB_VISIT" && !billMedium) {
+      toast.error("Choose a physical bill, electronic e-bill, or no statutory bill.");
+      return;
+    }
+    if (orderType === "HUB_VISIT" && billMedium === "PHYSICAL" && !paperBillNumber.trim()) {
+      toast.error("Enter the physical bill number from the distributor's active bill range.");
+      return;
+    }
     if (orderType === "HUB_VISIT" && paymentMethod !== "CASH" && !tenderReference.trim()) {
       toast.error("Enter the QR or card transaction reference.");
       return;
@@ -277,6 +289,12 @@ const DirectOrders = () => {
         city: city.trim() || distributor?.city || "Kathmandu",
         paymentMethod,
         tenderReference: tenderReference.trim() || undefined,
+        ...(orderType === "HUB_VISIT"
+          ? {
+            billMedium,
+            paperBillNumber: billMedium === "PHYSICAL" ? paperBillNumber.trim() : undefined,
+          }
+          : {}),
         notes: orderNotes.trim(),
         items: itemsToSubmit.map((c) => ({
           productId: c.productId,
@@ -305,6 +323,8 @@ const DirectOrders = () => {
         setCustomerEmail("");
         setStreetAddress("");
         setTenderReference("");
+        setBillMedium("");
+        setPaperBillNumber("");
         setDiscountAmount("");
         setOrderNotes("");
         fetchDirectOrders();
@@ -837,6 +857,70 @@ const DirectOrders = () => {
                   </div>
                 )}
               </div>
+
+              {orderType === "HUB_VISIT" && (
+                <fieldset className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <legend className="px-1 text-xs font-semibold text-slate-700">Customer bill choice *</legend>
+                  <div className="flex flex-wrap gap-4 text-xs text-slate-700">
+                    <label className="inline-flex items-center gap-2">
+                      <input
+                        type="radio"
+                        name="billMedium"
+                        checked={billMedium === "PHYSICAL"}
+                        onChange={() => setBillMedium("PHYSICAL")}
+                        required={!billMedium}
+                      />
+                      Customer wants a physical bill
+                    </label>
+                    <label className="inline-flex items-center gap-2">
+                      <input
+                        type="radio"
+                        name="billMedium"
+                        checked={billMedium === "ELECTRONIC"}
+                        onChange={() => {
+                          setBillMedium("ELECTRONIC");
+                          setPaperBillNumber("");
+                        }}
+                        required={!billMedium}
+                      />
+                      Electronic e-bill
+                    </label>
+                    <label className="inline-flex items-center gap-2">
+                      <input
+                        type="radio"
+                        name="billMedium"
+                        checked={billMedium === "NONE"}
+                        onChange={() => {
+                          setBillMedium("NONE");
+                          setPaperBillNumber("");
+                        }}
+                        required={!billMedium}
+                      />
+                      No statutory bill
+                    </label>
+                  </div>
+                  {billMedium === "PHYSICAL" && (
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Physical bill number *
+                      <input
+                        type="text"
+                        required
+                        maxLength={191}
+                        value={paperBillNumber}
+                        onChange={(event) => setPaperBillNumber(event.target.value)}
+                        placeholder="Enter the serial printed on the bill"
+                        className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-emerald-500"
+                      />
+                    </label>
+                  )}
+                  <p className="text-[10px] text-slate-500">
+                    Physical bill numbers must come from an active, accepted PAN or VAT bill range assigned to this distributor.
+                  </p>
+                  {billMedium === "ELECTRONIC" && (
+                    <p className="text-[10px] text-amber-700">This records an electronic bill request. It will remain pending until IRD submission is configured and acknowledged.</p>
+                  )}
+                </fieldset>
+              )}
 
               {/* Tender intent and price summary */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100">

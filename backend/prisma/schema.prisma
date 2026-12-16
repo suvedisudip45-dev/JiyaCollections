@@ -921,6 +921,8 @@ model PlatformFeatureConfig {
   loyaltyEnabled        Boolean  @default(false)
   marketingCardsEnabled Boolean  @default(false)
   lettersEnabled        Boolean  @default(false)
+  irdBillingEnabled     Boolean  @default(false)
+  irdHubBillingEnabled  Boolean  @default(false)
   updatedAt             DateTime @updatedAt
 }
 
@@ -2031,7 +2033,7 @@ model SalesInvoice {
   invoiceNumber        String?                                @unique @db.VarChar(191)
   documentType         String                                 @db.VarChar(32) // PAN_BILL | VAT_TAX_INVOICE
   issueChannel         String                                 @default("PAPER") @db.VarChar(16) // PAPER | ONLINE
-  status               String                                 @default("PENDING_PAPER_DETAILS") @db.VarChar(32)
+  status               String                                 @default("PENDING_PAPER_DETAILS") @db.VarChar(32) // PAPER_ISSUED | ELECTRONIC_PENDING | ELECTRONIC_ISSUED | NO_PHYSICAL_COPY | INTERNAL_ONLY
   taxStatus            String                                 @db.VarChar(24)
   taxTreatment         String                                 @db.VarChar(32)
   vatRate              Decimal                                @default(0) @db.Decimal(5, 2)
@@ -2045,9 +2047,11 @@ model SalesInvoice {
   lineSnapshots        Json
   evidenceUrl          String?                                @db.Text
   adjustments          SalesInvoiceAdjustment[]
+  taxDocumentOperations TaxDocumentOperation[]
   externalProvider     String?                                @db.VarChar(100)
   externalReference    String?                                @db.VarChar(191)
-  providerStatus       String                                 @default("NOT_SUBMITTED") @db.VarChar(32)
+  providerStatus       String                                 @default("NOT_SUBMITTED") @db.VarChar(32) // NOT_CONFIGURED | NOT_SUBMITTED | QUEUED | PROCESSING | SUCCEEDED | FAILED | UNKNOWN
+  billMedium           String                                 @default("NOT_SELECTED") @db.VarChar(24) // PHYSICAL | ELECTRONIC | NONE | NOT_SELECTED | LEGACY_NO_PHYSICAL
   createdBy            String?                                @db.VarChar(191)
   issuedBy             String?                                @db.VarChar(191)
   createdAt            DateTime                               @default(now())
@@ -2056,6 +2060,54 @@ model SalesInvoice {
   @@index([status, taxPoint])
   @@index([documentType, issueDate])
   @@index([orderId, createdAt])
+}
+
+model TaxDocumentOperation {
+  id                       String                         @id @default(uuid()) @db.VarChar(191)
+  salesInvoiceId           String                         @db.VarChar(191)
+  salesInvoice             SalesInvoice                   @relation(fields: [salesInvoiceId], references: [id], onDelete: Restrict)
+  salesInvoiceAdjustmentId String?                        @db.VarChar(191)
+  salesInvoiceAdjustment   SalesInvoiceAdjustment?        @relation(fields: [salesInvoiceAdjustmentId], references: [id], onDelete: Restrict)
+  operationType            String                         @db.VarChar(24) // ISSUE | REVERSAL
+  billMedium               String                         @db.VarChar(24) // PHYSICAL | ELECTRONIC
+  provider                 String                         @db.VarChar(100)
+  idempotencyKey           String                         @unique @db.VarChar(191)
+  status                   String                         @default("NOT_CONFIGURED") @db.VarChar(32) // NOT_CONFIGURED | QUEUED | PROCESSING | SUCCEEDED | FAILED | UNKNOWN | CANCELLED
+  attemptCount             Int                            @default(0)
+  providerReference        String?                        @db.VarChar(191)
+  providerDocumentNumber   String?                        @db.VarChar(191)
+  responseCode             String?                        @db.VarChar(100)
+  responseMessage          String?                        @db.Text
+  nextAttemptAt            DateTime?
+  lastAttemptAt            DateTime?
+  completedAt              DateTime?
+  createdBy                String?                        @db.VarChar(191)
+  createdAt                DateTime                       @default(now())
+  updatedAt                DateTime                       @updatedAt
+  attempts                 TaxDocumentOperationAttempt[]
+
+  @@index([status, nextAttemptAt])
+  @@index([salesInvoiceId, operationType, createdAt])
+  @@index([salesInvoiceAdjustmentId, createdAt])
+}
+
+model TaxDocumentOperationAttempt {
+  id                    String               @id @default(uuid()) @db.VarChar(191)
+  operationId           String               @db.VarChar(191)
+  operation             TaxDocumentOperation @relation(fields: [operationId], references: [id], onDelete: Restrict)
+  attemptNumber         Int
+  status                String               @db.VarChar(24) // PROCESSING | SUCCEEDED | FAILED | UNKNOWN
+  requestHash           String?              @db.Char(64)
+  providerReference     String?              @db.VarChar(191)
+  providerDocumentNumber String?             @db.VarChar(191)
+  responseCode          String?              @db.VarChar(100)
+  responseMessage       String?              @db.Text
+  startedAt             DateTime             @default(now())
+  completedAt           DateTime?
+  createdAt             DateTime             @default(now())
+
+  @@unique([operationId, attemptNumber])
+  @@index([status, startedAt])
 }
 
 model PaperBillBook {
@@ -2108,13 +2160,14 @@ model SalesInvoiceAdjustment {
   sourceId               String       @db.VarChar(191)
   idempotencyKey         String       @unique @db.VarChar(191)
   adjustmentType         String       @db.VarChar(32) // CREDIT_NOTE | DEBIT_NOTE | SAME_VALUE_EXCHANGE (legacy)
-  status                 String       @db.VarChar(32) // REVERSED | CREDIT_NOTE_REQUIRED | DEBIT_NOTE_REQUIRED | SAME_BILL_RETAINED (legacy)
+  status                 String       @db.VarChar(32) // REVERSED | CREDIT_NOTE_REQUIRED | DEBIT_NOTE_REQUIRED | REVERSAL_ISSUED | SAME_BILL_RETAINED (legacy)
   amount                 Decimal      @default(0) @db.Decimal(20, 2)
   vatAmount              Decimal      @default(0) @db.Decimal(20, 2)
   internalReference      String?      @db.VarChar(128)
   externalDocumentNumber String?      @db.VarChar(191)
   occurredAt             DateTime     @default(now())
   createdAt              DateTime     @default(now())
+  taxDocumentOperations  TaxDocumentOperation[]
 
   @@index([salesInvoiceId, occurredAt])
   @@index([sourceType, sourceId])
@@ -5101,7 +5154,8 @@ model OrderAssignment {
   notes                     String?                                 @db.Text
   rejectionReason           String?
   paperBillRequested        Boolean                                 @default(false)
-  paperBillStatus           String                                  @default("NOT_SELECTED") @db.VarChar(32) // NOT_SELECTED | NO_PHYSICAL_COPY | ISSUED | VOIDED | CREDITED | PARTIALLY_CREDITED
+  billMedium                String                                  @default("NOT_SELECTED") @db.VarChar(24) // PHYSICAL | ELECTRONIC | NONE | NOT_SELECTED | LEGACY_NO_PHYSICAL
+  paperBillStatus           String                                  @default("NOT_SELECTED") @db.VarChar(32) // NOT_SELECTED | NO_PHYSICAL_COPY | ELECTRONIC_PENDING | ISSUED | VOIDED | CREDITED | PARTIALLY_CREDITED
   paperBillDocumentType     String?                                 @db.VarChar(32)
   paperBillNumber           String?                                 @unique @db.VarChar(191)
   paperBillAllocationId     String?

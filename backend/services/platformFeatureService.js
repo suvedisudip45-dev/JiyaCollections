@@ -4,6 +4,8 @@ export const DEFAULT_PLATFORM_FEATURES = Object.freeze({
   loyaltyEnabled: false,
   marketingCardsEnabled: false,
   lettersEnabled: false,
+  irdBillingEnabled: false,
+  irdHubBillingEnabled: false,
 });
 
 export const getPlatformFeatures = async (client = prisma) => {
@@ -13,6 +15,8 @@ export const getPlatformFeatures = async (client = prisma) => {
       loyaltyEnabled: true,
       marketingCardsEnabled: true,
       lettersEnabled: true,
+      irdBillingEnabled: true,
+      irdHubBillingEnabled: true,
     },
   });
   return { ...DEFAULT_PLATFORM_FEATURES, ...config };
@@ -38,6 +42,8 @@ export const updatePlatformFeatures = async (updates, client = prisma) => {
       loyaltyEnabled: true,
       marketingCardsEnabled: true,
       lettersEnabled: true,
+      irdBillingEnabled: true,
+      irdHubBillingEnabled: true,
     },
   });
 };
