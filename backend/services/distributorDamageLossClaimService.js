@@ -117,7 +117,7 @@ export const listAdminDistributorDamageLossCases = async (distributorId, { clien
             product: { select: { name: true } },
           },
         },
-        stockTransfer: { select: { id: true, transferNumber: true } },
+        stockTransfer: { select: { id: true } },
         investigationReviews: { orderBy: { createdAt: "desc" }, take: 5 },
       },
       orderBy: { createdAt: "desc" },
