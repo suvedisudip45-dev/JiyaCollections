@@ -39,6 +39,14 @@ A failed projection sync is logged and reported as degraded without falsely
 marking the database unavailable. Health responses expose only coarse readiness,
 not resource or dependency diagnostics.
 
+`GET /health/uptime` and `GET /api/health/uptime` are public external-monitor
+targets. Each request performs a read-only `SELECT 1` against MySQL, returns
+`200` only when the database responds, and returns `503` otherwise; it does not
+wait for stock projection or write heartbeat rows. Configure either URL in
+UptimeRobot. Periodic checks may prevent an inactivity pause on some hosts, but
+cannot override a provider's sleep policy or guarantee that application APIs
+will avoid cold-start delays.
+
 The API emits a lightweight resource snapshot to its configured logs once per
 minute: process-start ID, PID, Node version, uptime, RSS/heap, CPU, event-loop
 delay, active requests, and Prisma pool open/busy/idle gauges when available.
