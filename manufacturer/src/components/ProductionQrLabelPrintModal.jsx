@@ -187,7 +187,8 @@ const ProductionQrLabelPrintModal = ({ request, labels, onClose }) => {
                           <p className="line-clamp-2 text-[11px] font-bold leading-tight text-slate-900">{label.productName}</p>
                           <p className="mt-1 text-[10px] text-slate-700">Size: <strong>{label.size}</strong></p>
                           <p className="text-[10px] text-slate-700">Color: <strong>{label.color}</strong></p>
-                          <p className="mt-1 break-all text-[8px] text-slate-500">{label.unitCode || label.skuCode || label.inventorySkuId.slice(-8)}</p>
+                          <p className="mt-1 text-[8px] font-semibold uppercase tracking-wide text-slate-500">{label.unitCode ? "Unit code" : "SKU code"}</p>
+                          <p className="text-[11px] font-black tracking-[0.12em] text-slate-900">{label.unitCode || label.skuCode || label.inventorySkuId.slice(-8)}</p>
                         </div>
                       </article>
                     ))}

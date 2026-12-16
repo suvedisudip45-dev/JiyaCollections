@@ -125,7 +125,9 @@ quantities can be decreased directly; increasing a serialized line requires
 scanning or entering another unique unit code, while legacy SKU-level lines can
 be increased directly within available hub stock. Lines can be removed.
 New production and Admin Goods receipts print a distinct QR per physical item.
-The QR carries the product ID and unique unit ID, not purchaser information.
+The QR carries an eight-character unique unit code, not purchaser information;
+the code is printed prominently and can be entered manually in either letter
+case during a distributor sale.
 Direct sales record the scanned unit against its order; return and exchange
 scans verify that the exact unit was sold on the original order and show the
 authorized distributor the purchaser's contact details. Repeated scans of one
@@ -712,7 +714,7 @@ input-VAT claim. Admin updates product description, price, and other selling
 details separately in Product Catalog.
 Each recent purchase record in Admin Hub Goods can print one QR label per
 purchased unit, including stock pending VAT review. New purchases encode a
-product-specific unique unit code and the label shows the product title, size,
+product-specific eight-character unique unit code and the label shows the product title, size,
 and color; historical stock without unit records retains SKU-level labels.
 Printing does not change stock or release VAT-held inventory.
 Purchasing an unpublished product is allowed, but it cannot be requested for

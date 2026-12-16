@@ -331,7 +331,7 @@ the dropped feature records cannot be recovered without restoring that backup.
 | `DistributorStockReturnEvent` | return ID, action/status transition, actor, notes, metadata and timestamp | append-only request/review timeline |
 | `StockLog` | `productId`, `quantityChange`, `reason`, `createdAt` | stock movement audit |
 | `InboundShipment` | `manufacturerId`, `shipmentNumber`, `quantity`, `notes` | inbound logistics model |
-| `InventoryUnit` | unique `unitCode`, `inventorySkuId`, current location, origin ledger movement, optional cost layer, lifecycle status | one row per newly produced or purchased physical item; the QR payload is `UNIT:<productId>:<unitId>` and contains no customer data |
+| `InventoryUnit` | unique `unitCode`, `inventorySkuId`, current location, origin ledger movement, optional cost layer, lifecycle status | one row per newly produced or purchased physical item; new QR payloads use an eight-character unique unit code that can be entered manually and contains no customer data |
 | `InventoryUnitMovement` | unit, ledger entry, source/destination locations, resulting status | auditable per-unit trail associated with the stock ledger |
 | `InventoryUnitSale` | unit, order, optional exchange request/distributor, sale time | links an exact physical unit to the order that sold or issued it; return scans use this relation to verify order ownership and return purchaser details |
 | `InventoryLedgerEntry.serializedUnitIds` | JSON array of unit IDs | captures exact selected units for serialized movement portions; old SKU-level stock remains represented by an empty array |

@@ -721,7 +721,7 @@ const DirectOrders = () => {
               <div>
                 <p className="text-xs font-bold uppercase tracking-wider text-slate-800">Add items by QR or code</p>
                 <p className="mt-1 text-[11px] text-slate-600">
-                  Scan each unit's QR to track it individually. You can also enter a unit QR, barcode, or legacy SKU code.
+                  Scan each unit's QR to track it individually. You can also enter its 8-character unit code, barcode, or legacy SKU code.
                 </p>
               </div>
               <button
@@ -744,7 +744,7 @@ const DirectOrders = () => {
                 <input
                   value={barcodeCode}
                   onChange={(event) => setBarcodeCode(event.target.value)}
-                  placeholder="Or enter / scan a unique code or SKU"
+                  placeholder="Enter 8-character unit code, barcode, or SKU"
                   aria-label="Enter product QR, barcode, or SKU code"
                   className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs outline-none focus:border-emerald-500"
                 />
