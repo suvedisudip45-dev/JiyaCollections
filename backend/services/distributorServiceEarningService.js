@@ -125,7 +125,7 @@ const resolveOrderCommissionBase = async ({
       const itemDiscount = new Prisma.Decimal(String(item?.discountAmount ?? item?.discount ?? 0));
       if (unitPrice.greaterThan(0) && Number.isSafeInteger(quantity) && quantity > 0) {
         itemizedMerchandise = itemizedMerchandise.plus(
-          unitPrice.mul(quantity).minus(itemDiscount).max(0),
+          Prisma.Decimal.max(unitPrice.mul(quantity).minus(itemDiscount), 0),
         );
       }
     }

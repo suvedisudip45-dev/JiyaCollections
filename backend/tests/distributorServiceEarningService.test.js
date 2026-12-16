@@ -491,6 +491,35 @@ test("delivery-attempt commission uses the attempt sales base and consumed cost 
   assert.equal(result.snapshot.cogsSource, "FULFILLMENT_INVENTORY_COST");
 });
 
+test("counter-sale commission clamps over-discounted item totals to zero", async () => {
+  const { client, state } = createHarness();
+  state.order = {
+    amount: 100,
+    deliveryFee: 0,
+    loyaltyDiscount: 0,
+    items: [
+      { quantity: 1, price: 100, discountAmount: 0 },
+      { quantity: 1, price: 100, discountAmount: 150 },
+    ],
+  };
+  const result = await accrueDistributorCounterSaleEarning({
+    distributorId: "dist-1",
+    distributorName: "Distributor One",
+    assignmentId: "assignment-over-discount",
+    orderId: "order-over-discount",
+    client,
+    rateCardResolver: async () => ({
+      rateCardId: "rate-over-discount",
+      counterSaleCharge: 5,
+      commissionRate: 10,
+    }),
+    journalPoster: async () => ({ id: "journal-over-discount" }),
+  });
+
+  assert.equal(result.snapshot.netSalesAmount, "100.00");
+  assert.equal(result.otherCharges.toString(), "5");
+});
+
 test("counter-sale commission preserves canonical COGS provenance in its snapshot", async () => {
   const { client, state } = createHarness();
   state.order = {
