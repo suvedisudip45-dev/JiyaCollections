@@ -6,6 +6,7 @@ import {
   normalizeCycleCountInput,
   normalizePrePackInput,
   normalizeWarehouseScanInput,
+  resolveDistributorBarcode,
 } from "../services/distributorWarehouseService.js";
 
 test("pre-pack input requires unique SKU lines and positive quantities", () => {
@@ -115,4 +116,47 @@ test("barcode scan idempotency identity is stable for the same operation", () =>
   });
   assert.equal(first, replay);
   assert.equal(first.length, 64);
+});
+
+test("distributor barcode resolves a short unit code in either letter case", async () => {
+  const unitCode = "ABCD2345";
+  const lookups = [];
+  const unit = {
+    id: "unit-1",
+    unitCode,
+    status: "IN_STOCK",
+    inventorySku: {
+      id: "sku-1",
+      skuCode: "SHIRT-M-WHITE",
+      productId: "product-1",
+      size: "M",
+      color: "White",
+      product: { id: "product-1", name: "Hoodie", image: [], price: 100 },
+    },
+    currentLocation: {
+      distributorId: "distributor-1",
+      kind: "DISTRIBUTOR",
+      inventoryOwner: "PLATFORM",
+      isActive: true,
+    },
+  };
+  const result = await resolveDistributorBarcode({
+    distributorId: "distributor-1",
+    code: unitCode.toLowerCase(),
+    tx: {
+      inventoryUnit: {
+        findUnique: async ({ where }) => {
+          lookups.push(where.unitCode);
+          return where.unitCode === unitCode ? unit : null;
+        },
+      },
+      inventoryBalance: {
+        findMany: async () => [{ quantityOnHand: 3, reservedQuantity: 1 }],
+      },
+    },
+  });
+
+  assert.deepEqual(lookups, [unitCode.toLowerCase(), unitCode]);
+  assert.equal(result.inventoryUnitId, "unit-1");
+  assert.equal(result.availableQuantity, 2);
 });

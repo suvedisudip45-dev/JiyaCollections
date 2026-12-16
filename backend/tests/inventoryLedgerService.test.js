@@ -99,11 +99,16 @@ const createInventoryTransaction = ({ quantityOnHand = 0, reservedQuantity = 0 }
             : !where.status.in || where.status.in.includes(unit.status)))
         ));
         if (typeof take === "number") matches = matches.slice(0, take);
-        return matches.map(({ id, currentLocationId }) => ({ id, currentLocationId }));
+        return matches.map(({ id, currentLocationId, unitCode }) => ({ id, currentLocationId, unitCode }));
       },
       createMany: async ({ data }) => {
-        for (const unit of data) units.set(unit.id, unit);
-        return { count: data.length };
+        let count = 0;
+        for (const unit of data) {
+          if ([...units.values()].some((existing) => existing.unitCode === unit.unitCode)) continue;
+          units.set(unit.id, unit);
+          count += 1;
+        }
+        return { count };
       },
       updateMany: async ({ where, data }) => {
         let count = 0;
@@ -408,6 +413,15 @@ test("mocked transaction boundary reports rollback without partial balance or le
 
 test("completed production receipt creates one canonical cost layer, movement, and unit QR per piece", async () => {
   const { tx, balances, entries, costLayers, units, balanceKey } = createInventoryTransaction();
+  const createMany = tx.inventoryUnit.createMany;
+  let simulateCodeCollision = true;
+  tx.inventoryUnit.createMany = async ({ data, ...options }) => {
+    if (simulateCodeCollision) {
+      simulateCodeCollision = false;
+      units.set("existing-unit", { id: "existing-unit", unitCode: data[0].unitCode });
+    }
+    return createMany({ data, ...options });
+  };
   const input = {
     tx,
     requestId: "production-request-1",
@@ -431,10 +445,11 @@ test("completed production receipt creates one canonical cost layer, movement, a
   assert.equal(entries.size, 1);
   assert.equal(costLayers.size, 1);
   assert.equal(balances.get(balanceKey("factory-1", "sku-1")).quantityOnHand, 5);
-  assert.equal(units.size, 5);
+  const createdUnits = [...units.values()].filter((unit) => unit.originMovementId === first.ledgerEntry.id);
+  assert.equal(createdUnits.length, 5);
   assert.equal(first.ledgerEntry.serializedUnitIds.length, 5);
-  assert.equal(new Set([...units.values()].map((unit) => unit.unitCode)).size, 5);
-  assert.ok([...units.values()].every((unit) => unit.unitCode.startsWith("UNIT:product-1:")));
+  assert.equal(new Set(createdUnits.map((unit) => unit.unitCode)).size, 5);
+  assert.ok(createdUnits.every((unit) => /^[A-HJ-NP-Z2-9]{8}$/.test(unit.unitCode)));
 
   const replay = await receiveCompletedProductionLine(input);
   assert.equal(replay.replayed, true);

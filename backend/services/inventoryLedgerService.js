@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 
@@ -29,8 +29,18 @@ const MOVEMENT_LOCATION_RULES = Object.freeze({
 });
 
 const LOCATION_KINDS = new Set(["FACTORY", "DISTRIBUTOR", "ADMIN_HUB", "ADMIN_HUB_PENDING_VAT", "IN_TRANSIT", "QUARANTINE", "DAMAGED", "LOST", "RETURN_HOLD", "RETURN_RECEIPT"]);
+const UNIT_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 const fail = (message, code, statusCode = 400) => Object.assign(new Error(message), { code, statusCode });
+
+const createUnitCode = (usedCodes) => {
+  let unitCode;
+  do {
+    unitCode = Array.from(randomBytes(8), (byte) => UNIT_CODE_ALPHABET[byte & 31]).join("");
+  } while (usedCodes.has(unitCode));
+  usedCodes.add(unitCode);
+  return unitCode;
+};
 
 const parseArray = (value) => {
   if (Array.isArray(value)) return value;
@@ -455,7 +465,6 @@ export const applyInventoryMovement = async (tx, input) => {
     tx,
     movement,
     ledgerEntry,
-    productId: sku.productId,
     destinationLocation: locations.find((location) => location.id === movement.destinationLocationId) || null,
   });
   const serializedUnitIds = [...new Set([...movement.serializedUnitIds, ...movedUnitIds])].sort();
@@ -530,7 +539,6 @@ const updateSerializedUnitsForMovement = async ({
   tx,
   movement,
   ledgerEntry,
-  productId,
   destinationLocation,
 }) => {
   if (
@@ -539,25 +547,50 @@ const updateSerializedUnitsForMovement = async ({
   ) {
     const status = unitStatusAfterMovement({ movement, destinationLocation });
     const createdUnitIds = [];
+    const usedUnitCodes = new Set();
     for (let offset = 0; offset < movement.quantity; offset += 1000) {
       const batchSize = Math.min(1000, movement.quantity - offset);
-      const units = Array.from({ length: batchSize }, () => {
-        const id = randomUUID();
-        return {
-          id,
-          unitCode: `UNIT:${productId}:${id}`,
-          inventorySkuId: movement.inventorySkuId,
-          currentLocationId: movement.destinationLocationId,
-          originMovementId: ledgerEntry.id,
-          costLayerId: movement.productionCostLayerId,
-          status,
-        };
-      });
-      await tx.inventoryUnit.createMany({ data: units });
-      createdUnitIds.push(...units.map((unit) => unit.id));
+      let units = Array.from({ length: batchSize }, () => ({
+        id: randomUUID(),
+        unitCode: createUnitCode(usedUnitCodes),
+        inventorySkuId: movement.inventorySkuId,
+        currentLocationId: movement.destinationLocationId,
+        originMovementId: ledgerEntry.id,
+        costLayerId: movement.productionCostLayerId,
+        status,
+      }));
+      const batchCreatedUnitIds = [];
+      for (let attempt = 0; units.length > 0; attempt += 1) {
+        if (attempt >= 5) {
+          throw fail(
+            "Could not allocate unique codes for all serialized units. Retry the inventory receipt.",
+            "UNIT_CODE_ALLOCATION_FAILED",
+            409,
+          );
+        }
+        const result = await tx.inventoryUnit.createMany({ data: units, skipDuplicates: true });
+        if (result.count === units.length) {
+          batchCreatedUnitIds.push(...units.map((unit) => unit.id));
+          break;
+        }
+        const persistedUnits = await tx.inventoryUnit.findMany({
+          where: { id: { in: units.map((unit) => unit.id) } },
+          select: { id: true, unitCode: true },
+        });
+        const persistedCodesById = new Map(persistedUnits.map((unit) => [unit.id, unit.unitCode]));
+        const insertedUnits = units.filter((unit) => persistedCodesById.get(unit.id) === unit.unitCode);
+        batchCreatedUnitIds.push(...insertedUnits.map((unit) => unit.id));
+        const insertedIds = new Set(insertedUnits.map((unit) => unit.id));
+        units = units.filter((unit) => !insertedIds.has(unit.id)).map((unit) => ({
+          ...unit,
+          id: randomUUID(),
+          unitCode: createUnitCode(usedUnitCodes),
+        }));
+      }
+      createdUnitIds.push(...batchCreatedUnitIds);
       await tx.inventoryUnitMovement.createMany({
-        data: units.map((unit) => ({
-          inventoryUnitId: unit.id,
+        data: batchCreatedUnitIds.map((inventoryUnitId) => ({
+          inventoryUnitId,
           inventoryLedgerEntryId: ledgerEntry.id,
           destinationLocationId: movement.destinationLocationId,
           statusAfter: status,

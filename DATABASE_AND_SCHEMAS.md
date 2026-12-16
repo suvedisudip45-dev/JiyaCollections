@@ -331,7 +331,7 @@ the dropped feature records cannot be recovered without restoring that backup.
 | `DistributorStockReturnEvent` | return ID, action/status transition, actor, notes, metadata and timestamp | append-only request/review timeline |
 | `StockLog` | `productId`, `quantityChange`, `reason`, `createdAt` | stock movement audit |
 | `InboundShipment` | `manufacturerId`, `shipmentNumber`, `quantity`, `notes` | inbound logistics model |
-| `InventoryUnit` | unique `unitCode`, `inventorySkuId`, current location, origin ledger movement, optional cost layer, lifecycle status | one row per newly produced or purchased physical item; the QR payload is `UNIT:<productId>:<unitId>` and contains no customer data |
+| `InventoryUnit` | unique `unitCode`, `inventorySkuId`, current location, origin ledger movement, optional cost layer, lifecycle status | one row per newly produced or purchased physical item; new QR payloads use an eight-character unique unit code that can be entered manually and contains no customer data |
 | `InventoryUnitMovement` | unit, ledger entry, source/destination locations, resulting status | auditable per-unit trail associated with the stock ledger |
 | `InventoryUnitSale` | unit, order, optional exchange request/distributor, sale time | links an exact physical unit to the order that sold or issued it; return scans use this relation to verify order ownership and return purchaser details |
 | `InventoryLedgerEntry.serializedUnitIds` | JSON array of unit IDs | captures exact selected units for serialized movement portions; old SKU-level stock remains represented by an empty array |
@@ -572,9 +572,17 @@ The schema includes a full accounting engine with:
 The standard chart of accounts and accounting mappings are idempotently seeded
 into `Account` and `AccountingAccountMapping`; database rows are used at
 runtime, and existing account balances and configured mapping choices are
-preserved. The `20261216140000_distributor_hub_compensation_account_mappings`
-migration adds missing hub counter-sale and distributor-commission mappings for
-existing seeded charts without replacing administrator-configured mappings.
+preserved. The seed includes distributor hub counter-sale expense account 6450,
+commission expense account 6460, and their mappings. The
+`20261216140000_distributor_hub_compensation_account_mappings` migration only
+added mappings when those account rows already existed, so it could do nothing
+on an unseeded database. The follow-up
+`20261216170000_distributor_hub_compensation_accounts_and_mappings` migration
+creates the required parent/expense/liability account rows and the
+`DISTRIBUTOR_COUNTER_SALE_EXPENSE`, `DISTRIBUTOR_COMMISSION_EXPENSE`, and
+`DISTRIBUTOR_PAYABLE` mappings without replacing existing accounts or
+administrator-configured mappings; it does not replace the full chart-of-
+accounts seed.
 Monthly close checklist definitions are stored as versioned
 `AccountingPeriodCloseChecklistTemplate` rows. Each close submission snapshots
 its template version and completed items into `AccountingPeriodCloseEvent`, so

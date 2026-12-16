@@ -139,17 +139,23 @@ export const normalizeCycleCountReview = (body = {}) => {
 export const resolveDistributorBarcode = async ({ tx, distributorId, code }) => {
   const scanCode = clean(code);
   if (!scanCode) throw fail("Barcode or QR code is required.");
+  const unitInclude = {
+    inventorySku: {
+      include: {
+        product: { select: { id: true, name: true, image: true, price: true } },
+      },
+    },
+    currentLocation: { select: { id: true, distributorId: true, kind: true, inventoryOwner: true, isActive: true } },
+  };
   const unit = await tx.inventoryUnit.findUnique({
     where: { unitCode: scanCode },
-    include: {
-      inventorySku: {
-        include: {
-          product: { select: { id: true, name: true, image: true, price: true } },
-        },
-      },
-      currentLocation: { select: { id: true, distributorId: true, kind: true, inventoryOwner: true, isActive: true } },
-    },
-  });
+    include: unitInclude,
+  }) || (scanCode !== scanCode.toUpperCase()
+    ? await tx.inventoryUnit.findUnique({
+        where: { unitCode: scanCode.toUpperCase() },
+        include: unitInclude,
+      })
+    : null);
   if (unit) {
     const sku = unit.inventorySku;
     const location = unit.currentLocation;
