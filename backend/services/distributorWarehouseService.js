@@ -186,19 +186,35 @@ export const resolveDistributorBarcode = async ({ tx, distributorId, code }) => 
       availableQuantity,
     };
   }
-  const sku = await tx.inventorySku.findFirst({
+  const skuInclude = {
+    product: { select: { id: true, name: true, image: true, price: true } },
+    balances: {
+      where: { location: { kind: "DISTRIBUTOR", distributorId, isActive: true } },
+      select: { quantityOnHand: true, reservedQuantity: true },
+    },
+  };
+  let sku = await tx.inventorySku.findFirst({
     where: {
       isActive: true,
       OR: [{ id: scanCode }, { skuCode: scanCode }],
     },
-    include: {
-      product: { select: { id: true, name: true, image: true, price: true } },
-      balances: {
-        where: { location: { kind: "DISTRIBUTOR", distributorId, isActive: true } },
-        select: { quantityOnHand: true, reservedQuantity: true },
-      },
-    },
+    include: skuInclude,
   });
+  if (!sku && /^[a-f\d]{8}$/i.test(scanCode)) {
+    const matches = await tx.inventorySku.findMany({
+      where: { isActive: true, id: { endsWith: scanCode } },
+      take: 2,
+      include: skuInclude,
+    });
+    if (matches.length > 1) {
+      throw fail(
+        "This short product code matches multiple SKUs. Scan the QR code or enter the full SKU code.",
+        "BARCODE_AMBIGUOUS",
+        409,
+      );
+    }
+    sku = matches[0] || null;
+  }
   if (!sku) throw fail("Barcode or QR code does not match an active SKU.", "BARCODE_NOT_FOUND", 404);
   const balance = sku.balances[0];
   const quantity = balance ? Math.max(0, Number(balance.quantityOnHand) - Number(balance.reservedQuantity)) : 0;
