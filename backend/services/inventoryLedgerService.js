@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 
@@ -291,6 +291,19 @@ export const normalizeInventoryMovement = (movement) => {
   if (!Number.isSafeInteger(quantity) || quantity <= 0 || quantity > 2147483647) {
     throw fail("Movement quantity must be a positive whole number within the supported inventory limit.", "INVALID_QUANTITY");
   }
+  const rawUnitIds = movement.inventoryUnitIds ?? [];
+  if (!Array.isArray(rawUnitIds)) {
+    throw fail("Serialized inventory unit IDs must be provided as a list.", "INVALID_SERIALIZED_UNIT_IDS");
+  }
+  const serializedUnitIds = rawUnitIds.map((id) => String(id || "").trim());
+  if (
+    serializedUnitIds.some((id) => !id || id.length > 191) ||
+    new Set(serializedUnitIds).size !== serializedUnitIds.length ||
+    serializedUnitIds.length > quantity
+  ) {
+    throw fail("Serialized inventory unit IDs must be unique and cannot exceed the movement quantity.", "INVALID_SERIALIZED_UNIT_IDS");
+  }
+  serializedUnitIds.sort();
   if (!MOVEMENT_TYPES.has(movementType)) throw fail("Select a valid inventory movement type.", "INVALID_MOVEMENT_TYPE");
   const locationRule = MOVEMENT_LOCATION_RULES[movementType];
   if (locationRule.source === true && !sourceLocationId) {
@@ -325,6 +338,7 @@ export const normalizeInventoryMovement = (movement) => {
     referenceType: movement.referenceType ? String(movement.referenceType).trim().slice(0, 64) : null,
     referenceId: movement.referenceId ? String(movement.referenceId).trim() : null,
     productionCostLayerId: movement.productionCostLayerId || null,
+    serializedUnitIds,
     idempotencyKey,
     actorId,
     actorRole,
@@ -333,6 +347,7 @@ export const normalizeInventoryMovement = (movement) => {
 };
 
 const assertIdempotentReplay = (existing, movement) => {
+  const existingUnitIds = Array.isArray(existing.serializedUnitIds) ? existing.serializedUnitIds : [];
   const matches = existing.inventorySkuId === movement.inventorySkuId
     && existing.sourceLocationId === movement.sourceLocationId
     && existing.destinationLocationId === movement.destinationLocationId
@@ -342,6 +357,7 @@ const assertIdempotentReplay = (existing, movement) => {
     && existing.referenceType === movement.referenceType
     && existing.referenceId === movement.referenceId
     && existing.productionCostLayerId === movement.productionCostLayerId
+    && movement.serializedUnitIds.every((unitId) => existingUnitIds.includes(unitId))
     && existing.actorId === movement.actorId
     && existing.actorRole === movement.actorRole
     && existing.reason === movement.reason;
@@ -366,13 +382,13 @@ export const applyInventoryMovement = async (tx, input) => {
 
   const sku = await tx.inventorySku.findUnique({
     where: { id: movement.inventorySkuId },
-    select: { id: true, isActive: true },
+    select: { id: true, productId: true, isActive: true },
   });
   if (!sku?.isActive) throw fail("The inventory SKU is missing or inactive.", "SKU_INACTIVE", 409);
   const locationIds = [movement.sourceLocationId, movement.destinationLocationId].filter(Boolean);
   const locations = await tx.inventoryLocation.findMany({
     where: { id: { in: locationIds }, isActive: true, inventoryOwner: "PLATFORM" },
-    select: { id: true },
+    select: { id: true, kind: true },
   });
   if (locations.length !== locationIds.length) {
     throw fail("Every movement location must be active and platform-owned.", "LOCATION_INACTIVE", 409);
@@ -435,7 +451,199 @@ export const applyInventoryMovement = async (tx, input) => {
   }
 
   const ledgerEntry = await tx.inventoryLedgerEntry.create({ data: movement });
-  return { ledgerEntry, replayed: false };
+  const movedUnitIds = await updateSerializedUnitsForMovement({
+    tx,
+    movement,
+    ledgerEntry,
+    productId: sku.productId,
+    destinationLocation: locations.find((location) => location.id === movement.destinationLocationId) || null,
+  });
+  const serializedUnitIds = [...new Set([...movement.serializedUnitIds, ...movedUnitIds])].sort();
+  const finalLedgerEntry = serializedUnitIds.length
+    ? await tx.inventoryLedgerEntry.update({
+        where: { id: ledgerEntry.id },
+        data: { serializedUnitIds },
+      })
+    : ledgerEntry;
+  return { ledgerEntry: finalLedgerEntry, replayed: false };
+};
+
+const MOVABLE_UNIT_STATUSES = ["IN_STOCK", "IN_TRANSIT", "RETURN_IN_TRANSIT", "RETURN_HOLD"];
+
+const unitStatusAfterMovement = ({ movement, destinationLocation }) => {
+  if (movement.movementType === "FULFILLMENT") {
+    return ["ORDER", "DIRECT_DISTRIBUTOR_ORDER", "EXCHANGE"].includes(movement.referenceType)
+      ? "SOLD"
+      : "WITH_CUSTOMER";
+  }
+  if (movement.movementType === "DAMAGE" || destinationLocation?.kind === "DAMAGED") return "DAMAGED";
+  if (movement.movementType === "LOSS" || destinationLocation?.kind === "LOST") return "LOST";
+  if (destinationLocation?.kind === "RETURN_HOLD") return "RETURN_HOLD";
+  if (destinationLocation?.kind === "IN_TRANSIT") {
+    return movement.movementType === "RETURN" ? "RETURN_IN_TRANSIT" : "IN_TRANSIT";
+  }
+  return "IN_STOCK";
+};
+
+const createUnitSaleRecords = async ({ tx, movement, units, soldAt }) => {
+  if (!units.length || !["ORDER", "DIRECT_DISTRIBUTOR_ORDER", "EXCHANGE"].includes(movement.referenceType)) return;
+  let orderId = movement.referenceId;
+  let exchangeRequestId = null;
+  let distributorId = null;
+  if (movement.referenceType === "EXCHANGE") {
+    exchangeRequestId = movement.referenceId;
+    const request = await tx.orderExchangeRequest.findUnique({
+      where: { id: exchangeRequestId },
+      select: { orderId: true, distributorId: true, settlementDistributorId: true },
+    });
+    if (!request) {
+      throw fail("The exchange request for a serialized replacement sale could not be found.", "SERIALIZED_UNIT_EXCHANGE_NOT_FOUND", 409);
+    }
+    orderId = request.orderId;
+    distributorId = request.distributorId || request.settlementDistributorId || null;
+  } else {
+    const order = await tx.order.findUnique({
+      where: { id: orderId },
+      select: { distributorId: true },
+    });
+    distributorId = order?.distributorId || null;
+    if (!distributorId) {
+      const assignment = await tx.orderAssignment.findFirst({
+        where: { orderId },
+        select: { distributorId: true },
+      });
+      distributorId = assignment?.distributorId || null;
+    }
+  }
+  await tx.inventoryUnitSale.createMany({
+    data: units.map((unit) => ({
+      inventoryUnitId: unit.id,
+      orderId,
+      exchangeRequestId,
+      distributorId,
+      soldAt,
+    })),
+  });
+};
+
+const updateSerializedUnitsForMovement = async ({
+  tx,
+  movement,
+  ledgerEntry,
+  productId,
+  destinationLocation,
+}) => {
+  if (
+    !movement.sourceLocationId &&
+    ["PRODUCTION_RECEIPT", "SUPPLIER_PURCHASE_RECEIPT"].includes(movement.movementType)
+  ) {
+    const status = unitStatusAfterMovement({ movement, destinationLocation });
+    const createdUnitIds = [];
+    for (let offset = 0; offset < movement.quantity; offset += 1000) {
+      const batchSize = Math.min(1000, movement.quantity - offset);
+      const units = Array.from({ length: batchSize }, () => {
+        const id = randomUUID();
+        return {
+          id,
+          unitCode: `UNIT:${productId}:${id}`,
+          inventorySkuId: movement.inventorySkuId,
+          currentLocationId: movement.destinationLocationId,
+          originMovementId: ledgerEntry.id,
+          costLayerId: movement.productionCostLayerId,
+          status,
+        };
+      });
+      await tx.inventoryUnit.createMany({ data: units });
+      createdUnitIds.push(...units.map((unit) => unit.id));
+      await tx.inventoryUnitMovement.createMany({
+        data: units.map((unit) => ({
+          inventoryUnitId: unit.id,
+          inventoryLedgerEntryId: ledgerEntry.id,
+          destinationLocationId: movement.destinationLocationId,
+          statusAfter: status,
+        })),
+      });
+    }
+    return createdUnitIds;
+  }
+
+  const explicitUnitIds = movement.serializedUnitIds;
+  let selectedUnits = [];
+  if (explicitUnitIds.length) {
+    selectedUnits = await tx.inventoryUnit.findMany({
+      where: {
+        id: { in: explicitUnitIds },
+        inventorySkuId: movement.inventorySkuId,
+        ...(movement.sourceLocationId
+          ? {
+              currentLocationId: movement.sourceLocationId,
+              status: { in: MOVABLE_UNIT_STATUSES },
+            }
+          : {
+              currentLocationId: null,
+              status: { in: ["SOLD", "WITH_CUSTOMER"] },
+            }),
+      },
+      select: { id: true },
+    });
+    if (selectedUnits.length !== explicitUnitIds.length) {
+      throw fail(
+        movement.sourceLocationId
+          ? "One or more serialized units are not available at the movement source."
+          : "One or more serialized units are not recorded as sold or with a customer.",
+        "SERIALIZED_UNIT_UNAVAILABLE",
+        409,
+      );
+    }
+  }
+
+  if (movement.sourceLocationId) {
+    const remaining = movement.quantity - selectedUnits.length;
+    if (remaining > 0) {
+      const additionalUnits = await tx.inventoryUnit.findMany({
+        where: {
+          inventorySkuId: movement.inventorySkuId,
+          currentLocationId: movement.sourceLocationId,
+          status: { in: MOVABLE_UNIT_STATUSES },
+          ...(explicitUnitIds.length ? { id: { notIn: explicitUnitIds } } : {}),
+        },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        take: remaining,
+        select: { id: true },
+      });
+      selectedUnits = [...selectedUnits, ...additionalUnits];
+    }
+  }
+
+  if (!selectedUnits.length) return [];
+  const status = unitStatusAfterMovement({ movement, destinationLocation });
+  const updatedUnits = await tx.inventoryUnit.updateMany({
+    where: {
+      id: { in: selectedUnits.map((unit) => unit.id) },
+      currentLocationId: movement.sourceLocationId,
+      status: { in: movement.sourceLocationId ? MOVABLE_UNIT_STATUSES : ["SOLD", "WITH_CUSTOMER"] },
+    },
+    data: {
+      currentLocationId: movement.destinationLocationId,
+      status,
+    },
+  });
+  if (updatedUnits.count !== selectedUnits.length) {
+    throw fail("One or more serialized units changed during the stock movement; refresh and retry.", "SERIALIZED_UNIT_CONFLICT", 409);
+  }
+  await tx.inventoryUnitMovement.createMany({
+    data: selectedUnits.map((unit) => ({
+      inventoryUnitId: unit.id,
+      inventoryLedgerEntryId: ledgerEntry.id,
+      sourceLocationId: movement.sourceLocationId,
+      destinationLocationId: movement.destinationLocationId,
+      statusAfter: status,
+    })),
+  });
+  if (status === "SOLD") {
+    await createUnitSaleRecords({ tx, movement, units: selectedUnits, soldAt: ledgerEntry.createdAt });
+  }
+  return selectedUnits.map((unit) => unit.id);
 };
 
 export const recordInventoryMovement = async (movement, { client = prisma } = {}) => {

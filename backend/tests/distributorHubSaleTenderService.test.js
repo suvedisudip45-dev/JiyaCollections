@@ -24,6 +24,22 @@ test("walk-in tender requires full supported tender and an electronic reference"
     externalReference: "QR-123",
   });
   assert.deepEqual(normalizeDistributorDirectTender({
+    directOrderType: "HUB_VISIT",
+    paymentMethod: "QR_PAYMENT",
+    tenderReference: 123456,
+  }), {
+    paymentMethod: "QR_PAYMENT",
+    externalReference: "123456",
+  });
+  assert.deepEqual(normalizeDistributorDirectTender({
+    directOrderType: "HUB_VISIT",
+    paymentMethod: "CASH",
+    tenderReference: null,
+  }), {
+    paymentMethod: "CASH",
+    externalReference: null,
+  });
+  assert.deepEqual(normalizeDistributorDirectTender({
     directOrderType: "PHONE_ORDER",
     paymentMethod: "COD",
   }), {
@@ -37,6 +53,14 @@ test("walk-in tender requires full supported tender and an electronic reference"
   assert.throws(
     () => normalizeDistributorDirectTender({ directOrderType: "HUB_VISIT", paymentMethod: "CARD" }),
     { code: "HUB_SALE_TENDER_REFERENCE_REQUIRED", statusCode: 400 },
+  );
+  assert.throws(
+    () => normalizeDistributorDirectTender({
+      directOrderType: "HUB_VISIT",
+      paymentMethod: "CASH",
+      tenderReference: { value: "invalid" },
+    }),
+    { code: "INVALID_TENDER_REFERENCE", statusCode: 400 },
   );
 });
 

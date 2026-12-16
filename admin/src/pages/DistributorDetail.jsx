@@ -16,6 +16,7 @@ import {
   DistributorExchangesSection,
   DistributorFinanceSection,
   DistributorFulfillmentSection,
+  DistributorHubSalesSection,
   DistributorInventorySection,
   DistributorReturnsSection,
   DistributorSessionsSection,
@@ -24,6 +25,7 @@ import {
 
 const tabs = [
   ["profile", "Profile", "distributor:admin_detail"],
+  ["hub-sales", "Hub sales", "distributor:admin_detail"],
   ["finance", "Finance", "distributor:admin_finance_read"],
   ["inventory", "Inventory", "distributor:admin_inventory_read"],
   ["damage-loss", "Damage/loss claims", "distributor:admin_stock_return"],
@@ -105,6 +107,7 @@ const DistributorDetail = ({ token }) => {
       </nav>
 
       {activeTab === "profile" && <DistributorProfileSection distributor={distributor} token={token} onUpdated={loadProfile} />}
+      {activeTab === "hub-sales" && <DistributorHubSalesSection distributorId={distributorId} token={token} />}
       {activeTab === "finance" && <DistributorFinanceSection distributorId={distributorId} token={token} />}
       {activeTab === "inventory" && <>
         <DistributorInventorySection

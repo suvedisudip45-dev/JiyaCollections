@@ -9,16 +9,17 @@ const COLLECTION_IMAGE_EXTENSIONS = {
   "image/jpeg": [".jpg", ".jpeg", ".jfif"],
   "image/png": [".png"],
   "image/webp": [".webp"],
+  "image/avif": [".avif"],
 };
 const MAX_COLLECTION_IMAGE_SIZE = 10 * 1024 * 1024;
-const COLLECTION_IMAGE_ACCEPT = "image/jpeg,.jpg,.jpeg,.jfif,image/png,.png,image/webp,.webp";
+const COLLECTION_IMAGE_ACCEPT = "image/jpeg,.jpg,.jpeg,.jfif,image/png,.png,image/webp,.webp,image/avif,.avif";
 
 const validateCollectionImageFile = (file) => {
   const dotIndex = file.name.lastIndexOf(".");
   const extension = dotIndex >= 0 ? file.name.slice(dotIndex).toLowerCase() : "";
   const mimeType = String(file.type || "").toLowerCase();
   if (!COLLECTION_IMAGE_EXTENSIONS[mimeType]?.includes(extension)) {
-    return "Choose a JPG, PNG, or WebP image with a matching file extension.";
+    return "Choose a JPG, PNG, WebP, or AVIF image with a matching file extension.";
   }
   const baseName = file.name.slice(0, -extension.length);
   if (!baseName) return "Choose an image with a valid filename.";
@@ -266,7 +267,7 @@ const StorefrontCollections = ({ token }) => {
               onChange={(event) => uploadCollectionImage(event, "cardImage")}
               className="mt-1 block w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs disabled:opacity-50"
             />
-            <p className="mt-1 text-[10px] font-normal text-slate-500">JPG, PNG, or WebP · maximum 10 MB</p>
+            <p className="mt-1 text-[10px] font-normal text-slate-500">JPG, PNG, WebP, or AVIF · maximum 10 MB</p>
             {uploadingImage === "cardImage" && <p className="mt-1 text-[10px] text-indigo-600">Uploading card image...</p>}
             {form.cardImage && (
               <div className="mt-2 flex items-center gap-2">
@@ -292,7 +293,7 @@ const StorefrontCollections = ({ token }) => {
               onChange={(event) => uploadCollectionImage(event, "bannerImage")}
               className="mt-1 block w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs disabled:opacity-50"
             />
-            <p className="mt-1 text-[10px] font-normal text-slate-500">JPG, PNG, or WebP · maximum 10 MB</p>
+            <p className="mt-1 text-[10px] font-normal text-slate-500">JPG, PNG, WebP, or AVIF · maximum 10 MB</p>
             {uploadingImage === "bannerImage" && <p className="mt-1 text-[10px] text-indigo-600">Uploading banner image...</p>}
             {form.bannerImage && (
               <div className="mt-2 flex items-center gap-2">

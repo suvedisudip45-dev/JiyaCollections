@@ -302,7 +302,7 @@ const StorefrontContentSettings = ({ token }) => {
               <input
                 ref={logo.inputRef}
                 type="file"
-                accept="image/jpeg,.jfif,image/png,image/webp"
+                accept="image/jpeg,.jfif,image/png,image/webp,image/avif,.avif"
                 className="sr-only"
                 aria-label={`Choose ${logo.label.toLowerCase()} image`}
                 onChange={(event) => uploadImage(
@@ -352,7 +352,7 @@ const StorefrontContentSettings = ({ token }) => {
             {saving ? "Saving..." : "Save storefront content"}
           </button>
         )}
-        <p className="text-[11px] text-slate-500">JPG, PNG or WebP; up to 10 MB. Save storefront content to publish the changes.</p>
+        <p className="text-[11px] text-slate-500">JPG, PNG, WebP, or AVIF; up to 10 MB. Save storefront content to publish the changes.</p>
       </section>
 
       <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
@@ -487,7 +487,7 @@ const StorefrontContentSettings = ({ token }) => {
                           <input
                             ref={(element) => { carouselImageInputs.current[imageOption.target] = element; }}
                             type="file"
-                            accept="image/jpeg,.jfif,image/png,image/webp"
+                            accept="image/jpeg,.jfif,image/png,image/webp,image/avif,.avif"
                             className="sr-only"
                             aria-label={`Choose ${imageOption.label.toLowerCase()} for ${portalLabel} carousel slide`}
                             onChange={(event) => uploadImage(
@@ -518,7 +518,7 @@ const StorefrontContentSettings = ({ token }) => {
                           )}
                         </div>
                       </div>
-                      <p className="text-[11px] text-slate-500">{imageOption.dimensions}; JPG, PNG or WebP; up to 10 MB.</p>
+                      <p className="text-[11px] text-slate-500">{imageOption.dimensions}; JPG, PNG, WebP, or AVIF; up to 10 MB.</p>
                     </div>
                   ))}
                 </div>
@@ -603,7 +603,7 @@ const StorefrontContentSettings = ({ token }) => {
             <input
               ref={aboutImageInput}
               type="file"
-              accept="image/jpeg,.jfif,image/png,image/webp"
+              accept="image/jpeg,.jfif,image/png,image/webp,image/avif,.avif"
               className="sr-only"
               aria-label="Choose About page image"
               onChange={(event) => uploadImage(
@@ -629,7 +629,7 @@ const StorefrontContentSettings = ({ token }) => {
                 Use default
               </button>
             )}
-            <p className="mt-1 text-[11px] text-slate-500">JPG, PNG or WebP; up to 10 MB.</p>
+            <p className="mt-1 text-[11px] text-slate-500">JPG, PNG, WebP, or AVIF; up to 10 MB.</p>
           </div>
         </div>
         <label className="block text-sm font-semibold text-slate-700">
@@ -842,7 +842,7 @@ const StorefrontContentSettings = ({ token }) => {
                   <input
                     ref={(element) => { fileInputs.current[index] = element; }}
                     type="file"
-                    accept="image/jpeg,.jfif,image/png,image/webp"
+                    accept="image/jpeg,.jfif,image/png,image/webp,image/avif,.avif"
                     className="sr-only"
                     aria-label={`Choose image for benefit card ${index + 1}`}
                     onChange={(event) => uploadImage(
@@ -868,7 +868,7 @@ const StorefrontContentSettings = ({ token }) => {
                       Remove
                     </button>
                   )}
-                  <p className="mt-1 text-[11px] text-slate-500">JPG, PNG or WebP; up to 10 MB.</p>
+                  <p className="mt-1 text-[11px] text-slate-500">JPG, PNG, WebP, or AVIF; up to 10 MB.</p>
                 </div>
               </div>
               <label className="block text-sm font-semibold text-slate-700">

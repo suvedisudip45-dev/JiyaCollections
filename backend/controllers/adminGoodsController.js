@@ -32,7 +32,11 @@ const purchaseInclude = {
     include: {
       product: { select: { id: true, name: true, costPrice: true } },
       inventorySku: { select: { id: true, size: true, color: true } },
-      costLayer: true,
+      costLayer: {
+        include: {
+          serializedUnits: { select: { id: true, unitCode: true } },
+        },
+      },
     },
   },
   stockLocation: { select: { id: true, kind: true, name: true } },

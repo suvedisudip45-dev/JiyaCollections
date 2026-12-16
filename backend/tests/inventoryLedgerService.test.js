@@ -16,6 +16,9 @@ const createInventoryTransaction = ({ quantityOnHand = 0, reservedQuantity = 0 }
   const balances = new Map();
   const entries = new Map();
   const costLayers = new Map();
+  const units = new Map();
+  const unitMovements = [];
+  const unitSales = [];
   const balanceKey = (locationId, inventorySkuId) => `${locationId}:${inventorySkuId}`;
   if (quantityOnHand || reservedQuantity) {
     balances.set(balanceKey("factory-1", "sku-1"), {
@@ -29,7 +32,7 @@ const createInventoryTransaction = ({ quantityOnHand = 0, reservedQuantity = 0 }
   const tx = {
     inventorySku: {
       upsert: async ({ create }) => ({ id: "sku-1", ...create, isActive: true }),
-      findUnique: async ({ where }) => where.id === "sku-1" ? { id: "sku-1", isActive: true } : null,
+      findUnique: async ({ where }) => where.id === "sku-1" ? { id: "sku-1", productId: "product-1", isActive: true } : null,
     },
     manufacturerInventoryCostLayer: {
       upsert: async ({ where, create }) => {
@@ -39,7 +42,12 @@ const createInventoryTransaction = ({ quantityOnHand = 0, reservedQuantity = 0 }
       },
     },
     inventoryLocation: {
-      findMany: async ({ where }) => where.id.in.filter((id) => ["factory-1", "transit-1"].includes(id)).map((id) => ({ id })),
+      findMany: async ({ where }) => where.id.in
+        .filter((id) => ["factory-1", "transit-1", "return-hold-1"].includes(id))
+        .map((id) => ({
+          id,
+          kind: id === "factory-1" ? "FACTORY" : id === "transit-1" ? "IN_TRANSIT" : "RETURN_HOLD",
+        })),
     },
     inventoryBalance: {
       upsert: async ({ where, create }) => {
@@ -72,9 +80,62 @@ const createInventoryTransaction = ({ quantityOnHand = 0, reservedQuantity = 0 }
         entries.set(data.idempotencyKey, entry);
         return entry;
       },
+      update: async ({ where, data }) => {
+        const entry = [...entries.values()].find((candidate) => candidate.id === where.id);
+        Object.assign(entry, data);
+        return entry;
+      },
+    },
+    inventoryUnit: {
+      findMany: async ({ where, take }) => {
+        let matches = [...units.values()].filter((unit) => (
+          (!where.id?.in || where.id.in.includes(unit.id)) &&
+          (!where.id?.notIn || !where.id.notIn.includes(unit.id)) &&
+          (!where.inventorySkuId || unit.inventorySkuId === where.inventorySkuId) &&
+          (!where.currentLocationId || unit.currentLocationId === where.currentLocationId) &&
+          (!where.status?.in || where.status.in.includes(unit.status)) &&
+          (!where.status || (typeof where.status === "string"
+            ? unit.status === where.status
+            : !where.status.in || where.status.in.includes(unit.status)))
+        ));
+        if (typeof take === "number") matches = matches.slice(0, take);
+        return matches.map(({ id, currentLocationId }) => ({ id, currentLocationId }));
+      },
+      createMany: async ({ data }) => {
+        for (const unit of data) units.set(unit.id, unit);
+        return { count: data.length };
+      },
+      updateMany: async ({ where, data }) => {
+        let count = 0;
+        for (const id of where.id.in) {
+          const unit = units.get(id);
+          if (!unit) continue;
+          Object.assign(unit, data);
+          count += 1;
+        }
+        return { count };
+      },
+    },
+    inventoryUnitMovement: {
+      createMany: async ({ data }) => {
+        unitMovements.push(...data);
+        return { count: data.length };
+      },
+    },
+    inventoryUnitSale: {
+      createMany: async ({ data }) => {
+        unitSales.push(...data);
+        return { count: data.length };
+      },
+    },
+    order: {
+      findUnique: async () => ({ distributorId: "distributor-1" }),
+    },
+    orderAssignment: {
+      findFirst: async () => null,
     },
   };
-  return { tx, balances, entries, costLayers, balanceKey };
+  return { tx, balances, entries, costLayers, units, unitMovements, unitSales, balanceKey };
 };
 
 const movement = {
@@ -259,6 +320,62 @@ test("movement contract preserves custody ownership and has no accounting side e
   assert.equal(Object.prototype.hasOwnProperty.call(result.ledgerEntry, "cogs"), false);
 });
 
+test("serialized units follow transfer, sale, and return ledger movements", async () => {
+  const { tx, units, unitMovements, unitSales } = createInventoryTransaction({ quantityOnHand: 1 });
+  units.set("unit-1", {
+    id: "unit-1",
+    unitCode: "UNIT:product-1:unit-1",
+    inventorySkuId: "sku-1",
+    currentLocationId: "factory-1",
+    status: "IN_STOCK",
+  });
+  const transferred = await applyInventoryMovement(tx, {
+    ...movement,
+    quantity: 1,
+    inventoryUnitIds: ["unit-1"],
+    idempotencyKey: "unit-transfer",
+  });
+  assert.equal(transferred.replayed, false);
+  assert.deepEqual(transferred.ledgerEntry.serializedUnitIds, ["unit-1"]);
+  assert.equal(units.get("unit-1").currentLocationId, "transit-1");
+  assert.equal(units.get("unit-1").status, "IN_TRANSIT");
+
+  await applyInventoryMovement(tx, {
+    inventorySkuId: "sku-1",
+    sourceLocationId: "transit-1",
+    quantity: 1,
+    movementType: "FULFILLMENT",
+    referenceType: "DIRECT_DISTRIBUTOR_ORDER",
+    referenceId: "order-1",
+    inventoryUnitIds: ["unit-1"],
+    idempotencyKey: "unit-sale",
+    actorId: "account-1",
+    actorRole: "DISTRIBUTOR",
+    reason: "Direct sale of serialized stock.",
+  });
+  assert.equal(units.get("unit-1").currentLocationId, null);
+  assert.equal(units.get("unit-1").status, "SOLD");
+  assert.equal(unitSales.length, 1);
+  assert.equal(unitSales[0].orderId, "order-1");
+
+  await applyInventoryMovement(tx, {
+    inventorySkuId: "sku-1",
+    destinationLocationId: "return-hold-1",
+    quantity: 1,
+    movementType: "RETURN",
+    referenceType: "CUSTOMER_RETURN",
+    referenceId: "return-1",
+    inventoryUnitIds: ["unit-1"],
+    idempotencyKey: "unit-return",
+    actorId: "account-1",
+    actorRole: "DISTRIBUTOR",
+    reason: "Returned serialized item received.",
+  });
+  assert.equal(units.get("unit-1").currentLocationId, "return-hold-1");
+  assert.equal(units.get("unit-1").status, "RETURN_HOLD");
+  assert.equal(unitMovements.length, 3);
+});
+
 test("mocked transaction boundary reports rollback without partial balance or ledger state", async () => {
   const { tx, balances, entries, balanceKey } = createInventoryTransaction({
     quantityOnHand: 6,
@@ -289,8 +406,8 @@ test("mocked transaction boundary reports rollback without partial balance or le
   assert.equal(entries.size, 0);
 });
 
-test("completed production receipt creates one canonical cost layer and factory ledger movement", async () => {
-  const { tx, balances, entries, costLayers, balanceKey } = createInventoryTransaction();
+test("completed production receipt creates one canonical cost layer, movement, and unit QR per piece", async () => {
+  const { tx, balances, entries, costLayers, units, balanceKey } = createInventoryTransaction();
   const input = {
     tx,
     requestId: "production-request-1",
@@ -314,6 +431,10 @@ test("completed production receipt creates one canonical cost layer and factory 
   assert.equal(entries.size, 1);
   assert.equal(costLayers.size, 1);
   assert.equal(balances.get(balanceKey("factory-1", "sku-1")).quantityOnHand, 5);
+  assert.equal(units.size, 5);
+  assert.equal(first.ledgerEntry.serializedUnitIds.length, 5);
+  assert.equal(new Set([...units.values()].map((unit) => unit.unitCode)).size, 5);
+  assert.ok([...units.values()].every((unit) => unit.unitCode.startsWith("UNIT:product-1:")));
 
   const replay = await receiveCompletedProductionLine(input);
   assert.equal(replay.replayed, true);

@@ -3,9 +3,18 @@ import { ArrowRight, ChevronLeft, ChevronRight } from "lucide-react";
 import { useRef } from "react";
 import { Link } from "react-router-dom";
 import ProductItem from "./ProductItem";
+import useCarouselVisibility from "../hooks/useCarouselVisibility";
+import {
+  getCloudinaryDeliveryUrl,
+  getCloudinaryImageSrcSet,
+} from "../utils/cloudinaryDelivery";
 
 const ProductRail = ({ eyebrow, title, description, products = [], actionLabel = "Shop all", promo }) => {
   const railRef = useRef(null);
+  const {
+    ref: promoRef,
+    hasBeenVisible: hasPromoBeenVisible,
+  } = useCarouselVisibility();
   const moveRail = (direction) => {
     railRef.current?.scrollBy({ left: direction * 320, behavior: "smooth" });
   };
@@ -16,21 +25,30 @@ const ProductRail = ({ eyebrow, title, description, products = [], actionLabel =
     <section className="py-4 sm:py-5 lg:py-6">
       {promo && (
         <Link
+          ref={promoRef}
           to={promo.href}
           className="home-promo-banner group relative mb-4 block aspect-[3/4] overflow-hidden bg-stone-300 text-white sm:mb-5 md:aspect-[1920/820]"
         >
-          <picture className="absolute inset-0">
-            {promo.mobileImage && promo.mobileImage !== promo.image && (
-              <source media="(max-width: 767px)" srcSet={promo.mobileImage} />
-            )}
-            <img
-              src={promo.image}
-              alt=""
-              aria-hidden="true"
-              loading="lazy"
-              className="h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.02]"
-            />
-          </picture>
+          {hasPromoBeenVisible && (
+            <picture className="absolute inset-0">
+              {promo.mobileImage && promo.mobileImage !== promo.image && (
+                <source
+                  media="(max-width: 767px)"
+                  srcSet={getCloudinaryDeliveryUrl(promo.mobileImage, { width: 1080 })}
+                  sizes="100vw"
+                />
+              )}
+              <img
+                src={getCloudinaryDeliveryUrl(promo.image, { width: 1920 })}
+                srcSet={getCloudinaryImageSrcSet(promo.image, [640, 960, 1280, 1920]) || undefined}
+                sizes="100vw"
+                alt=""
+                aria-hidden="true"
+                loading="eager"
+                className="h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.02]"
+              />
+            </picture>
+          )}
           <div className="absolute inset-0 bg-black/20 transition-colors duration-300 group-hover:bg-black/30" />
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-5 px-5 text-center sm:gap-8">
             <h2 className="text-balance text-2xl font-bold uppercase leading-tight tracking-[-0.02em] text-white drop-shadow-lg sm:text-4xl lg:text-5xl">

@@ -71,16 +71,44 @@ const normalizeOrderLines = (items) => {
   if (!Array.isArray(items) || items.length < 1 || items.length > 100) {
     throw Object.assign(new Error("Please select between 1 and 100 items."), { statusCode: 400 });
   }
-  return items.map((item) => {
+  const lines = items.map((item) => {
     const productId = String(item?.productId || item?._id || "").trim();
     const size = normalizeSkuOption(item?.size);
     const color = normalizeSkuOption(item?.color);
     const quantity = Number(item?.quantity);
+    const inventoryUnitIds = item?.inventoryUnitIds === undefined ? [] : item.inventoryUnitIds;
     if (!productId || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 2147483647) {
       throw Object.assign(new Error("Each order line needs a valid product and positive whole-number quantity."), { statusCode: 400 });
     }
-    return { productId, size: size.label, sizeKey: size.key, color: color.label, colorKey: color.key, quantity };
+    if (
+      !Array.isArray(inventoryUnitIds) ||
+      inventoryUnitIds.length > quantity ||
+      inventoryUnitIds.some((id) => typeof id !== "string" || !id.trim() || id.length > 191) ||
+      new Set(inventoryUnitIds).size !== inventoryUnitIds.length
+    ) {
+      throw Object.assign(new Error("Serialized inventory unit IDs must be unique text values and cannot exceed the line quantity."), {
+        statusCode: 400,
+        code: "INVALID_SERIALIZED_UNIT_IDS",
+      });
+    }
+    return {
+      productId,
+      size: size.label,
+      sizeKey: size.key,
+      color: color.label,
+      colorKey: color.key,
+      quantity,
+      inventoryUnitIds: inventoryUnitIds.map((id) => id.trim()),
+    };
   });
+  const allUnitIds = lines.flatMap((line) => line.inventoryUnitIds);
+  if (new Set(allUnitIds).size !== allUnitIds.length) {
+    throw Object.assign(new Error("A serialized product unit cannot appear more than once in an order."), {
+      statusCode: 400,
+      code: "DUPLICATE_SERIALIZED_UNIT",
+    });
+  }
+  return lines;
 };
 
 export const getDistributorDirectSaleDailySummary = async (req, res) => {
@@ -224,7 +252,7 @@ export const createDistributorDirectOrder = async (req, res) => {
     });
 
     let subtotal = decimalFromStoredFloat("0");
-    const frozenItems = resolvedLines.map(({ product, sku, quantity }) => {
+    const frozenItems = resolvedLines.map(({ product, sku, quantity, inventoryUnitIds }) => {
       let images = [];
       if (Array.isArray(product.image)) images = product.image;
       else if (typeof product.image === "string") {
@@ -251,6 +279,7 @@ export const createDistributorDirectOrder = async (req, res) => {
         size: sku.size,
         color: sku.color,
         quantity,
+        ...(inventoryUnitIds.length ? { inventoryUnitIds } : {}),
         price: unitPrice,
         originalUnitPrice: unitPrice,
         costPrice: toLegacyFloatMirror(decimalFromStoredFloat(product.costPrice, "Product cost price"), "Legacy cost-price snapshot"),

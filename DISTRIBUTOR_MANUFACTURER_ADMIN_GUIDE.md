@@ -68,12 +68,15 @@ issued, who may issue it, and which numbering/retention rules apply.
 The Admin portal has a separate `/distributors` searchable directory and a
 dedicated `/distributors/:distributorId` profile. The directory is server
 paginated. The detail route loads Profile, Finance, Inventory, Stock transfers,
-Orders & delivery, Returns, Exchanges, and Login history as separate
-on-demand sections; it does not combine those operational records into a
-single warehouse-style view.
+Hub sales, Orders & delivery, Returns, Exchanges, and Login history as separate
+on-demand sections. Hub sales lists direct distributor sales and links each
+sale to customer contact/address, product lines and serialized unit codes,
+tender events, and related return/exchange records. Return and exchange details
+show inspected defective-piece counts, returned and replacement products,
+refund/settlement information, and workflow/NCM history.
 
 The detail API is mounted at `/api/admin/distributors`. Profile, login history,
-inventory, returns, exchanges, finance summary, paginated finance transactions,
+inventory, hub sales, returns, exchanges, finance summary, paginated finance transactions,
 paginated settlement requests, and distributor remittance reviews have distinct
 endpoints and `distributor:admin_*` permissions; distributor-remittance
 verification also requires `finance:receivable_collect`. Every detail endpoint requires the
@@ -103,6 +106,20 @@ customer account.
 
 The distributor's Direct Hub Orders page records only platform-owned SKU sales;
 unrelated merchandise sold by the partner shop remains outside this system.
+The product and variant pickers are removed: the camera QR scanner is the
+primary way to add items, and a QR/barcode/SKU code can also be entered
+manually. Each successful camera scan adds one unit and closes the scanner so
+the distributor can review or adjust the bill before scanning again. Cart
+quantities can be decreased directly; increasing a serialized line requires
+scanning or entering another unique unit code, while legacy SKU-level lines can
+be increased directly within available hub stock. Lines can be removed.
+New production and Admin Goods receipts print a distinct QR per physical item.
+The QR carries the product ID and unique unit ID, not purchaser information.
+Direct sales record the scanned unit against its order; return and exchange
+scans verify that the exact unit was sold on the original order and show the
+authorized distributor the purchaser's contact details. Repeated scans of one
+unit are rejected. Stock already on hand before serialized tracking remains
+SKU-level and can continue using its existing SKU barcode.
 Walk-in sales require full cash, QR, or card payment at the counter, with a
 transaction reference for QR/card. The tender is recorded as a
 `HUB_SALE_CUSTOMER_TENDER` event and appears in a Kathmandu-local daily shop
@@ -115,11 +132,14 @@ with discrepancy records. Online order pick/pack requires scans of the exact
 order variants and quantities before the final packing checklist. Approved
 customer returns, NCM returns after confirmed warehouse receipt, and exchange
 returns are scanned against their approved request; the good/damaged choice
-for each scan must match the submitted inspection quantities. Exchange
-replacement units are scanned before distributor dispatch or NCM submission.
+for each scan must match the submitted inspection quantities. Each workflow
+supports camera QR scanning and entering/scanning the corresponding item code.
+Exchange replacement units are scanned before distributor dispatch or NCM
+submission.
 Scans only record verification progress; existing confirmation paths remain
 the only operations that move stock or post refund/accounting effects. The QR
-contains a variant SKU, not a unique per-garment serial.
+for newly serialized stock identifies one unique physical unit; legacy stock
+continues to use its SKU code.
 
 The Inventory section supports a separate distributor-stock-return
 authorization workflow. `GET /:id/stock-returns` lists requests;
@@ -680,9 +700,10 @@ rejection retains the gross purchase cost and releases the stock without an
 input-VAT claim. Admin updates product description, price, and other selling
 details separately in Product Catalog.
 Each recent purchase record in Admin Hub Goods can print one QR label per
-purchased unit, including stock pending VAT review. The QR encodes the existing
-inventory SKU ID and the label shows the product title, size, and color. Printing
-does not change stock or release VAT-held inventory.
+purchased unit, including stock pending VAT review. New purchases encode a
+product-specific unique unit code and the label shows the product title, size,
+and color; historical stock without unit records retains SKU-level labels.
+Printing does not change stock or release VAT-held inventory.
 Purchasing an unpublished product is allowed, but it cannot be requested for
 transfer until it is published. Invoice references are checked against prior
 Admin goods and gift purchases regardless of their VAT-review status.
@@ -941,10 +962,9 @@ transfer flow:
    legacy `POST /api/manufacturer-production/requests/:id/complete` route
    submits for this same Admin acceptance; it does not complete receipt itself.
    After acceptance, the manufacturer can print QR labels from its Production
-   page. Each accepted good unit gets a printed copy of its variant's QR; the
-   label also shows product title, size, and color. All units of the same
-   product/size/color share one SKU QR value. Damaged production units do not
-   receive sellable-stock labels.
+   page. Each accepted good unit gets a distinct product-ID/unit-ID QR; the
+   label also shows product title, size, and color. Damaged production units do
+   not receive sellable-stock labels.
 5. For local/manual transfer dispatch, a positive freight charge is recorded
    as a manufacturer logistics expense and payable. NCM booking remains a
    separate carrier flow. Manufacturer finance is available from

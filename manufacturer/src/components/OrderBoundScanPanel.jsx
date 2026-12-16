@@ -108,6 +108,9 @@ const OrderBoundScanPanel = ({
       <p className="text-[10px] text-emerald-900">
         Scans validate this approved order/request only. They do not update inventory, refunds, or accounting.
       </p>
+      <p className="text-[10px] text-emerald-900">
+        Scan a unit QR with the camera, or enter/scan its code below. For legacy un-serialized stock, enter its SKU code.
+      </p>
       {errorMessage && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2 text-[10px] text-rose-800">{errorMessage}</p>}
       {!progress && !errorMessage && <p className="text-[10px] text-slate-600">Loading scan requirements…</p>}
       {progress && (
@@ -124,32 +127,40 @@ const OrderBoundScanPanel = ({
             ))}
           </div>
           {!progress.complete && (
-            <div className="flex flex-wrap gap-2">
-              <input
-                value={scanCode}
-                onChange={(event) => setScanCode(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    recordScan(scanCode);
-                  }
-                }}
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => setScannerOpen(true)}
                 disabled={busy || disabled}
-                placeholder="Scan QR or enter SKU code"
-                className="min-w-0 flex-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-2 text-[10px] disabled:opacity-50"
-              />
-              {conditionRequired && (
-                <select value={condition} onChange={(event) => setCondition(event.target.value)} disabled={busy || disabled} className="rounded-lg border border-emerald-200 bg-white px-2 py-2 text-[10px]">
-                  <option value="GOOD">Good</option>
-                  <option value="DAMAGED">Damaged</option>
-                </select>
-              )}
-              <button type="button" onClick={() => recordScan(scanCode)} disabled={busy || disabled || !scanCode.trim()} className="rounded-lg bg-emerald-800 px-3 py-2 text-[10px] font-bold text-white disabled:opacity-50">
-                {busy ? "Saving…" : "Record"}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-800 px-3 py-2.5 text-[11px] font-bold text-white disabled:opacity-50"
+              >
+                <Camera className="h-4 w-4" /> Scan item QR with camera
               </button>
-              <button type="button" onClick={() => setScannerOpen(true)} disabled={busy || disabled} className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-3 py-2 text-[10px] font-bold text-emerald-900 disabled:opacity-50">
-                <Camera className="h-3.5 w-3.5" /> Camera
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  value={scanCode}
+                  onChange={(event) => setScanCode(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      recordScan(scanCode);
+                    }
+                  }}
+                  disabled={busy || disabled}
+                  placeholder="Or enter / scan the item QR, barcode, or SKU code"
+                  aria-label="Enter or scan item QR, barcode, or SKU code"
+                  className="min-w-0 flex-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-2 text-[10px] disabled:opacity-50"
+                />
+                {conditionRequired && (
+                  <select value={condition} onChange={(event) => setCondition(event.target.value)} disabled={busy || disabled} className="rounded-lg border border-emerald-200 bg-white px-2 py-2 text-[10px]">
+                    <option value="GOOD">Good</option>
+                    <option value="DAMAGED">Damaged</option>
+                  </select>
+                )}
+                <button type="button" onClick={() => recordScan(scanCode)} disabled={busy || disabled || !scanCode.trim()} className="rounded-lg bg-slate-800 px-3 py-2 text-[10px] font-bold text-white disabled:opacity-50">
+                  {busy ? "Saving…" : "Record code"}
+                </button>
+              </div>
             </div>
           )}
           {progress.scans.length > 0 && (
@@ -157,17 +168,25 @@ const OrderBoundScanPanel = ({
               {progress.scans.map((scan) => {
                 const line = progress.lines.find((item) => item.inventorySkuId === scan.inventorySkuId);
                 return (
-                  <button
-                    key={scan.id}
-                    type="button"
-                    onClick={() => undoScan(scan.id)}
-                    disabled={busy || disabled}
-                    title="Remove accidental scan"
-                    className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-1 text-[9px] text-slate-700 disabled:opacity-50"
-                  >
-                    {line?.size}/{line?.color}{scan.condition ? ` · ${scan.condition.toLowerCase()}` : ""}
-                    <Trash2 className="h-3 w-3 text-rose-600" />
-                  </button>
+                  <div key={scan.id} className="flex flex-col gap-0.5 rounded-lg bg-white px-2 py-1 text-[9px] text-slate-700">
+                    <button
+                      type="button"
+                      onClick={() => undoScan(scan.id)}
+                      disabled={busy || disabled}
+                      title="Remove accidental scan"
+                      className="inline-flex items-center gap-1 text-left disabled:opacity-50"
+                    >
+                      {line?.size}/{line?.color}{scan.condition ? ` · ${scan.condition.toLowerCase()}` : ""}
+                      <Trash2 className="h-3 w-3 text-rose-600" />
+                    </button>
+                    {scan.purchaser && (
+                      <span className="text-[8px] text-slate-500">
+                        Purchased by {scan.purchaser.name || "Customer"}
+                        {scan.purchaser.phone ? ` · ${scan.purchaser.phone}` : ""}
+                        {scan.purchaser.email ? ` · ${scan.purchaser.email}` : ""}
+                      </span>
+                    )}
+                  </div>
                 );
               })}
             </div>

@@ -29,10 +29,19 @@ test("direct hub sale consumes unreserved stock and snapshots FIFO cost-layer da
     productionCostLayer: costLayer,
   }];
   const createdMovements = [];
+  const units = new Map([["unit-1", {
+    id: "unit-1",
+    inventorySkuId: "sku-1",
+    currentLocationId: "location-1",
+    status: "IN_STOCK",
+  }]]);
+  const unitSales = [];
+  const unitMovements = [];
   const product = { id: "product-1", variants: [] };
+  const balances = new Map([[`${balance.locationId}:${balance.inventorySkuId}`, balance]]);
   const tx = {
     inventorySku: {
-      findUnique: async () => ({ id: "sku-1", isActive: true }),
+      findUnique: async () => ({ id: "sku-1", productId: "product-1", isActive: true }),
     },
     inventoryBalance: {
       findMany: async ({ where }) => {
@@ -42,9 +51,22 @@ test("direct hub sale consumes unreserved stock and snapshots FIFO cost-layer da
           inventorySku: { size: "M", color: "Blue", sizeKey: "m", colorKey: "blue" },
         }];
       },
-      updateMany: async ({ data }) => {
-        balance.quantityOnHand -= data.quantityOnHand.decrement;
-        if (data.reservedQuantity) balance.reservedQuantity -= data.reservedQuantity.decrement;
+      upsert: async ({ where, create }) => {
+        const key = `${where.locationId_inventorySkuId.locationId}:${where.locationId_inventorySkuId.inventorySkuId}`;
+        if (!balances.has(key)) balances.set(key, { ...create });
+        return balances.get(key);
+      },
+      findUnique: async ({ where }) => balances.get(
+        `${where.locationId_inventorySkuId.locationId}:${where.locationId_inventorySkuId.inventorySkuId}`,
+      ) || null,
+      updateMany: async ({ where, data }) => {
+        const target = where.id ? balance : balances.get(`${where.locationId}:${where.inventorySkuId}`);
+        if (!target) return { count: 0 };
+        if (typeof where.quantityOnHand === "number" && target.quantityOnHand !== where.quantityOnHand) return { count: 0 };
+        if (typeof where.reservedQuantity === "number" && target.reservedQuantity !== where.reservedQuantity) return { count: 0 };
+        if (data.quantityOnHand?.decrement) target.quantityOnHand -= data.quantityOnHand.decrement;
+        if (data.quantityOnHand?.increment) target.quantityOnHand += data.quantityOnHand.increment;
+        if (data.reservedQuantity) target.reservedQuantity -= data.reservedQuantity.decrement;
         return { count: 1 };
       },
     },
@@ -52,10 +74,62 @@ test("direct hub sale consumes unreserved stock and snapshots FIFO cost-layer da
       findMany: async ({ where }) => where.referenceType
         ? []
         : movements,
+      findUnique: async () => null,
       create: async ({ data }) => {
-        createdMovements.push(data);
-        return data;
+        const entry = { id: `entry-${createdMovements.length + 1}`, createdAt: new Date(), ...data };
+        createdMovements.push(entry);
+        return entry;
       },
+      update: async ({ where, data }) => {
+        const entry = createdMovements.find((movement) => movement.id === where.id);
+        Object.assign(entry, data);
+        return entry;
+      },
+    },
+    inventoryLocation: {
+      findMany: async ({ where }) => where.id.in.map((id) => ({
+        id,
+        kind: "DISTRIBUTOR",
+      })),
+    },
+    inventoryUnit: {
+      findMany: async ({ where, take }) => {
+        let selected = [...units.values()].filter((unit) => (
+          (!where.id?.in || where.id.in.includes(unit.id)) &&
+          (!where.id?.notIn || !where.id.notIn.includes(unit.id)) &&
+          (!where.inventorySkuId || unit.inventorySkuId === where.inventorySkuId) &&
+          (!where.currentLocationId?.in || where.currentLocationId.in.includes(unit.currentLocationId)) &&
+          (typeof where.currentLocationId !== "string" || unit.currentLocationId === where.currentLocationId) &&
+          (!where.status?.in || where.status.in.includes(unit.status)) &&
+          (!where.status || (typeof where.status === "string"
+            ? unit.status === where.status
+            : !where.status.in || where.status.in.includes(unit.status)))
+        ));
+        if (typeof take === "number") selected = selected.slice(0, take);
+        return selected.map((unit) => ({ id: unit.id, currentLocationId: unit.currentLocationId }));
+      },
+      updateMany: async ({ where, data }) => {
+        for (const id of where.id.in) Object.assign(units.get(id), data);
+        return { count: where.id.in.length };
+      },
+    },
+    inventoryUnitMovement: {
+      createMany: async ({ data }) => {
+        unitMovements.push(...data);
+        return { count: data.length };
+      },
+    },
+    inventoryUnitSale: {
+      createMany: async ({ data }) => {
+        unitSales.push(...data);
+        return { count: data.length };
+      },
+    },
+    order: {
+      findUnique: async () => ({ distributorId: "distributor-1" }),
+    },
+    orderAssignment: {
+      findFirst: async () => null,
     },
     product: {
       findUnique: async () => product,
@@ -68,6 +142,7 @@ test("direct hub sale consumes unreserved stock and snapshots FIFO cost-layer da
     orderId: "direct-order-1",
     distributorId: "distributor-1",
     assignmentId: "assignment-1",
+    actorId: "account-1",
     directSale: true,
     items: [{
       productId: "product-1",
@@ -75,6 +150,7 @@ test("direct hub sale consumes unreserved stock and snapshots FIFO cost-layer da
       size: "M",
       color: "Blue",
       quantity: 2,
+      inventoryUnitIds: ["unit-1"],
     }],
   });
 
@@ -83,6 +159,11 @@ test("direct hub sale consumes unreserved stock and snapshots FIFO cost-layer da
   assert.equal(createdMovements.length, 1);
   assert.equal(createdMovements[0].referenceType, "DIRECT_DISTRIBUTOR_ORDER");
   assert.equal(createdMovements[0].productionCostLayerId, "layer-1");
+  assert.deepEqual(createdMovements[0].serializedUnitIds, ["unit-1"]);
+  assert.equal(units.get("unit-1").status, "SOLD");
+  assert.equal(unitSales.length, 1);
+  assert.equal(unitSales[0].orderId, "direct-order-1");
+  assert.equal(unitMovements.length, 1);
   assert.deepEqual(result.accountingItems[0].productionCostAllocations, [{
     quantity: 2,
     costLayerId: "layer-1",

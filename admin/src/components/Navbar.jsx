@@ -11,7 +11,7 @@ import { useBranding } from "../context/BrandingContext";
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL;
 const profileImageMaxSize = 10 * 1024 * 1024;
-const allowedProfileImageTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
+const allowedProfileImageTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/avif"]);
 
 const QUICK_LINKS = [
   { label: "Customer orders", description: "Order management", path: "/orders", keywords: "sales orders", permissions: ["order:list_admin"] },
@@ -106,7 +106,7 @@ const Navbar = ({ token, setToken, onProfileImageUpdated, onToggleSidebar }) => 
     event.currentTarget.value = "";
     if (!file) return;
     if (!allowedProfileImageTypes.has(file.type)) {
-      toast.error("Choose a JPG, PNG, or WebP image.");
+      toast.error("Choose a JPG, PNG, WebP, or AVIF image.");
       return;
     }
     if (file.size > profileImageMaxSize) {
@@ -228,7 +228,7 @@ const Navbar = ({ token, setToken, onProfileImageUpdated, onToggleSidebar }) => 
                 <input
                   ref={profileImageInputRef}
                   type="file"
-                  accept="image/jpeg,.jfif,image/png,image/webp"
+                  accept="image/jpeg,.jfif,image/png,image/webp,image/avif,.avif"
                   className="hidden"
                   onChange={handleProfileImageChange}
                 />

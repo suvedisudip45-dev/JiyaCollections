@@ -5,6 +5,11 @@ import { ShopContext } from "../context/ShopContext";
 import { Link } from "react-router-dom";
 import { Heart, Plus, X } from "lucide-react";
 import BestSellerBadge from "./BestSellerBadge";
+import useCarouselVisibility from "../hooks/useCarouselVisibility";
+import {
+  getCloudinaryDeliveryUrl,
+  getCloudinaryImageSrcSet,
+} from "../utils/cloudinaryDelivery";
 
 const parseArray = (value) => {
   if (Array.isArray(value)) return value;
@@ -47,6 +52,10 @@ const ProductItem = ({
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
   const [quickAddSize, setQuickAddSize] = useState("");
   const [quickAddColor, setQuickAddColor] = useState("");
+  const {
+    ref: imageContainerRef,
+    hasBeenVisible: hasImageBeenVisible,
+  } = useCarouselVisibility();
   const touchGestureRef = useRef(null);
   const longPressTimerRef = useRef(null);
   const suppressImageClickRef = useRef(false);
@@ -99,6 +108,12 @@ const ProductItem = ({
   );
   const previewImages = [...new Set([primaryImage, hoverImage, ...coverImages].filter(Boolean))];
   const currentPreviewImage = previewImages[mobileImageIndex] || primaryImage;
+  const displayedImage = isImageHovered ? hoverImage : currentPreviewImage;
+  const displayedImageSrcSet = getCloudinaryImageSrcSet(displayedImage, [
+    320,
+    480,
+    640,
+  ]);
   const sizeOptions = [...new Set(
     parseArray(product?.sizes).map(getOptionName).filter(Boolean)
   )];
@@ -191,6 +206,7 @@ const ProductItem = ({
   return (
     <article className="group relative block cursor-pointer text-[var(--ink)]">
       <div
+        ref={imageContainerRef}
         className="product-card-image relative aspect-[3/4] overflow-hidden bg-stone-100 touch-pan-y"
         onPointerDown={handleImagePointerDown}
         onPointerMove={handleImagePointerMove}
@@ -212,14 +228,18 @@ const ProductItem = ({
           tabIndex={-1}
           onClickCapture={handleImageClickCapture}
         >
-          <img
-            className={`h-full w-full object-cover transition duration-500 ease-out ${
-              isImageHovered ? "scale-105" : ""
-            } ${isOutOfStock ? "opacity-60 grayscale" : ""}`}
-            src={isImageHovered ? hoverImage : currentPreviewImage}
-            alt={name}
-            loading="lazy"
-          />
+          {hasImageBeenVisible && (
+            <img
+              className={`h-full w-full object-cover transition duration-500 ease-out ${
+                isImageHovered ? "scale-105" : ""
+              } ${isOutOfStock ? "opacity-60 grayscale" : ""}`}
+              src={getCloudinaryDeliveryUrl(displayedImage, { width: 640 })}
+              srcSet={displayedImageSrcSet || undefined}
+              sizes="(max-width: 640px) 48vw, (max-width: 1024px) 30vw, 22vw"
+              alt={name}
+              loading="lazy"
+            />
+          )}
         </Link>
 
         <button

@@ -78,7 +78,6 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
     : "0";
   const hasVariance = compareDecimalStrings(variance, "0") !== 0;
   const hasExchangeCod = selected.some((row) => row.candidateType === "EXCHANGE_COD");
-  const hasStockTransferFreight = selected.some((row) => row.candidateType === "STOCK_TRANSFER_FREIGHT");
   const allCurrentPageSelected = candidates.length > 0 && candidates.every((row) => selectedRows.has(row.id));
   const requestAlreadySent = selected.some((row) => row.candidateType !== "EXCHANGE_COD" && (row.ncmTicketId != null || row.settlementState === "REQUESTED"));
   const bankNameValid = BANK_TEXT_PATTERN.test(bankDetails.bankName.trim()) && bankDetails.bankName.trim().length <= 191;
@@ -473,7 +472,7 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
                   <input value={reference} onChange={(event) => setReference(event.target.value)} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm" />
                 </label>
                 <label className="text-xs font-semibold text-slate-600">Bank evidence (required)
-                  <input type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" onChange={uploadEvidence} disabled={uploadingEvidence} className="mt-1 block w-full text-xs" />
+                  <input type="file" accept=".jpg,.jpeg,.png,.avif,image/jpeg,image/png,image/avif" onChange={uploadEvidence} disabled={uploadingEvidence} className="mt-1 block w-full text-xs" />
                   {evidenceUrl && <a href={evidenceUrl} target="_blank" rel="noreferrer" className="mt-1 block text-emerald-700 underline">View uploaded evidence</a>}
                 </label>
                 <label className="text-xs font-semibold text-slate-600">Variance type

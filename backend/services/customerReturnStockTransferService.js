@@ -252,8 +252,13 @@ export const recordCustomerReturnStockTransferReceipt = async (
         color: item.color || "Standard",
       });
       const condition = String(item.condition || "").toUpperCase();
-      const quantities = inspectedBySku.get(sku.id) || { GOOD: 0, DAMAGED: 0 };
+      const quantities = inspectedBySku.get(sku.id) || {
+        GOOD: 0,
+        DAMAGED: 0,
+        unitIds: { GOOD: [], DAMAGED: [] },
+      };
       quantities[condition] += Number(item.quantity);
+      quantities.unitIds[condition].push(...(item.inventoryUnitIds || []));
       inspectedBySku.set(sku.id, quantities);
     }
   }
@@ -314,6 +319,57 @@ export const recordCustomerReturnStockTransferReceipt = async (
         name: `Lost stock ${transfer.distributor.name}`,
       })
     : null;
+  for (const [inventorySkuId, split] of inspectedBySku) {
+    const inventoryUnitIds = [...split.unitIds.GOOD, ...split.unitIds.DAMAGED];
+    if (!inventoryUnitIds.length) continue;
+    const transitMovement = await tx.inventoryLedgerEntry.findUnique({
+      where: { idempotencyKey: `customer-return:${returnRecord.id}:transit:${inventorySkuId}` },
+      select: { id: true, serializedUnitIds: true },
+    });
+    if (!transitMovement) {
+      throw fail("The original NCM return transit movement is missing for scanned serialized units.", "CUSTOMER_RETURN_TRANSIT_MOVEMENT_MISSING");
+    }
+    const units = await tx.inventoryUnit.findMany({
+      where: { id: { in: inventoryUnitIds }, inventorySkuId },
+      select: { id: true, currentLocationId: true, status: true },
+    });
+    if (units.length !== inventoryUnitIds.length || units.some((unit) =>
+      (unit.currentLocationId !== null && unit.currentLocationId !== transitLocation.id) ||
+      (unit.currentLocationId === null && !["SOLD", "WITH_CUSTOMER"].includes(unit.status))
+    )) {
+      throw fail("One or more scanned product units are not available for this NCM return.", "CUSTOMER_RETURN_UNIT_UNAVAILABLE");
+    }
+    const toAttach = units.filter((unit) => unit.currentLocationId === null);
+    if (toAttach.length) {
+      const attached = await tx.inventoryUnit.updateMany({
+        where: {
+          id: { in: toAttach.map((unit) => unit.id) },
+          currentLocationId: null,
+          status: { in: ["SOLD", "WITH_CUSTOMER"] },
+        },
+        data: { currentLocationId: transitLocation.id, status: "IN_TRANSIT" },
+      });
+      if (attached.count !== toAttach.length) {
+        throw fail("One or more scanned customer-return units changed during receipt; refresh and retry.", "CUSTOMER_RETURN_UNIT_CONFLICT");
+      }
+      await tx.inventoryUnitMovement.createMany({
+        data: toAttach.map((unit) => ({
+          inventoryUnitId: unit.id,
+          inventoryLedgerEntryId: transitMovement.id,
+          destinationLocationId: transitLocation.id,
+          statusAfter: "IN_TRANSIT",
+        })),
+      });
+    }
+    const recordedUnitIds = Array.isArray(transitMovement.serializedUnitIds)
+      ? transitMovement.serializedUnitIds
+      : [];
+    const serializedUnitIds = [...new Set([...recordedUnitIds, ...inventoryUnitIds])].sort();
+    await tx.inventoryLedgerEntry.update({
+      where: { id: transitMovement.id },
+      data: { serializedUnitIds },
+    });
+  }
   for (const receiptLine of receipt.lines) {
     const shipmentLine = shipment.lines.find((line) => line.id === receiptLine.shipmentLineId);
     const transferLine = transfer.lines.find((line) => line.id === shipmentLine?.stockTransferLineId);
@@ -332,6 +388,7 @@ export const recordCustomerReturnStockTransferReceipt = async (
         destinationLocationId: destinationLocation.id,
         quantity: receiptLine.goodQuantity,
         movementType: "TRANSFER_RECEIPT",
+        inventoryUnitIds: inspectedBySku.get(transferLine.inventorySkuId)?.unitIds.GOOD || [],
         idempotencyKey: `${receipt.id}:${shipmentLine.id}:good`,
         reason: `Customer return ${returnRecord.id} accepted into distributor inventory.`,
       });
@@ -342,6 +399,7 @@ export const recordCustomerReturnStockTransferReceipt = async (
         destinationLocationId: damagedLocation.id,
         quantity: receiptLine.damagedQuantity,
         movementType: "DAMAGE",
+        inventoryUnitIds: inspectedBySku.get(transferLine.inventorySkuId)?.unitIds.DAMAGED || [],
         idempotencyKey: `${receipt.id}:${shipmentLine.id}:damaged`,
         reason: `Customer return ${returnRecord.id} inspected as damaged.`,
       });

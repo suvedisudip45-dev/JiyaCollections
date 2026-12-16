@@ -47,6 +47,63 @@ const listText = (value) => (Array.isArray(value) ? value.map((item) => {
   const quantity = item.quantity || item.qty;
   return `${name}${variant ? ` · ${variant}` : ""}${quantity ? ` × ${quantity}` : ""}`;
 }).join(", ") : "—");
+const saleItemText = (item) => {
+  const name = item.name || item.product?.name || item.productName || item.productId || "Item";
+  const variant = [item.size, item.color].filter(Boolean).join(" / ");
+  const quantity = Number(item.quantity || item.qty || 0);
+  const price = item.price ?? item.unitPrice;
+  const lineTotal = item.lineTotal ?? (Number(price || 0) * quantity);
+  return `${name}${variant ? ` · ${variant}` : ""} · ${quantity} × ${amountText(price)} · line ${amountText(lineTotal)}`;
+};
+const cashEventHistory = (events) => (
+  events?.length ? (
+    <details className="mt-2 rounded-lg border border-slate-200 bg-white p-2">
+      <summary className="cursor-pointer text-[10px] font-bold text-slate-700">Cash / refund events ({events.length})</summary>
+      <div className="mt-2 space-y-1.5">
+        {events.map((event) => (
+          <div key={event.id} className="border-t border-slate-100 pt-1.5 text-[10px] text-slate-600">
+            <p className="font-semibold text-slate-800">{event.eventType?.replaceAll("_", " ")} · {amountText(event.amount)} · {event.status}</p>
+            <p>{event.paymentMethod || "Method not recorded"}{event.externalReference ? ` · Ref ${event.externalReference}` : ""} · {dateText(event.occurredAt)}</p>
+            {event.expectedAmount != null && <p>Expected {amountText(event.expectedAmount)}</p>}
+            {event.notes && <p>{event.notes}</p>}
+          </div>
+        ))}
+      </div>
+    </details>
+  ) : null
+);
+const workflowHistory = (events, ncmStatusHistory = [], ncmAttempts = []) => {
+  const hasHistory = events?.length || ncmStatusHistory?.length || ncmAttempts?.length;
+  if (!hasHistory) return null;
+  return (
+    <details className="mt-2 rounded-lg border border-slate-200 bg-white p-2">
+      <summary className="cursor-pointer text-[10px] font-bold text-slate-700">Workflow history ({(events?.length || 0) + (ncmStatusHistory?.length || 0) + (ncmAttempts?.length || 0)})</summary>
+      <div className="mt-2 space-y-2">
+        {(events || []).map((event) => (
+          <div key={`event-${event.id}`} className="border-t border-slate-100 pt-1.5 text-[10px] text-slate-600">
+            <p className="font-semibold text-slate-800">{event.eventType || event.action} · {event.fromStatus || "—"} → {event.toStatus || "—"} · {dateText(event.occurredAt || event.createdAt)}</p>
+            {event.actorRole && <p>Recorded by {event.actorRole}{event.actorId ? ` · ${event.actorId}` : ""}</p>}
+            {event.reason && <p>{event.reason}</p>}
+            {event.metadata && <pre className="mt-1 whitespace-pre-wrap break-words text-[9px]">{JSON.stringify(event.metadata, null, 2)}</pre>}
+          </div>
+        ))}
+        {(ncmStatusHistory || []).map((event) => (
+          <div key={`ncm-${event.id}`} className="border-t border-slate-100 pt-1.5 text-[10px] text-slate-600">
+            <p className="font-semibold text-slate-800">NCM {event.leg} · {event.status || event.event || "Status unavailable"} · waybill {event.ncmOrderId}</p>
+            <p>{event.source} · {dateText(event.occurredAt)}</p>
+          </div>
+        ))}
+        {(ncmAttempts || []).map((attempt) => (
+          <div key={`attempt-${attempt.id}`} className="border-t border-slate-100 pt-1.5 text-[10px] text-slate-600">
+            <p className="font-semibold text-slate-800">NCM {attempt.operation?.replaceAll("_", " ")} · attempt {attempt.attemptNumber} · {attempt.result}</p>
+            <p>{dateText(attempt.startedAt)}{attempt.httpStatus ? ` · HTTP ${attempt.httpStatus}` : ""}</p>
+            {attempt.errorMessage && <p className="text-rose-700">{attempt.errorCode ? `${attempt.errorCode}: ` : ""}{attempt.errorMessage}</p>}
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+};
 
 const stockReturnAuditCsv = ({ stockReturn, carryingExpenses = [] }) => {
   const headers = [
@@ -1142,6 +1199,164 @@ export const DistributorTransfersSection = ({ distributorId, token }) => (
   />
 );
 
+export const DistributorHubSalesSection = ({ distributorId, token }) => (
+  <RecordList
+    endpoint={`${backendUrl}/api/admin/distributors/${distributorId}/hub-sales`}
+    responseKey="sales"
+    token={token}
+    renderRecord={(sale) => (
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="font-bold text-slate-900">Sale {sale.orderReference || sale.id}</p>
+            <p className="mt-1 text-xs text-slate-500">
+              {sale.directOrderType === "HUB_VISIT" ? "Walk-in hub sale" : "Direct phone order"} · {dateText(Number(sale.date))}
+            </p>
+          </div>
+          <div className="text-right">
+            <p className="text-xs font-bold uppercase text-slate-700">{sale.status}</p>
+            <p className="mt-1 text-sm font-bold text-emerald-800">{amountText(sale.amount)}</p>
+          </div>
+        </div>
+
+        <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs sm:grid-cols-2 lg:grid-cols-3">
+          <div>
+            <p className="font-bold text-slate-800">Customer</p>
+            <p className="mt-1 text-slate-700">{sale.customer?.name || "Name not recorded"}</p>
+            <p className="text-slate-600">{sale.customer?.phone || "Phone not recorded"}</p>
+            <p className="break-all text-slate-600">{sale.customer?.email || "Email not recorded"}</p>
+            <p className="mt-1 text-slate-500">{[sale.customer?.street, sale.customer?.city, sale.customer?.district, sale.customer?.province].filter(Boolean).join(", ") || "Address not recorded"}</p>
+          </div>
+          <div>
+            <p className="font-bold text-slate-800">Sale and payment</p>
+            <p className="mt-1 text-slate-600">Payment method {sale.paymentMethod || "—"} · recorded paid {sale.payment ? "Yes" : "No"}</p>
+            {sale.loyaltyDiscount > 0 && <p className="text-slate-600">Loyalty discount {amountText(sale.loyaltyDiscount)}</p>}
+            {sale.directNotes && <p className="mt-1 text-slate-600">Notes: {sale.directNotes}</p>}
+          </div>
+          <div>
+            <p className="font-bold text-slate-800">Related activity</p>
+            <p className="mt-1 text-slate-600">{sale.returns?.length || 0} return record(s) · {sale.exchanges?.length || 0} exchange record(s)</p>
+            <p className="text-slate-600">
+              {(sale.serializedUnitSales || []).filter((unitSale) => !unitSale.exchangeRequestId).length} original unit(s) ·{" "}
+              {(sale.serializedUnitSales || []).filter((unitSale) => unitSale.exchangeRequestId).length} exchange replacement(s)
+            </p>
+          </div>
+        </div>
+
+        <section>
+          <h3 className="text-xs font-bold text-slate-800">Purchased product details</h3>
+          <ul className="mt-1 space-y-1 text-xs text-slate-700">
+            {(sale.items || []).map((item, index) => <li key={`${item.inventorySkuId || item.productId || item._id}-${index}`}>{saleItemText(item)}</li>)}
+          </ul>
+          {!sale.items?.length && <p className="mt-1 text-xs text-slate-500">Product line details were not recorded.</p>}
+          {(sale.serializedUnitSales || []).some((unitSale) => !unitSale.exchangeRequestId) && (
+            <details className="mt-2 rounded-lg border border-slate-200 p-2">
+              <summary className="cursor-pointer text-[10px] font-bold text-slate-700">
+                Original sale unit codes ({(sale.serializedUnitSales || []).filter((unitSale) => !unitSale.exchangeRequestId).length})
+              </summary>
+              <ul className="mt-2 space-y-1 text-[10px] text-slate-600">
+                {sale.serializedUnitSales.filter((unitSale) => !unitSale.exchangeRequestId).map((unitSale) => (
+                  <li key={unitSale.id}>
+                    {unitSale.inventoryUnit?.inventorySku?.product?.name || "Product"} · {unitSale.inventoryUnit?.inventorySku?.size || "—"} / {unitSale.inventoryUnit?.inventorySku?.color || "—"} · {unitSale.inventoryUnit?.unitCode || unitSale.inventoryUnit?.id} · sold {dateText(unitSale.soldAt)}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </section>
+
+        {sale.distributorCashEvents?.length > 0 && (
+          <section>
+            <h3 className="text-xs font-bold text-slate-800">Tender and financial events</h3>
+            {cashEventHistory(sale.distributorCashEvents)}
+          </section>
+        )}
+
+        <section className="space-y-3">
+          <h3 className="text-xs font-bold text-slate-800">Returns ({sale.returns?.length || 0})</h3>
+          {sale.returns?.length ? sale.returns.map((record) => (
+            <article key={record.id} className="rounded-xl border border-amber-200 bg-amber-50/50 p-3">
+              <div className="flex flex-wrap justify-between gap-2">
+                <div>
+                  <p className="text-xs font-bold text-slate-900">Return {record.id}</p>
+                  <p className="mt-1 text-[10px] text-slate-600">Customer: {record.customer?.name || "—"} · {record.customer?.phone || "No phone"}{record.customer?.email ? ` · ${record.customer.email}` : ""}</p>
+                  <p className="mt-1 text-[10px] text-slate-600">Reason: {record.reason || "—"}{record.notes ? ` · ${record.notes}` : ""}</p>
+                </div>
+                <div className="text-right text-[10px] text-slate-600">
+                  <p className="font-bold uppercase text-slate-800">{record.lifecycleStatus || record.refundStatus}</p>
+                  <p>Defective pieces: <b>{record.defectivePieceCount == null ? "Not inspected" : record.defectivePieceCount}</b></p>
+                  <p>Refund {amountText(record.approvedRefundAmount ?? record.totalRefundAmount)} · {record.refundPayer || "Payer not recorded"} · {record.refundStatus}</p>
+                </div>
+              </div>
+              <ul className="mt-2 space-y-1 text-[10px] text-slate-700">
+                {(record.items || []).map((item, index) => <li key={`${item.productId || item.name}-${index}`}>{saleItemText(item)} · condition {item.condition || "Not recorded"}{item.refundAmount != null ? ` · refund ${amountText(item.refundAmount)}` : ""}</li>)}
+              </ul>
+              <p className="mt-2 text-[10px] text-slate-600">
+                Route {record.deliveryRoute || "—"} · refund {record.refundMethod || "—"} · inspection {record.inspectionResult || "pending"} · inventory {record.inventoryAction || "—"} · received {dateText(record.distributorReceivedAt || record.manufacturerReceivedAt)} · inspected {dateText(record.inspectedAt)}
+              </p>
+              <p className="mt-1 text-[10px] text-slate-600">
+                NCM original / return waybill {record.originalNcmOrderId || "—"} / {record.ncmReturnOrderId || "—"} · freight {record.ncmDeliveryCharge == null ? "not recorded" : amountText(record.ncmDeliveryCharge)}
+              </p>
+              {record.inspectionEvidenceUrl && <a className="mt-1 inline-block text-[10px] font-semibold text-blue-700 underline" href={record.inspectionEvidenceUrl} target="_blank" rel="noreferrer">View inspection evidence</a>}
+              {cashEventHistory(record.distributorCashEvents)}
+              {workflowHistory(record.events, record.ncmStatusHistory, record.ncmAttempts)}
+            </article>
+          )) : <p className="text-[10px] text-slate-500">No return records linked to this sale.</p>}
+        </section>
+
+        <section className="space-y-3">
+          <h3 className="text-xs font-bold text-slate-800">Exchanges ({sale.exchanges?.length || 0})</h3>
+          {sale.exchanges?.length ? sale.exchanges.map((record) => (
+            <article key={record.id} className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3">
+              <div className="flex flex-wrap justify-between gap-2">
+                <div>
+                  <p className="text-xs font-bold text-slate-900">Exchange {record.id}</p>
+                  <p className="mt-1 text-[10px] text-slate-600">Customer: {record.customer?.name || "—"} · {record.customer?.phone || "No phone"}{record.customer?.email ? ` · ${record.customer.email}` : ""}</p>
+                  <p className="mt-1 text-[10px] text-slate-600">Reason: {record.reasonCode || "—"}{record.reasonDetails ? ` · ${record.reasonDetails}` : ""}</p>
+                </div>
+                <div className="text-right text-[10px] text-slate-600">
+                  <p className="font-bold uppercase text-slate-800">{record.status}</p>
+                  <p>Defective pieces: <b>{record.defectivePieceCount == null ? "Not inspected" : record.defectivePieceCount}</b> · inspection {record.inspectionResult || "pending"}</p>
+                  <p>Difference {amountText(record.priceDifference)} · exchange charge {amountText(record.customerExchangeCharge)}</p>
+                  <p>{record.deliveryRoute || "Route not recorded"} · replacement {record.replacementStatus || "not dispatched"}</p>
+                </div>
+              </div>
+              <div className="mt-2 grid gap-2 text-[10px] sm:grid-cols-2">
+                <div className="rounded-lg bg-white p-2">
+                  <p className="font-bold text-slate-800">Returned product</p>
+                  <ul className="mt-1 space-y-1 text-slate-700">{(record.items || []).map((item, index) => <li key={`old-${item.productId || item.name}-${index}`}>{saleItemText(item)} · condition {item.condition || "Not recorded"}{item.conditionNotes ? ` · ${item.conditionNotes}` : ""}</li>)}</ul>
+                </div>
+                <div className="rounded-lg bg-white p-2">
+                  <p className="font-bold text-slate-800">Replacement product</p>
+                  <ul className="mt-1 space-y-1 text-slate-700">{(record.replacementItems || []).map((item, index) => <li key={`new-${item.productId || item.name}-${index}`}>{saleItemText(item)}</li>)}</ul>
+                  {(sale.serializedUnitSales || []).filter((unitSale) => unitSale.exchangeRequestId === record.id).length > 0 && (
+                    <ul className="mt-2 space-y-1 border-t border-slate-100 pt-2 text-slate-600">
+                      {(sale.serializedUnitSales || []).filter((unitSale) => unitSale.exchangeRequestId === record.id).map((unitSale) => (
+                        <li key={unitSale.id}>Replacement unit QR: {unitSale.inventoryUnit?.unitCode || unitSale.inventoryUnit?.id} · {unitSale.inventoryUnit?.inventorySku?.product?.name || "Product"} · {unitSale.inventoryUnit?.inventorySku?.size || "—"} / {unitSale.inventoryUnit?.inventorySku?.color || "—"}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+              <p className="mt-2 text-[10px] text-slate-600">
+                NCM return / replacement waybill {record.ncmReturnOrderId || "—"} / {record.ncmReplacementOrderId || "—"} · replacement delivered {dateText(record.replacementDeliveredAt)} · inspected {dateText(record.inspectedAt)}
+              </p>
+              <p className="mt-1 text-[10px] text-slate-600">
+                Net customer settlement {amountText(record.customerSettlementAmountOverride ?? (Number(record.priceDifference || 0) + Number(record.customerExchangeCharge || 0)))} · NCM COD {amountText(record.priceDifferenceCodAmount)} · NCM payment {record.ncmPaymentStatus || "—"}
+              </p>
+              {record.inspectionNotes && <p className="mt-1 text-[10px] text-slate-600">Inspection notes: {record.inspectionNotes}</p>}
+              {record.ncmSubmissionError && <p className="mt-1 text-[10px] text-rose-700">NCM submission issue: {record.ncmSubmissionError}</p>}
+              {cashEventHistory(record.distributorCashEvents)}
+              {workflowHistory(record.events, record.ncmStatusHistory, record.ncmAttempts)}
+            </article>
+          )) : <p className="text-[10px] text-slate-500">No exchange records linked to this sale.</p>}
+        </section>
+      </div>
+    )}
+    emptyMessage="No direct hub sales or phone orders are recorded for this distributor."
+  />
+);
+
 export const DistributorFulfillmentSection = ({ distributorId, token }) => (
   <RecordList
     endpoint={`${backendUrl}/api/order-assignment/admin/all`}
@@ -1750,7 +1965,7 @@ const DistributorCodRemittances = ({ distributorId, token }) => {
                       Transfer evidence (JPG/PNG)
                       <input
                         type="file"
-                        accept="image/jpeg,.jfif,image/png"
+                        accept="image/jpeg,.jfif,image/png,image/avif,.avif"
                         onChange={(event) => setPayoutFormByRequest((current) => ({
                           ...current,
                           [request.id]: { ...current[request.id], evidenceFile: event.target.files?.[0] || null },

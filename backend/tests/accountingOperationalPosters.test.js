@@ -1246,19 +1246,22 @@ test("new manufacturer production layers flow through distributor delivery into 
   const fulfillmentMovements = [];
   const balance = { id: "balance-1", locationId: "dist-location-1", quantityOnHand: 2, reservedQuantity: 2 };
   client.inventorySku = {
-    findUnique: async () => ({ id: "sku-1", isActive: true }),
+    findUnique: async () => ({ id: "sku-1", productId: "prod-new-mfg", isActive: true }),
   };
   client.inventoryBalance = {
     findMany: async ({ where }) => (where.location?.distributorId
       ? [{ ...balance }]
       : []),
-    updateMany: async () => {
-      balance.quantityOnHand = 0;
-      balance.reservedQuantity = 0;
+    upsert: async () => balance,
+    findUnique: async () => balance,
+    updateMany: async ({ data }) => {
+      if (data.quantityOnHand?.decrement) balance.quantityOnHand -= data.quantityOnHand.decrement;
+      if (data.reservedQuantity?.decrement) balance.reservedQuantity -= data.reservedQuantity.decrement;
       return { count: 1 };
     },
   };
   client.inventoryLedgerEntry = {
+    findUnique: async () => null,
     findMany: async ({ where }) => {
       if (where.referenceType === "ORDER") return [];
       return [
@@ -1297,10 +1300,22 @@ test("new manufacturer production layers flow through distributor delivery into 
       ];
     },
     create: async ({ data }) => {
-      fulfillmentMovements.push(data);
-      return data;
+      const entry = { id: `fulfillment-${fulfillmentMovements.length + 1}`, createdAt: new Date(), ...data };
+      fulfillmentMovements.push(entry);
+      return entry;
+    },
+    update: async ({ where, data }) => {
+      const entry = fulfillmentMovements.find((movement) => movement.id === where.id);
+      Object.assign(entry, data);
+      return entry;
     },
   };
+  client.inventoryLocation = {
+    findMany: async ({ where }) => where.id.in.map((id) => ({ id, kind: "DISTRIBUTOR" })),
+  };
+  client.inventoryUnit = { findMany: async () => [] };
+  client.inventoryUnitMovement = { createMany: async () => ({ count: 0 }) };
+  client.inventoryUnitSale = { createMany: async () => ({ count: 0 }) };
   client.product = {
     findUnique: async () => ({ id: "prod-new-mfg", variants: [] }),
     update: async ({ data }) => data,

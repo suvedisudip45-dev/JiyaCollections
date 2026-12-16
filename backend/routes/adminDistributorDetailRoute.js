@@ -15,6 +15,7 @@ import {
   getAdminDistributorGrowthRecommendations,
   evaluateAdminDistributorGrowth,
   reviewAdminDistributorGrowthRecommendation,
+  getAdminDistributorHubSales,
 } from "../controllers/adminDistributorDetailController.js";
 import {
   applyDistributorStockReturnDispositionController,
@@ -85,6 +86,7 @@ adminDistributorDetailRouter.use(authenticate, requireAdminRole);
 adminDistributorDetailRouter.get("/settlement-positions", authorize("finance:payables_read"), getAdminDistributorSettlementPositions);
 adminDistributorDetailRouter.get("/", authorize("distributor:admin_list"), listAdminDistributors);
 adminDistributorDetailRouter.get("/:id/profile", authorize("distributor:admin_detail"), getAdminDistributorProfile);
+adminDistributorDetailRouter.get("/:id/hub-sales", authorize("distributor:admin_detail"), getAdminDistributorHubSales);
 adminDistributorDetailRouter.get("/:id/growth/recommendations", authorize("distributor:admin_detail"), getAdminDistributorGrowthRecommendations);
 adminDistributorDetailRouter.post("/:id/growth/evaluate", authorize("distributor:admin_review"), evaluateAdminDistributorGrowth);
 adminDistributorDetailRouter.post("/:id/growth/recommendations/:recommendationId/review", authorize("distributor:admin_review"), reviewAdminDistributorGrowthRecommendation);

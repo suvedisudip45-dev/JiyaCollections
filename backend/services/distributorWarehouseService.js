@@ -139,6 +139,53 @@ export const normalizeCycleCountReview = (body = {}) => {
 export const resolveDistributorBarcode = async ({ tx, distributorId, code }) => {
   const scanCode = clean(code);
   if (!scanCode) throw fail("Barcode or QR code is required.");
+  const unit = await tx.inventoryUnit.findUnique({
+    where: { unitCode: scanCode },
+    include: {
+      inventorySku: {
+        include: {
+          product: { select: { id: true, name: true, image: true, price: true } },
+        },
+      },
+      currentLocation: { select: { id: true, distributorId: true, kind: true, inventoryOwner: true, isActive: true } },
+    },
+  });
+  if (unit) {
+    const sku = unit.inventorySku;
+    const location = unit.currentLocation;
+    const isAvailable = unit.status === "IN_STOCK"
+      && location?.distributorId === distributorId
+      && location.kind === "DISTRIBUTOR"
+      && location.inventoryOwner === "PLATFORM"
+      && location.isActive;
+    let availableQuantity = 0;
+    if (isAvailable) {
+      const balances = await tx.inventoryBalance.findMany({
+        where: {
+          inventorySkuId: sku.id,
+          location: { kind: "DISTRIBUTOR", inventoryOwner: "PLATFORM", distributorId, isActive: true },
+        },
+        select: { quantityOnHand: true, reservedQuantity: true },
+      });
+      availableQuantity = balances.reduce(
+        (total, balance) => total + Math.max(0, Number(balance.quantityOnHand) - Number(balance.reservedQuantity)),
+        0,
+      );
+    }
+    return {
+      inventoryUnitId: unit.id,
+      unitCode: unit.unitCode,
+      inventorySkuId: sku.id,
+      skuCode: sku.skuCode,
+      productId: sku.productId,
+      productName: sku.product.name,
+      image: sku.product.image,
+      price: sku.product.price,
+      size: sku.size,
+      color: sku.color,
+      availableQuantity,
+    };
+  }
   const sku = await tx.inventorySku.findFirst({
     where: {
       isActive: true,

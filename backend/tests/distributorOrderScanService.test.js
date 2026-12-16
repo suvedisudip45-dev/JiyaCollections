@@ -27,8 +27,12 @@ const makeTransaction = ({ quantity = 2 } = {}) => {
     skuCode: "SHIRT-L-BLUE",
   };
   const events = [];
+  const units = [];
+  const sales = [];
   return {
     events,
+    units,
+    sales,
     orderAssignment: {
       findFirst: async () => ({ id: "assignment-1", orderId: "order-1", status: "letter_ready" }),
     },
@@ -37,6 +41,8 @@ const makeTransaction = ({ quantity = 2 } = {}) => {
         id: "order-1",
         orderType: "WEBSITE",
         directOrderType: null,
+        userId: "customer-1",
+        address: { name: "Customer One", phone: "9800000000", email: "customer@example.com" },
         items: [{
           productId: "product-shirt",
           inventorySkuId: sku.id,
@@ -68,6 +74,21 @@ const makeTransaction = ({ quantity = 2 } = {}) => {
       findFirst: async ({ where }) => [sku, otherSku].find((item) => (
         item.isActive && (item.id === where.OR[0].id || item.skuCode === where.OR[1].skuCode)
       )) || null,
+    },
+    inventoryUnit: {
+      findUnique: async ({ where }) => units.find((unit) => unit.unitCode === where.unitCode) || null,
+    },
+    inventoryUnitSale: {
+      findFirst: async ({ where }) => sales.find((sale) =>
+        sale.inventoryUnitId === where.inventoryUnitId && sale.orderId === where.orderId
+      ) || null,
+      findMany: async ({ where }) => sales.filter((sale) => {
+        const unit = units.find((candidate) => candidate.id === sale.inventoryUnitId);
+        return sale.orderId === where.orderId && unit?.inventorySkuId === where.inventoryUnit.inventorySkuId;
+      }),
+    },
+    user: {
+      findUnique: async () => ({ name: "Customer One", email: "customer@example.com", phone: "9800000000" }),
     },
     warehouseScanEvent: {
       findMany: async ({ where }) => events.filter((event) => (
@@ -188,4 +209,40 @@ test("return inspection quantities and conditions must match order-bound scans",
       condition: "GOOD",
     }],
   }));
+});
+
+test("serialized return scans require the sold unit QR, prevent duplicate units, and expose its purchaser", async () => {
+  const tx = makeTransaction({ quantity: 1 });
+  tx.units.push({
+    id: "unit-1",
+    unitCode: "UNIT:product-shirt:unit-1",
+    inventorySkuId: "sku-small-red",
+    status: "SOLD",
+    currentLocation: null,
+    inventorySku: {
+      id: "sku-small-red",
+      skuCode: "SHIRT-S-RED",
+      productId: "product-shirt",
+      size: "S",
+      color: "Red",
+      product: { id: "product-shirt", name: "Shirt", image: [], price: 100 },
+    },
+  });
+  tx.sales.push({ inventoryUnitId: "unit-1", orderId: "order-1" });
+
+  await assert.rejects(
+    recordScan(tx, "return-sku-code", "SHIRT-S-RED", "CUSTOMER_RETURN", "GOOD"),
+    { code: "RETURN_UNIT_CODE_REQUIRED" },
+  );
+  const progress = await recordScan(tx, "return-unit-code", "UNIT:product-shirt:unit-1", "CUSTOMER_RETURN", "GOOD");
+  assert.equal(progress.scans[0].inventoryUnitId, "unit-1");
+  assert.deepEqual(progress.scans[0].purchaser, {
+    name: "Customer One",
+    phone: "9800000000",
+    email: "customer@example.com",
+  });
+  await assert.rejects(
+    recordScan(tx, "return-unit-duplicate", "UNIT:product-shirt:unit-1", "CUSTOMER_RETURN", "GOOD"),
+    { code: "ORDER_SCAN_UNIT_ALREADY_SCANNED" },
+  );
 });

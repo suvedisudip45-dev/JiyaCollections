@@ -46,14 +46,23 @@ export const buildManufacturerProductionQrLabels = ({
         code: "PRODUCTION_QR_SKU_MISSING",
       });
     }
-    return [{
+    const baseLabel = {
       inventorySkuId: sku.id,
       skuCode: sku.skuCode || null,
       productId,
       productName,
       size: line.size,
       color: line.color,
-      quantity: goodQuantity,
-    }];
+    };
+    const unitCodes = Array.isArray(sku.unitCodes) ? sku.unitCodes : [];
+    if (unitCodes.length && unitCodes.length !== goodQuantity) {
+      throw Object.assign(new Error(`Serialized unit labels do not match accepted stock for ${line.size} / ${line.color}.`), {
+        statusCode: 409,
+        code: "PRODUCTION_QR_UNIT_COUNT_MISMATCH",
+      });
+    }
+    return unitCodes.length
+      ? unitCodes.map((unitCode) => ({ ...baseLabel, unitCode, quantity: 1 }))
+      : [{ ...baseLabel, quantity: goodQuantity }];
   });
 };

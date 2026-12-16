@@ -1,6 +1,6 @@
 /* eslint-disable react/prop-types */
 /* eslint-disable no-unused-vars */
-import React, { useState, useEffect, useRef } from "react";
+import React, { useCallback, useState, useEffect, useRef } from "react";
 import { assets } from "../assets/assets";
 import axios from "axios";
 import { backendUrl } from "../App";
@@ -73,6 +73,7 @@ const Add = ({ token }) => {
   const [customSubCategory, setCustomSubCategory] = useState("");
   const [isAddingNewCategory, setIsAddingNewCategory] = useState(false);
   const [isCustomSubCategory, setIsCustomSubCategory] = useState(false);
+  const isCustomSubCategoryRef = useRef(false);
 
   const [categoriesList, setCategoriesList] = useState([]);
   const [subCategoriesList, setSubCategoriesList] = useState([]);
@@ -86,7 +87,12 @@ const Add = ({ token }) => {
     Object.values(galleryPreviewUrls.current).forEach((url) => URL.revokeObjectURL(url));
   }, []);
 
-  const fetchOptions = async () => {
+  const setCustomSubCategoryMode = (isCustom) => {
+    isCustomSubCategoryRef.current = isCustom;
+    setIsCustomSubCategory(isCustom);
+  };
+
+  const fetchOptions = useCallback(async () => {
     try {
       const [catRes, subRes, colRes] = await Promise.all([
         axios.get(backendUrl + "/api/category/list"),
@@ -99,7 +105,7 @@ const Add = ({ token }) => {
       }
       if (subRes.data.success && subRes.data.subCategories.length > 0) {
         setSubCategoriesList(subRes.data.subCategories);
-        if (!isCustomSubCategory) {
+        if (!isCustomSubCategoryRef.current) {
           setSubCategory(subRes.data.subCategories[0].name);
         }
       }
@@ -109,11 +115,11 @@ const Add = ({ token }) => {
     } catch (err) {
       console.log(err);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchOptions();
-  }, []);
+  }, [fetchOptions]);
 
   useEffect(() => {
     let active = true;
@@ -431,7 +437,7 @@ const Add = ({ token }) => {
         setCustomCategory("");
         setCustomSubCategory("");
         setIsAddingNewCategory(false);
-        setIsCustomSubCategory(false);
+        setCustomSubCategoryMode(false);
         fetchOptions();
       } else {
         toast.error(response.data.message);
@@ -528,7 +534,7 @@ const Add = ({ token }) => {
                     }}
                     type="file"
                     id={id}
-                    accept="image/jpeg,.jfif,image/png,image/webp"
+                    accept="image/jpeg,.jfif,image/png,image/webp,image/avif,.avif"
                     hidden
                   />
                   {img && (
@@ -713,9 +719,9 @@ const Add = ({ token }) => {
               value={isCustomSubCategory ? "ADD_NEW" : subCategory}
               onChange={(e) => {
                 if (e.target.value === "ADD_NEW") {
-                  setIsCustomSubCategory(true);
+                  setCustomSubCategoryMode(true);
                 } else {
-                  setIsCustomSubCategory(false);
+                  setCustomSubCategoryMode(false);
                   setSubCategory(e.target.value);
                 }
               }}
@@ -956,7 +962,7 @@ const Add = ({ token }) => {
               <label className="block text-[11px] font-bold text-slate-600 mb-1">Color Photo</label>
               <input
                 type="file"
-                accept="image/jpeg,.jfif,image/png,image/webp"
+                accept="image/jpeg,.jfif,image/png,image/webp,image/avif,.avif"
                 onChange={(e) => setVariantImageFile(e.target.files[0] || null)}
                 className="w-full text-[10px] text-slate-500 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-[10px] file:font-bold file:bg-slate-900 file:text-white cursor-pointer"
               />

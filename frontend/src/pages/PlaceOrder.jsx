@@ -594,7 +594,7 @@ const PlaceOrder = () => {
     if (name === "street") {
       setFormData((data) => ({
         ...data,
-        street: sanitizeInput(value, { stripAllHtml: true }).slice(0, 255),
+        street: sanitizeInput(value, { stripAllHtml: true, trim: false }).slice(0, 255),
       }));
       return;
     }

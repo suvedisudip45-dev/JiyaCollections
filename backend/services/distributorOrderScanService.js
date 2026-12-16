@@ -114,6 +114,7 @@ const getScanContext = async ({ tx, distributorId, contextType, contextId, forMu
       contextId: id,
       referenceType: type,
       referenceId: id,
+      orderId: request.orderId,
       operation: "RECEIVE",
       conditionRequired: true,
       items: parseArray(request.items),
@@ -124,6 +125,7 @@ const getScanContext = async ({ tx, distributorId, contextType, contextId, forMu
     where: { id, distributorId, deliveryRoute: { in: ["DISTRIBUTOR", "NCM"] } },
     select: {
       id: true,
+      orderId: true,
       status: true,
       deliveryRoute: true,
       items: true,
@@ -149,6 +151,7 @@ const getScanContext = async ({ tx, distributorId, contextType, contextId, forMu
       contextId: id,
       referenceType: type,
       referenceId: id,
+      orderId: request.orderId,
       operation: "RECEIVE",
       conditionRequired: true,
       items: parseArray(request.items),
@@ -179,6 +182,7 @@ const getScanContext = async ({ tx, distributorId, contextType, contextId, forMu
     contextId: id,
     referenceType: type,
     referenceId: id,
+    orderId: request.orderId,
     operation: "PACK",
     conditionRequired: false,
     items: replacementItems.length ? replacementItems : parseArray(request.items),
@@ -253,6 +257,7 @@ const getEvents = (tx, context, distributorId) => tx.warehouseScanEvent.findMany
   select: {
     id: true,
     inventorySkuId: true,
+    inventoryUnitId: true,
     operation: true,
     quantity: true,
     matched: true,
@@ -271,7 +276,9 @@ const buildProgress = ({ context, expectedItems, events }) => {
     .map((event) => ({
       id: event.id,
       inventorySkuId: event.inventorySkuId,
+      inventoryUnitId: event.inventoryUnitId || null,
       condition: parseObject(event.details).condition || null,
+      purchaser: parseObject(event.details).purchaser || null,
       createdAt: event.createdAt,
     }));
   const countBySku = new Map();
@@ -307,6 +314,34 @@ const buildProgress = ({ context, expectedItems, events }) => {
 const getProgressInTransaction = async ({ tx, distributorId, context, expectedItems }) => {
   const events = await getEvents(tx, context, distributorId);
   return buildProgress({ context, expectedItems, events });
+};
+
+const getPurchaserForOrder = async (tx, orderId) => {
+  const order = await tx.order.findUnique({
+    where: { id: orderId },
+    select: { address: true, userId: true },
+  });
+  if (!order) throw fail("The original order for this product unit could not be found.", "ORDER_SCAN_ORDER_NOT_FOUND", 404);
+  const address = parseObject(order.address);
+  const profile = order.userId
+    ? await tx.user.findUnique({
+        where: { id: order.userId },
+        select: { name: true, email: true, phone: true, firstName: true, lastName: true },
+      })
+    : null;
+  const name = String(
+    address.name ||
+    address.fullName ||
+    [address.firstName, address.lastName].filter(Boolean).join(" ") ||
+    [profile?.firstName, profile?.lastName].filter(Boolean).join(" ") ||
+    profile?.name ||
+    "",
+  ).trim();
+  return {
+    name: name || null,
+    phone: String(address.phone || address.mobile || profile?.phone || "").trim() || null,
+    email: String(address.email || profile?.email || "").trim() || null,
+  };
 };
 
 export const getDistributorOrderScanProgress = async ({ tx, distributorId, contextType, contextId }) => {
@@ -373,6 +408,35 @@ export const recordDistributorOrderScan = async ({
     const idempotency = String(idempotencyKey || randomUUID()).trim();
     if (idempotency.length > 191) throw fail("Scan idempotency key cannot exceed 191 characters.", "INVALID_ORDER_SCAN_KEY", 400);
     const sku = await resolveDistributorBarcode({ tx, distributorId, code });
+    let purchaser = null;
+    if (context.conditionRequired && sku.inventoryUnitId) {
+      const sale = await tx.inventoryUnitSale.findFirst({
+        where: { inventoryUnitId: sku.inventoryUnitId, orderId: context.orderId },
+        select: { id: true },
+      });
+      if (!sale) {
+        throw fail("This product unit is not recorded as sold in the original order.", "RETURN_UNIT_ORDER_MISMATCH", 409);
+      }
+      purchaser = await getPurchaserForOrder(tx, context.orderId);
+    } else if (context.conditionRequired) {
+      const serializedSales = await tx.inventoryUnitSale.findMany({
+        where: {
+          orderId: context.orderId,
+          inventoryUnit: { inventorySkuId: sku.inventorySkuId },
+        },
+        select: { inventoryUnitId: true },
+      });
+      const serializedUnitIds = new Set(serializedSales.map((sale) => sale.inventoryUnitId));
+      if (serializedUnitIds.size) {
+        const progress = await getProgressInTransaction({ tx, distributorId, context, expectedItems });
+        const scannedSerializedCount = progress.scans.filter((scan) =>
+          scan.inventorySkuId === sku.inventorySkuId && scan.inventoryUnitId
+        ).length;
+        if (scannedSerializedCount < serializedUnitIds.size) {
+          throw fail("Scan the unique unit QR code for each serialized product being returned.", "RETURN_UNIT_CODE_REQUIRED", 409);
+        }
+      }
+    }
     const expectedItem = expectedBySku.get(sku.inventorySkuId);
     if (!expectedItem) {
       throw fail(
@@ -401,6 +465,12 @@ export const recordDistributorOrderScan = async ({
       if (!replayMatches) throw fail("This scan key was already used for different scan details.", "ORDER_SCAN_IDEMPOTENCY_CONFLICT", 409);
     } else {
       const progress = await getProgressInTransaction({ tx, distributorId, context, expectedItems });
+      if (
+        sku.inventoryUnitId &&
+        progress.scans.some((scan) => scan.inventoryUnitId === sku.inventoryUnitId)
+      ) {
+        throw fail("This exact product unit has already been scanned for this request.", "ORDER_SCAN_UNIT_ALREADY_SCANNED", 409);
+      }
       const scanned = progress.lines.find((item) => item.inventorySkuId === sku.inventorySkuId)?.scannedQuantity || 0;
       if (scanned >= expectedItem.expectedQuantity) {
         throw fail("All approved units of this SKU have already been scanned.", "ORDER_SCAN_QUANTITY_COMPLETE", 409);
@@ -409,6 +479,7 @@ export const recordDistributorOrderScan = async ({
         data: {
           distributorId,
           inventorySkuId: sku.inventorySkuId,
+          inventoryUnitId: sku.inventoryUnitId || null,
           scanCode: code,
           operation: context.operation,
           referenceType: context.referenceType,
@@ -420,6 +491,7 @@ export const recordDistributorOrderScan = async ({
           details: {
             contextType: context.contextType,
             ...(normalizedCondition ? { condition: normalizedCondition } : {}),
+            ...(purchaser ? { purchaser } : {}),
           },
         },
       });
@@ -482,3 +554,22 @@ export const assertDistributorOrderScansComplete = async ({
   }
   return progress;
 };
+
+export const includeScannedUnitIds = (progress, items) => items.map((item) => {
+  const productId = String(item.productId || item._id || item.id || "").trim();
+  const line = progress.lines.find((candidate) =>
+    candidate.productId === productId &&
+    normalize(candidate.size) === normalize(item.size) &&
+    normalize(candidate.color) === normalize(item.color)
+  );
+  if (!line) return item;
+  const condition = String(item.condition || "").trim().toUpperCase();
+  const inventoryUnitIds = progress.scans
+    .filter((scan) =>
+      scan.inventorySkuId === line.inventorySkuId &&
+      String(scan.condition || "").toUpperCase() === condition &&
+      scan.inventoryUnitId
+    )
+    .map((scan) => scan.inventoryUnitId);
+  return inventoryUnitIds.length ? { ...item, inventoryUnitIds } : item;
+});
