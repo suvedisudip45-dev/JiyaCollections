@@ -251,6 +251,18 @@ app.get("/health/live", livenessHandler);
 app.get("/health/ready", createReadinessHandler());
 app.get("/health/uptime", createUptimeHandler());
 app.get("/api/health/uptime", createUptimeHandler());
+app.get("/api/health/uptime/database", createUptimeHandler({
+  checkName: "database_context",
+  check: (database) => database.$queryRaw`SELECT DATABASE()`,
+}));
+app.get("/api/health/uptime/products", createUptimeHandler({
+  checkName: "products",
+  check: (database) => database.product.findFirst({ select: { id: true } }),
+}));
+app.get("/api/health/uptime/inventory", createUptimeHandler({
+  checkName: "inventory_skus",
+  check: (database) => database.inventorySku.findFirst({ select: { id: true } }),
+}));
 
 //  Api Endpoints
 app.use("/api/auth", authRouter);

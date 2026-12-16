@@ -135,3 +135,32 @@ test("uptime probe returns 503 and logs safely when the database is unavailable"
   assert.equal(warnings[0][1].errorCode, "DB_DOWN");
   assert.equal(JSON.stringify(warnings).includes("details"), false);
 });
+
+test("uptime probe can run a lightweight table-specific database check", async () => {
+  let selectedColumns;
+  const response = makeResponse();
+  const handler = createUptimeHandler({
+    checkName: "products",
+    check: async (database) => {
+      await database.product.findFirst({ select: { id: true } });
+    },
+    database: {
+      product: {
+        findFirst: async (query) => {
+          selectedColumns = query.select;
+          return null;
+        },
+      },
+    },
+  });
+
+  await handler({}, response);
+
+  assert.deepEqual(selectedColumns, { id: true });
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(response.body, {
+    success: true,
+    status: "ok",
+    dependencies: { products: "ok" },
+  });
+});

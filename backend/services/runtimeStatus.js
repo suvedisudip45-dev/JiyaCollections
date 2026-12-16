@@ -57,23 +57,26 @@ export const createReadinessHandler = ({
 export const createUptimeHandler = ({
   database = prisma,
   log = logger,
+  checkName = "database",
+  check = (client) => client.$queryRaw`SELECT 1`,
 } = {}) => async (_req, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {
-    await database.$queryRaw`SELECT 1`;
+    await check(database);
     return res.status(200).json({
       success: true,
       status: "ok",
-      dependencies: { database: "ok" },
+      dependencies: { [checkName]: "ok" },
     });
   } catch (error) {
-    log.warn("Uptime database check failed.", {
+    log.warn("Uptime dependency check failed.", {
+      checkName,
       errorCode: error?.code || error?.name || "DATABASE_UNAVAILABLE",
     });
     return res.status(503).json({
       success: false,
       status: "unavailable",
-      dependencies: { database: "unavailable" },
+      dependencies: { [checkName]: "unavailable" },
     });
   }
 };
