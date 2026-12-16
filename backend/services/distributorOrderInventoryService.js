@@ -1,3 +1,4 @@
+import { applyInventoryMovement } from "./inventoryLedgerService.js";
 import { syncProductStock } from "./stockSyncService.js";
 
 const normalizeSkuKey = (value) => String(value || "Standard").trim().replace(/\s+/g, " ").toLowerCase();
@@ -64,15 +65,25 @@ export const consumeDistributorOrderInventory = async ({
     const sizeKey = normalizeSkuKey(item.size);
     const colorKey = normalizeSkuKey(item.color);
     const key = JSON.stringify([productId, sizeKey, colorKey]);
+    const inventoryUnitIds = Array.isArray(item.inventoryUnitIds) ? item.inventoryUnitIds : [];
     const current = quantities.get(key);
-    if (current) current.quantity += quantity;
-    else quantities.set(key, { productId, sizeKey, colorKey, quantity });
+    if (current) {
+      current.quantity += quantity;
+      current.inventoryUnitIds.push(...inventoryUnitIds);
+    } else {
+      quantities.set(key, { productId, sizeKey, colorKey, quantity, inventoryUnitIds: [...inventoryUnitIds] });
+    }
+  }
+
+  const allSerializedUnitIds = [...quantities.values()].flatMap((line) => line.inventoryUnitIds);
+  if (new Set(allSerializedUnitIds).size !== allSerializedUnitIds.length) {
+    throw new Error("A serialized product unit cannot appear more than once in an order.");
   }
 
   const affectedProductIds = new Set();
   const allocationsBySku = new Map();
   const movementReferenceType = directSale ? "DIRECT_DISTRIBUTOR_ORDER" : "ORDER";
-  for (const { productId, sizeKey, colorKey, quantity } of quantities.values()) {
+  for (const { productId, sizeKey, colorKey, quantity, inventoryUnitIds } of quantities.values()) {
     const itemSkuKey = skuKeyFor(productId, sizeKey, colorKey);
     const sku = await tx.inventorySku.findUnique({
       where: { productId_sizeKey_colorKey: { productId, sizeKey, colorKey } },
@@ -116,6 +127,10 @@ export const consumeDistributorOrderInventory = async ({
       if (previouslyConsumed !== quantity) {
         throw new Error("Existing fulfillment movements do not match the order quantity.");
       }
+      const previouslySerializedUnitIds = new Set(priorMovements.flatMap((movement) => movement.serializedUnitIds || []));
+      if (inventoryUnitIds.some((unitId) => !previouslySerializedUnitIds.has(unitId))) {
+        throw new Error("Existing fulfillment movements do not match the serialized units in the order.");
+      }
       allocationsBySku.set(itemSkuKey, priorMovements.flatMap((movement) =>
         movement.productionCostLayerId && movement.productionCostLayer
           ? [{
@@ -148,6 +163,26 @@ export const consumeDistributorOrderInventory = async ({
       },
       orderBy: { locationId: "asc" },
     });
+    const selectedUnits = inventoryUnitIds.length
+      ? await tx.inventoryUnit.findMany({
+          where: {
+            id: { in: inventoryUnitIds },
+            inventorySkuId: sku.id,
+            currentLocationId: { in: balances.map((balance) => balance.locationId) },
+            status: "IN_STOCK",
+          },
+          select: { id: true, currentLocationId: true },
+        })
+      : [];
+    if (selectedUnits.length !== inventoryUnitIds.length) {
+      throw new Error("One or more scanned product units are no longer available in this distributor's stock.");
+    }
+    const selectedUnitIdsByLocation = new Map();
+    for (const unit of selectedUnits) {
+      const unitIds = selectedUnitIdsByLocation.get(unit.currentLocationId) || [];
+      unitIds.push(unit.id);
+      selectedUnitIdsByLocation.set(unit.currentLocationId, unitIds);
+    }
     let remaining = quantity;
     const costAllocations = [];
     for (const balance of balances) {
@@ -166,19 +201,18 @@ export const consumeDistributorOrderInventory = async ({
           ? "Available distributor stock is below the direct sale quantity."
           : "Reserved distributor stock is below the order quantity.");
       }
-      const updated = await tx.inventoryBalance.updateMany({
-        where: {
-          id: balance.id,
-          quantityOnHand: balance.quantityOnHand,
-          reservedQuantity: balance.reservedQuantity,
-        },
-        data: {
-          quantityOnHand: { decrement: consumeQuantity },
-          ...(directSale ? {} : { reservedQuantity: { decrement: consumeQuantity } }),
-        },
-      });
-      if (updated.count !== 1) {
-        throw new Error("Distributor stock changed during order fulfillment. Retry the delivery update.");
+      if (!directSale) {
+        const updated = await tx.inventoryBalance.updateMany({
+          where: {
+            id: balance.id,
+            quantityOnHand: balance.quantityOnHand,
+            reservedQuantity: balance.reservedQuantity,
+          },
+          data: { reservedQuantity: { decrement: consumeQuantity } },
+        });
+        if (updated.count !== 1) {
+          throw new Error("Distributor stock changed during order fulfillment. Retry the delivery update.");
+        }
       }
       const costMovements = await tx.inventoryLedgerEntry.findMany({
         where: {
@@ -253,8 +287,9 @@ export const consumeDistributorOrderInventory = async ({
         fulfillmentMovements.push({ quantity: costedRemaining, productionCostLayerId: null, layer: null });
       }
       for (const movement of fulfillmentMovements) {
-        await tx.inventoryLedgerEntry.create({
-          data: {
+        const unitIdsForMovement = (selectedUnitIdsByLocation.get(balance.locationId) || [])
+          .splice(0, movement.quantity);
+        await applyInventoryMovement(tx, {
             inventorySkuId: sku.id,
             sourceLocationId: balance.locationId,
             destinationLocationId: null,
@@ -264,6 +299,7 @@ export const consumeDistributorOrderInventory = async ({
             referenceType: movementReferenceType,
             referenceId: orderId,
             productionCostLayerId: movement.productionCostLayerId,
+            inventoryUnitIds: unitIdsForMovement,
             idempotencyKey: movement.productionCostLayerId
               ? `${idempotencyKey}:${movement.productionCostLayerId}`
               : `${idempotencyKey}:uncosted`,
@@ -272,7 +308,6 @@ export const consumeDistributorOrderInventory = async ({
             reason: directSale
               ? `Distributor direct hub sale for Order ${orderId}`
               : `Distributor fulfillment for Order ${orderId}`,
-          },
         });
       }
       remaining -= consumeQuantity;
@@ -281,6 +316,9 @@ export const consumeDistributorOrderInventory = async ({
       throw new Error(directSale
         ? `Available distributor stock is insufficient for product ${productId}.`
         : `Distributor reservation is insufficient for product ${productId}.`);
+    }
+    if ([...selectedUnitIdsByLocation.values()].some((unitIds) => unitIds.length)) {
+      throw new Error("The scanned product units do not match the quantities being fulfilled.");
     }
     allocationsBySku.set(itemSkuKey, costAllocations);
     affectedProductIds.add(productId);

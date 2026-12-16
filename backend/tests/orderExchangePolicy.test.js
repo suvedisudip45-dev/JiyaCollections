@@ -895,16 +895,24 @@ test("new NCM exchange stock is consumed when the replacement enters carrier cus
       }),
     },
     inventoryBalance: {
+      upsert: async () => ({ id: "balance-1", locationId: "distributor-location-1", inventorySkuId: "replacement-sku-1", quantityOnHand: 2, reservedQuantity: 1 }),
       findUnique: async () => ({ id: "balance-1", quantityOnHand: 2, reservedQuantity: 1 }),
       updateMany: async () => ({ count: 1 }),
       findMany: async () => [],
     },
+    inventoryLocation: {
+      findMany: async ({ where }) => where.id.in.map((id) => ({ id, kind: "DISTRIBUTOR" })),
+    },
     inventoryLedgerEntry: {
+      findUnique: async () => null,
       create: async ({ data }) => {
         movements.push(data);
         return data;
       },
     },
+    inventoryUnit: { findMany: async () => [] },
+    inventoryUnitMovement: { createMany: async () => ({ count: 0 }) },
+    inventoryUnitSale: { createMany: async () => ({ count: 0 }) },
     product: {
       findUnique: async () => ({ id: "product-1", variants: [], stockQuantity: 2 }),
       update: async ({ data }) => ({ id: "product-1", ...data }),

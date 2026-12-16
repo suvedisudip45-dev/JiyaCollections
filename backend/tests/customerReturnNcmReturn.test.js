@@ -926,6 +926,8 @@ test("distributor NCM return inspection splits good and damaged units into the c
         return data;
       },
     },
+    inventoryUnit: { findMany: async () => [] },
+    inventoryUnitMovement: { createMany: async () => ({ count: 0 }) },
     inventoryDiscrepancy: {
       create: async ({ data }) => {
         discrepancies.push(data);

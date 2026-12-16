@@ -18,12 +18,10 @@ import {
   X,
   PackageCheck,
   CreditCard,
-  Layers,
   Camera,
 } from "lucide-react";
 import { useManufacturer } from "../context/ManufacturerContext";
 import Pagination from "../components/Pagination";
-import ApparelMatrixGrid from "../components/ApparelMatrixGrid";
 
 const QRCodeScannerModal = React.lazy(() => import("../components/QRCodeScannerModal"));
 
@@ -41,7 +39,6 @@ const getKathmanduDateKey = () => {
 const DirectOrders = () => {
   const { token, backendUrl, currency, distributor, storefrontBranding } = useManufacturer();
   const [directOrders, setDirectOrders] = useState([]);
-  const [inventory, setInventory] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
   const [filterType, setFilterType] = useState("all");
@@ -74,11 +71,9 @@ const DirectOrders = () => {
   // Cart / Line Items in Direct Order Form
   const [cartItems, setCartItems] = useState([]);
   const cartItemsRef = useRef([]);
-  const [selectedProductId, setSelectedProductId] = useState("");
-  const [selectedVariantIdx, setSelectedVariantIdx] = useState(0);
-  const [itemQty, setItemQty] = useState(1);
   const [barcodeCode, setBarcodeCode] = useState("");
   const [qrScannerOpen, setQrScannerOpen] = useState(false);
+  const [qrScanTargetSkuId, setQrScanTargetSkuId] = useState("");
 
   const updateCartItems = (updater) => {
     const next = typeof updater === "function" ? updater(cartItemsRef.current) : updater;
@@ -91,11 +86,8 @@ const DirectOrders = () => {
     setLoading(true);
     try {
       const date = getKathmanduDateKey();
-      const [ordersRes, invRes, summaryRes] = await Promise.all([
+      const [ordersRes, summaryRes] = await Promise.all([
         axios.get(`${backendUrl}/api/distributor/orders/direct?page=${page}&limit=10`, {
-          headers: { token },
-        }),
-        axios.get(`${backendUrl}/api/distributor/inventory?page=1&limit=100`, {
           headers: { token },
         }),
         axios.get(`${backendUrl}/api/distributor/orders/direct/daily-summary?date=${date}`, {
@@ -106,37 +98,6 @@ const DirectOrders = () => {
       if (ordersRes.data.success) {
         setDirectOrders(ordersRes.data.orders || []);
         setPagination(ordersRes.data.pagination || null);
-      }
-      if (invRes.data.success) {
-        const inventoryRows = [...(invRes.data.inventory || [])];
-        const pageCount = Number(invRes.data.pagination?.totalPages || 1);
-        if (pageCount > 1) {
-          const remainingPages = await Promise.all(
-            Array.from({ length: pageCount - 1 }, (_, index) =>
-              axios.get(`${backendUrl}/api/distributor/inventory?page=${index + 2}&limit=100`, { headers: { token } })
-            )
-          );
-          remainingPages.forEach((response) => inventoryRows.push(...(response.data.inventory || [])));
-        }
-        const productsById = new Map();
-        inventoryRows.forEach((row) => {
-          if (!productsById.has(row.productId)) {
-            productsById.set(row.productId, {
-              productId: row.productId,
-              productName: row.productName,
-              product: row.product,
-              variantsStock: [],
-            });
-          }
-          productsById.get(row.productId).variantsStock.push({
-            inventorySkuId: row.inventorySkuId,
-            size: row.size,
-            color: row.color,
-            quantity: row.quantity,
-            reservedQty: row.reservedQty,
-          });
-        });
-        setInventory([...productsById.values()]);
       }
       if (summaryRes.data.success) setDailySummary(summaryRes.data);
     } catch (err) {
@@ -157,32 +118,14 @@ const DirectOrders = () => {
     if (nextType === "HUB_VISIT" && paymentMethod === "COD") setPaymentMethod("CASH");
   };
 
-  const selectedProduct = inventory.find((i) => i.productId === selectedProductId);
-  const selectedProductVariants = selectedProduct?.variantsStock || [];
-  const currentVariant = selectedProductVariants[selectedVariantIdx] || selectedProductVariants[0];
-
   const handleBarcodeLookup = async (event) => {
     event.preventDefault();
     const code = barcodeCode.trim();
     if (!code) {
-      toast.error("Enter or scan a barcode or QR code.");
+      toast.error("Enter or scan a SKU code, barcode, or QR code.");
       return;
     }
-    try {
-      const response = await axios.get(
-        `${backendUrl}/api/distributor/inventory/barcode/${encodeURIComponent(code)}`,
-        { headers: { token } },
-      );
-      const sku = response.data.sku;
-      setSelectedProductId(sku.productId);
-      setBarcodeCode("");
-      const matched = inventory.find((item) => item.productId === sku.productId)?.variantsStock || [];
-      const matchedIndex = matched.findIndex((variant) => variant.inventorySkuId === sku.inventorySkuId);
-      setSelectedVariantIdx(Math.max(0, matchedIndex));
-      toast.success(`Matched ${sku.productName} — ${sku.size} / ${sku.color}.`);
-    } catch (error) {
-      toast.error(error.response?.data?.message || "Barcode or QR code did not match hub stock.");
-    }
+    if (await handleScannedSaleCode(code)) setBarcodeCode("");
   };
 
   const handleScannedSaleCode = async (code) => {
@@ -195,13 +138,35 @@ const DirectOrders = () => {
       const available = Number(sku.availableQuantity || 0);
       if (available < 1) {
         toast.warning(`${sku.productName} (${sku.size} / ${sku.color}) is not available in hub stock.`);
-        return;
+        return false;
       }
       const current = cartItemsRef.current;
       const existingIndex = current.findIndex((item) => item.inventorySkuId === sku.inventorySkuId);
+      const inventoryUnitId = sku.inventoryUnitId || null;
+      if (qrScanTargetSkuId && sku.inventorySkuId !== qrScanTargetSkuId) {
+        toast.warning("Scan or enter a code for the selected product variant to increase its quantity.");
+        return false;
+      }
+      if (
+        qrScanTargetSkuId &&
+        existingIndex >= 0 &&
+        current[existingIndex].inventoryUnitIds?.length &&
+        !inventoryUnitId
+      ) {
+        toast.warning("Enter or scan the unique unit QR code to increase this serialized item's quantity.");
+        return false;
+      }
+      if (
+        existingIndex >= 0 &&
+        inventoryUnitId &&
+        (current[existingIndex].inventoryUnitIds || []).includes(inventoryUnitId)
+      ) {
+        toast.warning(`${sku.productName} (${sku.size} / ${sku.color}) is already in the bill.`);
+        return false;
+      }
       if (existingIndex >= 0 && Number(current[existingIndex].quantity) >= available) {
         toast.warning(`No more ${sku.productName} (${sku.size} / ${sku.color}) is available in hub stock.`);
-        return;
+        return false;
       }
       if (existingIndex >= 0) {
         const nextQuantity = Number(current[existingIndex].quantity) + 1;
@@ -209,6 +174,9 @@ const DirectOrders = () => {
         next[existingIndex] = {
           ...next[existingIndex],
           quantity: nextQuantity,
+          ...(inventoryUnitId
+            ? { inventoryUnitIds: [...(next[existingIndex].inventoryUnitIds || []), inventoryUnitId] }
+            : {}),
           lineTotal: nextQuantity * Number(next[existingIndex].price || 0),
           maxAvailable: available,
         };
@@ -223,125 +191,56 @@ const DirectOrders = () => {
           color: sku.color,
           price: Number(sku.price || 0),
           quantity: 1,
+          ...(inventoryUnitId ? { inventoryUnitIds: [inventoryUnitId] } : {}),
           lineTotal: Number(sku.price || 0),
           maxAvailable: available,
         }]);
       }
+      setQrScanTargetSkuId("");
       toast.success(`Added ${sku.productName} (${sku.size} / ${sku.color}) to the bill.`);
+      return true;
     } catch (error) {
       toast.error(error.response?.data?.message || "QR code does not match an active SKU in hub stock.");
+      return false;
     }
-  };
-
-  const applyMatrixQuantities = (matrixLines) => {
-    if (!matrixLines.length) {
-      toast.error("Enter at least one available size/color quantity.");
-      return;
-    }
-    updateCartItems((current) => {
-      const next = [...current];
-      for (const line of matrixLines) {
-        const existingIndex = next.findIndex((item) =>
-          item.productId === line.productId &&
-          item.size === line.size &&
-          item.color === line.color
-        );
-        const product = inventory.find((item) => item.productId === line.productId);
-        const unitPrice = product?.product?.price || 0;
-        const availableVariant = product?.variantsStock?.find((variant) =>
-          variant.inventorySkuId === line.inventorySkuId
-        );
-        const available = Math.max(0, (availableVariant?.quantity || 0) - (availableVariant?.reservedQty || 0));
-        if (existingIndex >= 0) {
-          const combined = Number(next[existingIndex].quantity) + line.quantity;
-          if (combined > available) continue;
-          next[existingIndex].quantity = combined;
-          next[existingIndex].lineTotal = combined * unitPrice;
-        } else if (line.quantity <= available) {
-          next.push({
-            productId: line.productId,
-            inventorySkuId: line.inventorySkuId,
-            name: product?.product?.name || product?.productName || "Product",
-            image: product?.product?.image || product?.image,
-            size: line.size,
-            color: line.color,
-            price: unitPrice,
-            quantity: line.quantity,
-            lineTotal: line.quantity * unitPrice,
-            maxAvailable: available,
-          });
-        }
-      }
-      return next;
-    });
-  };
-
-  const handleAddToCart = () => {
-    if (!selectedProduct) {
-      toast.error("Please select a garment");
-      return;
-    }
-
-    if (!currentVariant) {
-      toast.error("No variants available for this garment");
-      return;
-    }
-
-    const available = Math.max(0, (currentVariant.quantity || 0) - (currentVariant.reservedQty || 0));
-    const qtyNum = parseInt(itemQty, 10) || 1;
-
-    if (qtyNum <= 0) {
-      toast.error("Quantity must be at least 1");
-      return;
-    }
-
-    // Check if already in cart
-    const existingIdx = cartItems.findIndex(
-      (c) =>
-        c.productId === selectedProduct.productId &&
-        c.size === currentVariant.size &&
-        c.color === currentVariant.color
-    );
-
-    const existingQty = existingIdx >= 0 ? cartItems[existingIdx].quantity : 0;
-    if (existingQty + qtyNum > available) {
-      toast.error(
-        `Exceeds available hub stock! Only ${available} units available in ${currentVariant.size} / ${currentVariant.color}.`
-      );
-      return;
-    }
-
-    const unitPrice = selectedProduct.product?.price || 0;
-
-    if (existingIdx >= 0) {
-      const updated = [...cartItems];
-      updated[existingIdx].quantity += qtyNum;
-      updated[existingIdx].lineTotal = updated[existingIdx].quantity * unitPrice;
-      updateCartItems(updated);
-    } else {
-      updateCartItems([
-        ...cartItems,
-        {
-          productId: selectedProduct.productId,
-          inventorySkuId: currentVariant.inventorySkuId,
-          name: selectedProduct.product?.name || selectedProduct.productName,
-          image: selectedProduct.product?.image || selectedProduct.image,
-          size: currentVariant.size,
-          color: currentVariant.color,
-          price: unitPrice,
-          quantity: qtyNum,
-          lineTotal: unitPrice * qtyNum,
-          maxAvailable: available,
-        },
-      ]);
-    }
-
-    setItemQty(1);
-    toast.success(`Added ${selectedProduct.product?.name} (${currentVariant.size}) to bill`);
   };
 
   const handleRemoveCartItem = (index) => {
-    updateCartItems(cartItems.filter((_, i) => i !== index));
+    if (cartItemsRef.current[index]?.inventorySkuId === qrScanTargetSkuId) {
+      setQrScanTargetSkuId("");
+    }
+    updateCartItems((current) => current.filter((_, i) => i !== index));
+  };
+
+  const handleAdjustCartQuantity = (index, adjustment) => {
+    const current = cartItemsRef.current;
+    const item = current[index];
+    if (!item) return;
+
+    if (adjustment > 0 && item.inventoryUnitIds?.length) {
+      setQrScanTargetSkuId(item.inventorySkuId);
+      setQrScannerOpen(true);
+      toast.info("Scan or enter another unique unit code to increase this item's quantity.");
+      return;
+    }
+
+    const quantity = Number(item.quantity) + adjustment;
+    if (quantity < 1) return;
+    if (quantity > Number(item.maxAvailable || 0)) {
+      toast.warning(`Only ${item.maxAvailable} units of ${item.name} are available in hub stock.`);
+      return;
+    }
+
+    const next = [...current];
+    next[index] = {
+      ...item,
+      quantity,
+      ...(adjustment < 0 && item.inventoryUnitIds?.length > quantity
+        ? { inventoryUnitIds: item.inventoryUnitIds.slice(0, quantity) }
+        : {}),
+      lineTotal: quantity * Number(item.price || 0),
+    };
+    updateCartItems(next);
   };
 
   const subtotal = cartItems.reduce((sum, item) => sum + item.lineTotal, 0);
@@ -385,6 +284,7 @@ const DirectOrders = () => {
           color: c.color,
           quantity: c.quantity,
           price: c.price,
+          ...(c.inventoryUnitIds?.length ? { inventoryUnitIds: c.inventoryUnitIds } : {}),
         })),
       };
 
@@ -399,6 +299,7 @@ const DirectOrders = () => {
         setReceiptModalOpen(true);
         // Reset form
         updateCartItems([]);
+        setQrScanTargetSkuId("");
         setCustomerName("");
         setCustomerPhone("");
         setCustomerEmail("");
@@ -796,129 +697,81 @@ const DirectOrders = () => {
               </button>
             </div>
 
-            {/* Garment / Item Selection Grid */}
-            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
-              <label className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
-                <Layers className="w-3.5 h-3.5 text-emerald-600" />
-                Select Garments from Hub Stock
-              </label>
-
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <form onSubmit={handleBarcodeLookup} className="flex gap-2">
-                  <input
-                    value={barcodeCode}
-                    onChange={(event) => setBarcodeCode(event.target.value)}
-                    placeholder="Scan or enter QR / barcode / SKU"
-                    className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-emerald-500"
-                  />
-                  <button type="submit" className="rounded-xl bg-slate-900 px-3 py-2 text-xs font-bold text-white">
-                    Match
-                  </button>
-                </form>
-                <button
-                  type="button"
-                  onClick={() => setQrScannerOpen(true)}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
-                >
-                  <Camera className="h-4 w-4" />
-                  Scan QR and add item
-                </button>
+            <div className="space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-slate-800">Add items by QR or code</p>
+                <p className="mt-1 text-[11px] text-slate-600">
+                  Scan each unit's QR to track it individually. You can also enter a unit QR, barcode, or legacy SKU code.
+                </p>
               </div>
-
-              {inventory.length > 0 && (
-                <ApparelMatrixGrid
-                  products={inventory.map((item) => ({
-                    id: item.productId,
-                    name: item.product?.name || item.productName,
-                    variants: item.variantsStock.map((variant) => ({
-                      inventorySkuId: variant.inventorySkuId,
-                      size: variant.size,
-                      color: variant.color,
-                      availableQuantity: Math.max(0, (variant.quantity || 0) - (variant.reservedQty || 0)),
-                    })),
-                  }))}
-                  onApply={applyMatrixQuantities}
-                  applyLabel="Add matrix quantities to bill"
-                />
+              <button
+                type="button"
+                onClick={() => {
+                  setQrScanTargetSkuId("");
+                  setQrScannerOpen(true);
+                }}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-3 text-sm font-bold text-white shadow-sm hover:bg-emerald-800"
+              >
+                <Camera className="h-5 w-5" />
+                Scan product QR
+              </button>
+              {qrScanTargetSkuId && (
+                <p className="rounded-lg bg-white px-3 py-2 text-[10px] font-medium text-emerald-900">
+                  Scan or enter another unique code for the selected serialized item to increase its quantity.
+                </p>
               )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                {/* Product Select */}
-                <div className="sm:col-span-6">
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Garment</label>
-                  <select
-                    value={selectedProductId}
-                    onChange={(e) => {
-                      setSelectedProductId(e.target.value);
-                      setSelectedVariantIdx(0);
-                    }}
-                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-emerald-500"
-                  >
-                    <option value="">-- Select In-Stock Product --</option>
-                    {inventory.map((inv) => (
-                      <option key={inv.productId} value={inv.productId}>
-                        {inv.product?.name} ({currency}{inv.product?.price}) - Total: {inv.quantity} pcs
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Variant Select */}
-                <div className="sm:col-span-3">
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Variety (Size/Color)</label>
-                  <select
-                    value={selectedVariantIdx}
-                    disabled={!selectedProduct || selectedProductVariants.length === 0}
-                    onChange={(e) => setSelectedVariantIdx(Number(e.target.value))}
-                    className="w-full bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-emerald-500 disabled:opacity-50"
-                  >
-                    {selectedProductVariants.map((v, idx) => (
-                      <option key={idx} value={idx}>
-                        {v.size} {v.color && v.color !== "Standard" ? `(${v.color})` : ""} - {Math.max(0, (v.quantity || 0) - (v.reservedQty || 0))} in stock
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Quantity */}
-                <div className="sm:col-span-2">
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Qty</label>
-                  <input
-                    type="number"
-                    min="1"
-                    value={itemQty}
-                    onChange={(e) => setItemQty(e.target.value)}
-                    className="w-full bg-white border border-slate-200 rounded-xl px-2 py-1.5 text-xs text-slate-900 text-center font-bold focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-
-                {/* Add Button */}
-                <div className="sm:col-span-1 flex items-end">
-                  <button
-                    type="button"
-                    onClick={handleAddToCart}
-                    className="w-full py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center justify-center cursor-pointer shadow-xs"
-                  >
-                    +
-                  </button>
-                </div>
-              </div>
+              <form onSubmit={handleBarcodeLookup} className="flex gap-2">
+                <input
+                  value={barcodeCode}
+                  onChange={(event) => setBarcodeCode(event.target.value)}
+                  placeholder="Or enter / scan a unique code or SKU"
+                  aria-label="Enter product QR, barcode, or SKU code"
+                  className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs outline-none focus:border-emerald-500"
+                />
+                <button type="submit" className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-800 hover:bg-slate-100">
+                  Add code
+                </button>
+              </form>
 
               {/* Items in Direct Cart */}
               {cartItems.length > 0 && (
                 <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden mt-3">
                   {cartItems.map((item, idx) => (
                     <div key={idx} className="p-2.5 flex items-center justify-between text-xs">
-                      <div>
+                      <div className="min-w-0">
                         <span className="font-bold text-slate-900">{item.name}</span>
                         <span className="text-slate-500 ml-2">
                           [{item.size} {item.color && item.color !== "Standard" ? `• ${item.color}` : ""}]
                         </span>
                         <span className="text-slate-400 text-[10px] ml-2 font-mono">
-                          {currency}{item.price} × {item.quantity}
+                          {currency}{item.price} each
                         </span>
                       </div>
-                      <div className="flex items-center gap-3">
+                      <div className="ml-3 flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
+                          aria-label={`Decrease ${item.name} quantity`}
+                          disabled={Number(item.quantity) <= 1}
+                          onClick={() => handleAdjustCartQuantity(idx, -1)}
+                          className="h-7 w-7 rounded-lg border border-slate-200 font-bold text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          -
+                        </button>
+                        <span className="min-w-5 text-center font-bold" aria-live="polite">
+                          {item.quantity}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={item.inventoryUnitIds?.length
+                            ? `Scan another unique unit to increase ${item.name} quantity`
+                            : `Increase ${item.name} quantity`}
+                          title={item.inventoryUnitIds?.length ? "Scan or enter another unique unit code" : "Increase quantity"}
+                          disabled={Number(item.quantity) >= Number(item.maxAvailable || 0)}
+                          onClick={() => handleAdjustCartQuantity(idx, 1)}
+                          className="h-7 w-7 rounded-lg border border-slate-200 font-bold text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          +
+                        </button>
                         <span className="font-bold text-slate-900">{currency}{item.lineTotal}</span>
                         <button
                           type="button"

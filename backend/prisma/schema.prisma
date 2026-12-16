@@ -780,6 +780,7 @@ model Order {
   adminPaymentReceipt                OrderAdminPaymentReceipt?
   collaborationSales                 CollaborationSale[]
   manufacturerCostAllocations        ManufacturerInventoryCostAllocation[]
+  serializedUnitSales                InventoryUnitSale[]
   assignedGift                       GiftCatalog?                            @relation("GiftCatalogOrder", fields: [assignedGiftId], references: [id], onDelete: SetNull)
   assignedGiftInventory              ManufacturerGiftInventory?              @relation("GiftInventoryOrders", fields: [assignedGiftInventoryId], references: [id], onDelete: SetNull)
   assignedDistributorGiftInventory   DistributorGiftInventory?               @relation("DistributorGiftInventoryOrders", fields: [assignedDistributorGiftInventoryId], references: [id], onDelete: SetNull)
@@ -1774,6 +1775,7 @@ model OrderExchangeRequest {
   distributorCashEvents            DistributorCashEvent[]
   ncmSettlementBatchItems          NcmSettlementBatchItem[]
   convertedReturn                  CustomerReturn?            @relation("ExchangeConvertedReturn")
+  serializedUnitSales             InventoryUnitSale[]
   damageClaims                     ManufacturerDamageClaim[]
   stockTransfers                   StockTransfer[]
 
@@ -2679,6 +2681,7 @@ model Distributor {
   updatedAt               DateTime     @updatedAt
 
   stockLocations             InventoryLocation[]                    @relation("DistributorStockLocations")
+  serializedUnitSales        InventoryUnitSale[]
   destinationTransfers       StockTransfer[]                        @relation("TransferDestinationDistributor")
   peerSourceTransfers        StockTransfer[]                        @relation("TransferSourceDistributor")
   stockReturns               DistributorStockReturn[]
@@ -3422,6 +3425,7 @@ model InventorySku {
   replenishmentPolicies       DistributorInventoryPolicy[]
   replenishmentSuggestions    DistributorReplenishmentSuggestion[]
   adminGoodsPurchaseLines     AdminGoodsPurchaseLine[]
+  serializedUnits             InventoryUnit[]
 
   @@unique([productId, sizeKey, colorKey])
   @@index([productId, isActive])
@@ -3457,25 +3461,28 @@ model DistributorPrePackLine {
 }
 
 model WarehouseScanEvent {
-  id             String        @id @default(uuid())
-  distributorId  String
-  inventorySkuId String?
-  scanCode       String        @db.VarChar(191)
-  operation      String        @db.VarChar(32) // RECEIVE | PICK | PACK | CYCLE_COUNT
-  referenceType  String?       @db.VarChar(64)
-  referenceId    String?       @db.VarChar(191)
-  quantity       Int           @default(1)
-  matched        Boolean       @default(false)
-  idempotencyKey String        @unique @db.VarChar(191)
-  actorAccountId String?       @db.VarChar(191)
-  details        Json?
-  createdAt      DateTime      @default(now())
-  distributor    Distributor   @relation(fields: [distributorId], references: [id], onDelete: Cascade)
-  inventorySku   InventorySku? @relation(fields: [inventorySkuId], references: [id], onDelete: SetNull)
+  id              String        @id @default(uuid())
+  distributorId   String
+  inventorySkuId  String?
+  inventoryUnitId String?
+  scanCode        String        @db.VarChar(191)
+  operation       String        @db.VarChar(32) // RECEIVE | PICK | PACK | CYCLE_COUNT
+  referenceType   String?       @db.VarChar(64)
+  referenceId     String?       @db.VarChar(191)
+  quantity        Int           @default(1)
+  matched         Boolean       @default(false)
+  idempotencyKey  String        @unique @db.VarChar(191)
+  actorAccountId  String?       @db.VarChar(191)
+  details         Json?
+  createdAt       DateTime      @default(now())
+  distributor     Distributor   @relation(fields: [distributorId], references: [id], onDelete: Cascade)
+  inventorySku    InventorySku? @relation(fields: [inventorySkuId], references: [id], onDelete: SetNull)
+  inventoryUnit   InventoryUnit? @relation(fields: [inventoryUnitId], references: [id], onDelete: SetNull)
 
   @@index([distributorId, operation, createdAt])
   @@index([referenceType, referenceId])
   @@index([scanCode])
+  @@index([inventoryUnitId])
 }
 
 model WarehouseCycleCount {
@@ -3628,6 +3635,9 @@ model InventoryLocation {
   targetMovements         InventoryLedgerEntry[]              @relation("InventoryMovementTarget")
   sourceTransfers         StockTransfer[]                     @relation("TransferSourceLocation")
   destinationTransfers    StockTransfer[]                     @relation("TransferDestinationLocation")
+  serializedUnits         InventoryUnit[]
+  serializedUnitSources   InventoryUnitMovement[]             @relation("InventoryUnitMovementSource")
+  serializedUnitTargets   InventoryUnitMovement[]             @relation("InventoryUnitMovementTarget")
   discrepancies           InventoryDiscrepancy[]
   stockReturns            DistributorStockReturn[]            @relation("DistributorStockReturnHoldLocation")
   damagedGoodsCollections DistributorDamagedGoodsCollection[] @relation("DamagedGoodsCollectionReceiptLocation")
@@ -3663,6 +3673,7 @@ model InventoryLedgerEntry {
   referenceType         String?                         @db.VarChar(64)
   referenceId           String?                         @db.VarChar(191)
   productionCostLayerId String?
+  serializedUnitIds     Json?
   idempotencyKey        String                          @unique @db.VarChar(191)
   actorId               String?
   actorRole             String?                         @db.VarChar(64)
@@ -3672,11 +3683,72 @@ model InventoryLedgerEntry {
   sourceLocation        InventoryLocation?              @relation("InventoryMovementSource", fields: [sourceLocationId], references: [id], onDelete: Restrict)
   destinationLocation   InventoryLocation?              @relation("InventoryMovementTarget", fields: [destinationLocationId], references: [id], onDelete: Restrict)
   productionCostLayer   ManufacturerInventoryCostLayer? @relation(fields: [productionCostLayerId], references: [id], onDelete: Restrict)
+  unitsCreated          InventoryUnit[]                  @relation("InventoryUnitOriginMovement")
+  unitMovements         InventoryUnitMovement[]
 
   @@index([inventorySkuId, createdAt])
   @@index([sourceLocationId, createdAt])
   @@index([destinationLocationId, createdAt])
   @@index([referenceType, referenceId])
+}
+
+model InventoryUnit {
+  id                 String                         @id @default(uuid())
+  unitCode           String                         @unique @db.VarChar(191)
+  inventorySkuId     String
+  currentLocationId  String?
+  originMovementId   String
+  costLayerId        String?
+  status             String                         @default("IN_STOCK") @db.VarChar(24)
+  createdAt          DateTime                       @default(now())
+  updatedAt          DateTime                       @updatedAt
+  inventorySku       InventorySku                   @relation(fields: [inventorySkuId], references: [id], onDelete: Restrict)
+  currentLocation    InventoryLocation?             @relation(fields: [currentLocationId], references: [id], onDelete: Restrict)
+  originMovement     InventoryLedgerEntry           @relation("InventoryUnitOriginMovement", fields: [originMovementId], references: [id], onDelete: Restrict)
+  costLayer          ManufacturerInventoryCostLayer? @relation(fields: [costLayerId], references: [id], onDelete: Restrict)
+  movements          InventoryUnitMovement[]
+  sales              InventoryUnitSale[]
+  warehouseScanEvents WarehouseScanEvent[]
+
+  @@index([inventorySkuId, currentLocationId, status])
+  @@index([status, currentLocationId])
+  @@index([costLayerId])
+}
+
+model InventoryUnitMovement {
+  id                     String               @id @default(uuid())
+  inventoryUnitId        String
+  inventoryLedgerEntryId String
+  sourceLocationId       String?
+  destinationLocationId  String?
+  statusAfter            String               @db.VarChar(24)
+  createdAt              DateTime             @default(now())
+  inventoryUnit          InventoryUnit        @relation(fields: [inventoryUnitId], references: [id], onDelete: Restrict)
+  inventoryLedgerEntry   InventoryLedgerEntry @relation(fields: [inventoryLedgerEntryId], references: [id], onDelete: Restrict)
+  sourceLocation         InventoryLocation?   @relation("InventoryUnitMovementSource", fields: [sourceLocationId], references: [id], onDelete: Restrict)
+  destinationLocation    InventoryLocation?   @relation("InventoryUnitMovementTarget", fields: [destinationLocationId], references: [id], onDelete: Restrict)
+
+  @@unique([inventoryUnitId, inventoryLedgerEntryId])
+  @@index([inventoryLedgerEntryId])
+  @@index([sourceLocationId, createdAt])
+  @@index([destinationLocationId, createdAt])
+}
+
+model InventoryUnitSale {
+  id                String                @id @default(uuid())
+  inventoryUnitId   String
+  orderId           String
+  exchangeRequestId String?
+  distributorId     String?
+  soldAt            DateTime              @default(now())
+  inventoryUnit     InventoryUnit         @relation(fields: [inventoryUnitId], references: [id], onDelete: Restrict)
+  order             Order                 @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  exchangeRequest   OrderExchangeRequest? @relation(fields: [exchangeRequestId], references: [id], onDelete: Restrict)
+  distributor       Distributor?          @relation(fields: [distributorId], references: [id], onDelete: SetNull)
+
+  @@index([inventoryUnitId, soldAt])
+  @@index([orderId])
+  @@index([distributorId, soldAt])
 }
 
 model StockTransfer {
@@ -4864,6 +4936,7 @@ model ManufacturerInventoryCostLayer {
   allocations                               ManufacturerInventoryCostAllocation[]
   transferAllocations                       StockTransferShipmentLineCostLayer[]
   ledgerEntries                             InventoryLedgerEntry[]
+  serializedUnits                           InventoryUnit[]
 
   @@unique([productionRequestId, size, color], map: "MfgInvCostLayer_req_size_color_key")
   @@index([manufacturerId, productId, size, color, createdAt], map: "MfgInvCostLayer_mfg_prod_variant_created_idx")

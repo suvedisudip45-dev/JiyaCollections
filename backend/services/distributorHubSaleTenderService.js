@@ -16,10 +16,14 @@ export const normalizeDistributorDirectTender = ({
   if (!["CASH", "QR_PAYMENT", "CARD", "COD"].includes(method)) {
     throw fail("Select a valid tender method.", 400, "INVALID_TENDER_METHOD");
   }
-  if (tenderReference !== undefined && typeof tenderReference !== "string") {
+  if (
+    tenderReference != null &&
+    typeof tenderReference !== "string" &&
+    (typeof tenderReference !== "number" || !Number.isFinite(tenderReference))
+  ) {
     throw fail("Tender reference must be text.", 400, "INVALID_TENDER_REFERENCE");
   }
-  const reference = String(tenderReference || "").trim();
+  const reference = tenderReference == null ? "" : String(tenderReference).trim();
   if (reference.length > 191) {
     throw fail("Tender reference must be 191 characters or fewer.", 400, "INVALID_TENDER_REFERENCE");
   }

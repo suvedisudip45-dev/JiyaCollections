@@ -11,6 +11,7 @@ const ProductionQrLabelPrintModal = ({ request, labels, onClose }) => {
   const labelCopies = useMemo(
     () => labels.flatMap((label) => Array.from({ length: label.quantity }, (_, index) => ({
       ...label,
+      code: label.unitCode || label.inventorySkuId,
       copyNumber: index + 1,
     }))),
     [labels],
@@ -22,16 +23,16 @@ const ProductionQrLabelPrintModal = ({ request, labels, onClose }) => {
     }
     return pages;
   }, [labelCopies]);
-  const uniqueSkuIds = useMemo(
-    () => [...new Set(labels.map((label) => label.inventorySkuId))],
-    [labels],
+  const uniqueCodes = useMemo(
+    () => [...new Set(labelCopies.map((label) => label.code))],
+    [labelCopies],
   );
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all(uniqueSkuIds.map(async (inventorySkuId) => [
-      inventorySkuId,
-      await QRCode.toDataURL(inventorySkuId, {
+    Promise.all(uniqueCodes.map(async (code) => [
+      code,
+      await QRCode.toDataURL(code, {
         errorCorrectionLevel: "M",
         margin: 4,
         width: 512,
@@ -44,9 +45,9 @@ const ProductionQrLabelPrintModal = ({ request, labels, onClose }) => {
     return () => {
       cancelled = true;
     };
-  }, [uniqueSkuIds]);
+  }, [uniqueCodes]);
 
-  const readyToPrint = labelCopies.length > 0 && uniqueSkuIds.every((skuId) => qrImages[skuId]);
+  const readyToPrint = labelCopies.length > 0 && uniqueCodes.every((code) => qrImages[code]);
 
   return createPortal(
     <div id="production-qr-print-overlay" className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4">
@@ -180,13 +181,13 @@ const ProductionQrLabelPrintModal = ({ request, labels, onClose }) => {
                 <div key={`page-${pageIndex + 1}`} className="qr-label-page">
                   <div className="qr-label-grid grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
                     {page.map((label) => (
-                      <article key={`${label.inventorySkuId}-${label.copyNumber}`} className="qr-product-label flex h-[112px] items-center gap-2 overflow-hidden rounded-lg border border-slate-300 p-2">
-                        <img src={qrImages[label.inventorySkuId]} alt={`QR for ${label.productName} ${label.size} ${label.color}`} className="h-24 w-24 shrink-0" />
+                      <article key={`${label.code}-${label.copyNumber}`} className="qr-product-label flex h-[112px] items-center gap-2 overflow-hidden rounded-lg border border-slate-300 p-2">
+                        <img src={qrImages[label.code]} alt={`QR for ${label.productName} ${label.size} ${label.color}`} className="h-24 w-24 shrink-0" />
                         <div className="min-w-0">
                           <p className="line-clamp-2 text-[11px] font-bold leading-tight text-slate-900">{label.productName}</p>
                           <p className="mt-1 text-[10px] text-slate-700">Size: <strong>{label.size}</strong></p>
                           <p className="text-[10px] text-slate-700">Color: <strong>{label.color}</strong></p>
-                          <p className="mt-1 break-all text-[8px] text-slate-500">{label.skuCode || label.inventorySkuId.slice(-8)}</p>
+                          <p className="mt-1 break-all text-[8px] text-slate-500">{label.unitCode || label.skuCode || label.inventorySkuId.slice(-8)}</p>
                         </div>
                       </article>
                     ))}

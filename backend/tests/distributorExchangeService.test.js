@@ -83,6 +83,9 @@ const createCustodyInventoryMocks = () => {
         return entry;
       },
     },
+    inventoryUnit: { findMany: async () => [] },
+    inventoryUnitMovement: { createMany: async () => ({ count: 0 }) },
+    inventoryUnitSale: { createMany: async () => ({ count: 0 }) },
     inventoryDiscrepancy: { upsert: async () => ({}) },
     product: {
       findUnique: async () => ({ id: "product-1", stockQuantity: 2, variants: [] }),
@@ -406,16 +409,25 @@ test("dispatch consumes reserved stock without issuing another bill", async (t) 
       )),
     },
     inventoryBalance: {
+      upsert: async () => ({ id: "balance-1", locationId: "location-1", quantityOnHand: 2, reservedQuantity: 0 }),
       findUnique: async () => ({ id: "balance-1", quantityOnHand: 2, reservedQuantity: 1 }),
       updateMany: async () => ({ count: 1 }),
       findMany: async () => [],
     },
+    inventoryLocation: {
+      findMany: async ({ where }) => where.id.in.map((id) => ({ id, kind: "DISTRIBUTOR" })),
+    },
     inventoryLedgerEntry: {
+      findUnique: async () => null,
       create: async ({ data }) => {
         ledgerEntries.push(data);
         return data;
       },
+      update: async ({ data }) => data,
     },
+    inventoryUnit: { findMany: async () => [] },
+    inventoryUnitMovement: { createMany: async () => ({ count: 0 }) },
+    inventoryUnitSale: { createMany: async () => ({ count: 0 }) },
     product: {
       findUnique: async () => ({ id: "product-1", stockQuantity: 2, variants: [] }),
       update: async ({ data }) => data,

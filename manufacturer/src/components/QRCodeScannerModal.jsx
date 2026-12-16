@@ -8,6 +8,7 @@ const QRCodeScannerModal = ({ onScan, onClose, title = "Scan product QR code" })
   const videoRef = useRef(null);
   const controlsRef = useRef(null);
   const onScanRef = useRef(onScan);
+  const onCloseRef = useRef(onClose);
   const scanLockedRef = useRef(false);
   const unlockTimerRef = useRef(null);
   const [cameraError, setCameraError] = useState("");
@@ -17,7 +18,17 @@ const QRCodeScannerModal = ({ onScan, onClose, title = "Scan product QR code" })
   }, [onScan]);
 
   useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
     let disposed = false;
+    const rearmScanner = () => {
+      if (unlockTimerRef.current) clearTimeout(unlockTimerRef.current);
+      unlockTimerRef.current = setTimeout(() => {
+        scanLockedRef.current = false;
+      }, REARM_DELAY_MS);
+    };
     const reader = new BrowserQRCodeReader();
     reader.decodeFromConstraints(
       { audio: false, video: { facingMode: { ideal: "environment" } } },
@@ -28,12 +39,19 @@ const QRCodeScannerModal = ({ onScan, onClose, title = "Scan product QR code" })
         if (!code) return;
         if (!scanLockedRef.current) {
           scanLockedRef.current = true;
-          onScanRef.current(code);
+          Promise.resolve(onScanRef.current(code)).then((added) => {
+            if (disposed) return;
+            if (added) {
+              onCloseRef.current();
+              return;
+            }
+            rearmScanner();
+          }).catch((error) => {
+            if (disposed) return;
+            setCameraError(error?.message || "Unable to process this QR code.");
+            rearmScanner();
+          });
         }
-        if (unlockTimerRef.current) clearTimeout(unlockTimerRef.current);
-        unlockTimerRef.current = setTimeout(() => {
-          scanLockedRef.current = false;
-        }, REARM_DELAY_MS);
       },
     ).then((controls) => {
       if (disposed) {
@@ -73,7 +91,7 @@ const QRCodeScannerModal = ({ onScan, onClose, title = "Scan product QR code" })
             <p role="alert" className="rounded-lg bg-rose-50 p-3 text-xs text-rose-800">{cameraError}</p>
           ) : (
             <p className="text-center text-xs text-slate-600">
-              Center each label in the camera. Move it out of view between repeated scans.
+              Center one label in the camera. After it is added, the scanner closes so you can adjust the bill before scanning another item.
             </p>
           )}
           <p className="text-[10px] text-slate-400">Camera access requires permission and a secure HTTPS connection.</p>

@@ -663,6 +663,8 @@ test("3. updateSelfDeliveryStatus transitions to Delivered, updates inventory an
         findUnique: async () => mockSku,
       },
       inventoryBalance: {
+        upsert: async () => ({ ...mockBalance, locationId: mockLocation.id, inventorySkuId: mockSku.id }),
+        findUnique: async () => ({ ...mockBalance, locationId: mockLocation.id, inventorySkuId: mockSku.id }),
         findMany: async () => {
           balanceReadCount += 1;
           return balanceReadCount === 1
@@ -673,17 +675,27 @@ test("3. updateSelfDeliveryStatus transitions to Delivered, updates inventory an
                 inventorySku: { size: "M", color: "Black", sizeKey: "m", colorKey: "black" },
               }];
         },
-        updateMany: async () => {
+        updateMany: async ({ data }) => {
+          if (data.quantityOnHand?.decrement) mockBalance.quantityOnHand -= data.quantityOnHand.decrement;
+          if (data.reservedQuantity?.decrement) mockBalance.reservedQuantity -= data.reservedQuantity.decrement;
           balanceUpdated = true;
           return { count: 1 };
         },
       },
+      inventoryLocation: {
+        findMany: async ({ where }) => where.id.in.map((id) => ({ id, kind: "DISTRIBUTOR" })),
+      },
+      inventoryUnit: { findMany: async () => [] },
+      inventoryUnitMovement: { createMany: async () => ({ count: 0 }) },
+      inventoryUnitSale: { createMany: async () => ({ count: 0 }) },
       inventoryLedgerEntry: {
+        findUnique: async () => null,
         findMany: async () => [],
         create: async () => {
           ledgerCreated = true;
           return { id: "ledger-1" };
         },
+        update: async () => ({ id: "ledger-1" }),
       },
       accountingEvent: {
         upsert: async ({ create }) => ({ id: "accounting-event-1", ...create }),

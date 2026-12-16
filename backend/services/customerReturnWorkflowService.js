@@ -40,7 +40,10 @@ import {
   resolveReturnExchangeSettlementRate,
 } from "./returnExchangeSettlementService.js";
 import { resolveOrderTaxPoint, resolveOutputVatRatePercent } from "./sellerTaxProfileService.js";
-import { assertDistributorOrderScansComplete } from "./distributorOrderScanService.js";
+import {
+  assertDistributorOrderScansComplete,
+  includeScannedUnitIds,
+} from "./distributorOrderScanService.js";
 import {
   createAdminPortalNotifications,
   createCustomerOrderNotification,
@@ -846,17 +849,18 @@ export const inspectDistributorNcmCustomerReturn = async ({
     if (!locked) {
       throw fail("This return was updated by another user. Refresh before recording inspection.", "RETURN_INSPECTION_CONFLICT", 409);
     }
-    await assertDistributorOrderScansComplete({
+    const scanProgress = await assertDistributorOrderScansComplete({
       tx,
       distributorId,
       contextType: "NCM_RETURN",
       contextId: returnId,
       inspectedItems: inspectedResult,
     });
+    const inspectedItemsWithUnits = includeScannedUnitIds(scanProgress, inspectedResult);
     await recordCustomerReturnStockTransferReceipt(tx, {
       returnRecord: locked,
       inspection,
-      inspectionItems: inspectedResult,
+      inspectionItems: inspectedItemsWithUnits,
       notes: inspectionNotes,
       actorId,
       actorRole: "DISTRIBUTOR",
@@ -865,6 +869,15 @@ export const inspectDistributorNcmCustomerReturn = async ({
     const remainingBySku = new Map([...inspectedBySku].map(([key, item]) => [
       key,
       { ...item.quantities, conditionNotes: item.conditionNotes },
+    ]));
+    const unitIdsBySkuCondition = new Map(inspectedItemsWithUnits.map((item) => [
+      JSON.stringify([
+        String(item.productId || ""),
+        normalize(item.size || "Standard"),
+        normalize(item.color || "Standard"),
+        String(item.condition || "").toUpperCase(),
+      ]),
+      [...(item.inventoryUnitIds || [])],
     ]));
     const savedItems = originalItems.flatMap((item) => {
       const key = JSON.stringify([
@@ -878,11 +891,19 @@ export const inspectDistributorNcmCustomerReturn = async ({
       for (const condition of ["GOOD", "DAMAGED"]) {
         const quantity = Math.min(remainingQuantity, quantities[condition]);
         if (quantity > 0) {
+          const unitKey = JSON.stringify([
+            String(item.productId || ""),
+            normalize(item.size || "Standard"),
+            normalize(item.color || "Standard"),
+            condition,
+          ]);
+          const inventoryUnitIds = unitIdsBySkuCondition.get(unitKey) || [];
           splitItems.push({
             ...item,
             quantity,
             condition,
             conditionNotes: [...new Set(quantities.conditionNotes[condition])].join("; ") || null,
+            ...(inventoryUnitIds.length ? { inventoryUnitIds: inventoryUnitIds.splice(0, quantity) } : {}),
           });
           quantities[condition] -= quantity;
           remainingQuantity -= quantity;

@@ -235,11 +235,31 @@ export const getManufacturerProductionQrLabels = async (req, res) => {
         select: { id: true, productId: true, size: true, color: true, skuCode: true },
       })
       : [];
+    const serializedUnits = inventorySkus.length
+      ? await prisma.inventoryUnit.findMany({
+          where: {
+            inventorySkuId: { in: inventorySkus.map((sku) => sku.id) },
+            costLayer: { productionRequestId: request.id },
+          },
+          select: { inventorySkuId: true, unitCode: true },
+          orderBy: [{ inventorySkuId: "asc" }, { createdAt: "asc" }],
+        })
+      : [];
+    const unitCodesBySku = new Map();
+    for (const unit of serializedUnits) {
+      const unitCodes = unitCodesBySku.get(unit.inventorySkuId) || [];
+      unitCodes.push(unit.unitCode);
+      unitCodesBySku.set(unit.inventorySkuId, unitCodes);
+    }
+    const skusWithUnitCodes = inventorySkus.map((sku) => ({
+      ...sku,
+      unitCodes: unitCodesBySku.get(sku.id) || [],
+    }));
     const labels = buildManufacturerProductionQrLabels({
       productId: request.productId,
       productName: request.product.name,
       actualCounts,
-      inventorySkus,
+      inventorySkus: skusWithUnitCodes,
     });
     return res.json({ success: true, requestId: request.id, labels });
   } catch (error) {

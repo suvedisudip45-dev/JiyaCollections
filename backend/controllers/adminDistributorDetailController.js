@@ -29,6 +29,300 @@ const distributorExists = async (distributorId) => {
   return Boolean(distributor);
 };
 
+const parseJsonObject = (value) => {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  if (typeof value !== "string") return {};
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
+const defectivePieceCount = (items, { inspected, legacyDamaged = false } = {}) => {
+  if (!inspected && !legacyDamaged) return null;
+  const lines = Array.isArray(items) ? items : [];
+  const hasCondition = lines.some((item) => String(item?.condition || "").trim());
+  if (!hasCondition && !legacyDamaged) return 0;
+  return lines.reduce((total, item) => {
+    const quantity = Math.max(0, Number(item?.quantity || item?.qty || 0));
+    const condition = String(item?.condition || "").trim().toUpperCase();
+    return total + (["DAMAGED", "DEFECTIVE", "WRITTEN_OFF_DAMAGED"].includes(condition) ||
+      (!hasCondition && legacyDamaged) ? quantity : 0);
+  }, 0);
+};
+
+export const getAdminDistributorHubSales = async (req, res) => {
+  try {
+    const pagination = getPagination(req.query);
+    const distributorId = req.params.id;
+    if (!(await distributorExists(distributorId))) {
+      return res.status(404).json({ success: false, message: "Distributor profile not found." });
+    }
+
+    const where = {
+      distributorId,
+      orderType: "DIRECT_DISTRIBUTOR",
+      directOrderType: { in: ["HUB_VISIT", "PHONE_ORDER"] },
+    };
+    const [orders, total] = await prisma.$transaction([
+      prisma.order.findMany({
+        where,
+        orderBy: [{ date: "desc" }, { id: "desc" }],
+        skip: pagination.skip,
+        take: pagination.limit,
+        select: {
+          id: true,
+          orderReference: true,
+          userId: true,
+          items: true,
+          amount: true,
+          deliveryFee: true,
+          address: true,
+          status: true,
+          paymentMethod: true,
+          payment: true,
+          date: true,
+          orderType: true,
+          directOrderType: true,
+          directNotes: true,
+          loyaltyDiscount: true,
+          distributorCashEvents: {
+            orderBy: { occurredAt: "desc" },
+            select: {
+              id: true,
+              eventType: true,
+              amount: true,
+              expectedAmount: true,
+              status: true,
+              paymentMethod: true,
+              externalReference: true,
+              notes: true,
+              occurredAt: true,
+              verifiedAt: true,
+            },
+          },
+          serializedUnitSales: {
+            orderBy: { soldAt: "asc" },
+            select: {
+              id: true,
+              soldAt: true,
+              exchangeRequestId: true,
+              inventoryUnit: {
+                select: {
+                  id: true,
+                  unitCode: true,
+                  inventorySku: {
+                    select: {
+                      skuCode: true,
+                      size: true,
+                      color: true,
+                      product: { select: { id: true, name: true } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+      prisma.order.count({ where }),
+    ]);
+
+    const orderIds = orders.map(({ id }) => id);
+    const [returns, exchanges, customerProfiles] = orderIds.length
+      ? await Promise.all([
+          prisma.customerReturn.findMany({
+            where: { orderId: { in: orderIds } },
+            orderBy: [{ returnDate: "desc" }, { createdAt: "desc" }],
+            include: {
+              events: { orderBy: { occurredAt: "asc" } },
+              distributorCashEvents: {
+                orderBy: { occurredAt: "desc" },
+                select: {
+                  id: true,
+                  eventType: true,
+                  amount: true,
+                  expectedAmount: true,
+                  status: true,
+                  paymentMethod: true,
+                  externalReference: true,
+                  notes: true,
+                  occurredAt: true,
+                  verifiedAt: true,
+                },
+              },
+              ncmAttempts: {
+                orderBy: [{ operation: "asc" }, { attemptNumber: "asc" }],
+                select: {
+                  id: true,
+                  operation: true,
+                  attemptNumber: true,
+                  result: true,
+                  httpStatus: true,
+                  errorCode: true,
+                  errorMessage: true,
+                  startedAt: true,
+                  finishedAt: true,
+                },
+              },
+              ncmStatusHistory: {
+                orderBy: [{ occurredAt: "asc" }, { createdAt: "asc" }],
+                select: {
+                  id: true,
+                  ncmOrderId: true,
+                  leg: true,
+                  source: true,
+                  status: true,
+                  event: true,
+                  occurredAt: true,
+                },
+              },
+            },
+          }),
+          prisma.orderExchangeRequest.findMany({
+            where: { orderId: { in: orderIds } },
+            orderBy: [{ createdAt: "desc" }, { updatedAt: "desc" }],
+            include: {
+              customer: { select: { id: true, name: true, firstName: true, lastName: true, phone: true, email: true } },
+              events: { orderBy: { occurredAt: "asc" } },
+              distributorCashEvents: {
+                orderBy: { occurredAt: "desc" },
+                select: {
+                  id: true,
+                  eventType: true,
+                  amount: true,
+                  expectedAmount: true,
+                  status: true,
+                  paymentMethod: true,
+                  externalReference: true,
+                  notes: true,
+                  occurredAt: true,
+                  verifiedAt: true,
+                },
+              },
+              ncmAttempts: {
+                orderBy: [{ operation: "asc" }, { attemptNumber: "asc" }],
+                select: {
+                  id: true,
+                  operation: true,
+                  attemptNumber: true,
+                  result: true,
+                  httpStatus: true,
+                  errorCode: true,
+                  errorMessage: true,
+                  startedAt: true,
+                  finishedAt: true,
+                },
+              },
+              ncmStatusHistory: {
+                orderBy: [{ occurredAt: "asc" }, { createdAt: "asc" }],
+                select: {
+                  id: true,
+                  ncmOrderId: true,
+                  leg: true,
+                  source: true,
+                  status: true,
+                  event: true,
+                  occurredAt: true,
+                },
+              },
+            },
+          }),
+          prisma.user.findMany({
+            where: {
+              id: {
+                in: [...new Set(orders.map((order) => order.userId))]
+                  .filter((userId) => userId && !String(userId).startsWith("GUEST_")),
+              },
+            },
+            select: { id: true, name: true, firstName: true, lastName: true, phone: true, email: true },
+          }),
+        ])
+      : [[], [], []];
+
+    const profilesById = new Map(customerProfiles.map((profile) => [profile.id, profile]));
+    const returnsByOrder = new Map();
+    for (const record of returns) {
+      const current = returnsByOrder.get(record.orderId) || [];
+      current.push({
+        ...record,
+        defectivePieceCount: defectivePieceCount(record.items, {
+          inspected: Boolean(record.inspectedAt || record.inspectionResult),
+          legacyDamaged: record.inventoryAction === "WRITTEN_OFF_DAMAGED",
+        }),
+      });
+      returnsByOrder.set(record.orderId, current);
+    }
+    const exchangesByOrder = new Map();
+    for (const record of exchanges) {
+      const current = exchangesByOrder.get(record.orderId) || [];
+      current.push({
+        ...record,
+        defectivePieceCount: defectivePieceCount(record.items, {
+          inspected: Boolean(record.inspectedAt),
+          legacyDamaged: String(record.inspectionResult || "").toUpperCase() === "DAMAGED",
+        }),
+      });
+      exchangesByOrder.set(record.orderId, current);
+    }
+
+    const sales = orders.map((order) => {
+      const address = parseJsonObject(order.address);
+      const profile = profilesById.get(order.userId);
+      const addressName = [
+        address.firstName || "",
+        address.lastName || "",
+      ].filter(Boolean).join(" ").trim();
+      const profileName = [
+        profile?.firstName || "",
+        profile?.lastName || "",
+      ].filter(Boolean).join(" ").trim();
+      const customer = {
+        name: String(
+          address.name || address.fullName || addressName ||
+          profileName || profile?.name || "",
+        ).trim() || null,
+        phone: String(address.phone || address.mobile || profile?.phone || "").trim() || null,
+        email: String(address.email || profile?.email || "").trim() || null,
+        street: address.street || address.address || null,
+        city: address.city || null,
+        district: address.district || null,
+        province: address.province || null,
+      };
+      return {
+        ...order,
+        date: String(order.date),
+        address,
+        items: Array.isArray(order.items) ? order.items : [],
+        customer,
+        returns: (returnsByOrder.get(order.id) || []).map((record) => ({
+          ...record,
+          customer: {
+            ...customer,
+            name: record.customerName || customer.name,
+            phone: record.customerPhone || customer.phone,
+          },
+        })),
+        exchanges: (exchangesByOrder.get(order.id) || []).map((record) => ({
+          ...record,
+          customer: {
+            ...customer,
+            name: record.customer?.name || record.customerName || customer.name,
+            phone: record.customer?.phone || record.customerPhone || customer.phone,
+            email: record.customer?.email || customer.email,
+          },
+        })),
+      };
+    });
+
+    return res.json(paginatedResponse("sales", sales, pagination, total));
+  } catch (error) {
+    return sendError(res, error, "getAdminDistributorHubSales");
+  }
+};
+
 export const getAdminDistributorGrowthRecommendations = async (req, res) => {
   try {
     const recommendations = await listDistributorGrowthRecommendations({

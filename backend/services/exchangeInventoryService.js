@@ -40,8 +40,10 @@ const groupItemsBySku = async (tx, items, { includeCondition = false } = {}) => 
       quantity: 0,
       condition,
       conditionNotes: item.conditionNotes || null,
+      inventoryUnitIds: [],
     };
     current.quantity += quantity;
+    current.inventoryUnitIds.push(...(item.inventoryUnitIds || []));
     grouped.set(groupKey, current);
   }
   if (!grouped.size) throw fail("Exchange custody has no inventory lines.", "EXCHANGE_CUSTODY_ITEMS_EMPTY");
@@ -129,7 +131,14 @@ export const releaseExchangeReplacementInventory = async ({ tx, reservations, re
   }
 };
 
-export const consumeExchangeReplacementInventory = async ({ tx, request, reservations, actorId, actorRole }) => {
+export const consumeExchangeReplacementInventory = async ({
+  tx,
+  request,
+  reservations,
+  scannedUnitIdsBySku = new Map(),
+  actorId,
+  actorRole,
+}) => {
   if (!Array.isArray(reservations) || !reservations.length) {
     throw fail("The approved replacement stock reservation could not be found.", "EXCHANGE_RESERVATION_MISSING");
   }
@@ -154,6 +163,41 @@ export const consumeExchangeReplacementInventory = async ({ tx, request, reserva
   if (requested.size !== allocated.size || [...requested].some(([key, quantity]) => allocated.get(key) !== quantity)) {
     throw fail("The recorded stock reservation does not match the approved replacement items.", "EXCHANGE_RESERVATION_MISMATCH");
   }
+  const allScannedUnitIds = [...scannedUnitIdsBySku.values()].flat();
+  const scannedUnits = allScannedUnitIds.length
+    ? await tx.inventoryUnit.findMany({
+        where: {
+          id: { in: allScannedUnitIds },
+          status: "IN_STOCK",
+          currentLocationId: { in: reservations.map((reservation) => reservation.locationId) },
+        },
+        select: { id: true, inventorySkuId: true, currentLocationId: true },
+      })
+    : [];
+  if (scannedUnits.length !== allScannedUnitIds.length) {
+    throw fail("One or more scanned replacement units are no longer available at the distributor hub.", "EXCHANGE_REPLACEMENT_UNIT_UNAVAILABLE");
+  }
+  for (const [inventorySkuId, unitIds] of scannedUnitIdsBySku) {
+    const reservedQuantity = reservations
+      .filter((reservation) => reservation.inventorySkuId === inventorySkuId)
+      .reduce((total, reservation) => total + Number(reservation.quantity || 0), 0);
+    if (unitIds.length > reservedQuantity) {
+      throw fail("Scanned replacement units exceed the reserved replacement quantity.", "EXCHANGE_REPLACEMENT_UNIT_QUANTITY_MISMATCH");
+    }
+  }
+  const unitIdsBySkuAndLocation = new Map();
+  for (const unit of scannedUnits) {
+    const key = `${unit.inventorySkuId}:${unit.currentLocationId}`;
+    if (!reservations.some((reservation) =>
+      reservation.inventorySkuId === unit.inventorySkuId &&
+      reservation.locationId === unit.currentLocationId
+    )) {
+      throw fail("A scanned replacement unit is not covered by the reserved distributor stock.", "EXCHANGE_REPLACEMENT_UNIT_RESERVATION_MISMATCH");
+    }
+    const ids = unitIdsBySkuAndLocation.get(key) || [];
+    ids.push(unit.id);
+    unitIdsBySkuAndLocation.set(key, ids);
+  }
   for (const reservation of reservations) {
     const quantity = Number(reservation.quantity);
     const balance = await tx.inventoryBalance.findUnique({
@@ -169,26 +213,22 @@ export const consumeExchangeReplacementInventory = async ({ tx, request, reserva
         reservedQuantity: balance.reservedQuantity,
       },
       data: {
-        quantityOnHand: { decrement: quantity },
         reservedQuantity: { decrement: quantity },
       },
     });
     if (updated.count !== 1) throw fail("Replacement stock changed during dispatch. Retry the action.", "EXCHANGE_STOCK_CONFLICT");
-    await tx.inventoryLedgerEntry.create({
-      data: {
-        inventorySkuId: reservation.inventorySkuId,
-        sourceLocationId: reservation.locationId,
-        destinationLocationId: null,
-        quantity,
-        movementType: "FULFILLMENT",
-        inventoryOwner: "PLATFORM",
-        referenceType: "EXCHANGE",
-        referenceId: request.id,
-        idempotencyKey: `EXCHANGE_REPLACEMENT:${request.id}:${reservation.inventorySkuId}:${reservation.locationId}`,
-        actorId,
-        actorRole,
-        reason: `Exchange replacement stock handed to the carrier for request ${request.id}`,
-      },
+    await applyInventoryMovement(tx, {
+      inventorySkuId: reservation.inventorySkuId,
+      sourceLocationId: reservation.locationId,
+      quantity,
+      movementType: "FULFILLMENT",
+      referenceType: "EXCHANGE",
+      referenceId: request.id,
+      inventoryUnitIds: unitIdsBySkuAndLocation.get(`${reservation.inventorySkuId}:${reservation.locationId}`) || [],
+      idempotencyKey: `EXCHANGE_REPLACEMENT:${request.id}:${reservation.inventorySkuId}:${reservation.locationId}`,
+      actorId,
+      actorRole,
+      reason: `Exchange replacement stock handed to the carrier for request ${request.id}`,
     });
   }
   await Promise.all([...products].map((productId) => syncProductStock(productId, { client: tx, throwOnError: true })));
@@ -231,6 +271,7 @@ export const receiveExchangeItemsIntoHold = async ({
       destinationLocationId: transitLocation.id,
       quantity: line.quantity,
       movementType: "RETURN",
+      inventoryUnitIds: line.inventoryUnitIds,
       referenceType: "EXCHANGE_CUSTODY_RECEIPT",
       referenceId: requestId,
       idempotencyKey: `EXCHANGE_CUSTODY:${requestId}:${purpose}:${line.inventorySkuId}:${line.condition}:RETURN`,
@@ -244,6 +285,7 @@ export const receiveExchangeItemsIntoHold = async ({
       destinationLocationId: holdLocation.id,
       quantity: line.quantity,
       movementType: "TRANSFER_RECEIPT",
+      inventoryUnitIds: line.inventoryUnitIds,
       referenceType: "EXCHANGE_CUSTODY_RECEIPT",
       referenceId: requestId,
       idempotencyKey: `EXCHANGE_CUSTODY:${requestId}:${purpose}:${line.inventorySkuId}:${line.condition}:RECEIPT`,
@@ -340,6 +382,7 @@ export const restockExchangeItemsFromHold = async ({
         destinationLocationId: damagedLocation.id,
         quantity: line.quantity,
         movementType: "DAMAGE",
+        inventoryUnitIds: line.inventoryUnitIds,
         referenceType: "EXCHANGE_CUSTODY_DISPOSITION",
         referenceId: request.id,
         idempotencyKey: `EXCHANGE_CUSTODY:${request.id}:${purpose}:${line.inventorySkuId}:${line.condition}:DAMAGED`,
@@ -371,6 +414,7 @@ export const restockExchangeItemsFromHold = async ({
         destinationLocationId: transitLocation.id,
         quantity: line.quantity,
         movementType: "TRANSFER_DISPATCH",
+        inventoryUnitIds: line.inventoryUnitIds,
         referenceType: "EXCHANGE_CUSTODY_DISPOSITION",
         referenceId: request.id,
         idempotencyKey: `EXCHANGE_CUSTODY:${request.id}:${purpose}:${line.inventorySkuId}:${line.condition}:DISPATCH`,
@@ -384,6 +428,7 @@ export const restockExchangeItemsFromHold = async ({
         destinationLocationId: stockLocation.id,
         quantity: line.quantity,
         movementType: "TRANSFER_RECEIPT",
+        inventoryUnitIds: line.inventoryUnitIds,
         referenceType: "EXCHANGE_CUSTODY_DISPOSITION",
         referenceId: request.id,
         idempotencyKey: `EXCHANGE_CUSTODY:${request.id}:${purpose}:${line.inventorySkuId}:${line.condition}:RESTOCK`,
@@ -493,6 +538,7 @@ export const dispatchHeldExchangeItemsToCustomer = async ({
       destinationLocationId: transitLocation.id,
       quantity: line.quantity,
       movementType: "TRANSFER_DISPATCH",
+      inventoryUnitIds: line.inventoryUnitIds,
       referenceType: "STOCK_TRANSFER",
       referenceId: transfer.id,
       idempotencyKey: `EXCHANGE_OLD_ITEM_RETURN:${request.id}:${line.inventorySkuId}:DISPATCH`,
@@ -534,6 +580,7 @@ export const confirmHeldExchangeItemsDelivered = async ({ tx, request, transfer,
       sourceLocationId: transitLocation.id,
       quantity: line.dispatchedQuantity,
       movementType: "FULFILLMENT",
+      inventoryUnitIds: line.inventoryUnitIds || [],
       referenceType: "STOCK_TRANSFER",
       referenceId: transfer.id,
       idempotencyKey: `EXCHANGE_OLD_ITEM_RETURN:${request.id}:${line.inventorySkuId}:DELIVERED`,

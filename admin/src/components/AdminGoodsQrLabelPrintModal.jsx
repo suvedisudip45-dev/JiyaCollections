@@ -1,4 +1,3 @@
-/* eslint-disable react/prop-types */
 import { useEffect, useMemo, useState } from "react";
 import QRCode from "qrcode";
 import { Printer, X } from "lucide-react";
@@ -15,12 +14,18 @@ const AdminGoodsQrLabelPrintModal = ({ purchase, onClose }) => {
     size: line.inventorySku?.size || "",
     color: line.inventorySku?.color || "",
     quantity: Number(line.quantity),
+    unitCodes: line.costLayer?.serializedUnits?.map((unit) => unit.unitCode) || [],
   })), [purchase.lines]);
   const labelCopies = useMemo(
-    () => labels.flatMap((label) => Array.from({ length: label.quantity }, (_, index) => ({
-      ...label,
-      copyNumber: index + 1,
-    }))),
+    () => labels.flatMap((label) => {
+      const unitCodes = label.unitCodes.length === label.quantity ? label.unitCodes : [];
+      return Array.from({ length: label.quantity }, (_, index) => ({
+        ...label,
+        code: unitCodes[index] || label.inventorySkuId,
+        unitCode: unitCodes[index] || null,
+        copyNumber: index + 1,
+      }));
+    }),
     [labels],
   );
   const labelPages = useMemo(() => {
@@ -30,12 +35,15 @@ const AdminGoodsQrLabelPrintModal = ({ purchase, onClose }) => {
     }
     return pages;
   }, [labelCopies]);
-  const uniqueSkuIds = useMemo(
-    () => [...new Set(labels.map((label) => label.inventorySkuId).filter(Boolean))],
-    [labels],
+  const uniqueCodes = useMemo(
+    () => [...new Set(labelCopies.map((label) => label.code).filter(Boolean))],
+    [labelCopies],
   );
   const hasInvalidLine = labels.some((label) => (
-    !label.inventorySkuId || !Number.isSafeInteger(label.quantity) || label.quantity <= 0
+    !label.inventorySkuId ||
+    !Number.isSafeInteger(label.quantity) ||
+    label.quantity <= 0 ||
+    (label.unitCodes.length > 0 && label.unitCodes.length !== label.quantity)
   ));
 
   useEffect(() => {
@@ -46,9 +54,9 @@ const AdminGoodsQrLabelPrintModal = ({ purchase, onClose }) => {
       };
     }
 
-    Promise.all(uniqueSkuIds.map(async (inventorySkuId) => [
-      inventorySkuId,
-      await QRCode.toDataURL(inventorySkuId, {
+    Promise.all(uniqueCodes.map(async (code) => [
+      code,
+      await QRCode.toDataURL(code, {
         errorCorrectionLevel: "M",
         margin: 4,
         width: 512,
@@ -61,9 +69,9 @@ const AdminGoodsQrLabelPrintModal = ({ purchase, onClose }) => {
     return () => {
       cancelled = true;
     };
-  }, [hasInvalidLine, uniqueSkuIds]);
+  }, [hasInvalidLine, uniqueCodes]);
 
-  const readyToPrint = labelCopies.length > 0 && uniqueSkuIds.every((skuId) => qrImages[skuId]);
+  const readyToPrint = labelCopies.length > 0 && uniqueCodes.every((code) => qrImages[code]);
 
   return createPortal(
     <div id="admin-goods-qr-print-overlay" className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4">
@@ -205,13 +213,13 @@ const AdminGoodsQrLabelPrintModal = ({ purchase, onClose }) => {
                 <div key={`page-${pageIndex + 1}`} className="admin-goods-qr-label-page">
                   <div className="admin-goods-qr-label-grid grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
                     {page.map((label) => (
-                      <article key={`${label.inventorySkuId}-${label.copyNumber}`} className="admin-goods-qr-label flex h-[112px] items-center gap-2 overflow-hidden rounded-lg border border-slate-300 p-2">
-                        <img src={qrImages[label.inventorySkuId]} alt={`QR for ${label.productName} ${label.size} ${label.color}`} className="h-24 w-24 shrink-0" />
+                      <article key={`${label.code}-${label.copyNumber}`} className="admin-goods-qr-label flex h-[112px] items-center gap-2 overflow-hidden rounded-lg border border-slate-300 p-2">
+                        <img src={qrImages[label.code]} alt={`QR for ${label.productName} ${label.size} ${label.color}`} className="h-24 w-24 shrink-0" />
                         <div className="min-w-0">
                           <p className="line-clamp-2 text-[11px] font-bold leading-tight text-slate-900">{label.productName}</p>
                           <p className="mt-1 text-[10px] text-slate-700">Size: <strong>{label.size}</strong></p>
                           <p className="text-[10px] text-slate-700">Color: <strong>{label.color}</strong></p>
-                          <p className="mt-1 break-all text-[8px] text-slate-500">{label.inventorySkuId.slice(-8)}</p>
+                          <p className="mt-1 break-all text-[8px] text-slate-500">{label.unitCode || label.inventorySkuId.slice(-8)}</p>
                         </div>
                       </article>
                     ))}

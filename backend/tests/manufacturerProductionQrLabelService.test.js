@@ -38,3 +38,37 @@ test("production QR labels fail explicitly when good stock has no active SKU", (
     { code: "PRODUCTION_QR_SKU_MISSING" },
   );
 });
+
+test("production QR labels print one product-specific code per serialized unit", () => {
+  const labels = buildManufacturerProductionQrLabels({
+    productId: "product-1",
+    productName: "Everyday Tee",
+    actualCounts: [{ size: "M", color: "Black", quantity: 2, damagedQuantity: 0 }],
+    inventorySkus: [{
+      id: "sku-m-black",
+      productId: "product-1",
+      size: "M",
+      color: "Black",
+      unitCodes: ["UNIT:product-1:unit-1", "UNIT:product-1:unit-2"],
+    }],
+  });
+  assert.deepEqual(labels.map(({ unitCode, quantity }) => [unitCode, quantity]), [
+    ["UNIT:product-1:unit-1", 1],
+    ["UNIT:product-1:unit-2", 1],
+  ]);
+  assert.throws(
+    () => buildManufacturerProductionQrLabels({
+      productId: "product-1",
+      productName: "Everyday Tee",
+      actualCounts: [{ size: "M", color: "Black", quantity: 2, damagedQuantity: 0 }],
+      inventorySkus: [{
+        id: "sku-m-black",
+        productId: "product-1",
+        size: "M",
+        color: "Black",
+        unitCodes: ["UNIT:product-1:unit-1"],
+      }],
+    }),
+    { code: "PRODUCTION_QR_UNIT_COUNT_MISMATCH" },
+  );
+});

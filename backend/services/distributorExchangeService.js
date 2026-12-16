@@ -17,7 +17,10 @@ import {
   receiveExchangeItemsIntoHold,
   restockExchangeItemsFromHold,
 } from "./exchangeInventoryService.js";
-import { assertDistributorOrderScansComplete } from "./distributorOrderScanService.js";
+import {
+  assertDistributorOrderScansComplete,
+  includeScannedUnitIds,
+} from "./distributorOrderScanService.js";
 
 const parseArray = (value) => {
   if (Array.isArray(value)) return value;
@@ -128,15 +131,16 @@ export const processDistributorExchange = async ({
         }
       }
       const items = validateInspectionItems(parseArray(request.items), inspectedItems);
-      await assertDistributorOrderScansComplete({
+      const scanProgress = await assertDistributorOrderScansComplete({
         tx,
         distributorId,
         contextType: "EXCHANGE_RETURN",
         contextId: request.id,
         inspectedItems: items,
       });
+      const inspectedItemsWithUnits = includeScannedUnitIds(scanProgress, items);
       const reason = String(notes || "").trim();
-      const damagedItems = items.filter((item) => String(item.condition).toUpperCase() === "DAMAGED");
+      const damagedItems = inspectedItemsWithUnits.filter((item) => String(item.condition).toUpperCase() === "DAMAGED");
       if (damagedItems.length && reason.length < 3) {
         throw fail("Add inspection notes when any returned item is marked damaged.", "EXCHANGE_DAMAGE_NOTES_REQUIRED");
       }
@@ -144,7 +148,7 @@ export const processDistributorExchange = async ({
         tx,
         requestId: request.id,
         distributorId,
-        items,
+        items: inspectedItemsWithUnits,
         actorId,
         actorRole: "DISTRIBUTOR",
         purpose: isNcmReturn ? "NCM_RETURN_INSPECTION" : "OLD_ITEM",
@@ -159,7 +163,7 @@ export const processDistributorExchange = async ({
         await restockExchangeItemsFromHold({
           tx,
           request: requestWithInspection,
-          items,
+          items: inspectedItemsWithUnits,
           actorId,
           actorRole: "DISTRIBUTOR",
           purpose: "NCM_RETURN_INSPECTION",
@@ -168,6 +172,7 @@ export const processDistributorExchange = async ({
           where: { id: request.id },
           data: {
             status: "INSPECTED",
+            items: inspectedItemsWithUnits,
             inspectedAt: now,
             inspectionResult: damagedItems.length ? "DAMAGED" : "RESTOCKABLE",
             inspectionNotes: reason || null,
@@ -195,6 +200,7 @@ export const processDistributorExchange = async ({
         where: { id: request.id },
         data: {
           status: "IN_PROGRESS",
+          items: inspectedItemsWithUnits,
           returnPickupStatus: "PICKUP_COMPLETE",
           returnPickupCompletedAt: now,
           inspectedAt: now,
@@ -231,12 +237,19 @@ export const processDistributorExchange = async ({
       if (!request.replacementStockReservedAt) {
         throw fail("Replacement stock was not reserved during admin approval.", "EXCHANGE_RESERVATION_MISSING", 409);
       }
-      await assertDistributorOrderScansComplete({
+      const replacementScanProgress = await assertDistributorOrderScansComplete({
         tx,
         distributorId,
         contextType: "EXCHANGE_REPLACEMENT",
         contextId: request.id,
       });
+      const scannedUnitIdsBySku = new Map();
+      for (const scan of replacementScanProgress.scans) {
+        if (!scan.inventoryUnitId) continue;
+        const unitIds = scannedUnitIdsBySku.get(scan.inventorySkuId) || [];
+        unitIds.push(scan.inventoryUnitId);
+        scannedUnitIdsBySku.set(scan.inventorySkuId, unitIds);
+      }
       const assignment = await tx.orderAssignment.findFirst({
         where: { orderId: request.orderId, distributorId },
         select: { id: true },
@@ -254,6 +267,7 @@ export const processDistributorExchange = async ({
         tx,
         request,
         reservations,
+        scannedUnitIdsBySku,
         actorId,
         actorRole: "DISTRIBUTOR",
       });
