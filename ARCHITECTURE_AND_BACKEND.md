@@ -39,6 +39,14 @@ A failed projection sync is logged and reported as degraded without falsely
 marking the database unavailable. Health responses expose only coarse readiness,
 not resource or dependency diagnostics.
 
+`GET /health/uptime` and `GET /api/health/uptime` are public external-monitor
+targets. Each request performs a read-only `SELECT 1` against MySQL, returns
+`200` only when the database responds, and returns `503` otherwise; it does not
+wait for stock projection or write heartbeat rows. Configure either URL in
+UptimeRobot. Periodic checks may prevent an inactivity pause on some hosts, but
+cannot override a provider's sleep policy or guarantee that application APIs
+will avoid cold-start delays.
+
 The API emits a lightweight resource snapshot to its configured logs once per
 minute: process-start ID, PID, Node version, uptime, RSS/heap, CPU, event-loop
 delay, active requests, and Prisma pool open/busy/idle gauges when available.
@@ -490,6 +498,7 @@ continues to reconcile already-recorded collaboration sales.
 - `GET /api/distributor/gifts/order-options/:orderId` returns eligible gifts only from the authenticated distributor's accepted, available inventory
 - `GET /api/manufacturer-inventory/my/:productId/movements` returns that manufacturer's paginated per-variant stock adjustment history; `POST /api/manufacturer-inventory/update` stores quantity changes and history rows atomically
 - `GET/POST/PATCH /api/distributor/orders/direct` list, create, and update direct distributor hub orders; `GET /api/distributor/orders/direct/daily-summary?date=YYYY-MM-DD` reports shop-recorded walk-in customer tenders by Kathmandu-local date and payment method; `GET /api/distributor/inventory` preserves its SKU-level response for existing consumers, while `?groupBy=product` groups variants and aggregates on-hand, reserved, available, and damaged quantities; `GET /api/distributor/inventory/:inventorySkuId/details` returns scoped ledger movement history
+- `GET /api/distributor/inventory/barcode/:code` resolves unit QR codes and SKU codes for the authenticated distributor; the printed eight-character SKU ID suffix also resolves when it uniquely matches an active SKU
 - `GET /api/manufacturer-production/dashboard` returns manufacturer-scoped factory balance and completed/inspected production metrics
 - `GET /api/manufacturer-production/requests/:id/qr-labels` returns manufacturer-scoped QR label data only after Admin accepts production; newly serialized units use their product ID and unique unit code, while historical stock without unit rows retains SKU-level labels
 - At the distributor `letter_ready` transition, the backend automatically selects one exact-value physical gift for the whole checkout group from already-assigned distributors' accepted stock, prioritizing matching district, then province, then other eligible assigned hubs; choice among equivalent stock is randomized. Allocation reserves stock atomically, and the gift is exposed in the hub packing checklist for confirmation; delivery transitions deduct the reserved unit. A card gift claim creates a pending customer entitlement for a future checkout; additional entitlements are retained when one checkout can receive only one physical gift. Admin replacement uses only the same distributor's accepted exact-value stock and atomically rejects orders that have entered packing. `POST /api/distributor/gifts/returned/:orderId` records an explicit returned-or-lost decision.

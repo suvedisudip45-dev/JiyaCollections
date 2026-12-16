@@ -63,6 +63,7 @@ import { startSystemAuditOutboxWorker } from "./services/auditService.js";
 import { syncAllProductsStock } from "./services/stockSyncService.js";
 import {
   createReadinessHandler,
+  createUptimeHandler,
   livenessHandler,
   markApplicationInitialized,
   setStockProjectionStatus,
@@ -248,6 +249,8 @@ app.use(sanitizeMiddleware);
 app.get("/health", createReadinessHandler());
 app.get("/health/live", livenessHandler);
 app.get("/health/ready", createReadinessHandler());
+app.get("/health/uptime", createUptimeHandler());
+app.get("/api/health/uptime", createUptimeHandler());
 
 //  Api Endpoints
 app.use("/api/auth", authRouter);

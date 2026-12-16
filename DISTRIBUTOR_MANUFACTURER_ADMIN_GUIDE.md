@@ -108,8 +108,10 @@ The distributor's Direct Hub Orders page records only platform-owned SKU sales;
 unrelated merchandise sold by the partner shop remains outside this system.
 The product and variant pickers are removed: the camera QR scanner is the
 primary way to add items, and a QR/barcode/SKU code can also be entered
-manually. Each successful camera scan adds one unit and closes the scanner so
-the distributor can review or adjust the bill before scanning again. Cart
+manually. Printed eight-character SKU ID suffixes are also accepted when they
+uniquely identify one active SKU. Each successful camera scan adds one unit
+and closes the scanner so the distributor can review or adjust the bill
+before scanning again. Cart
 quantities can be decreased directly; increasing a serialized line requires
 scanning or entering another unique unit code, while legacy SKU-level lines can
 be increased directly within available hub stock. Lines can be removed.
