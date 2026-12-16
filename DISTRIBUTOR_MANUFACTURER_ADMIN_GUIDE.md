@@ -74,6 +74,9 @@ sale to customer contact/address, product lines and serialized unit codes,
 tender events, and related return/exchange records. Return and exchange details
 show inspected defective-piece counts, returned and replacement products,
 refund/settlement information, and workflow/NCM history.
+The Inventory section also shows current defective pieces held in the
+distributor's active, platform-owned `DAMAGED` locations; pending inspection
+items in return/exchange holds are not included in that on-hand total.
 
 The detail API is mounted at `/api/admin/distributors`. Profile, login history,
 inventory, hub sales, returns, exchanges, finance summary, paginated finance transactions,

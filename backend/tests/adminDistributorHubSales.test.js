@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { prisma } from "../config/db.js";
-import { getAdminDistributorHubSales } from "../controllers/adminDistributorDetailController.js";
+import {
+  getAdminDistributorHubSales,
+  getAdminDistributorInventory,
+} from "../controllers/adminDistributorDetailController.js";
 
 const stubMethod = (t, target, name, implementation) => {
   const original = target[name];
@@ -108,4 +111,40 @@ test("Admin distributor hub-sale history includes customer, unit, return, exchan
   assert.equal(sale.returns[0].customer.email, "asha@example.test");
   assert.equal(sale.exchanges[0].defectivePieceCount, 1);
   assert.equal(sale.exchanges[0].replacementItems[0].name, "New Shirt");
+});
+
+test("Admin distributor inventory includes damaged hub stock when there is no sellable stock location", async (t) => {
+  stubMethod(t, prisma.distributor, "findUnique", async () => ({ id: "distributor-1" }));
+  stubMethod(t, prisma.inventoryLocation, "findMany", async ({ where }) => {
+    assert.equal(where.kind, "DISTRIBUTOR");
+    return [];
+  });
+  stubMethod(t, prisma.inventoryBalance, "aggregate", async ({ where }) => {
+    assert.equal(where.location.distributorId, "distributor-1");
+    assert.equal(where.location.kind, "DAMAGED");
+    assert.equal(where.location.inventoryOwner, "PLATFORM");
+    assert.equal(where.location.isActive, true);
+    return { _sum: { quantityOnHand: 4 } };
+  });
+
+  const response = {
+    statusCode: 200,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(body) {
+      this.body = body;
+      return this;
+    },
+  };
+  await getAdminDistributorInventory({
+    params: { id: "distributor-1" },
+    query: { page: "1", limit: "10" },
+  }, response);
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body.inventory.length, 0);
+  assert.equal(response.body.totals.unitsOnHand, 0);
+  assert.equal(response.body.totals.defectivePieces, 4);
 });

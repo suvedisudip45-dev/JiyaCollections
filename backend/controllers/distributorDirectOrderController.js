@@ -52,13 +52,15 @@ const parseJSON = (value, fallback = {}) => {
   }
 };
 
-const errorResponse = (req, res, error, action) => {
+const errorResponse = (req, res, error, action, phase = null) => {
   console.error(`${action} error:`, error);
   logger.error(`${action} failed`, {
     correlationId: req.correlationId || null,
     prismaCode: error.code || null,
+    prismaModel: error.meta?.modelName || null,
     databaseConstraint: error.meta?.field_name || null,
     databaseTarget: error.meta?.target || null,
+    phase,
   });
   return res.status(error.statusCode || 500).json({
     success: false,
@@ -175,6 +177,7 @@ export const getDistributorDirectOrders = async (req, res) => {
 };
 
 export const createDistributorDirectOrder = async (req, res) => {
+  let phase = "validate_request";
   try {
     const distributorId = req.distributorId;
     const {
@@ -222,6 +225,7 @@ export const createDistributorDirectOrder = async (req, res) => {
     }
     const lines = normalizeOrderLines(items);
     const productIds = [...new Set(lines.map((line) => line.productId))];
+    phase = "load_products";
     const products = await prisma.product.findMany({
       where: { id: { in: productIds }, published: true, collaborationLink: null },
       select: { id: true, name: true, image: true, category: true, subCategory: true, price: true, costPrice: true },
@@ -232,6 +236,7 @@ export const createDistributorDirectOrder = async (req, res) => {
 
     const productsById = new Map(products.map((product) => [product.id, product]));
     const skuCriteria = lines.map(({ productId, sizeKey, colorKey }) => ({ productId, sizeKey, colorKey }));
+    phase = "load_inventory_skus";
     const skus = await prisma.inventorySku.findMany({
       where: { isActive: true, OR: skuCriteria },
       select: { id: true, productId: true, size: true, color: true, sizeKey: true, colorKey: true },
@@ -308,6 +313,7 @@ export const createDistributorDirectOrder = async (req, res) => {
     let linkedUser = null;
     let loyaltyRewardApplied = null;
     let loyaltyDiscount = decimalFromStoredFloat("0");
+    phase = "load_customer";
     linkedUser = await prisma.user.findFirst({ where: { phone: String(customerPhone).trim() } });
     if (linkedUser) {
       const loyaltyStatus = await calculateUserLoyalty(linkedUser.id);
@@ -378,6 +384,7 @@ export const createDistributorDirectOrder = async (req, res) => {
       ],
       calculatedAt: acceptedAt,
     });
+    phase = "load_distributor";
     const distributor = await prisma.distributor.findFirst({
       where: { id: distributorId, status: "ACTIVE", isActive: true },
       select: { id: true, name: true, city: true, hubSaleReturnWindowDays: true },
@@ -387,11 +394,13 @@ export const createDistributorDirectOrder = async (req, res) => {
     }
 
     const order = await prisma.$transaction(async (tx) => {
+      phase = "ensure_inventory_location";
       await ensureInventoryLocation(tx, {
         kind: "DISTRIBUTOR",
         distributorId,
         name: `Distributor ${distributor.name}`,
       });
+      phase = "create_order";
       const created = await tx.order.create({
         data: {
           ...createOrderIdentity(),
@@ -428,6 +437,7 @@ export const createDistributorDirectOrder = async (req, res) => {
         },
       });
 
+      phase = "create_assignment";
       const assignment = await tx.orderAssignment.create({
         data: {
           orderId: created.id,
@@ -443,6 +453,7 @@ export const createDistributorDirectOrder = async (req, res) => {
             : "Distributor direct phone order; fulfill directly to the customer.",
         },
       });
+      phase = "consume_inventory";
       const inventoryConsumption = await consumeDistributorOrderInventory({
         tx,
         orderId: created.id,
@@ -454,25 +465,31 @@ export const createDistributorDirectOrder = async (req, res) => {
       });
       const accountingItems = inventoryConsumption.accountingItems;
       const finalized = { ...created, items: accountingItems, assignmentId: assignment.id };
+      phase = "update_order";
       await tx.order.update({
         where: { id: created.id },
         data: { assignmentId: assignment.id, items: accountingItems },
       });
-      const customerTender = isWalkIn
-        ? await recordDistributorHubSaleTender({
-            client: tx,
-            distributorId,
-            orderId: created.id,
-            amount,
-            paymentMethod: normalizedPaymentMethod,
-            externalReference: tender.externalReference,
-            recordedByAccountId: req.auth.accountId,
-            occurredAt: acceptedAt,
-          })
-        : null;
+      let customerTender = null;
       if (isWalkIn) {
-        await postDeliveredOrderAccounting({ order: finalized, client: tx });
+        phase = "record_tender";
+        customerTender = await recordDistributorHubSaleTender({
+          client: tx,
+          distributorId,
+          orderId: created.id,
+          amount,
+          paymentMethod: normalizedPaymentMethod,
+          externalReference: tender.externalReference,
+          recordedByAccountId: req.auth.accountId,
+          occurredAt: acceptedAt,
+        });
+      }
+      if (isWalkIn) {
+        phase = "post_accounting";
+        await postDeliveredOrderAccounting({ order: finalized }, { client: tx });
+        phase = "accrue_collaboration_sales";
         await accrueCollaborationSalesForOrder({ orderId: created.id, deliveredAt: acceptedAt, client: tx });
+        phase = "accrue_counter_sale_earning";
         await accrueDistributorCounterSaleEarning({
           distributorId,
           distributorName: distributor.name,
@@ -483,6 +500,7 @@ export const createDistributorDirectOrder = async (req, res) => {
           effectiveAt: acceptedAt,
           client: tx,
         });
+        phase = "accrue_stock_transfer_earning";
         await accrueDistributorStockTransferEarning({
           distributorId,
           distributorName: distributor.name,
@@ -493,6 +511,7 @@ export const createDistributorDirectOrder = async (req, res) => {
           client: tx,
         });
         if (req.auth?.role === "ADMIN") {
+          phase = "record_admin_audit";
           await recordSystemAudit({
             actorId: req.auth.accountId,
             actorRole: "ADMIN",
@@ -514,6 +533,7 @@ export const createDistributorDirectOrder = async (req, res) => {
         }
       }
       if (!isWalkIn && linkedUser?.id) {
+        phase = "create_customer_notification";
         await createCustomerOrderNotification(tx, {
           customerProfileId: linkedUser.id,
           category: "ORDER_PLACED",
@@ -544,7 +564,7 @@ export const createDistributorDirectOrder = async (req, res) => {
       loyaltyDiscountAmt: Number(loyaltyDiscount.toString()),
     });
   } catch (error) {
-    return errorResponse(req, res, error, "createDistributorDirectOrder");
+    return errorResponse(req, res, error, "createDistributorDirectOrder", phase);
   }
 };
 
@@ -617,7 +637,7 @@ export const updateDistributorDirectOrderStatus = async (req, res) => {
         data: { status: updateData.fulfillmentStatus || order.fulfillmentStatus },
       });
       if (normalizedStatus === "Delivered" && order.status !== "Delivered") {
-        await postDeliveredOrderAccounting({ order: updatedOrder, client: tx });
+        await postDeliveredOrderAccounting({ order: updatedOrder }, { client: tx });
         await accrueCollaborationSalesForOrder({ orderId: order.id, deliveredAt: new Date(), client: tx });
         if (order.directOrderType === "PHONE_ORDER") {
           const [assignment, distributor] = await Promise.all([

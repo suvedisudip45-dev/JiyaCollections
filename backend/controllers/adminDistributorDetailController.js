@@ -702,18 +702,38 @@ export const getAdminDistributorInventory = async (req, res) => {
   try {
     const pagination = getPagination(req.query);
     const distributorId = req.params.id;
-    const locations = await prisma.inventoryLocation.findMany({
-      where: { distributorId, kind: "DISTRIBUTOR", inventoryOwner: "PLATFORM", isActive: true },
-      select: { id: true },
-    });
     if (!(await distributorExists(distributorId))) {
       return res.status(404).json({ success: false, message: "Distributor profile not found." });
     }
+    const [locations, defectiveStock] = await Promise.all([
+      prisma.inventoryLocation.findMany({
+        where: { distributorId, kind: "DISTRIBUTOR", inventoryOwner: "PLATFORM", isActive: true },
+        select: { id: true },
+      }),
+      prisma.inventoryBalance.aggregate({
+        where: {
+          location: {
+            distributorId,
+            kind: "DAMAGED",
+            inventoryOwner: "PLATFORM",
+            isActive: true,
+          },
+        },
+        _sum: { quantityOnHand: true },
+      }),
+    ]);
+    const defectivePieces = Number(defectiveStock._sum.quantityOnHand || 0);
     const locationIds = locations.map(({ id }) => id);
     if (locationIds.length === 0) {
       return res.json({
         ...paginatedResponse("inventory", [], pagination, 0),
-        totals: { unitsOnHand: 0, availableUnits: 0, estimatedRetailValue: 0, estimatedCostValue: 0 },
+        totals: {
+          unitsOnHand: 0,
+          availableUnits: 0,
+          defectivePieces,
+          estimatedRetailValue: 0,
+          estimatedCostValue: 0,
+        },
       });
     }
 
@@ -785,6 +805,7 @@ export const getAdminDistributorInventory = async (req, res) => {
       totals: {
         unitsOnHand: Number(totalsRow.unitsOnHand || 0),
         availableUnits: Number(totalsRow.availableUnits || 0),
+        defectivePieces,
         estimatedRetailValue: Number(Number(totalsRow.estimatedRetailValue || 0).toFixed(2)),
         estimatedCostValue: Number(Number(totalsRow.estimatedCostValue || 0).toFixed(2)),
         valuationBasis: "CURRENT_PRODUCT_PRICES",

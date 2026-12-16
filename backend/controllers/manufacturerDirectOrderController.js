@@ -358,7 +358,7 @@ export const createDirectOrder = async (req, res) => {
         });
       }
       const finalizedOrder = { ...createdOrder, items: acceptedItems };
-      if (isWalkIn) await postDeliveredOrderAccounting({ order: finalizedOrder, client: tx });
+      if (isWalkIn) await postDeliveredOrderAccounting({ order: finalizedOrder }, { client: tx });
       if (!isWalkIn && loyaltyRewardApplied?.userId) {
         await createCustomerOrderNotification(tx, {
           customerProfileId: loyaltyRewardApplied.userId,
@@ -572,7 +572,7 @@ export const updateDirectOrderStatus = async (req, res) => {
           fromState: "RESERVED",
           toState: "CONSUMED",
         });
-        await postDeliveredOrderAccounting({ order: updatedOrder, client: tx });
+        await postDeliveredOrderAccounting({ order: updatedOrder }, { client: tx });
       }
       return updatedOrder;
     }, { isolationLevel: "Serializable" });
