@@ -55,6 +55,16 @@ const parseJSON = (value, fallback = {}) => {
 
 const errorResponse = (req, res, error, action, phase = null) => {
   console.error(`${action} error:`, error);
+  const phaseErrorDetails = action === "createDistributorDirectOrder" &&
+    phase === "accrue_counter_sale_earning"
+    ? {
+        exceptionClass: error instanceof Error ? error.constructor.name : typeof error,
+        exceptionMessage: String(error instanceof Error ? error.message : error).slice(0, 500),
+        exceptionStack: error instanceof Error && typeof error.stack === "string"
+          ? error.stack.split("\n").slice(0, 8).join("\n").slice(0, 2000)
+          : null,
+      }
+    : {};
   logger.error(`${action} failed`, {
     correlationId: req.correlationId || null,
     prismaCode: error.code || null,
@@ -62,6 +72,7 @@ const errorResponse = (req, res, error, action, phase = null) => {
     databaseConstraint: error.meta?.field_name || null,
     databaseTarget: error.meta?.target || null,
     phase,
+    ...phaseErrorDetails,
   });
   return res.status(error.statusCode || 500).json({
     success: false,
