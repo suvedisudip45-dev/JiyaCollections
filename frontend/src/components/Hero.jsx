@@ -4,9 +4,14 @@ import { Link } from "react-router-dom";
 import { ShopContext } from "../context/ShopContext";
 import { assets, products as bundledProducts } from "../assets/assets";
 import { DEFAULT_STOREFRONT_CONTENT } from "../constants/storefrontContent";
+import useCarouselVisibility from "../hooks/useCarouselVisibility";
+import {
+  getCloudinaryDeliveryUrl,
+  getCloudinaryImageSrcSet,
+} from "../utils/cloudinaryDelivery";
 import "./Hero.css";
 
-const HERO_SLIDE_DURATION = 4000;
+const HERO_SLIDE_DURATION = 7000;
 
 const getProductImage = (product) => {
   if (Array.isArray(product?.image)) {
@@ -26,6 +31,11 @@ const shuffle = (items) => {
 
 const Hero = () => {
   const { products, storefrontContent, theme } = useContext(ShopContext);
+  const {
+    ref: carouselRef,
+    isVisible: isCarouselVisible,
+    hasBeenVisible,
+  } = useCarouselVisibility();
   const [activeIndex, setActiveIndex] = useState(0);
 
   const slides = useMemo(() => {
@@ -88,7 +98,11 @@ const Hero = () => {
   }, [slides.length]);
 
   useEffect(() => {
-    if (slides.length < 2 || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    if (
+      slides.length < 2 ||
+      !isCarouselVisible ||
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+    ) {
       return undefined;
     }
 
@@ -97,28 +111,47 @@ const Hero = () => {
     }, HERO_SLIDE_DURATION);
 
     return () => window.clearTimeout(timeout);
-  }, [activeIndex, slides.length]);
+  }, [activeIndex, isCarouselVisible, slides.length]);
 
   const showSlide = (index) => setActiveIndex(index);
+  const desktopImageSrcSet = getCloudinaryImageSrcSet(activeSlide.image, [
+    640,
+    960,
+    1280,
+    1920,
+  ]);
+  const mobileImageSrcSet = activeSlide.mobileImage
+    ? getCloudinaryImageSrcSet(activeSlide.mobileImage, [480, 720, 1080])
+    : "";
 
   return (
     <section
+      ref={carouselRef}
       aria-label="Featured styles"
       aria-roledescription="carousel"
       className="relative w-full max-w-none overflow-hidden bg-[#d6c9b6] text-white"
     >
       <div className="relative aspect-[3/4] md:aspect-[1920/820]">
-        <picture key={`${activeSlide.id}-${activeIndex}`} className="absolute inset-0">
-          {activeSlide.mobileImage && activeSlide.mobileImage !== activeSlide.image && (
-            <source media="(max-width: 767px)" srcSet={activeSlide.mobileImage} />
-          )}
-          <img
-            src={activeSlide.image}
-            alt=""
-            aria-hidden="true"
-            className="hero-carousel-image h-full w-full object-cover object-top"
-          />
-        </picture>
+        {hasBeenVisible && (
+          <picture key={`${activeSlide.id}-${activeIndex}`} className="absolute inset-0">
+            {activeSlide.mobileImage && activeSlide.mobileImage !== activeSlide.image && (
+              <source
+                media="(max-width: 767px)"
+                srcSet={mobileImageSrcSet || getCloudinaryDeliveryUrl(activeSlide.mobileImage, { width: 1080 })}
+                sizes="100vw"
+              />
+            )}
+            <img
+              src={getCloudinaryDeliveryUrl(activeSlide.image, { width: 1920 })}
+              srcSet={desktopImageSrcSet || undefined}
+              sizes="100vw"
+              alt=""
+              aria-hidden="true"
+              loading="eager"
+              className="hero-carousel-image h-full w-full object-cover object-top"
+            />
+          </picture>
+        )}
 
         <div className="absolute inset-0 z-10 flex items-end justify-center px-5 pb-12 pt-14 text-center sm:px-10 sm:pb-14 lg:pb-14">
           <div

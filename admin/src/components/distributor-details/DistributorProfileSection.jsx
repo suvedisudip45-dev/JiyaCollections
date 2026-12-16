@@ -513,7 +513,7 @@ const DistributorProfileSection = ({ distributor, token, onUpdated }) => {
               <input type="number" min="0.01" step="0.01" value={depositForm.amount} onChange={(event) => setDepositForm((current) => ({ ...current, amount: event.target.value }))} placeholder="Received amount" className={fieldClass} />
               <input value={depositForm.reference} onChange={(event) => setDepositForm((current) => ({ ...current, reference: event.target.value }))} placeholder="Bank transfer reference" className={fieldClass} />
               <label className="block text-xs font-semibold text-slate-600">Receipt evidence (JPG/PNG, max 8 MB)
-                <input ref={holdEvidenceInput} type="file" accept="image/jpeg,image/png" onChange={(event) => setDepositForm((current) => ({ ...current, holdEvidenceFile: event.target.files?.[0] || null }))} className={`${fieldClass} bg-white`} />
+                <input ref={holdEvidenceInput} type="file" accept="image/jpeg,image/png,image/avif,.avif" onChange={(event) => setDepositForm((current) => ({ ...current, holdEvidenceFile: event.target.files?.[0] || null }))} className={`${fieldClass} bg-white`} />
               </label>
               {depositForm.holdEvidenceFile && <p className="text-xs text-slate-600">Attached: {depositForm.holdEvidenceFile.name}</p>}
               <button type="submit" disabled={savingDeposit || !depositId || !treasuryAccounts.length} className="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">Record held</button>
@@ -527,7 +527,7 @@ const DistributorProfileSection = ({ distributor, token, onUpdated }) => {
               <input type="number" min="0.01" step="0.01" value={depositForm.amount} onChange={(event) => setDepositForm((current) => ({ ...current, amount: event.target.value }))} placeholder="Refund amount" className={fieldClass} />
               <input value={depositForm.reference} onChange={(event) => setDepositForm((current) => ({ ...current, reference: event.target.value }))} placeholder="Refund reference" className={fieldClass} />
               <label className="block text-xs font-semibold text-slate-600">Refund evidence (JPG/PNG, max 8 MB)
-                <input ref={refundEvidenceInput} type="file" accept="image/jpeg,image/png" onChange={(event) => setDepositForm((current) => ({ ...current, refundEvidenceFile: event.target.files?.[0] || null }))} className={`${fieldClass} bg-white`} />
+                <input ref={refundEvidenceInput} type="file" accept="image/jpeg,image/png,image/avif,.avif" onChange={(event) => setDepositForm((current) => ({ ...current, refundEvidenceFile: event.target.files?.[0] || null }))} className={`${fieldClass} bg-white`} />
               </label>
               {depositForm.refundEvidenceFile && <p className="text-xs text-slate-600">Attached: {depositForm.refundEvidenceFile.name}</p>}
               <button type="submit" disabled={savingDeposit || !depositId || !treasuryAccounts.length} className="rounded-lg bg-indigo-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">Record refund</button>

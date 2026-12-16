@@ -3,6 +3,7 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { AlertCircle, ArrowRight, Clock3, ExternalLink, Play, Sparkles } from "lucide-react";
 import { ShopContext } from "../context/ShopContext";
 import { getStorefrontName } from "../constants/storefrontContent";
+import { getCloudinaryDeliveryUrl } from "../utils/cloudinaryDelivery";
 
 const MINIMUM_VIEW_SECONDS = 5;
 
@@ -97,6 +98,10 @@ export const SponsorAdModal = ({
     Math.ceil(MINIMUM_VIEW_SECONDS - elapsedSeconds)
   );
   const canProceed = secondsRemaining === 0;
+  const optimizedMediaUrl = getCloudinaryDeliveryUrl(ad.mediaUrl, {
+    width: ad.mediaType === "VIDEO" ? 1280 : 1200,
+    quality: ad.mediaType === "VIDEO" ? "auto:eco" : "auto",
+  });
 
   const handleProceed = () => {
     if (canProceed) onProceed();
@@ -152,12 +157,12 @@ export const SponsorAdModal = ({
           <>
             <video
               ref={videoRef}
-              src={ad.mediaUrl}
+              src={optimizedMediaUrl}
               autoPlay
               muted
               loop
               playsInline
-              preload="auto"
+              preload="metadata"
               disablePictureInPicture
               onCanPlay={() => setMediaReady(true)}
               onPlaying={() => {
@@ -185,7 +190,7 @@ export const SponsorAdModal = ({
           </>
         ) : (
           <img
-            src={ad.mediaUrl}
+            src={optimizedMediaUrl}
             alt={ad.headline || `${partner.name || "Partner"} advertisement`}
             onLoad={() => setMediaReady(true)}
             onError={() => {

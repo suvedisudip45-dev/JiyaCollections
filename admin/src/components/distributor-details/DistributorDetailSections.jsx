@@ -1750,7 +1750,7 @@ const DistributorCodRemittances = ({ distributorId, token }) => {
                       Transfer evidence (JPG/PNG)
                       <input
                         type="file"
-                        accept="image/jpeg,.jfif,image/png"
+                        accept="image/jpeg,.jfif,image/png,image/avif,.avif"
                         onChange={(event) => setPayoutFormByRequest((current) => ({
                           ...current,
                           [request.id]: { ...current[request.id], evidenceFile: event.target.files?.[0] || null },

@@ -1,5 +1,5 @@
-/* eslint-disable no-unused-vars */
-import { useEffect, useState } from "react";
+import PropTypes from "prop-types";
+import { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import { toast } from "react-toastify";
 import { backendUrl } from "../App";
@@ -92,7 +92,7 @@ const ComboBundles = ({ token }) => {
   const [bannerImageFile, setBannerImageFile] = useState(null);
   const [comboBundleImageFiles, setComboBundleImageFiles] = useState([]);
 
-  const fetchComboBundles = async (requestedPage = page) => {
+  const fetchComboBundles = useCallback(async (requestedPage = page) => {
     try {
       const response = await axios.get(`${backendUrl}/api/combo-bundles`, {
         headers: token ? { token } : {},
@@ -108,9 +108,9 @@ const ComboBundles = ({ token }) => {
       console.error(error);
         toast.error(error.message || "Unable to load combo bundles");
     }
-  };
+  }, [page, token]);
 
-  const fetchProducts = async () => {
+  const fetchProducts = useCallback(async () => {
     try {
       const response = await axios.get(`${backendUrl}/api/product/list?admin=true`, { headers: { token }, params: { limit: 50 } });
       if (response.data.success) {
@@ -119,9 +119,9 @@ const ComboBundles = ({ token }) => {
     } catch (error) {
       console.error(error);
     }
-  };
+  }, [token]);
 
-  const fetchCategories = async () => {
+  const fetchCategories = useCallback(async () => {
     try {
       const response = await axios.get(`${backendUrl}/api/category/list`);
       if (response.data.success) setCategories(response.data.categories || []);
@@ -129,16 +129,16 @@ const ComboBundles = ({ token }) => {
       console.error(error);
       toast.error(error.message || "Unable to load categories");
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchComboBundles();
-  }, [page]);
+  }, [fetchComboBundles]);
 
   useEffect(() => {
     fetchProducts();
     fetchCategories();
-  }, []);
+  }, [fetchCategories, fetchProducts]);
 
   const resetForm = () => {
     setForm(emptyForm);
@@ -384,7 +384,7 @@ const ComboBundles = ({ token }) => {
                 Bundle images
                 <input
                   type="file"
-                  accept="image/jpeg,.jfif,image/png,image/webp"
+                  accept="image/jpeg,.jfif,image/png,image/webp,image/avif,.avif"
                   multiple
                   onChange={(event) => setComboBundleImageFiles(Array.from(event.target.files || []))}
                   className="mt-1 block w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-slate-900 file:mr-3 file:rounded file:border-0 file:bg-slate-900 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white"
@@ -396,7 +396,7 @@ const ComboBundles = ({ token }) => {
                 Banner image
                 <input
                   type="file"
-                  accept="image/jpeg,.jfif,image/png,image/webp"
+                  accept="image/jpeg,.jfif,image/png,image/webp,image/avif,.avif"
                   onChange={(event) => setBannerImageFile(event.target.files?.[0] || null)}
                   className="mt-1 block w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-slate-900 file:mr-3 file:rounded file:border-0 file:bg-slate-900 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white"
                 />
@@ -578,6 +578,10 @@ const ComboBundles = ({ token }) => {
       </div>
     </div>
   );
+};
+
+ComboBundles.propTypes = {
+  token: PropTypes.string.isRequired,
 };
 
 export default ComboBundles;

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import PropTypes from "prop-types";
 import axios from "axios";
 import { toast } from "react-toastify";
 import { backendUrl } from "../App";
@@ -32,6 +33,11 @@ const Badge = ({ status, label }) => {
   );
 };
 
+Badge.propTypes = {
+  status: PropTypes.string.isRequired,
+  label: PropTypes.node,
+};
+
 const MiniBar = ({ value, total, color = "bg-slate-700" }) => {
   const w = total ? Math.min(100, Math.round((value / total) * 100)) : 0;
   return (
@@ -44,13 +50,11 @@ const MiniBar = ({ value, total, color = "bg-slate-700" }) => {
   );
 };
 
-const StatCard = ({ label, value, sub, color = "text-slate-900" }) => (
-  <div className="rounded-xl border border-slate-200 bg-white p-4">
-    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{label}</p>
-    <p className={`mt-2 text-2xl font-black ${color}`}>{fmt(value)}</p>
-    {sub && <p className="mt-0.5 text-[11px] text-slate-400">{sub}</p>}
-  </div>
-);
+MiniBar.propTypes = {
+  value: PropTypes.number.isRequired,
+  total: PropTypes.number.isRequired,
+  color: PropTypes.string,
+};
 
 // ─── Campaign status toggle ───────────────────────────────────────────────────
 const createDefaultOffer = (overrides = {}) => ({
@@ -113,6 +117,12 @@ const Paginator = ({ page, totalPages, onPage }) => {
   );
 };
 
+Paginator.propTypes = {
+  page: PropTypes.number.isRequired,
+  totalPages: PropTypes.number.isRequired,
+  onPage: PropTypes.func.isRequired,
+};
+
 // ─── Invalidate confirm modal ────────────────────────────────────────────────
 const InvalidateModal = ({ count, onConfirm, onClose, working }) => {
   const [reason, setReason] = useState("");
@@ -134,6 +144,13 @@ const InvalidateModal = ({ count, onConfirm, onClose, working }) => {
       </div>
     </div>
   );
+};
+
+InvalidateModal.propTypes = {
+  count: PropTypes.number.isRequired,
+  onConfirm: PropTypes.func.isRequired,
+  onClose: PropTypes.func.isRequired,
+  working: PropTypes.bool.isRequired,
 };
 
 // ─── TABS ────────────────────────────────────────────────────────────────────
@@ -1077,7 +1094,7 @@ const MarketingCards = ({ token }) => {
                         </div>
                       )) : <p className="text-slate-400 italic">No specific offers configured.</p>}
                       <div className="flex justify-between pt-1 border-t border-slate-200 font-bold text-slate-700">
-                        <span>🍀 "Better luck next time":</span>
+                        <span>🍀 &quot;Better luck next time&quot;:</span>
                         <span className="text-slate-500">Remainder of {batch.quantity || 0} cards</span>
                       </div>
                     </div>
@@ -1498,7 +1515,7 @@ const MarketingCards = ({ token }) => {
                         <label className="text-[11px] font-bold uppercase text-slate-500">Promo image or video</label>
                         <input
                           type="file"
-                          accept="image/jpeg,.jfif,image/png,image/webp,video/mp4,video/webm"
+                          accept="image/jpeg,.jfif,image/png,image/webp,image/avif,.avif,video/mp4,video/webm"
                           disabled={adMediaUploading}
                           onChange={async (event) => {
                             const file = event.currentTarget.files?.[0];
@@ -1528,7 +1545,7 @@ const MarketingCards = ({ token }) => {
                           }}
                           className="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm file:mr-3 file:rounded file:border-0 file:bg-slate-100 file:px-3 file:py-1.5 file:text-xs file:font-bold"
                         />
-                        <p className="mt-1 text-[10px] text-slate-500">JPG, PNG, WebP, MP4, or WebM, up to 50 MB. {adMediaUploading ? "Uploading..." : campaign.adMediaType !== "NONE" ? `Uploaded ${campaign.adMediaType.toLowerCase()}.` : "Optional."}</p>
+                        <p className="mt-1 text-[10px] text-slate-500">JPG, PNG, WebP, AVIF, MP4, or WebM, up to 50 MB. {adMediaUploading ? "Uploading..." : campaign.adMediaType !== "NONE" ? `Uploaded ${campaign.adMediaType.toLowerCase()}.` : "Optional."}</p>
                         {campaign.adMediaUrl && (
                           <div className="mt-3 flex items-start gap-3">
                             {campaign.adMediaType === "VIDEO" ? (
@@ -1677,6 +1694,10 @@ const MarketingCards = ({ token }) => {
       )}
     </div>
   );
+};
+
+MarketingCards.propTypes = {
+  token: PropTypes.string.isRequired,
 };
 
 export default MarketingCards;

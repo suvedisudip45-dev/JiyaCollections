@@ -84,14 +84,20 @@ test("decodes supported image formats and rejects truncated or corrupt image con
     { format: "jpeg", extension: "jfif", mime: "image/jpeg" },
     { format: "png", extension: "png", mime: "image/png" },
     { format: "webp", extension: "webp", mime: "image/webp" },
+    { format: "avif", extension: "avif", mime: "image/avif" },
   ];
 
   for (const fixture of fixtures) {
     const buffer = await makeImage(fixture.format);
     const file = { originalname: `image.${fixture.extension}`, mimetype: fixture.mime };
+    assert.equal(validateUploadMetadata(file, IMAGE_MIME_TYPES), "");
     assert.equal(await validateUploadBuffer(file, buffer), "");
   }
 
+  assert.notEqual(await validateUploadBuffer(
+    { originalname: "renamed.avif", mimetype: "image/avif" },
+    await makeImage("jpeg"),
+  ), "");
   const corruptJpeg = Buffer.from([0xff, 0xd8, 0xff, 0x00, 0xff, 0xd9]);
   assert.notEqual(await validateUploadBuffer(
     { originalname: "broken.jpg", mimetype: "image/jpeg" },

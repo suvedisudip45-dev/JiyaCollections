@@ -2,7 +2,12 @@ import path from "node:path";
 import sharp from "sharp";
 import { PDFDocument } from "pdf-lib";
 
-export const IMAGE_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+export const IMAGE_MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/avif",
+]);
 export const PDF_MIME_TYPES = new Set(["application/pdf"]);
 export const CAMPAIGN_MEDIA_MIME_TYPES = new Set([
   ...IMAGE_MIME_TYPES,
@@ -18,6 +23,7 @@ const MIME_EXTENSIONS = {
   "image/jpeg": [".jpg", ".jpeg", ".jfif"],
   "image/png": [".png"],
   "image/webp": [".webp"],
+  "image/avif": [".avif"],
   "application/pdf": [".pdf"],
   "video/mp4": [".mp4"],
   "video/webm": [".webm"],
@@ -27,6 +33,7 @@ const IMAGE_FORMATS = {
   "image/jpeg": "jpeg",
   "image/png": "png",
   "image/webp": "webp",
+  "image/avif": "heif",
 };
 const MAX_IMAGE_PIXELS = 40_000_000;
 
@@ -147,6 +154,34 @@ const hasMp4VideoContainer = (buffer) => {
   });
 };
 
+const hasAvifContainer = (buffer) => {
+  const boxes = readIsoBmffBoxes(buffer, 0, buffer.length);
+  const fileTypeBox = boxes?.[0];
+  if (
+    fileTypeBox?.type !== "ftyp" ||
+    fileTypeBox.size < fileTypeBox.headerSize + 8
+  ) return false;
+
+  const compatibleBrandBytes = fileTypeBox.size - fileTypeBox.headerSize - 8;
+  if (compatibleBrandBytes < 0 || compatibleBrandBytes % 4 !== 0) return false;
+
+  const majorBrand = buffer.toString(
+    "ascii",
+    fileTypeBox.payloadStart,
+    fileTypeBox.payloadStart + 4
+  );
+  const brands = [majorBrand];
+  for (
+    let offset = fileTypeBox.payloadStart + 8;
+    offset < fileTypeBox.start + fileTypeBox.size;
+    offset += 4
+  ) {
+    brands.push(buffer.toString("ascii", offset, offset + 4));
+  }
+
+  return brands.some((brand) => brand === "avif" || brand === "avis");
+};
+
 const readEbmlVint = (buffer, offset, removeMarker, maxLength) => {
   if (offset >= buffer.length || buffer[offset] === 0) return null;
   let marker = 0x80;
@@ -235,6 +270,7 @@ const validateImage = async (file, buffer) => {
     "image/jpeg": hasJpegContainer,
     "image/png": hasPngContainer,
     "image/webp": hasWebpContainer,
+    "image/avif": hasAvifContainer,
   }[file.mimetype](buffer);
   if (!containerIsValid) {
     return "Image container is malformed, truncated, or contains trailing data.";
@@ -243,8 +279,11 @@ const validateImage = async (file, buffer) => {
   const options = { failOn: "warning", limitInputPixels: MAX_IMAGE_PIXELS };
   const image = sharp(buffer, options);
   const metadata = await image.metadata();
+  const formatMatches =
+    metadata.format === IMAGE_FORMATS[file.mimetype] &&
+    (file.mimetype !== "image/avif" || metadata.compression === "av1");
   if (
-    metadata.format !== IMAGE_FORMATS[file.mimetype] ||
+    !formatMatches ||
     !metadata.width ||
     !metadata.height ||
     metadata.width * metadata.height > MAX_IMAGE_PIXELS

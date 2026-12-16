@@ -1,6 +1,6 @@
 /* eslint-disable react/prop-types */
 /* eslint-disable no-unused-vars */
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { backendUrl, currency } from "../App";
 import { toast } from "react-toastify";
@@ -94,7 +94,7 @@ const List = ({ token }) => {
   const [filterSubCategory, setFilterSubCategory] = useState("all");
   const [filterBestseller, setFilterBestseller] = useState("all");
 
-  const fetchList = async () => {
+  const fetchList = useCallback(async () => {
     try {
       const response = await axios.get(backendUrl + "/api/product/list", {
         headers: { token },
@@ -117,7 +117,14 @@ const List = ({ token }) => {
       console.log(error);
       toast.error(error.message);
     }
-  };
+  }, [
+    filterBestseller,
+    filterCategory,
+    filterSubCategory,
+    page,
+    searchQuery,
+    token,
+  ]);
 
   const toggleBestsellerHandler = async (id) => {
     try {
@@ -188,7 +195,9 @@ const List = ({ token }) => {
         try {
           const parsed = JSON.parse(trimmed);
           if (Array.isArray(parsed)) return parsed.filter(Boolean);
-        } catch {}
+        } catch {
+          return trimmed.split(",").map((s) => s.trim()).filter(Boolean);
+        }
       }
       return trimmed.split(",").map((s) => s.trim()).filter(Boolean);
     }
@@ -396,8 +405,8 @@ const List = ({ token }) => {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
-      toast.error("Choose a JPG, PNG, or WebP image.");
+    if (!["image/jpeg", "image/png", "image/webp", "image/avif"].includes(file.type)) {
+      toast.error("Choose a JPG, PNG, WebP, or AVIF image.");
       return;
     }
     if (file.size > 10 * 1024 * 1024) {
@@ -432,8 +441,8 @@ const List = ({ token }) => {
       setNewVarImageFile(null);
       return;
     }
-    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
-      toast.error("Choose a JPG, PNG, or WebP image.");
+    if (!["image/jpeg", "image/png", "image/webp", "image/avif"].includes(file.type)) {
+      toast.error("Choose a JPG, PNG, WebP, or AVIF image.");
       return;
     }
     if (file.size > 10 * 1024 * 1024) {
@@ -683,7 +692,7 @@ const List = ({ token }) => {
 
   useEffect(() => {
     fetchList();
-  }, [token, page, searchQuery, filterCategory, filterSubCategory, filterBestseller]);
+  }, [fetchList]);
 
   useEffect(() => {
     fetchColorsAndCategories();
@@ -1334,7 +1343,7 @@ const List = ({ token }) => {
                   <span>{newVarImageFile ? newVarImageFile.name : "Add a color photo (optional)"}</span>
                   <input
                     type="file"
-                    accept="image/jpeg,.jfif,image/png,image/webp"
+                    accept="image/jpeg,.jfif,image/png,image/webp,image/avif,.avif"
                     onChange={handleNewVarImageChange}
                     className="sr-only"
                   />
@@ -1389,7 +1398,7 @@ const List = ({ token }) => {
                               {entry.image || entry.newImageFile ? "Replace" : "Add photo"}
                               <input
                                 type="file"
-                                accept="image/jpeg,.jfif,image/png,image/webp"
+                                accept="image/jpeg,.jfif,image/png,image/webp,image/avif,.avif"
                                 onChange={(event) => handleEditColorImageChange(entry.color, event)}
                                 className="sr-only"
                               />

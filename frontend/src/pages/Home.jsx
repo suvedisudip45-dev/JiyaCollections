@@ -14,8 +14,13 @@ import { assets, products as bundledProducts } from "../assets/assets";
 import axios from "axios";
 import SeoHead from "../components/SeoHead";
 import { getAbsoluteSiteUrl } from "../utils/seo";
+import useCarouselVisibility from "../hooks/useCarouselVisibility";
+import {
+  getCloudinaryDeliveryUrl,
+  getCloudinaryImageSrcSet,
+} from "../utils/cloudinaryDelivery";
 
-const CATEGORY_IMAGE_INTERVAL = 6000;
+const CATEGORY_IMAGE_INTERVAL = 10000;
 const CATEGORY_IMAGE_TRANSITION = 700;
 const CATEGORY_RAIL_INTERVAL = 3500;
 
@@ -69,6 +74,11 @@ const getRecentCategoryImages = (products, categoryName) => {
 };
 
 const CategoryImageCarousel = ({ images, imagePosition = "object-center" }) => {
+  const {
+    ref: carouselRef,
+    isVisible: isCarouselVisible,
+    hasBeenVisible,
+  } = useCarouselVisibility();
   const [activeIndex, setActiveIndex] = useState(0);
   const [previousIndex, setPreviousIndex] = useState(null);
   const [isTransitioning, setIsTransitioning] = useState(false);
@@ -79,8 +89,14 @@ const CategoryImageCarousel = ({ images, imagePosition = "object-center" }) => {
     setActiveIndex(0);
     setPreviousIndex(null);
     setIsTransitioning(false);
+  }, [images]);
 
-    if (images.length < 2) return undefined;
+  useEffect(() => {
+    if (
+      images.length < 2 ||
+      !isCarouselVisible ||
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+    ) return undefined;
 
     let transitionFrame;
     let transitionTimeout;
@@ -104,30 +120,48 @@ const CategoryImageCarousel = ({ images, imagePosition = "object-center" }) => {
       window.cancelAnimationFrame(transitionFrame);
       window.clearTimeout(transitionTimeout);
     };
-  }, [images]);
-
-  if (!images.length) {
-    return <div aria-hidden="true" className="absolute inset-0 bg-stone-900" />;
-  }
+  }, [images, isCarouselVisible]);
 
   const imageClassName =
     `absolute inset-0 h-full w-full object-cover ${imagePosition} transition-opacity duration-700 ease-in-out`;
+  if (!images.length || !hasBeenVisible) {
+    return (
+      <div
+        ref={carouselRef}
+        aria-hidden="true"
+        className="absolute inset-0 bg-stone-900"
+      />
+    );
+  }
+
+  const activeImage = images[activeIndex];
+  const previousImage = previousIndex === null ? "" : images[previousIndex];
+  const activeImageSrcSet = getCloudinaryImageSrcSet(activeImage, [480, 768, 1080]);
+  const previousImageSrcSet = previousImage
+    ? getCloudinaryImageSrcSet(previousImage, [480, 768, 1080])
+    : "";
 
   return (
-    <div className="absolute inset-0">
+    <div ref={carouselRef} className="absolute inset-0">
       <img
-        src={images[activeIndex]}
+        src={getCloudinaryDeliveryUrl(activeImage, { width: 768 })}
+        srcSet={activeImageSrcSet || undefined}
+        sizes="(max-width: 767px) 92vw, 50vw"
         alt=""
         aria-hidden="true"
+        loading="lazy"
         className={`${imageClassName} ${
           previousIndex !== null && !isTransitioning ? "opacity-0" : "opacity-100"
         }`}
       />
       {previousIndex !== null && (
         <img
-          src={images[previousIndex]}
+          src={getCloudinaryDeliveryUrl(previousImage, { width: 768 })}
+          srcSet={previousImageSrcSet || undefined}
+          sizes="(max-width: 767px) 92vw, 50vw"
           alt=""
           aria-hidden="true"
+          loading="lazy"
           className={`${imageClassName} ${
             isTransitioning ? "opacity-0" : "opacity-100"
           }`}
@@ -139,7 +173,11 @@ const CategoryImageCarousel = ({ images, imagePosition = "object-center" }) => {
 
 const Home = () => {
   const { products, backendUrl, storefrontContent } = useContext(ShopContext);
-  const categoryRailRef = useRef(null);
+  const {
+    ref: categoryRailRef,
+    element: categoryRailElement,
+    isVisible: isCategoryRailVisible,
+  } = useCarouselVisibility();
   const storeName = getStorefrontName(storefrontContent);
   const [subcategories, setSubcategories] = useState([]);
   const [featuredCollections, setFeaturedCollections] = useState([]);
@@ -269,11 +307,15 @@ const Home = () => {
   useEffect(() => {
     const mobileQuery = window.matchMedia("(max-width: 767px)");
     const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
-    if (!mobileQuery.matches || reducedMotionQuery.matches) return undefined;
+    if (
+      !mobileQuery.matches ||
+      reducedMotionQuery.matches ||
+      !isCategoryRailVisible
+    ) return undefined;
 
     let activeIndex = 0;
     const interval = window.setInterval(() => {
-      const rail = categoryRailRef.current;
+      const rail = categoryRailElement;
       if (!rail) return;
       activeIndex = (activeIndex + 1) % 2;
       rail.scrollTo({
@@ -283,7 +325,7 @@ const Home = () => {
     }, CATEGORY_RAIL_INTERVAL);
 
     return () => window.clearInterval(interval);
-  }, []);
+  }, [categoryRailElement, isCategoryRailVisible]);
 
   return (
     <div className="home-page overflow-hidden">
@@ -364,7 +406,9 @@ const Home = () => {
                   >
                     {image && (
                       <img
-                        src={image}
+                        src={getCloudinaryDeliveryUrl(image, { width: 1200 })}
+                        srcSet={getCloudinaryImageSrcSet(image, [480, 768, 1200]) || undefined}
+                        sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
                         alt=""
                         loading="lazy"
                         className="absolute inset-0 h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.04]"

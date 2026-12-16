@@ -33,7 +33,7 @@ export const sanitizeInput = (val, options = {}) => {
     cleaned = cleaned.replace(/<[^>]*>?/gm, "");
   }
 
-  return cleaned.trim();
+  return options.trim === false ? cleaned : cleaned.trim();
 };
 
 /**
