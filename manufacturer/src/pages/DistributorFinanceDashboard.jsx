@@ -269,7 +269,7 @@ const DistributorFinanceDashboard = () => {
           <p className="text-2xl font-bold text-[#171717]">
             {currency}{formatAmount(summary.stockTransferFeesEarned ?? summary.ncmTransferFeesEarned)}
           </p>
-          <p className="text-[11px] text-[#575757]">Stock-transfer fee for each product unit successfully delivered, regardless of delivery channel.</p>
+          <p className="text-[11px] text-[#575757]">Per-unit pay includes NCM-delivered products; NCM carrier freight is accounted for separately.</p>
         </div>
 
         {/* VAT Component */}
@@ -576,9 +576,10 @@ const DistributorFinanceDashboard = () => {
           <div>
             <span className="font-bold text-[#171717]">Active Negotiated Delivery Terms:</span>
             <span className="text-[#575757] ml-2">
-              Fee per Delivery: <strong className="text-[#171717]">{currency}{formatAmount(statement.rateCard.deliveryCharge)}</strong> •
+              Self/phone delivery fee: <strong className="text-[#171717]">{currency}{formatAmount(statement.rateCard.deliveryCharge)}</strong> •
               Return Fee: <strong className="text-[#171717]">{currency}{formatAmount(statement.rateCard.returnCharge)}</strong> •
               Stock-transfer fee per delivered product unit: <strong className="text-[#171717]">{currency}{formatAmount(statement.rateCard.stockTransferCharge ?? statement.rateCard.ncmTransferCharge)}</strong> •
+              Hub counter-sale fee: <strong className="text-[#171717]">{currency}{formatAmount(statement.rateCard.counterSaleCharge)}</strong> •
               Commission: <strong className="text-[#171717]">{formatPercent(statement.rateCard.commissionRate)}% of {commissionBasisLabel}</strong> •
               No per-delivery incentive; monthly bonuses use the completed-delivery target plan shown below.
             </span>
@@ -632,7 +633,11 @@ const DistributorFinanceDashboard = () => {
                               : "bg-blue-50 text-blue-700 border border-blue-200"
                         }`}
                       >
-                        {tx.type === "STOCK_TRANSFER" ? "STOCK TRANSFER" : tx.type === "NCM_TRANSFER" ? "STOCK TRANSFER" : tx.type}
+                        {tx.type === "STOCK_TRANSFER" && tx.fulfillmentChannel === "NCM"
+                          ? "NCM PRODUCT FEE"
+                          : tx.type === "STOCK_TRANSFER" || tx.type === "NCM_TRANSFER"
+                            ? "STOCK TRANSFER"
+                            : tx.type}
                       </span>
                     </td>
                     <td className="p-3 text-[#575757]">
@@ -650,7 +655,7 @@ const DistributorFinanceDashboard = () => {
                               <thead className="sticky top-0 bg-[#f8f7f4]"><tr><th className="p-2">Unit / period</th><th className="p-2 text-right">Delivery / return</th><th className="p-2 text-right">Hub sale</th><th className="p-2 text-right">Stock transfer</th><th className="p-2 text-right">Incentive</th><th className="p-2 text-right">Bonus</th><th className="p-2 text-right">Commission</th><th className="p-2 text-right">Net</th></tr></thead>
                               <tbody>{tx.statementSnapshot.lineItems.map((line, index) => (
                                 <tr key={`${line.referenceId}-${index}`} className="border-t border-[#dedbd3]">
-                                  <td className="p-2">{line.type === "BONUS" ? `${line.referenceId} · ${line.eligibleDeliveryCount} deliveries` : `${line.type} · ${line.referenceId}`}</td>
+                                  <td className="p-2">{line.fulfillmentChannel === "NCM" ? `NCM-delivered stock transfer · ${line.referenceId}` : line.type === "BONUS" ? `${line.referenceId} · ${line.eligibleDeliveryCount} deliveries` : `${line.type} · ${line.referenceId}`}</td>
                                   <td className="p-2 text-right">{formatAmount(line.deliveryCharge || line.returnCharge || line.exchangeCharge)}</td>
                                   <td className="p-2 text-right">{formatAmount(line.counterSaleCharge)}</td>
                                   <td className="p-2 text-right">{formatAmount(line.stockTransferCharge ?? line.ncmTransferCharge)}</td>

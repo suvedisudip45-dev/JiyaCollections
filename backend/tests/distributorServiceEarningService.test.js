@@ -826,6 +826,7 @@ test("stock-transfer compensation is paid per successfully delivered product uni
     distributorName: "Distributor One",
     assignmentId: "assignment-1",
     orderId: "order-1",
+    fulfillmentChannel: "NCM",
     items: JSON.stringify([{ quantity: 2 }, { qty: 3 }]),
     client,
     rateCardResolver: async () => ({ rateCardId: "rate-1", stockTransferCharge: 12.5 }),
@@ -840,6 +841,7 @@ test("stock-transfer compensation is paid per successfully delivered product uni
   assert.equal(earning.payableAmount.toString(), "62.5");
   assert.equal(earning.snapshot.quantity, 5);
   assert.equal(earning.snapshot.unitCharge, "12.50");
+  assert.equal(earning.snapshot.fulfillmentChannel, "NCM");
   assert.equal(state.journals[0].lines[0].mappingKey, "DISTRIBUTOR_STOCK_TRANSFER_EXPENSE");
 
   await assert.rejects(() => accrueDistributorStockTransferEarning({

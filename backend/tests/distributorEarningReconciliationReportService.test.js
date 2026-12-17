@@ -154,6 +154,39 @@ test("reconciliation finds completed self-deliveries missing their earning", asy
   assert.ok(report.cases[0].reasons.includes("DELIVERY_EARNING_MISSING"));
 });
 
+test("reconciliation finds delivered NCM orders missing per-unit stock-transfer earnings", async () => {
+  const client = {
+    ...sourceMocks({
+      assignments: [{
+        id: "assignment-ncm",
+        orderId: "order-ncm",
+        status: "delivered",
+        deliveryType: "NCM",
+      }],
+      orders: [{ id: "order-ncm", orderType: "ONLINE_STORE", directOrderType: null }],
+      deliveryOrders: [{
+        orderId: "order-ncm",
+        state: "DELIVERED",
+        ncmOrderId: 12345,
+      }],
+    }),
+    distributorServiceEarning: { findMany: async () => [] },
+    accountingDocument: { findMany: async () => [] },
+    journalEntry: { findMany: async () => [] },
+  };
+
+  const report = await getDistributorEarningReconciliationReport({
+    distributorId: "dist-1",
+    client,
+  });
+
+  assert.equal(report.exceptionCount, 1);
+  assert.equal(report.cases[0].sourceKey, "DISTRIBUTOR_STOCK_TRANSFER_EARNING:order-ncm");
+  assert.equal(report.cases[0].serviceType, "STOCK_TRANSFER");
+  assert.ok(report.cases[0].reasons.includes("NCM_STOCK_TRANSFER_EARNING_MISSING"));
+  assert.equal(report.cases[0].payableAmount, "0.00");
+});
+
 test("reconciliation checks each persisted attempt and reports missing partial-attempt history", async () => {
   const assignment = { id: "assignment-partial", orderId: "order-partial", status: "partially_delivered" };
   const client = {

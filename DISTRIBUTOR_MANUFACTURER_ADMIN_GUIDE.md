@@ -93,7 +93,16 @@ approved distributor rate-card workflow. Per-unit stock-transfer compensation
 is accrued as a separate payable after each product unit is successfully
 delivered by NCM, self-delivery, phone order, or hub sale. It is additional to
 channel-specific delivery or counter-sale compensation and is not the NCM
-carrier fee.
+carrier fee. The legacy `ncmTransferCharge` rate-card field mirrors
+`stockTransferCharge` for compatibility; it is not a second distributor fee.
+The finance ledger identifies NCM-delivered unit compensation separately from
+carrier freight and hub counter-sale earnings. Admin historical earning
+reconciliation also flags confirmed NCM deliveries that lack the per-unit
+earning, without automatically changing posted financial records.
+The distributor return service charge applies only when the distributor
+receives and inspects a returned product from an online-store order delivered
+by self-delivery. It does not apply to hub counter-sale returns or NCM returns;
+their refund, reversal, and carrier accounting remain separate.
 Monthly target bonuses are configured separately and apply to completed
 distributor deliveries after the month closes. The Admin distributor profile
 also controls `hubSaleReturnWindowDays` from 0 to 365 days (default 7; zero

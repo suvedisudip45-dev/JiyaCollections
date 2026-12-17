@@ -147,10 +147,16 @@ The system must support any combination of the following:
 | Store dispatch pay | Successful delivered product unit | `stockTransferCharge` |
 | Counter-sale pay | Accepted walk-in/store sale | `counterSaleCharge` |
 | NCM transfer pay | Assigned NCM-transfer service | `ncmTransferCharge` |
-| Return logistics pay | Accepted return logistics service | `returnCharge` |
+| Return service pay | Distributor receives and inspects an online-store return from a self-delivered order | `returnCharge`; excludes hub-sale and NCM returns |
 | Exchange logistics pay | Accepted exchange logistics service | shipping settlement rate |
 | Sales commission | Successful sale or delivery | `NET_SALES` or `GROSS_PROFIT` commission |
 | Monthly bonus | Closed monthly delivery target | `DistributorBonusPlan` |
+
+Current implementation note: the legacy `ncmTransferCharge` rate-card field
+mirrors `stockTransferCharge` for compatibility. Successful NCM deliveries earn
+the same per-unit stock-transfer compensation as other delivery channels; NCM
+carrier freight is accounted for separately and is not an additional distributor
+earning.
 
 These are additive components. For example:
 
