@@ -44,11 +44,14 @@ export const resolveCategoryImageSelections = ({
   categories,
   uploadedUrlsByFieldname,
   galleryUrls,
+  existingSelections,
   strict = true,
 }) => {
   const parsed = parseSelections(selections);
   if (!parsed.valid) return parsed;
   if (parsed.selections === null) return { valid: true, value: null };
+  const parsedExisting = parseSelections(existingSelections);
+  const previousSelections = parsedExisting.valid ? parsedExisting.selections : null;
 
   const audienceKeys = getAudienceKeys(categories);
   const gallery = new Set(galleryUrls);
@@ -66,7 +69,8 @@ export const resolveCategoryImageSelections = ({
       if (!reference) continue;
       const uploadedField = reference.startsWith("upload:") ? reference.slice("upload:".length) : "";
       const url = uploadedField ? uploadedUrlsByFieldname[uploadedField] : reference;
-      if (!url || !gallery.has(url)) {
+      const isUnchangedExistingSelection = url && url === previousSelections?.[key]?.[field];
+      if (!url || (!gallery.has(url) && !isUnchangedExistingSelection)) {
         if (strict) {
           return { valid: false, message: "A selected category photo is no longer in the product gallery." };
         }

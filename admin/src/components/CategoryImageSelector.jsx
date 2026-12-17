@@ -29,6 +29,7 @@ const CategoryImageSelector = ({ categories, images, selections, onChange }) => 
             {["cover", "hover"].map((field) => {
               const value = selections?.[key]?.[field] || "";
               const selectedImage = getSelectedImage(value);
+              const isSavedImageOutsideGallery = Boolean(value && !selectedImage);
               return (
                 <label key={field} className="block text-[10px] font-semibold text-slate-600">
                   {field === "cover" ? "Cover photo" : "Hover photo"}
@@ -38,15 +39,18 @@ const CategoryImageSelector = ({ categories, images, selections, onChange }) => 
                     className="mt-1 h-9 w-full rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-800"
                   >
                     <option value="">Use regular gallery</option>
+                    {isSavedImageOutsideGallery && (
+                      <option value={value}>Current saved photo (not in gallery)</option>
+                    )}
                     {images.map((image, index) => (
                       <option key={`${image.value}-${index}`} value={image.value}>
                         {image.label || `Gallery photo ${index + 1}`}
                       </option>
                     ))}
                   </select>
-                  {selectedImage && (
+                  {(selectedImage || isSavedImageOutsideGallery) && (
                     <img
-                      src={selectedImage.url}
+                      src={selectedImage?.url || value}
                       alt={`${label} ${field} preview`}
                       className="mt-2 h-20 w-16 rounded border border-slate-200 object-cover"
                     />

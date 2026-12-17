@@ -54,3 +54,31 @@ test("rejects images outside the gallery and categories not assigned to the prod
     selections: { women: { cover: "https://images.test/men.jpg" } },
   }).valid, false);
 });
+
+test("preserves unchanged existing category images that predate gallery validation", () => {
+  const legacyImage = "https://images.test/legacy-category-photo.jpg";
+  const existingSelections = {
+    men: { cover: "https://images.test/men.jpg", hover: legacyImage },
+  };
+  const common = {
+    categories: ["Men"],
+    uploadedUrlsByFieldname: {},
+    galleryUrls: ["https://images.test/men.jpg"],
+    existingSelections,
+  };
+
+  const unchanged = resolveCategoryImageSelections({
+    ...common,
+    selections: existingSelections,
+  });
+  const changed = resolveCategoryImageSelections({
+    ...common,
+    selections: { men: { cover: "https://images.test/men.jpg", hover: "https://images.test/other.jpg" } },
+  });
+
+  assert.deepEqual(unchanged, {
+    valid: true,
+    value: existingSelections,
+  });
+  assert.equal(changed.valid, false);
+});
