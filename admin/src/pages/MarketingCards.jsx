@@ -66,6 +66,7 @@ const createDefaultOffer = (overrides = {}) => ({
   allocationMode: "PERCENTAGE",
   percentage: 10,
   quantity: 20,
+  productTier: "ALL",
   terms: "",
   expiresAt: "",
   ...overrides,
@@ -195,6 +196,7 @@ const MarketingCards = ({ token }) => {
 
   // Setup forms
   const [campaign, setCampaign] = useState(createInitialCampaign);
+  const [editingCampaignId, setEditingCampaignId] = useState("");
   const [batch, setBatch] = useState({ campaignId: "", quantity: 500 });
   const [assignment, setAssignment] = useState({ campaignId: "", distributorId: "", quantity: 1 });
   const [organizationAssignment, setOrganizationAssignment] = useState({
@@ -377,10 +379,10 @@ const MarketingCards = ({ token }) => {
   };
 
   // ── Submit helper ─────────────────────────────────────────────────────────
-  const submit = async (url, body, successMessage) => {
+  const submit = async (url, body, successMessage, method = "post") => {
     setWorking(true);
     try {
-      const res = await axios.post(`${backendUrl}${url}`, body, { headers: { token } });
+      const res = await axios({ method, url: `${backendUrl}${url}`, data: body, headers: { token } });
       if (!res.data.success) throw new Error(res.data.message);
       toast.success(successMessage);
       await loadBase();
@@ -414,6 +416,46 @@ const MarketingCards = ({ token }) => {
   const addOffer = () => setCampaign((prev) => ({ ...prev, offers: [...prev.offers, createDefaultOffer({ name: "", benefitType: "DISCOUNT", value: 5, allocationMode: "PERCENTAGE", percentage: 5 })] }));
   const removeOffer = (i) => setCampaign((prev) => ({ ...prev, offers: prev.offers.filter((_, idx) => idx !== i) }));
   const updateOffer = (i, field, value) => setCampaign((prev) => { const o = [...prev.offers]; o[i] = { ...o[i], [field]: value }; return { ...prev, offers: o }; });
+  const handleEditCampaignRewards = (campaignSummary) => {
+    const record = campaigns.find(({ id }) => id === campaignSummary.id) || campaignSummary;
+    if (!record.isOwnStore || Number(record.generatedQuantity || 0) > 0 || Number(record._count?.cards || campaignSummary.cardCount || 0) > 0 || Number(record._count?.batches || campaignSummary.batchCount || 0) > 0) {
+      return toast.error("Only Own Store campaigns without generated cards or batches can be edited.");
+    }
+    const dateInput = (value) => value ? new Date(value).toISOString().slice(0, 10) : "";
+    setEditingCampaignId(record.id);
+    setCampaign({
+      ...createInitialCampaign(),
+      isOwnStore: true,
+      marketingPartnerId: record.marketingPartnerId || "",
+      name: record.name || "",
+      targetScopeType: record.targetScopeType || "NATIONWIDE",
+      targetProvince: record.targetProvince || "",
+      targetDistrict: record.targetDistrict || "",
+      maxScansPerCustomer: record.maxScansPerCustomer || 1,
+      startsAt: dateInput(record.startsAt),
+      endsAt: dateInput(record.endsAt),
+      cardExpiresAt: dateInput(record.cardExpiresAt),
+      offers: (record.benefits || []).map((benefit) => createDefaultOffer({
+        name: benefit.name || "",
+        description: benefit.description || "",
+        benefitType: benefit.benefitType || "CUSTOM",
+        value: Number(benefit.value || 0),
+        maxDiscountAmount: benefit.maxDiscountAmount ?? null,
+        allocationMode: Number(benefit.percentage || 0) > 0 ? "PERCENTAGE" : "QUANTITY",
+        percentage: Number(benefit.percentage || 0),
+        quantity: Number(benefit.quantity || 0),
+        productTier: benefit.productTier || "ALL",
+        terms: benefit.terms || "",
+        expiresAt: dateInput(benefit.expiresAt),
+      })),
+    });
+    setSetupStep(1);
+    setTab("setup");
+  };
+  const cancelEditCampaignRewards = () => {
+    setEditingCampaignId("");
+    setCampaign(createInitialCampaign());
+  };
   const loadExampleStrategy = () => {
     setCampaign((prev) => ({ ...prev, offers: [
       createDefaultOffer({ name: "10% Discount Voucher", benefitType: "DISCOUNT", value: 10, allocationMode: "PERCENTAGE", percentage: 10 }),
@@ -602,7 +644,7 @@ const MarketingCards = ({ token }) => {
                           {(c.benefits || []).length > 0 ? (
                             <div className="space-y-0.5">
                               {c.benefits.map((b) => (
-                                <div key={b.id} className="text-[10px] text-slate-600">🎁 {b.name} <span className="text-slate-400">({b.assignedQuantity || 0} assigned)</span></div>
+                                <div key={b.id} className="text-[10px] text-slate-600">🎁 {b.name} <span className="text-slate-400">({b.assignedQuantity || 0} assigned · {b.productTier || "ALL"} tier)</span></div>
                               ))}
                             </div>
                           ) : <span className="text-slate-400 text-[10px]">No offers</span>}
@@ -625,6 +667,15 @@ const MarketingCards = ({ token }) => {
                         </td>
                         <td className="px-5 py-3">
                           <div className="flex items-center gap-1.5">
+                            {c.isOwnStore && Number(c.generatedQuantity || 0) === 0 && Number(c.cardCount || 0) === 0 && Number(c.batchCount || 0) === 0 && (
+                              <button
+                                disabled={working}
+                                onClick={() => handleEditCampaignRewards(c)}
+                                className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+                              >
+                                Edit rewards
+                              </button>
+                            )}
                             {isActive && (
                               <button
                                 disabled={working}
@@ -1244,17 +1295,21 @@ const MarketingCards = ({ token }) => {
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                   <div>
                     <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">Step 1 · Campaign</p>
-                    <h2 className="mt-1 text-sm font-black text-slate-900">Create campaign &amp; configure offers</h2>
+                    <h2 className="mt-1 text-sm font-black text-slate-900">{editingCampaignId ? `Edit rewards · ${campaign.name}` : "Create campaign & configure offers"}</h2>
                     <p className="mt-0.5 text-xs text-slate-500">Define discount tiers, gifts, and random distribution probabilities.</p>
                   </div>
-                  <button type="button" onClick={loadExampleStrategy} className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700 hover:bg-indigo-100">
-                    ⚡ Load Example Strategy
-                  </button>
+                  {!editingCampaignId && (
+                    <button type="button" onClick={loadExampleStrategy} className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700 hover:bg-indigo-100">
+                      ⚡ Load Example Strategy
+                    </button>
+                  )}
                 </div>
 
                 <div className="mt-4 space-y-4">
                   {lookupError && <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{lookupError}</p>}
+                  {editingCampaignId && <p className="rounded-lg bg-indigo-50 px-3 py-2 text-xs text-indigo-800">Only offer rewards can be changed here. Campaign settings are locked, and edits are unavailable after card generation.</p>}
                   {/* Basic info */}
+                  <fieldset disabled={Boolean(editingCampaignId)} className="space-y-4">
                   <label className="flex items-start gap-3 rounded-xl border border-[#e6c5ba] bg-[#f8f7f4] p-3">
                     <input
                       type="checkbox"
@@ -1343,6 +1398,8 @@ const MarketingCards = ({ token }) => {
                     </div>
                   </div>
 
+                  </fieldset>
+
                   {/* Offer builder */}
                   <div className="space-y-3 pt-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1415,6 +1472,22 @@ const MarketingCards = ({ token }) => {
                                 <p className="mt-1 text-[10px] text-slate-500">Optional cap for the percentage discount.</p>
                               </div>
                             )}
+                            {campaign.isOwnStore && (
+                              <div className="sm:col-span-3">
+                                <label className="text-[11px] font-bold uppercase text-slate-500">Eligible Product Tier</label>
+                                <select
+                                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+                                  value={offer.productTier || "ALL"}
+                                  onChange={(e) => updateOffer(index, "productTier", e.target.value)}
+                                >
+                                  <option value="ALL">All tiers</option>
+                                  <option value="S">S tier</option>
+                                  <option value="A">A tier</option>
+                                  <option value="B">B tier</option>
+                                </select>
+                                <p className="mt-1 text-[10px] text-slate-500">Discounts apply to matching product lines; other perks require a matching product in the order.</p>
+                              </div>
+                            )}
                             <div className="sm:col-span-4">
                               <label className="text-[11px] font-bold uppercase text-slate-500">Distribution Mode</label>
                               <select className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" value={offer.allocationMode} onChange={(e) => updateOffer(index, "allocationMode", e.target.value)}>
@@ -1451,7 +1524,7 @@ const MarketingCards = ({ token }) => {
                     </div>
                   </div>
 
-                  <details className="group rounded-xl border border-slate-200 bg-white">
+                  {!editingCampaignId && <details className="group rounded-xl border border-slate-200 bg-white">
                     <summary className="flex cursor-pointer list-none items-center justify-between gap-3 p-4">
                       <span>
                         <span className="block text-xs font-bold text-slate-800">Advanced settings</span>
@@ -1599,7 +1672,7 @@ const MarketingCards = ({ token }) => {
                     </div>
                   </div>
                     </div>
-                  </details>
+                  </details>}
 
                   {/* Submit campaign */}
                   <button disabled={working || adMediaUploading}
@@ -1621,7 +1694,29 @@ const MarketingCards = ({ token }) => {
                         const minExpiry = new Date(end.getTime() + 86400000);
                         if (expiry < minExpiry) return toast.error("Card expiry date must be at least 1 day after the campaign end date.");
                       }
-                      const formattedBenefits = campaign.offers.map((o) => ({ name: o.name.trim(), description: o.description || null, benefitType: o.benefitType, value: Number(o.value || 0), ...(campaign.isOwnStore && o.benefitType === "DISCOUNT" && o.maxDiscountAmount ? { maxDiscountAmount: Number(o.maxDiscountAmount) } : {}), percentage: o.allocationMode === "PERCENTAGE" ? Number(o.percentage || 0) : 0, quantity: o.allocationMode === "QUANTITY" ? Number(o.quantity || 0) : 0, terms: o.terms || null, expiresAt: o.expiresAt || null }));
+                      const formattedBenefits = campaign.offers.map((o) => ({
+                        name: o.name.trim(),
+                        description: o.description || null,
+                        benefitType: o.benefitType,
+                        value: Number(o.value || 0),
+                        ...(campaign.isOwnStore && o.benefitType === "DISCOUNT" && o.maxDiscountAmount ? { maxDiscountAmount: Number(o.maxDiscountAmount) } : {}),
+                        percentage: o.allocationMode === "PERCENTAGE" ? Number(o.percentage || 0) : 0,
+                        quantity: o.allocationMode === "QUANTITY" ? Number(o.quantity || 0) : 0,
+                        ...(campaign.isOwnStore ? { productTier: o.productTier || "ALL" } : {}),
+                        terms: o.terms || null,
+                        expiresAt: o.expiresAt || null,
+                      }));
+                      if (campaign.isOwnStore && campaign.offers.some((offer) => !["ALL", "S", "A", "B"].includes(String(offer.productTier || "ALL").toUpperCase()))) return toast.error("Choose a valid product tier for each Own Store reward.");
+                      if (editingCampaignId) {
+                        const result = await submit(
+                          `/api/marketing-cards/admin/own-store/campaigns/${editingCampaignId}/rewards`,
+                          { benefits: formattedBenefits },
+                          "Campaign rewards updated.",
+                          "patch",
+                        );
+                        if (result) cancelEditCampaignRewards();
+                        return;
+                      }
                       const payload = {
                         isOwnStore: campaign.isOwnStore,
                         maxScansPerCustomer: campaign.isOwnStore ? Number(campaign.maxScansPerCustomer) : 1,
@@ -1653,14 +1748,19 @@ const MarketingCards = ({ token }) => {
                       }
                     }}
                     className="w-full rounded-xl bg-slate-900 py-3 text-sm font-bold text-white shadow-sm hover:bg-slate-800 disabled:opacity-50">
-                    Create Campaign with Configured Offers
+                    {editingCampaignId ? "Update Campaign Rewards" : "Create Campaign with Configured Offers"}
                   </button>
+                  {editingCampaignId && (
+                    <button type="button" disabled={working} onClick={cancelEditCampaignRewards} className="w-full rounded-xl border border-slate-200 bg-white py-2.5 text-sm font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+                      Cancel reward editing
+                    </button>
+                  )}
                 </div>
               </section>
             </div>
           </div>
 
-          <div className="flex justify-between gap-3">
+          {!editingCampaignId && <div className="flex justify-between gap-3">
             {setupStep > 1 ? (
               <button type="button" onClick={() => setSetupStep((step) => step - 1)} className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50">
                 Back
@@ -1676,7 +1776,7 @@ const MarketingCards = ({ token }) => {
                 {setupStep === 1 ? "Continue to Generate" : "Continue to Distribute"}
               </button>
             )}
-          </div>
+          </div>}
         </div>
       )}
 

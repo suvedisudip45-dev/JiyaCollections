@@ -1,4 +1,5 @@
 import { prisma } from "../config/db.js";
+import { normalizeRewardProductTier } from "../utils/rewardProductTier.js";
 import {
   addDecimals,
   compareDecimals,
@@ -12,6 +13,7 @@ import {
 import {
   cacheCustomerStatus,
   getCachedCustomerStatus,
+  invalidateCustomerStatusCaches,
 } from "../services/storefrontRedisCache.js";
 
 // Default initial loyalty tiers with customizable combination perks
@@ -126,6 +128,7 @@ const toPublicLoyaltyLevel = (level = null) => {
     giftDescription: level.giftDescription || "",
     letterIncluded: Boolean(level.letterIncluded),
     customPerk: level.customPerk || "",
+    productTier: level.productTier || "ALL",
   };
 };
 
@@ -155,6 +158,7 @@ export const buildPublicLoyaltySummary = (loyaltyData = {}) => {
       giftDescription: activeReward.giftDescription || "",
       letterIncluded: Boolean(activeReward.letterIncluded),
       customPerk: activeReward.customPerk || "",
+      productTier: activeReward.productTier || "ALL",
       perkTags: Array.isArray(activeReward.perkTags) ? activeReward.perkTags : [],
       title: activeReward.title,
       description: activeReward.description,
@@ -301,6 +305,7 @@ export const calculateUserLoyalty = async (userId) => {
     giftDescription: giftDescription,
     letterIncluded: letterIncluded,
     customPerk: customPerk,
+    productTier: currentLevel.productTier || "ALL",
     perkTags: perkTags,
     title: currentLevel.rewardTitle,
     description: currentLevel.rewardDescription,
@@ -363,6 +368,7 @@ export const createOrUpdateLevel = async (req, res) => {
       giftDescription,
       letterIncluded,
       customPerk,
+      productTier: requestedProductTier,
     } = req.body;
 
     if (!name) {
@@ -378,6 +384,10 @@ export const createOrUpdateLevel = async (req, res) => {
     }
     const isLetter = Boolean(letterIncluded);
     const cPerk = (customPerk || "").trim();
+    const normalizedProductTier = normalizeRewardProductTier(requestedProductTier);
+    if (!normalizedProductTier.valid) {
+      return res.status(400).json({ success: false, message: normalizedProductTier.message });
+    }
 
     // Auto-generate title if not explicitly provided
     let title = (rewardTitle || "").trim();
@@ -409,6 +419,7 @@ export const createOrUpdateLevel = async (req, res) => {
       giftDescription: giftDesc,
       letterIncluded: isLetter,
       customPerk: cPerk,
+      productTier: normalizedProductTier.tier,
     };
 
     let level;
@@ -421,6 +432,7 @@ export const createOrUpdateLevel = async (req, res) => {
       level = await prisma.customerLevel.create({ data });
     }
 
+    await invalidateCustomerStatusCaches();
     res.json({ success: true, message: "Loyalty Level saved successfully", level });
   } catch (error) {
     console.error("Error saving loyalty level:", error);
@@ -433,6 +445,7 @@ export const deleteLevel = async (req, res) => {
   try {
     const { id } = req.params;
     await prisma.customerLevel.delete({ where: { id } });
+    await invalidateCustomerStatusCaches();
     res.json({ success: true, message: "Loyalty level removed" });
   } catch (error) {
     console.error("Error deleting loyalty level:", error);

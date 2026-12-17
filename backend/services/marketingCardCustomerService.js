@@ -230,6 +230,7 @@ const safeCard = (linkOrWrapper) => {
           benefitType: benefit.benefitType,
           value: benefit.value,
           maxDiscountAmount: benefit.maxDiscountAmount,
+          productTier: benefit.productTier || "ALL",
           terms: benefit.terms,
           startsAt: benefit.startsAt,
           expiresAt: benefit.expiresAt,
@@ -408,6 +409,7 @@ export const claimCustomerReward = async ({ customerId, cardId, client = prisma 
       sourceKey: `MARKETING_BENEFIT_REDEMPTION:${redemption.id}`,
       rewardValue: card.benefit.value,
       marketingBenefitRedemptionId: redemption.id,
+      productTier: card.benefit.productTier || "ALL",
     });
   }
   if (link.status !== "ACTIVE" || !link.activatedAt) {
@@ -474,6 +476,7 @@ export const listClaimedCustomerRewards = async (customerId, client = prisma) =>
         benefitType: benefit.benefitType,
         value: benefit.value,
         maxDiscountAmount: benefit.maxDiscountAmount,
+        productTier: benefit.productTier || "ALL",
         description: benefit.description,
         terms: benefit.terms,
         expiresAt: benefit.expiresAt,
@@ -875,6 +878,7 @@ export const revealCustomerQr = async ({ customerId, cardId }) => prisma.$transa
           benefitType: card.benefit.benefitType,
           value: card.benefit.value,
           maxDiscountAmount: card.benefit.maxDiscountAmount,
+          productTier: card.benefit.productTier || "ALL",
           terms: card.benefit.terms,
           expiresAt: card.benefit.expiresAt,
         }

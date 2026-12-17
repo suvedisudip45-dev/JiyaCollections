@@ -53,6 +53,9 @@ const List = ({ token }) => {
   const [editDiscount, setEditDiscount] = useState("");
   const [editCategories, setEditCategories] = useState([]);
   const [editSubCategory, setEditSubCategory] = useState("");
+  const [editTier, setEditTier] = useState("");
+  const [editProsText, setEditProsText] = useState("");
+  const [editConsText, setEditConsText] = useState("");
   const [editBestseller, setEditBestseller] = useState(false);
   const [editNewInStore, setEditNewInStore] = useState(false);
   const [editIsUnisex, setEditIsUnisex] = useState(false);
@@ -242,6 +245,9 @@ const List = ({ token }) => {
     setEditCategories(cats.length > 0 ? cats : ["Men"]);
 
     setEditSubCategory(product.subCategory || "");
+    setEditTier(product.tier || "");
+    setEditProsText(parseArray(product.pros).join("\n"));
+    setEditConsText(parseArray(product.cons).join("\n"));
     setEditBestseller(product.bestseller || false);
     setEditNewInStore(product.newInStore || false);
     setEditIsUnisex(Boolean(product.isUnisex || product.unisex || false));
@@ -592,6 +598,9 @@ const List = ({ token }) => {
       formData.append("discount", editDiscount);
       formData.append("category", JSON.stringify(editCategories));
       formData.append("subCategory", editSubCategory);
+      formData.append("tier", editTier);
+      formData.append("pros", JSON.stringify(editProsText.split(/\r?\n/).map((point) => point.trim()).filter(Boolean)));
+      formData.append("cons", JSON.stringify(editConsText.split(/\r?\n/).map((point) => point.trim()).filter(Boolean)));
       formData.append("bestseller", editBestseller);
       formData.append("newInStore", editNewInStore);
       formData.append("isUnisex", editIsUnisex);
@@ -1079,6 +1088,51 @@ const List = ({ token }) => {
                   />
                 </div>
               </div>
+
+              <section className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                <div className="mb-3">
+                  <h3 className="font-bold text-slate-800">Garment Tier &amp; Highlights</h3>
+                  <p className="mt-1 text-[10px] text-slate-500">
+                    Classification and factual garment notes for customer comparison.
+                  </p>
+                </div>
+                <label className="mb-3 block max-w-xs font-bold text-slate-700">
+                  Product tier
+                  <select
+                    value={editTier}
+                    onChange={(event) => setEditTier(event.target.value)}
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-semibold"
+                  >
+                    <option value="">Unassigned</option>
+                    <option value="S">S tier</option>
+                    <option value="A">A tier</option>
+                    <option value="B">B tier</option>
+                  </select>
+                </label>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="block font-bold text-slate-700">
+                    Pros
+                    <textarea
+                      value={editProsText}
+                      onChange={(event) => setEditProsText(event.target.value)}
+                      rows={4}
+                      placeholder="One point per line"
+                      className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-medium"
+                    />
+                  </label>
+                  <label className="block font-bold text-slate-700">
+                    Cons
+                    <textarea
+                      value={editConsText}
+                      onChange={(event) => setEditConsText(event.target.value)}
+                      rows={4}
+                      placeholder="One point per line"
+                      className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-medium"
+                    />
+                  </label>
+                </div>
+                <p className="mt-2 text-[10px] text-slate-500">Maximum 12 points per list; 180 characters per point.</p>
+              </section>
 
               <div className="rounded-2xl border border-indigo-100 bg-indigo-50/50 p-3">
                 <div className="mb-2">

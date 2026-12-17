@@ -450,6 +450,11 @@ const MarketingCards = () => {
                       {scannedOfferResult.benefit.description}
                     </p>
                   )}
+                  <p className="mt-1 text-[11px] font-semibold text-slate-600">
+                    Eligible product tier: {scannedOfferResult.benefit.productTier === "ALL" || !scannedOfferResult.benefit.productTier
+                      ? "All tiers"
+                      : `${scannedOfferResult.benefit.productTier} tier`}
+                  </p>
                   {scannedOfferResult.benefit.terms && (
                     <p className="mt-1 text-[11px] text-slate-500 italic">
                       Terms: {scannedOfferResult.benefit.terms}
@@ -619,6 +624,11 @@ const MarketingCards = () => {
                           {benefit.description && (
                             <p className="text-xs text-slate-600">{benefit.description}</p>
                           )}
+                          <p className="text-[11px] font-semibold text-slate-600">
+                            Eligible product tier: {benefit.productTier === "ALL" || !benefit.productTier
+                              ? "All tiers"
+                              : `${benefit.productTier} tier`}
+                          </p>
 
                           <div className="pt-2 border-t border-amber-100 space-y-1.5">
                             {isSuspended ? (

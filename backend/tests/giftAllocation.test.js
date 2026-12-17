@@ -733,6 +733,7 @@ test("loyalty gift entitlement is created with the configured exact value", asyn
 
   assert.equal(entitlement.id, "loyalty-entitlement");
   assert.equal(upsertQuery.create.rewardValue, 500);
+  assert.equal(upsertQuery.create.productTier, "ALL");
   assert.equal(upsertQuery.create.sourceType, "LOYALTY");
   assert.equal(upsertQuery.where.sourceKey, "LOYALTY_ORDER:order-1");
 });
@@ -774,6 +775,40 @@ test("checkout reserves a pending card or loyalty gift entitlement", async () =>
   });
   assert.equal(calls.find(([type]) => type === "pending")[1].where.status, "PENDING");
   assert.equal(calls.find(([type]) => type === "reserve")[1].data.checkoutGroupId, "checkout-1");
+});
+
+test("checkout skips a claimed card gift when its product tier is absent", async () => {
+  let reservedId;
+  const client = {
+    giftRewardEntitlement: {
+      findMany: async () => [
+        {
+          id: "s-tier-gift",
+          sourceType: "CARD",
+          productTier: "S",
+        },
+        {
+          id: "a-tier-gift",
+          sourceType: "CARD",
+          productTier: "A",
+        },
+      ],
+      updateMany: async ({ where }) => {
+        reservedId = where.id;
+        return { count: 1 };
+      },
+    },
+  };
+
+  const result = await bindGiftRewardsToCheckout({
+    client,
+    customerId: "customer-1",
+    orderId: "order-1",
+    productTiers: ["A"],
+  });
+
+  assert.equal(result, "a-tier-gift");
+  assert.equal(reservedId, "a-tier-gift");
 });
 
 test("suspended Own Store card gifts cannot be reserved for a new checkout", async () => {

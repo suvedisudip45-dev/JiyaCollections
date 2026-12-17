@@ -31,6 +31,7 @@ import { resolveLocationProductPrices } from "../services/locationPricingService
 import { getAddressProvince } from "../services/deliveryLocationService.js";
 import { campaignMatchesOrder } from "../services/marketingCardService.js";
 import { calculateMarketingCardDiscount } from "../services/marketingCardReward.js";
+import { getRewardProductTierItems, normalizeRewardProductTier } from "../utils/rewardProductTier.js";
 import { invalidateCustomerCartCache } from "../services/storefrontRedisCache.js";
 import { withPrismaQueryCacheBypass } from "../utils/prismaQueryCache.js";
 import { containsSqlInjection, sanitizeText } from "../middleware/sanitize.js";
@@ -170,17 +171,17 @@ const getShipmentPackageSignature = (packages) => {
     .join("\n");
 };
 
-const allocateMoneyAcrossShipmentsExact = (amount, shipments) => allocatePricingAmount(
+const allocateMoneyAcrossShipmentsExact = (amount, shipments, productTier = "ALL") => allocatePricingAmount(
   amount,
-  shipments.map(({ items }) => serializeAccountingDecimal(addDecimals(...items.map((item) =>
+  shipments.map(({ items }) => serializeAccountingDecimal(addDecimals(...getRewardProductTierItems(items, productTier).map((item) =>
     item._pricingDecimal?.lineTotal ??
       decimalFromStoredFloat(item.lineTotal || 0, "Order-item line total").toString()
   )))),
 );
 
-export const allocateMoneyAcrossShipments = (amount, shipments) => {
+export const allocateMoneyAcrossShipments = (amount, shipments, productTier = "ALL") => {
   const total = decimalFromStoredFloat(amount, "Discount amount");
-  return allocateMoneyAcrossShipmentsExact(total.toString(), shipments)
+  return allocateMoneyAcrossShipmentsExact(total.toString(), shipments, productTier)
     .map((allocation) => Number(allocation));
 };
 
@@ -667,6 +668,7 @@ const placeOrder = async (req, res) => {
         image: matchedProduct ? matchedProduct.image : (cartItem.image || []),
         category: matchedProduct ? matchedProduct.category : (cartItem.category || ""),
         subCategory: matchedProduct ? matchedProduct.subCategory : (cartItem.subCategory || ""),
+        productTier: matchedProduct?.tier || null,
         size: cartItem.size,
         quantity: qty,
         originalUnitPrice: originalUnitPrice,
@@ -858,6 +860,11 @@ const placeOrder = async (req, res) => {
     let cardDiscount = decimalFromStoredFloat("0");
     let rewardApplied = null;
     let selectedRedemptionId = null;
+    const getRewardEligibleSubtotal = (productTier) => {
+      const eligibleItems = getRewardProductTierItems(frozenItemsSnapshot, productTier);
+      if (!eligibleItems.length) return null;
+      return addDecimals(...eligibleItems.map((item) => item._pricingDecimal.lineTotal));
+    };
     if (rewardChoice === "CARD") {
       if (!selectedCardId) {
         return res.status(400).json({ success: false, message: "Choose an Own Store card reward to apply." });
@@ -877,6 +884,10 @@ const placeOrder = async (req, res) => {
       const now = new Date();
       const campaign = redemption?.card?.campaign;
       const benefit = redemption?.benefit;
+      const rewardTier = normalizeRewardProductTier(benefit?.productTier);
+      const rewardEligibleSubtotal = rewardTier.valid
+        ? getRewardEligibleSubtotal(rewardTier.tier)
+        : null;
       if (
         !redemption ||
         !campaign?.isOwnStore ||
@@ -892,10 +903,13 @@ const placeOrder = async (req, res) => {
       ) {
         return res.status(409).json({ success: false, message: "This Own Store reward is no longer eligible for this order." });
       }
+      if (!rewardTier.valid || !rewardEligibleSubtotal) {
+        return res.status(409).json({ success: false, message: "This reward requires at least one product in its eligible tier." });
+      }
       const cardDiscountResult = calculateMarketingCardDiscount(
         benefit.benefitType,
         benefit.value,
-        itemsTotal,
+        Number(rewardEligibleSubtotal.toString()),
         benefit.maxDiscountAmount,
       );
       if (cardDiscountResult === null) {
@@ -911,6 +925,7 @@ const placeOrder = async (req, res) => {
         campaignId: campaign.id,
         benefitId: benefit.id,
         benefitName: benefit.name,
+        productTier: rewardTier.tier,
         ...(benefit.benefitType === "DISCOUNT" ? {
           discountPercentage: Number(benefit.value),
           ...(benefit.maxDiscountAmount !== null ? { maxDiscountAmount: Number(benefit.maxDiscountAmount) } : {}),
@@ -923,18 +938,26 @@ const placeOrder = async (req, res) => {
         const loyaltyStatus = await calculateUserLoyalty(userId);
         if (loyaltyStatus?.activeReward?.isEligible) {
           const act = loyaltyStatus.activeReward;
+          const rewardTier = normalizeRewardProductTier(act.productTier);
+          const rewardEligibleSubtotal = rewardTier.valid
+            ? getRewardEligibleSubtotal(rewardTier.tier)
+            : null;
+          if (!rewardTier.valid || !rewardEligibleSubtotal) {
+            return res.status(409).json({ success: false, message: "This loyalty reward requires at least one product in its eligible tier." });
+          }
           if (act.freeShipping) {
             expectedFee = 0;
             expectedFeeDecimal = decimalFromStoredFloat("0");
           }
           const requestedLoyaltyDiscount = decimalFromStoredFloat(act.discountAmount || 0, "Loyalty discount");
           if (requestedLoyaltyDiscount.greaterThan(0)) {
-            loyaltyDiscount = compareDecimals(requestedLoyaltyDiscount, itemsTotal) > 0
-              ? itemsTotal
+            loyaltyDiscount = compareDecimals(requestedLoyaltyDiscount, rewardEligibleSubtotal) > 0
+              ? rewardEligibleSubtotal
               : requestedLoyaltyDiscount;
           }
           rewardApplied = {
             source: "LOYALTY",
+            productTier: rewardTier.tier,
             freeShipping: Boolean(act.freeShipping),
             discountAmount: Number(loyaltyDiscount.toString()),
             giftAmount: Number(act.giftAmount || 0),
@@ -996,8 +1019,9 @@ const placeOrder = async (req, res) => {
     };
 
     const checkoutGroupId = packages.length > 1 ? randomUUID() : null;
-    const packageLoyaltyDiscounts = allocateMoneyAcrossShipmentsExact(loyaltyDiscount.toString(), packages);
-    const packageCardDiscounts = allocateMoneyAcrossShipmentsExact(cardDiscount.toString(), packages);
+    const rewardProductTier = rewardApplied?.productTier || "ALL";
+    const packageLoyaltyDiscounts = allocateMoneyAcrossShipmentsExact(loyaltyDiscount.toString(), packages, rewardProductTier);
+    const packageCardDiscounts = allocateMoneyAcrossShipmentsExact(cardDiscount.toString(), packages, rewardProductTier);
     const packageSubtotals = packages.map(({ items: shipmentItems }) =>
       addDecimals(...shipmentItems.map((item) => item._pricingDecimal.lineTotal))
     );
@@ -1186,6 +1210,7 @@ const placeOrder = async (req, res) => {
           sourceType: "LOYALTY",
           sourceKey: `LOYALTY_ORDER:${checkoutGroupId || createdOrders[0].id}`,
           rewardValue: rewardApplied.giftAmount,
+          productTier: rewardApplied.productTier || "ALL",
         });
         preferredGiftEntitlementId = entitlement.id;
       }
@@ -1195,6 +1220,7 @@ const placeOrder = async (req, res) => {
         checkoutGroupId,
         orderId: createdOrders[0].id,
         preferredEntitlementId: preferredGiftEntitlementId,
+        productTiers: frozenItemsSnapshot.map((item) => item.productTier).filter(Boolean),
       });
       for (const order of createdOrders) {
         const orderLabel = order.orderReference || order.id;

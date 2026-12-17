@@ -23,6 +23,10 @@ import {
   buildActiveStorefrontCollectionWhere,
   parseProductCollectionIds,
 } from "../services/storefrontCollectionService.js";
+import {
+  normalizeProductPoints,
+  normalizeProductTier,
+} from "../utils/productTierDetails.js";
 
 // Helper: safely convert Prisma JSON field to plain array
 const toImageArray = (val) => {
@@ -151,6 +155,9 @@ const addProduct = async (req, res) => {
       newInStore,
       showInNavigation,
       isUnisex,
+      tier,
+      pros,
+      cons,
       discount,
       costPrice,
       stockQuantity,
@@ -163,6 +170,24 @@ const addProduct = async (req, res) => {
       featuredType, // 'variant' | 'gallery'
       featuredIndex, // number index
     } = req.body;
+
+    const tierResult = normalizeProductTier(tier);
+    if (!tierResult.valid || !tierResult.tier) {
+      return res.status(400).json({
+        success: false,
+        message: tierResult.message || "Select a product tier: S, A, or B.",
+        code: "INVALID_PRODUCT_TIER",
+      });
+    }
+    const prosResult = normalizeProductPoints(pros, "Pros");
+    const consResult = normalizeProductPoints(cons, "Cons");
+    if (!prosResult.valid || !consResult.valid) {
+      return res.status(400).json({
+        success: false,
+        message: !prosResult.valid ? prosResult.message : consResult.message,
+        code: "INVALID_PRODUCT_POINTS",
+      });
+    }
 
     const addDescription = parseStructuredDescription(description);
     const addSizeChartError = addDescription.isStructured
@@ -339,6 +364,9 @@ const addProduct = async (req, res) => {
       price: numPrice,
       category: JSON.stringify(categoriesArray),
       subCategory: cleanSubCategory,
+      tier: tierResult.tier,
+      pros: prosResult.points.map((point) => sanitizeText(point, { stripAllHtml: true })).filter(Boolean),
+      cons: consResult.points.map((point) => sanitizeText(point, { stripAllHtml: true })).filter(Boolean),
       sizes: [...new Set(parsedVariants.map((variant) => variant.size))],
       image: allImages,
       categoryImages: resolvedCategoryImages.value || {},
@@ -415,6 +443,9 @@ const updateProduct = async (req, res) => {
       newInStore,
       showInNavigation,
       isUnisex,
+      tier,
+      pros,
+      cons,
       discount,
       costPrice,
       stockQuantity,
@@ -429,6 +460,24 @@ const updateProduct = async (req, res) => {
       existingImages,
       collectionIds: requestedCollectionIds,
     } = req.body;
+
+    const tierResult = tier !== undefined ? normalizeProductTier(tier) : null;
+    if (tierResult && !tierResult.valid) {
+      return res.status(400).json({
+        success: false,
+        message: tierResult.message,
+        code: "INVALID_PRODUCT_TIER",
+      });
+    }
+    const prosResult = pros !== undefined ? normalizeProductPoints(pros, "Pros") : null;
+    const consResult = cons !== undefined ? normalizeProductPoints(cons, "Cons") : null;
+    if ((prosResult && !prosResult.valid) || (consResult && !consResult.valid)) {
+      return res.status(400).json({
+        success: false,
+        message: prosResult && !prosResult.valid ? prosResult.message : consResult.message,
+        code: "INVALID_PRODUCT_POINTS",
+      });
+    }
 
     if (description !== undefined) {
       const updateDescription = parseStructuredDescription(description);
@@ -645,6 +694,13 @@ const updateProduct = async (req, res) => {
       ...(validatedPrice !== undefined && { price: validatedPrice }),
       ...(categoryStorage !== undefined && { category: categoryStorage }),
       ...(cleanSubCategory && { subCategory: cleanSubCategory }),
+      ...(tierResult && { tier: tierResult.tier }),
+      ...(prosResult && {
+        pros: prosResult.points.map((point) => sanitizeText(point, { stripAllHtml: true })).filter(Boolean),
+      }),
+      ...(consResult && {
+        cons: consResult.points.map((point) => sanitizeText(point, { stripAllHtml: true })).filter(Boolean),
+      }),
       sizes: [...new Set(parsedVariants.map((variant) => variant.size))],
       image: allImages,
       ...(resolvedCategoryImages.value !== null && {
@@ -821,6 +877,7 @@ const listProducts = async (req, res) => {
     const requestedCategoryValue = String(req.query.category || "").trim();
     const requestedCategory = requestedCategoryValue.toLowerCase();
     const requestedSubcategory = String(req.query.subcategory || "").trim().toLowerCase();
+    const exactSubcategory = String(req.query.subcategoryExact || "").trim().toLowerCase() === "true";
     const requestedFeatured = String(req.query.featured || "").trim().toLowerCase();
     const requestedBestseller = String(req.query.bestseller || "").trim().toLowerCase();
     const search = String(req.query.search || "").trim();
@@ -849,7 +906,11 @@ const listProducts = async (req, res) => {
         whereCondition.category = { contains: categoryValue };
       }
     }
-    if (requestedSubcategory) whereCondition.subCategory = { contains: requestedSubcategory };
+    if (requestedSubcategory) {
+      whereCondition.subCategory = exactSubcategory
+        ? { equals: String(req.query.subcategory || "").trim() }
+        : { contains: requestedSubcategory };
+    }
     if (requestedFeatured === "new") whereCondition.newInStore = true;
     if (requestedFeatured === "bestseller") whereCondition.bestseller = true;
     if (requestedBestseller === "true") whereCondition.bestseller = true;

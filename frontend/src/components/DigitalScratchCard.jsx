@@ -160,6 +160,11 @@ export const DigitalScratchCard = ({
                   {revealedOffer.benefit.description}
                 </p>
               )}
+              <p className="mt-1 text-[10px] font-semibold text-slate-600">
+                Eligible product tier: {revealedOffer.benefit.productTier === "ALL" || !revealedOffer.benefit.productTier
+                  ? "All tiers"
+                  : `${revealedOffer.benefit.productTier} tier`}
+              </p>
             </div>
           </div>
         ) : (

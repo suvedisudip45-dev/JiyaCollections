@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { prisma } from "../config/db.js";
+import { normalizeRewardProductTier } from "../utils/rewardProductTier.js";
 import { getPlatformFeatures } from "./platformFeatureService.js";
 import {
   get4CharCodeForCampaign,
@@ -309,6 +310,8 @@ export const createCampaign = async ({
     if (maxDiscountAmount !== null && (!ownStore || benefitType !== "DISCOUNT")) {
       throw new Error("Maximum discount is only available for Own Store percentage discounts.");
     }
+    const normalizedProductTier = normalizeRewardProductTier(benefit.productTier);
+    if (!normalizedProductTier.valid) throw new Error(normalizedProductTier.message);
     return {
       name: String(benefit.name).trim(),
       description: benefit.description || null,
@@ -317,6 +320,7 @@ export const createCampaign = async ({
       maxDiscountAmount,
       percentage: Number(benefit.percentage || 0),
       quantity: Number(benefit.quantity || benefit.maxQuantity || 0),
+      productTier: ownStore ? normalizedProductTier.tier : "ALL",
       terms: benefit.terms || null,
       startsAt: benefit.startsAt ? new Date(benefit.startsAt) : null,
       expiresAt: benefit.expiresAt ? new Date(benefit.expiresAt) : null,
@@ -342,6 +346,7 @@ export const createCampaign = async ({
       endsAt: parsedEndsAt,
       cardExpiresAt: parsedCardExpiresAt,
     };
+
     if (adMediaType && adMediaType !== "NONE") {
       campaignData.adMediaType = String(adMediaType).toUpperCase();
       campaignData.adMediaUrl = adMediaUrl || null;
@@ -356,6 +361,83 @@ export const createCampaign = async ({
     if (campaignBenefits.length) await tx.marketingBenefit.createMany({ data: campaignBenefits.map((benefit) => ({ ...benefit, campaignId: campaign.id })) });
     return tx.marketingCampaign.findUnique({ where: { id: campaign.id }, include: { marketingPartner: true, benefits: true } });
   });
+};
+
+export const updateOwnStoreCampaignBenefits = async ({ campaignId, benefits, client = prisma }) => {
+  const campaignBenefits = (Array.isArray(benefits) ? benefits : [])
+    .filter((benefit) => String(benefit?.name || "").trim())
+    .map((benefit) => {
+      const benefitType = String(benefit.benefitType || "CUSTOM").toUpperCase();
+      const rawMaxDiscountAmount = benefit.maxDiscountAmount;
+      const maxDiscountAmount = rawMaxDiscountAmount === undefined || rawMaxDiscountAmount === null || rawMaxDiscountAmount === ""
+        ? null
+        : Number(rawMaxDiscountAmount);
+      if (maxDiscountAmount !== null && (!Number.isFinite(maxDiscountAmount) || maxDiscountAmount <= 0)) {
+        throw new Error("Maximum discount must be greater than zero.");
+      }
+      if (maxDiscountAmount !== null && benefitType !== "DISCOUNT") {
+        throw new Error("Maximum discount is only available for percentage discounts.");
+      }
+      const normalizedProductTier = normalizeRewardProductTier(benefit.productTier);
+      if (!normalizedProductTier.valid) throw new Error(normalizedProductTier.message);
+      const value = Number(benefit.value || 0);
+      if (!Number.isFinite(value) || value < 0) throw new Error("Benefit value must be a non-negative number.");
+      return {
+        name: String(benefit.name).trim(),
+        description: benefit.description || null,
+        benefitType,
+        value,
+        maxDiscountAmount,
+        percentage: Number(benefit.percentage || 0),
+        quantity: Number(benefit.quantity || benefit.maxQuantity || 0),
+        productTier: normalizedProductTier.tier,
+        terms: benefit.terms || null,
+        startsAt: benefit.startsAt ? new Date(benefit.startsAt) : null,
+        expiresAt: benefit.expiresAt ? new Date(benefit.expiresAt) : null,
+      };
+    });
+  if (!campaignBenefits.length) throw new Error("At least one named campaign reward is required.");
+
+  return client.$transaction(async (tx) => {
+    const campaign = await tx.marketingCampaign.findUnique({
+      where: { id: campaignId },
+      include: {
+        _count: { select: { cards: true, batches: true } },
+        benefits: { select: { assignedQuantity: true } },
+      },
+    });
+    if (!campaign) throw new Error("Campaign not found.");
+    if (!campaign.isOwnStore) {
+      throw Object.assign(new Error("Only Own Store campaign rewards can be edited here."), {
+        code: "OWN_STORE_CAMPAIGN_REQUIRED",
+        statusCode: 403,
+      });
+    }
+    if (
+      campaign.generatedQuantity > 0 ||
+      campaign._count.cards > 0 ||
+      campaign._count.batches > 0 ||
+      campaign.benefits.some((benefit) => benefit.assignedQuantity > 0)
+    ) {
+      throw Object.assign(new Error("Campaign rewards cannot be changed after cards or batches have been generated."), {
+        code: "CAMPAIGN_REWARDS_LOCKED",
+        statusCode: 409,
+      });
+    }
+
+    await tx.marketingBenefit.deleteMany({ where: { campaignId } });
+    await tx.marketingBenefit.createMany({
+      data: campaignBenefits.map((benefit) => ({ ...benefit, campaignId })),
+    });
+    await tx.marketingCampaign.update({
+      where: { id: campaignId },
+      data: { benefitConfig: campaignBenefits },
+    });
+    return tx.marketingCampaign.findUnique({
+      where: { id: campaignId },
+      include: { marketingPartner: true, benefits: true },
+    });
+  }, { isolationLevel: "Serializable" });
 };
 
 /**
@@ -658,7 +740,22 @@ export const getAdminCardStats = async () => {
       include: {
         marketingPartner: { select: { id: true, name: true, code: true } },
         _count: { select: { cards: true, batches: true } },
-        benefits: { select: { id: true, name: true, assignedQuantity: true, quantity: true } },
+        benefits: {
+          select: {
+            id: true,
+            name: true,
+            description: true,
+            benefitType: true,
+            value: true,
+            maxDiscountAmount: true,
+            percentage: true,
+            quantity: true,
+            assignedQuantity: true,
+            productTier: true,
+            terms: true,
+            expiresAt: true,
+          },
+        },
       },
       orderBy: { createdAt: "desc" },
     }),
@@ -730,6 +827,7 @@ export const getAdminCardStats = async () => {
     partnerBreakdown,
     campaignBreakdown: campaignStats.map((c) => ({
       id: c.id, name: c.name, status: c.status,
+      isOwnStore: c.isOwnStore,
       targetScopeType: c.targetScopeType, targetProvince: c.targetProvince, targetDistrict: c.targetDistrict,
       partner: c.marketingPartner,
       cardCount: c._count.cards, batchCount: c._count.batches,

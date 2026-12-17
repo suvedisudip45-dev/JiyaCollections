@@ -393,7 +393,7 @@ const Collection = () => {
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-x-3 gap-y-8 sm:gap-x-5 md:grid-cols-3 lg:grid-cols-4 lg:gap-x-6">
-              {displayedProducts.map((item, index) => <ProductItem key={`${item._id || item.id}-${index}`} name={item.name} id={item._id || item.id} price={item.price} image={item.image} categoryImages={item.categoryImages} audienceCategory={category[0]} discount={item.discount} stockStatus={item.stockStatus} stockQuantity={item.stockQuantity ?? 0} variants={item.variants} rating={item.rating} reviewCount={item.reviewCount} newInStore={item.newInStore} bestseller={item.bestseller} />)}
+              {displayedProducts.map((item, index) => <ProductItem key={`${item._id || item.id}-${index}`} name={item.name} id={item._id || item.id} price={item.price} image={item.image} categoryImages={item.categoryImages} audienceCategory={category[0]} discount={item.discount} stockStatus={item.stockStatus} stockQuantity={item.stockQuantity ?? 0} variants={item.variants} rating={item.rating} reviewCount={item.reviewCount} newInStore={item.newInStore} bestseller={item.bestseller} tier={item.tier} />)}
             </div>
           )}
           <div ref={loadMoreRef} className="flex min-h-24 items-center justify-center py-10 text-xs font-bold uppercase tracking-widest text-[var(--muted)]">

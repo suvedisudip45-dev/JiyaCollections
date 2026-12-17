@@ -38,6 +38,7 @@ const ProductItem = ({
   variants,
   rating,
   reviewCount,
+  tier,
   bestseller,
   compactBestsellerBadge = false,
   isUnisex,
@@ -63,6 +64,7 @@ const ProductItem = ({
     (item) => String(item._id || item.id) === String(id)
   );
   const isWishlisted = wishlist.includes(id);
+  const productTier = String(product?.tier || tier || "").trim().toUpperCase();
   const finalPrice = discount > 0 ? Math.round(price * (1 - discount / 100)) : price;
 
   const parsedVariants = parseArray(product?.variants ?? variants);
@@ -409,6 +411,12 @@ const ProductItem = ({
             </button>
           )}
         </div>
+
+        {["S", "A", "B"].includes(productTier) && (
+          <span className="mt-1 inline-flex rounded-full border border-[var(--line)] bg-[var(--paper)] px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.08em] text-[var(--muted)]">
+            Tier {productTier}
+          </span>
+        )}
 
         {discount > 0 ? (
           <div className="mt-1 flex items-center gap-2 tabular-nums">

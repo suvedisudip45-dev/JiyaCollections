@@ -7,6 +7,7 @@ import {
   attachRandomCardToOrder,
   adminInvalidateCards,
   createCampaign,
+  updateOwnStoreCampaignBenefits,
   deactivateCampaign,
   generateBatch,
   getAdminCardStats,
@@ -42,10 +43,10 @@ import {
 } from "../services/storefrontRedisCache.js";
 
 const sendError = (res, error) => {
-  const status = error.code === "MARKETING_CARD_FORBIDDEN" ? 403
+  const status = error.statusCode || (error.code === "MARKETING_CARD_FORBIDDEN" || error.code === "OWN_STORE_CAMPAIGN_REQUIRED" ? 403
     : error.code === "MARKETING_CARD_SCAN_LIMIT" ? 429
       : error.code === "MARKETING_CARD_REQUIRED" || error.code === "MARKETING_CARD_NOT_ELIGIBLE" || error.code === "MARKETING_CARD_ALREADY_SCANNED" || error.code === "MARKETING_CARD_EXCHANGE_LOCKED" || error.code === "MARKETING_CARD_REFRESH_LOCKED" || error.code === "MARKETING_CARD_REWARD_INVALID" || error.code === "MARKETING_CARD_REWARD_REDEEMED" ? 409
-        : 400;
+        : 400);
   return res.status(status).json({
     success: false,
     message: error.message || "Marketing card operation failed.",
@@ -137,6 +138,19 @@ export const adminCreateOwnStoreCampaign = async (req, res) => {
       success: true,
       campaign: await createCampaign({ ...req.body, isOwnStore: true }),
     });
+  } catch (error) { return sendError(res, error); }
+};
+
+export const adminUpdateOwnStoreCampaignBenefits = async (req, res) => {
+  if (!Array.isArray(req.body?.benefits)) {
+    return res.status(400).json({ success: false, message: "Campaign benefits must be provided as a list." });
+  }
+  try {
+    const campaign = await updateOwnStoreCampaignBenefits({
+      campaignId: req.params.campaignId,
+      benefits: req.body.benefits,
+    });
+    return res.json({ success: true, campaign, message: "Own Store campaign rewards updated." });
   } catch (error) { return sendError(res, error); }
 };
 

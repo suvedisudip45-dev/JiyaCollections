@@ -1,0 +1,4 @@
+ALTER TABLE `Product`
+    ADD COLUMN `tier` VARCHAR(1) NULL,
+    ADD COLUMN `pros` JSON NULL,
+    ADD COLUMN `cons` JSON NULL;

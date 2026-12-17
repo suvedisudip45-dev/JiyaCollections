@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { recordSystemAudit } from "./auditService.js";
 import { compareDecimals } from "./accountingDecimal.js";
+import { normalizeRewardProductTier } from "../utils/rewardProductTier.js";
 import { postJournalEntry } from "./accountingPostingEngine.js";
 import {
   decimalFromStoredFloat,
@@ -504,11 +505,14 @@ export const createPendingGiftEntitlement = async ({
   sourceKey,
   rewardValue,
   marketingBenefitRedemptionId,
+  productTier = "ALL",
 }) => {
   const parsedValue = Math.round(Number(rewardValue) * 100) / 100;
+  const normalizedProductTier = normalizeRewardProductTier(productTier);
   if (!customerId || !sourceKey || !["CARD", "LOYALTY", "ORDER_VALUE"].includes(sourceType)) {
     throw new Error("A customer, supported reward source, and unique source key are required.");
   }
+  if (!normalizedProductTier.valid) throw new Error(normalizedProductTier.message);
   if (!Number.isFinite(parsedValue) || parsedValue <= 0) throw new Error("Gift reward value must be greater than zero.");
   return client.giftRewardEntitlement.upsert({
     where: { sourceKey },
@@ -518,6 +522,7 @@ export const createPendingGiftEntitlement = async ({
       sourceType,
       sourceKey,
       rewardValue: parsedValue,
+      productTier: normalizedProductTier.tier,
       marketingBenefitRedemptionId: marketingBenefitRedemptionId || null,
     },
   });
@@ -529,6 +534,7 @@ export const bindGiftRewardsToCheckout = async ({
   checkoutGroupId,
   orderId,
   preferredEntitlementId,
+  productTiers,
 }) => {
   const checkoutKey = checkoutGroupId || orderId;
   const pendingWhere = {
@@ -538,14 +544,29 @@ export const bindGiftRewardsToCheckout = async ({
     checkoutGroupId: null,
     ...giftEntitlementSourceFilter(["CARD", "LOYALTY"]),
   };
-  const pending = (preferredEntitlementId
+  let pending = preferredEntitlementId
     ? await client.giftRewardEntitlement.findFirst({
         where: { ...pendingWhere, id: preferredEntitlementId },
       })
-    : null) || await client.giftRewardEntitlement.findFirst({
-    where: pendingWhere,
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-  });
+    : null;
+  if (!pending && productTiers === undefined) {
+    pending = await client.giftRewardEntitlement.findFirst({
+      where: pendingWhere,
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    });
+  } else if (!pending) {
+    const eligibleTiers = new Set((Array.isArray(productTiers) ? productTiers : [])
+      .map((tier) => String(tier || "").trim().toUpperCase()));
+    const candidates = await client.giftRewardEntitlement.findMany({
+      where: pendingWhere,
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: { id: true, sourceType: true, productTier: true },
+    });
+    pending = candidates.find((candidate) => (
+      ["", "ALL"].includes(String(candidate.productTier || "ALL").toUpperCase()) ||
+      eligibleTiers.has(String(candidate.productTier || "ALL").toUpperCase())
+    )) || null;
+  }
   if (!pending) return null;
 
   const reserved = await client.giftRewardEntitlement.updateMany({

@@ -214,6 +214,43 @@ const PlaceOrder = () => {
           });
         });
 
+  const rewardTierEligibility = (() => {
+    const subtotals = { ALL: 0, S: 0, A: 0, B: 0 };
+    const hasTier = { ALL: false, S: false, A: false, B: false };
+    if (comboBundleData) {
+        const bundleProducts = (comboBundleData.products || []).map((entry) => entry.product).filter(Boolean);
+        const quantity = Number(comboBundlePurchase?.quantity || 1);
+        const weightedProducts = bundleProducts.map((product) => {
+          const price = Number(product.price || 0);
+          const discount = Number(product.discount || 0);
+          const unitPrice = discount > 0 ? Math.round(price * (1 - discount / 100)) : price;
+          return { product, weight: unitPrice * quantity };
+        });
+        const totalWeight = weightedProducts.reduce((total, entry) => total + entry.weight, 0);
+        for (const tier of ["S", "A", "B"]) {
+          const matchingProducts = weightedProducts.filter(({ product }) => String(product.tier || "").toUpperCase() === tier);
+          hasTier[tier] = matchingProducts.length > 0;
+          const matchingWeight = matchingProducts.reduce((total, entry) => total + entry.weight, 0);
+          subtotals[tier] = totalWeight > 0 ? Math.round(orderSubtotal * matchingWeight / totalWeight * 100) / 100 : 0;
+        }
+        hasTier.ALL = bundleProducts.length > 0;
+        subtotals.ALL = orderSubtotal;
+    } else {
+        const checkoutProducts = checkoutReviewItems.map((entry) => ({
+          product: entry.product,
+          lineTotal: Number(entry.lineTotal || 0),
+        })).filter(({ product }) => product);
+        hasTier.ALL = checkoutProducts.length > 0;
+        subtotals.ALL = orderSubtotal;
+        for (const tier of ["S", "A", "B"]) {
+          const matchingProducts = checkoutProducts.filter(({ product }) => String(product.tier || "").toUpperCase() === tier);
+          hasTier[tier] = matchingProducts.length > 0;
+          subtotals[tier] = matchingProducts.reduce((total, entry) => total + entry.lineTotal, 0);
+        }
+    }
+    return { hasTier, subtotals };
+  })();
+
   const [savedAddresses, setSavedAddresses] = useState([]);
   const [selectedSavedId, setSelectedSavedId] = useState(null);
   const [saveAddressForFuture, setSaveAddressForFuture] = useState(true);
@@ -235,12 +272,23 @@ const PlaceOrder = () => {
   const [selectedCardRewardId, setSelectedCardRewardId] = useState("");
   const [rewardChoice, setRewardChoice] = useState("NONE");
 
-  const checkoutCardRewards = claimedCardRewards.filter((reward) => (
-    ["DISCOUNT", "VOUCHER"].includes(reward.benefit?.benefitType)
-  ));
-  const selectedCardReward = checkoutCardRewards.find((reward) => reward.cardId === selectedCardRewardId) || null;
+  const checkoutCardRewards = claimedCardRewards.filter((reward) => {
+    const productTier = String(reward.benefit?.productTier || "ALL").toUpperCase();
+    return ["DISCOUNT", "VOUCHER"].includes(reward.benefit?.benefitType) &&
+      rewardTierEligibility.hasTier[productTier] === true;
+  });
+  const selectedCardReward = checkoutCardRewards.find((reward) => reward.cardId === selectedCardRewardId) || checkoutCardRewards[0] || null;
+  const loyaltyRewardProductTier = String(loyaltyData?.activeReward?.productTier || "ALL").toUpperCase();
+  const loyaltyRewardSubtotal = rewardTierEligibility.subtotals[loyaltyRewardProductTier] || 0;
+  const loyaltyRewardAvailable = Boolean(
+    loyaltyData?.activeReward?.isEligible &&
+    rewardTierEligibility.hasTier[loyaltyRewardProductTier]
+  );
   const cardRewardDiscountAmount = rewardChoice === "CARD" && selectedCardReward
-    ? calculateMarketingCardDiscount(selectedCardReward.benefit, orderSubtotal)
+    ? calculateMarketingCardDiscount(
+        selectedCardReward.benefit,
+        rewardTierEligibility.subtotals[String(selectedCardReward.benefit.productTier || "ALL").toUpperCase()] || 0,
+      )
     : 0;
 
   // Fetch logged-in user profile & saved addresses & loyalty status
@@ -504,6 +552,13 @@ const PlaceOrder = () => {
   }, [shippingQuoteKey, shippingQuoteRetry, calculateShippingRate, deliveryType]);
 
   useEffect(() => {
+    if ((rewardChoice === "LOYALTY" && !loyaltyRewardAvailable) ||
+      (rewardChoice === "CARD" && checkoutCardRewards.length === 0)) {
+      setRewardChoice("NONE");
+    }
+  }, [checkoutCardRewards.length, loyaltyRewardAvailable, rewardChoice]);
+
+  useEffect(() => {
     if (shippingQuoteResult.key !== shippingQuoteKey || shippingQuoteResult.status !== "ready" || !shippingQuoteResult.quote) {
       setDynamicDeliveryFee(undefined);
       setShippingTierLabel("");
@@ -513,7 +568,6 @@ const PlaceOrder = () => {
       return;
     }
 
-    const subtotal = orderSubtotal;
     const quote = shippingQuoteResult.quote;
     let fee = Number(quote.fee);
     let tierLabel = `${quote.label || "Standard Shipping"}${
@@ -523,7 +577,7 @@ const PlaceOrder = () => {
     let discLabel = "";
     let giftInfo = null;
 
-    if (rewardChoice === "LOYALTY" && loyaltyData?.activeReward?.isEligible) {
+    if (rewardChoice === "LOYALTY" && loyaltyRewardAvailable) {
       const act = loyaltyData.activeReward;
       const lvl = loyaltyData.currentLevel;
       const usageText = `Use ${act.currentUseIndex} of ${act.orderLimit}`;
@@ -534,7 +588,7 @@ const PlaceOrder = () => {
       }
 
       if (Number(act.discountAmount) > 0) {
-        discAmount = Math.min(subtotal, Number(act.discountAmount));
+        discAmount = Math.min(loyaltyRewardSubtotal, Number(act.discountAmount));
         const parts = [];
         if (act.freeShipping) parts.push("Free Delivery");
         parts.push(`Rs. ${discAmount} Off`);
@@ -558,7 +612,7 @@ const PlaceOrder = () => {
     setLoyaltyDiscountAmount(discAmount);
     setLoyaltyDiscountLabel(discLabel);
     setLoyaltyGiftInfo(giftInfo);
-  }, [shippingQuoteResult, shippingQuoteKey, orderSubtotal, rewardChoice, loyaltyData]);
+  }, [shippingQuoteResult, shippingQuoteKey, orderSubtotal, rewardChoice, loyaltyData, loyaltyRewardAvailable, loyaltyRewardSubtotal]);
 
   const onChangeHandler = (event) => {
     const { name, value } = event.target;
@@ -741,6 +795,10 @@ const PlaceOrder = () => {
     }
     if (rewardChoice === "CARD" && !selectedCardReward) {
       toast.error("Select an available card reward or choose another reward option.");
+      return;
+    }
+    if (rewardChoice === "LOYALTY" && !loyaltyRewardAvailable) {
+      toast.error("Your order must include a product in this loyalty reward's eligible tier.");
       return;
     }
 
@@ -1158,7 +1216,7 @@ const PlaceOrder = () => {
                 </div>
               </section>
 
-              {(checkoutCardRewards.length > 0 || loyaltyData?.activeReward?.isEligible) && (
+              {(checkoutCardRewards.length > 0 || loyaltyRewardAvailable) && (
                 <section className="mb-4 rounded-2xl border border-orange-200 bg-white p-4 shadow-sm">
                   <div className="mb-3">
                     <h3 className="text-sm font-bold text-gray-900">Offers Available</h3>
@@ -1185,7 +1243,9 @@ const PlaceOrder = () => {
                                   : `${selectedCardReward?.benefit?.value}% off`
                               }{selectedCardReward?.benefit?.benefitType === "DISCOUNT" && selectedCardReward.benefit.maxDiscountAmount
                                 ? ` (up to Rs ${selectedCardReward.benefit.maxDiscountAmount})`
-                                : ""}
+                                : ""} · {selectedCardReward?.benefit?.productTier === "ALL" || !selectedCardReward?.benefit?.productTier
+                                  ? "All tiers"
+                                  : `${selectedCardReward.benefit.productTier} tier`}
                             </span>
                           </span>
                           {rewardChoice === "CARD" && <span className="text-xs font-bold text-orange-700">Selected</span>}
@@ -1197,7 +1257,7 @@ const PlaceOrder = () => {
                         )}
                         {checkoutCardRewards.length > 1 && (
                           <select
-                            value={selectedCardRewardId}
+                            value={selectedCardReward?.cardId || ""}
                             onChange={(event) => {
                               setSelectedCardRewardId(event.target.value);
                               setRewardChoice("CARD");
@@ -1212,14 +1272,16 @@ const PlaceOrder = () => {
                                   reward.benefit.benefitType === "VOUCHER"
                                     ? `Rs ${reward.benefit.value} off`
                                     : `${reward.benefit.value}% off${reward.benefit.maxDiscountAmount ? ` (up to Rs ${reward.benefit.maxDiscountAmount})` : ""}`
-                                }
+                                } · {reward.benefit.productTier === "ALL" || !reward.benefit.productTier
+                                  ? "All tiers"
+                                  : `${reward.benefit.productTier} tier`}
                               </option>
                             ))}
                           </select>
                         )}
                       </label>
                     )}
-                    {loyaltyData?.activeReward?.isEligible && (
+                    {loyaltyRewardAvailable && (
                       <label className={`flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer transition-colors ${rewardChoice === "LOYALTY" ? "border-amber-500 bg-amber-50" : "border-gray-200 hover:border-amber-300"}`}>
                         <input
                           type="radio"
@@ -1233,6 +1295,9 @@ const PlaceOrder = () => {
                           <span className="block text-xs font-bold text-gray-900">VIP Loyalty Reward</span>
                           <span className="mt-0.5 block text-[11px] text-gray-600">
                             {loyaltyData.activeReward.title} · {loyaltyData.currentLevel?.name}
+                          </span>
+                          <span className="mt-1 block text-[11px] text-gray-500">
+                            Eligible product tier: {loyaltyRewardProductTier === "ALL" ? "All tiers" : `${loyaltyRewardProductTier} tier`}
                           </span>
                           {Number(loyaltyData.activeReward.giftAmount) > 0 && (
                             <span className="mt-1 block text-[11px] text-gray-600">
