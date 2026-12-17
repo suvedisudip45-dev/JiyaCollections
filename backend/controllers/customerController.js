@@ -840,7 +840,7 @@ export const getCustomerAdminOrders = async (req, res) => {
       allProductIds.length
         ? prisma.product.findMany({
             where: { id: { in: allProductIds } },
-            select: { id: true, name: true, image: true },
+            select: { id: true, name: true, image: true, returnExchangeWindowDays: true },
           })
         : [],
     ]);
@@ -1205,7 +1205,14 @@ export const getCustomerDetails = async (req, res) => {
       productIds.length
         ? prisma.product.findMany({
             where: { id: { in: productIds } },
-            select: { id: true, name: true, image: true, category: true, subCategory: true },
+            select: {
+              id: true,
+              name: true,
+              image: true,
+              category: true,
+              subCategory: true,
+              returnExchangeWindowDays: true,
+            },
           })
         : [],
       notificationAddresses.length

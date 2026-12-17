@@ -59,6 +59,7 @@ const Add = ({ token }) => {
   const [tier, setTier] = useState("");
   const [prosText, setProsText] = useState("");
   const [consText, setConsText] = useState("");
+  const [returnExchangeWindowDays, setReturnExchangeWindowDays] = useState("7");
   const [bestseller, setBestSeller] = useState(false);
   const [newInStore, setNewInStore] = useState(false);
   const [showInNavigation, setShowInNavigation] = useState(false);
@@ -356,6 +357,7 @@ const Add = ({ token }) => {
       formData.append("tier", tier);
       formData.append("pros", JSON.stringify(prosText.split(/\r?\n/).map((point) => point.trim()).filter(Boolean)));
       formData.append("cons", JSON.stringify(consText.split(/\r?\n/).map((point) => point.trim()).filter(Boolean)));
+      formData.append("returnExchangeWindowDays", returnExchangeWindowDays);
       formData.append("bestseller", bestseller);
       formData.append("newInStore", newInStore);
       formData.append("showInNavigation", showInNavigation);
@@ -645,52 +647,51 @@ const Add = ({ token }) => {
           values={descriptionSections}
           onChange={setDescriptionSections}
           token={token}
+          prosText={prosText}
+          consText={consText}
+          onProsTextChange={setProsText}
+          onConsTextChange={setConsText}
         />
 
         <div className="w-full rounded-3xl border border-slate-200 bg-white p-5 shadow-xs">
           <div className="mb-4 border-b border-slate-100 pb-3">
-            <h3 className="text-sm font-bold text-slate-900">Garment Tier &amp; Highlights</h3>
+            <h3 className="text-sm font-bold text-slate-900">Garment Tier</h3>
             <p className="mt-1 text-[11px] text-slate-500">
-              Tier is a product classification. Add clear, factual pros and cons to help customers compare garments.
+              Tier is a product classification used when comparing garments.
             </p>
           </div>
-          <label className="mb-4 block max-w-xs text-xs font-bold text-slate-700">
-            Product tier *
-            <select
-              required
-              value={tier}
-              onChange={(event) => setTier(event.target.value)}
-              className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold"
-            >
-              <option value="">Select tier</option>
-              <option value="S">S tier</option>
-              <option value="A">A tier</option>
-              <option value="B">B tier</option>
-            </select>
-          </label>
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="block text-xs font-bold text-slate-700">
-              Pros
-              <textarea
-                value={prosText}
-                onChange={(event) => setProsText(event.target.value)}
-                rows={4}
-                placeholder={"One point per line\nExample: Soft cotton fabric"}
-                className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-medium"
-              />
+              Product tier *
+              <select
+                required
+                value={tier}
+                onChange={(event) => setTier(event.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold"
+              >
+                <option value="">Select tier</option>
+                <option value="S">S tier</option>
+                <option value="A">A tier</option>
+                <option value="B">B tier</option>
+              </select>
             </label>
             <label className="block text-xs font-bold text-slate-700">
-              Cons
-              <textarea
-                value={consText}
-                onChange={(event) => setConsText(event.target.value)}
-                rows={4}
-                placeholder={"One point per line\nExample: Limited color options"}
-                className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-medium"
+              Return &amp; exchange window (days)
+              <input
+                required
+                type="number"
+                min="0"
+                max="365"
+                step="1"
+                value={returnExchangeWindowDays}
+                onChange={(event) => setReturnExchangeWindowDays(event.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold"
               />
+              <span className="mt-1 block text-[10px] font-normal leading-4 text-slate-500">
+                Starts at confirmed delivery. Enter whole days (30 is about one month); 0 disables customer requests.
+              </span>
             </label>
           </div>
-          <p className="mt-2 text-[10px] text-slate-500">Maximum 12 points per list; 180 characters per point.</p>
         </div>
       </div>
 

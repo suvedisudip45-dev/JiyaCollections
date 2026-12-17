@@ -4,7 +4,6 @@ import axios from "axios";
 import { ShopContext } from "../context/ShopContext";
 import { assets } from "../assets/assets";
 import RelatedProducts from "../components/RelatedProducts";
-import ProductComparison from "../components/ProductComparison";
 import ReviewSection from "../components/ReviewSection";
 import StructuredDescriptionContent from "../components/StructuredDescriptionContent";
 import SeoHead from "../components/SeoHead";
@@ -40,6 +39,9 @@ const parseJsonArray = (value) => {
   }
   return [];
 };
+
+const getProductPoints = (value) => parseJsonArray(value)
+  .filter((point) => typeof point === "string" && point.trim());
 
 const getColorImage = (product, selectedColor) => {
   const key = String(selectedColor || "").trim().toLowerCase();
@@ -1013,7 +1015,6 @@ const Product = () => {
             <h1 className="break-words text-2xl sm:text-3xl font-extrabold text-gray-900 tracking-tight leading-snug">
               {productData.name}
             </h1>
-            <ProductComparison product={productData} backendUrl={backendUrl} currency={currency} />
 
             {/* Rating Summary & Quick Review Link */}
             <div className="flex items-center gap-2 mt-2.5">
@@ -1410,6 +1411,8 @@ const Product = () => {
         {activeTab === "description" && (
           (() => {
             let descriptionSections = { about: productData.description || "" };
+            const pros = getProductPoints(productData.pros);
+            const cons = getProductPoints(productData.cons);
             if (typeof productData.description === "string" && productData.description.trim().startsWith("{")) {
               try {
                 descriptionSections = JSON.parse(productData.description);
@@ -1426,6 +1429,37 @@ const Product = () => {
                 <StructuredDescriptionContent
                   content={descriptionSections.about}
                 />
+                {(pros.length > 0 || cons.length > 0) && (
+                  <div className="overflow-x-auto rounded-xl border border-stone-200">
+                    <table className="w-full table-fixed border-collapse text-left text-sm">
+                      <caption className="sr-only">Garment pros and cons</caption>
+                      <thead>
+                        <tr className="bg-stone-50">
+                          <th scope="col" className="w-1/2 border-b border-r border-stone-200 p-3 font-bold text-emerald-800 sm:p-4">Pros</th>
+                          <th scope="col" className="w-1/2 border-b border-stone-200 p-3 font-bold text-amber-800 sm:p-4">Cons</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td className="border-r border-stone-200 p-3 align-top text-gray-700 sm:p-4">
+                            {pros.length ? (
+                              <ul className="list-inside list-disc space-y-1 break-words">
+                                {pros.map((point, index) => <li key={`${point}-${index}`}>{point}</li>)}
+                              </ul>
+                            ) : <span className="text-gray-400">Not listed</span>}
+                          </td>
+                          <td className="p-3 align-top text-gray-700 sm:p-4">
+                            {cons.length ? (
+                              <ul className="list-inside list-disc space-y-1 break-words">
+                                {cons.map((point, index) => <li key={`${point}-${index}`}>{point}</li>)}
+                              </ul>
+                            ) : <span className="text-gray-400">Not listed</span>}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             );
           })()
@@ -1474,6 +1508,22 @@ const Product = () => {
                       Dispatched from Kathmandu within 24 hours. Inside Valley delivered in 1-2 days; all other major districts within 3-4 days. Cash on delivery accepted.
                     </p>
                   </div>
+                </div>
+                <div className="rounded-xl border border-stone-200 bg-stone-50 p-4">
+                  <h4 className="text-xs font-black uppercase tracking-wider text-gray-900">
+                    Return &amp; Exchange Period
+                  </h4>
+                  <p className="mt-1 text-xs leading-relaxed text-gray-600">
+                    {productData.returnExchangeWindowDays !== undefined &&
+                    productData.returnExchangeWindowDays !== null &&
+                    Number.isInteger(Number(productData.returnExchangeWindowDays)) &&
+                    Number(productData.returnExchangeWindowDays) >= 0 &&
+                    Number(productData.returnExchangeWindowDays) <= 365
+                      ? Number(productData.returnExchangeWindowDays) > 0
+                        ? `Customer return or exchange requests are accepted within ${Number(productData.returnExchangeWindowDays)} days of confirmed delivery.`
+                        : "Customer return and exchange requests are not available for this product."
+                      : "Check your order history for this product's return and exchange eligibility."}
+                  </p>
                 </div>
               </div>
             );

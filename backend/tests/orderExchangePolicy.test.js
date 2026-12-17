@@ -3,8 +3,9 @@ import test, { afterEach, beforeEach } from "node:test";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { isBeforeNcmHandoff } from "../services/orderCancellationService.js";
-import { calculateCustomerReturnRefundPolicy, decideCustomerReturnRequest, nextCustomerReturnNcmState, resolveCustomerReturnNcmState, returnItemsFromOrder } from "../services/customerReturnWorkflowService.js";
+import { calculateCustomerReturnRefundPolicy, createCustomerReturnRequest, decideCustomerReturnRequest, nextCustomerReturnNcmState, resolveCustomerReturnNcmState, returnItemsFromOrder } from "../services/customerReturnWorkflowService.js";
 import { applyExchangeNcmStatus, buildExchangeNcmReturnComment, calculateExchangeCancellationSettlement, createAdminExchangeRequest, decideCustomerExchangeRequest, dispatchExchangeOriginalItemToCustomer, isExchangeReturnReceiptConfirmed, listAdminExchangeRequests, mapExchangeNcmStatus, normalizeNcmExchangeCodAmount, reconcileCustomerExchange, recordExchangeReplacementRecovery, registerNcmExchangeWaybills, requestHashFor, resolveCustomerExchangeException, snapshotReplacementItems, snapshotRequestedItems, submitApprovedExchange, submitDistributorApprovedExchange, toAdminExchangeRequestDto } from "../services/orderExchangeService.js";
+import { assertCustomerReturnExchangeWindowOpen, snapshotReturnExchangeWindow } from "../services/productReturnExchangeWindow.js";
 import { getOriginalDeliveryDistributorId, resolveReturnExchangeRoute } from "../services/returnExchangeRouting.js";
 import { lockAndGetOrderReturnExchangeClaims } from "../services/returnExchangeClaims.js";
 import { canAutomaticallyCreateNcmExchange, compareNcmReplacementItems } from "../services/ncmExchangeReplacementVerification.js";
@@ -89,9 +90,10 @@ test("Admin can create an exchange for a guest Hub Visit sale using its recorded
       quantity: 1,
       purchasedUnitPrice: 100,
       unitCostPrice: 50,
+      returnExchangeWindowDays: 0,
     }],
     status: "Delivered",
-    date: BigInt(Date.now()),
+    date: BigInt(Date.now() - 100 * 24 * 60 * 60 * 1000),
     orderType: "DIRECT_DISTRIBUTOR",
     directOrderType: "HUB_VISIT",
     distributorId: "dist-1",
@@ -138,7 +140,105 @@ test("Admin can create an exchange for a guest Hub Visit sale using its recorded
   assert.equal(result.request.customerPhone, "9800000000");
   assert.equal(result.request.deliveryRoute, "DISTRIBUTOR");
   assert.equal(result.request.distributorId, "dist-1");
+  assert.ok(createdRequests[0].items[0].adminReturnExchangeWindowOverrideAt);
   assert.equal(createdRequests.length, 1);
+});
+
+test("product return and exchange windows are inclusive at the deadline and closed after it", () => {
+  const deadline = new Date("2026-01-31T12:00:00.000Z");
+  const item = {
+    name: "Shirt",
+    returnExchangeWindowDays: 30,
+    returnExchangeExpiresAt: deadline.toISOString(),
+  };
+
+  assert.doesNotThrow(() => assertCustomerReturnExchangeWindowOpen([item], deadline));
+  assert.throws(
+    () => assertCustomerReturnExchangeWindowOpen([item], new Date(deadline.getTime() + 1)),
+    { code: "RETURN_EXCHANGE_WINDOW_EXPIRED", status: 409 },
+  );
+  assert.throws(
+    () => assertCustomerReturnExchangeWindowOpen([{
+      ...item,
+      returnExchangeWindowDays: 0,
+    }], deadline),
+    { code: "RETURN_EXCHANGE_WINDOW_EXPIRED" },
+  );
+});
+
+test("return and exchange requests snapshot the product window from delivery time", async () => {
+  const deliveredAt = new Date("2026-01-01T10:00:00.000Z");
+  const items = await snapshotReturnExchangeWindow({
+    client: {
+      product: {
+        findMany: async () => [{ id: "product-1", returnExchangeWindowDays: 30 }],
+      },
+    },
+    order: { date: BigInt(deliveredAt.getTime()), assignment: { deliveredAt } },
+    items: [{ productId: "product-1", name: "Shirt", quantity: 1 }],
+  });
+
+  assert.equal(items[0].returnExchangeWindowDays, 30);
+  assert.equal(items[0].returnExchangeDeliveredAt, "2026-01-01T10:00:00.000Z");
+  assert.equal(items[0].returnExchangeExpiresAt, "2026-01-31T10:00:00.000Z");
+  assert.throws(
+    () => assertCustomerReturnExchangeWindowOpen(items, new Date("2026-01-01T09:59:59.999Z")),
+    { code: "RETURN_EXCHANGE_NOT_DELIVERED" },
+  );
+});
+
+test("customer return creation rejects an expired product window", async (t) => {
+  const deliveredAt = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+  const order = {
+    id: "expired-return-order",
+    orderReference: "RETEXPIRED001",
+    userId: "customer-1",
+    items: [{
+      productId: "product-1",
+      name: "Shirt",
+      size: "M",
+      color: "Blue",
+      quantity: 1,
+      purchasedUnitPrice: 100,
+      returnExchangeWindowDays: 7,
+    }],
+    address: { phone: "9800000000" },
+    status: "Delivered",
+    date: BigInt(deliveredAt.getTime()),
+    deliveryOrder: null,
+    orderType: "ONLINE_STORE",
+    manufacturerId: null,
+    distributorId: "distributor-1",
+  };
+  const tx = {
+    $queryRaw: async () => [{ id: order.id }],
+    customerReturn: {
+      findUnique: async () => null,
+      findMany: async () => [],
+    },
+    orderExchangeRequest: { findMany: async () => [] },
+    product: { findMany: async () => [] },
+  };
+  stubMethod(t, prisma.order, "findFirst", async () => order);
+  stubMethod(t, prisma.orderAssignment, "findUnique", async () => ({
+    distributorId: "distributor-1",
+    deliveryType: "SELF_DELIVERY",
+    deliveredAt,
+  }));
+  stubMethod(t, prisma.user, "findUnique", async () => ({ name: "Customer", phone: "9800000000" }));
+  stubMethod(t, prisma, "$transaction", async (callback) => callback(tx));
+
+  await assert.rejects(
+    createCustomerReturnRequest({
+      customerId: "customer-1",
+      orderId: order.id,
+      requestKey: "expired-return-request",
+      reason: "Changed my mind",
+      items: [{ productId: "product-1", size: "M", color: "Blue", quantity: 1 }],
+      actorRole: "CUSTOMER",
+    }),
+    { code: "RETURN_EXCHANGE_WINDOW_EXPIRED", status: 409 },
+  );
 });
 
 test("return and exchange use the distributor recorded on the original delivery", () => {
@@ -2351,11 +2451,12 @@ test("admin approval routes a Hub Visit return to the selling distributor", asyn
     deliveryRoute: "DISTRIBUTOR",
     distributorId: "dist-1",
     totalRefundAmount: 1000,
+    items: [{ adminReturnExchangeWindowOverrideAt: new Date().toISOString() }],
   };
   const orderPricing = {
     id: current.orderId,
     deliveryFee: 0,
-    date: BigInt(Date.now()),
+    date: BigInt(new Date("2020-01-01T10:00:00.000Z").getTime()),
     orderType: "DIRECT_DISTRIBUTOR",
     directOrderType: "HUB_VISIT",
     distributorId: "dist-1",

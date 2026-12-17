@@ -609,6 +609,7 @@ model Product {
   tier                             String?                                @db.VarChar(1)
   pros                             Json?
   cons                             Json?
+  returnExchangeWindowDays         Int                                    @default(7)
   sizes                            Json
   colors                           Json                                   @default("[]")
   colorImages                      Json                                   @default("[]")

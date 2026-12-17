@@ -61,8 +61,8 @@ export const DEFAULT_STOREFRONT_CONTENT = {
         description: "When placing an order using Cash on Delivery (COD), you enter into a binding purchase contract. We reserve the right to cancel any order in the event of suspected fraudulent activity, stock discrepancies, or delivery restrictions.",
       },
       {
-        title: "Returns, Exchanges & 7-Day Guarantee",
-        description: "Items may be returned or exchanged within 7 days of delivery, provided they remain unworn, unwashed, with all original tags and packaging intact. Discounted clearance items may have specific return limitations as described at the time of purchase.",
+        title: "Product-Specific Returns & Exchanges",
+        description: "Return and exchange eligibility periods vary by product. Check each product page and your order history for the applicable deadline and item-specific conditions.",
       },
       {
         title: "Verified Customer Reviews & Community Conduct",

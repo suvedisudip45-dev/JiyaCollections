@@ -54,9 +54,11 @@ export const assertHubSaleReturnWithinWindow = async ({
   order,
   at = new Date(),
   client = prisma,
+  allowAdminOverride = false,
 } = {}) => {
   const policy = await resolveHubSaleReturnWindow({ order, client });
   if (!policy) return null;
+  if (allowAdminOverride) return policy;
   if (policy.windowDays === 0 || at.getTime() > policy.deadline.getTime()) {
     throw fail(
       policy.windowDays === 0

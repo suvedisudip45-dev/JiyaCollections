@@ -20,6 +20,7 @@ import {
   isOnlineSelfDeliveryOrder,
   isDistributorHubSale,
 } from "./distributorHubSaleReturnPolicy.js";
+import { hasAdminReturnExchangeWindowOverride } from "./productReturnExchangeWindow.js";
 import {
   createReturnExchangeSettlementPayable,
   postReturnExchangeSettlementAccounting,
@@ -1075,6 +1076,7 @@ export const processSelfDeliveryReturn = async ({
       order: policyOrder,
       at: receivedAt,
       client: tx,
+      allowAdminOverride: hasAdminReturnExchangeWindowOverride(approvedReturn.items),
     });
     const previousCompletedReturns = await tx.customerReturn.findMany({
       where: {

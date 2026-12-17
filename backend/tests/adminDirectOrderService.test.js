@@ -11,6 +11,7 @@ const createHarness = ({ failStockLog = false } = {}) => {
       name: "Test Shirt",
       stockQuantity: 4,
       variants: [],
+      returnExchangeWindowDays: 15,
     }],
     orders: [],
     stockLogs: [],
@@ -60,7 +61,10 @@ test("Admin direct order commits order, stock deduction, and stock audit togethe
 
   const order = await createAdminDirectOrderWithStock({
     client,
-    orderData: { payment: false },
+    orderData: {
+      payment: false,
+      items: [{ productId: "product-1", quantity: 2 }],
+    },
     items: [{ productId: "product-1", quantity: 2 }],
     source: "Facebook",
   });
@@ -71,6 +75,7 @@ test("Admin direct order commits order, stock deduction, and stock audit togethe
   assert.equal(state.stockLogs.length, 1);
   assert.equal(state.stockLogs[0].orderId, "order-1");
   assert.equal(state.stockLogs[0].changeQty, -2);
+  assert.equal(order.items[0].returnExchangeWindowDays, 15);
 });
 
 test("Admin direct order rolls back order and stock when stock audit creation fails", async () => {

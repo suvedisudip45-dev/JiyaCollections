@@ -41,6 +41,7 @@ test("storefront product responses include tier and garment notes with legacy-sa
   assert.equal(selection.tier, true);
   assert.equal(selection.pros, true);
   assert.equal(selection.cons, true);
+  assert.equal(selection.returnExchangeWindowDays, true);
 
   const product = toStorefrontProduct({
     id: "product-1",
@@ -50,13 +51,16 @@ test("storefront product responses include tier and garment notes with legacy-sa
     tier: "S",
     pros: ["Soft fabric"],
     cons: ["Limited colors"],
+    returnExchangeWindowDays: 30,
   });
   assert.equal(product.tier, "S");
   assert.deepEqual(product.pros, ["Soft fabric"]);
   assert.deepEqual(product.cons, ["Limited colors"]);
+  assert.equal(product.returnExchangeWindowDays, 30);
 
   const legacyProduct = toStorefrontProduct({ id: "legacy", category: "[]" });
   assert.equal(legacyProduct.tier, null);
   assert.deepEqual(legacyProduct.pros, []);
   assert.deepEqual(legacyProduct.cons, []);
+  assert.equal(legacyProduct.returnExchangeWindowDays, 7);
 });

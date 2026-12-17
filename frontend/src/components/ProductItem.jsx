@@ -45,6 +45,9 @@ const ProductItem = ({
   lowStockAlert,
   categoryImages,
   audienceCategory,
+  compareSelected = false,
+  compareDisabled = false,
+  onToggleCompare,
 }) => {
   const { products, currency, wishlist, toggleWishlist, addToCart, getMaxStock } =
     useContext(ShopContext);
@@ -431,6 +434,24 @@ const ProductItem = ({
           <p className="mt-1 text-sm font-semibold tabular-nums text-[var(--ink)]">
             {currency}{Number(price).toLocaleString()}
           </p>
+        )}
+        {onToggleCompare && (
+          <label
+            title={compareDisabled && !compareSelected ? "Remove a selected product to compare another." : undefined}
+            className={`mt-2 flex min-h-8 w-fit cursor-pointer items-center gap-2 text-[11px] font-medium text-[var(--muted)] ${
+              compareDisabled && !compareSelected ? "cursor-not-allowed opacity-50" : "hover:text-[var(--ink)]"
+            }`}
+          >
+            <input
+              type="checkbox"
+              checked={compareSelected}
+              disabled={compareDisabled && !compareSelected}
+              onChange={onToggleCompare}
+              aria-label={`${compareSelected ? "Remove" : "Add"} ${name} ${compareSelected ? "from" : "to"} comparison`}
+              className="h-4 w-4 accent-[var(--accent)]"
+            />
+            <span>Compare</span>
+          </label>
         )}
       </div>
     </article>

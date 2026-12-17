@@ -171,6 +171,7 @@ export const createDirectOrder = async (req, res) => {
         image: imgArr,
         category: product.category || "",
         subCategory: product.subCategory || "",
+        returnExchangeWindowDays: Number(product.returnExchangeWindowDays ?? 7),
         size,
         color,
         quantity: orderQty,

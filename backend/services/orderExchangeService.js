@@ -48,6 +48,11 @@ import {
 import { getNcmCustomerRecipient } from "./ncmExchangeRecipient.js";
 import { resolveOrderTaxPoint, resolveOutputVatRatePercent } from "./sellerTaxProfileService.js";
 import {
+  assertCustomerReturnExchangeWindowOpen,
+  recordAdminReturnExchangeWindowOverride,
+  snapshotReturnExchangeWindow,
+} from "./productReturnExchangeWindow.js";
+import {
   confirmHeldExchangeItemsDelivered,
   consumeExchangeReplacementInventory,
   dispatchHeldExchangeItemsToCustomer,
@@ -471,6 +476,9 @@ export const snapshotRequestedItems = (orderItems, requestedItems, priorExchange
       quantity: Math.max(0, Number(item.quantity || 0)),
       unitPrice: Number(item.purchasedUnitPrice ?? item.price ?? 0),
       unitCostPrice: item.unitCostPrice ?? item.agreedUnitCogsVatInclusiveAtAcceptance ?? item.costPrice ?? null,
+      ...(item.returnExchangeWindowDays === undefined
+        ? {}
+        : { returnExchangeWindowDays: item.returnExchangeWindowDays }),
     };
     const key = itemKey(snapshot);
     const current = purchased.get(key);
@@ -643,21 +651,8 @@ export const createCustomerExchangeRequest = async ({
     const delivered = normalized(order.status) === "delivered" || order.deliveryOrder?.state === "DELIVERED";
     if (!delivered) throw fail("Exchanges can only be requested for delivered orders.", "ORDER_NOT_DELIVERED", 409);
     const warrantyClaim = WARRANTY_REASONS.has(code);
-    const deliveryDate = order.deliveryOrder?.deliveredAt || Number(order.date);
-    const deliveredAt = new Date(deliveryDate);
-    if (Number.isNaN(deliveredAt.getTime())) {
-      throw fail("The delivered order has no valid delivery date for exchange eligibility.", "EXCHANGE_DELIVERY_DATE_MISSING", 409);
-    }
-    const orderAgeDays = (Date.now() - deliveredAt.getTime()) / (1000 * 60 * 60 * 24);
-    const maxAllowedDays = warrantyClaim ? 90 : 7;
-    if (orderAgeDays < 0 || orderAgeDays > maxAllowedDays) {
-      throw fail(
-        `Exchange window expired (${Math.max(0, Math.floor(orderAgeDays))} days elapsed; policy allows ${maxAllowedDays} days).`,
-        "EXCHANGE_WINDOW_EXPIRED",
-        409,
-      );
-    }
     const assignment = await tx.orderAssignment.findUnique({ where: { orderId } });
+    order.assignment = assignment;
     const delivery = resolveReturnExchangeRoute({
       assignment,
       deliveryOrder: order.deliveryOrder,
@@ -686,7 +681,13 @@ export const createCustomerExchangeRequest = async ({
     }
 
     const previousClaims = await lockAndGetOrderReturnExchangeClaims(tx, orderId);
-    const requestedItems = snapshotRequestedItems(order.items, items || [], previousClaims);
+    let requestedItems = snapshotRequestedItems(order.items, items || [], previousClaims);
+    requestedItems = await snapshotReturnExchangeWindow({ client: tx, order, items: requestedItems });
+    if (isAdminRequest) {
+      requestedItems = recordAdminReturnExchangeWindowOverride(requestedItems);
+    } else {
+      assertCustomerReturnExchangeWindowOpen(requestedItems);
+    }
     const requestedProductsMissingCost = [...new Set(
       requestedItems.filter((item) => item.unitCostPrice === null || item.unitCostPrice === undefined)
         .map((item) => item.productId),
