@@ -2,14 +2,18 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ShopContext } from "../context/ShopContext";
 import ProductItem from "../components/ProductItem";
+import ProductComparison from "../components/ProductComparison";
 import SeoHead from "../components/SeoHead";
 import { cleanSeoText, getAbsoluteSiteUrl } from "../utils/seo";
 import axios from "axios";
 import { ChevronDown, Loader2 } from "lucide-react";
 
 const Collection = () => {
-  const { search, showSearch, backendUrl } = useContext(ShopContext);
+  const { search, showSearch, backendUrl, currency } = useContext(ShopContext);
   const [searchParams, setSearchParams] = useSearchParams();
+  const [selectedCompareProducts, setSelectedCompareProducts] = useState([]);
+  const requestedCategory = searchParams.get("category") || "";
+  const requestedSubcategory = searchParams.get("subcategory") || "";
 
   // Filters from URL
   const [category, setCategory] = useState([]);
@@ -35,12 +39,30 @@ const Collection = () => {
 
   // Sync search params from URL
   useEffect(() => {
-    const requestedCategory = searchParams.get("category");
-    const requestedSubcategory = searchParams.get("subcategory");
     setCategory(requestedCategory ? [requestedCategory] : []);
     setSubCategory(requestedSubcategory ? [requestedSubcategory] : []);
     setIsDescriptionExpanded(false);
-  }, [searchParams]);
+    setSelectedCompareProducts([]);
+  }, [requestedCategory, requestedSubcategory]);
+
+  const toggleCompareProduct = (product) => {
+    const productId = String(product?._id || product?.id || "");
+    if (!productId) return;
+
+    setSelectedCompareProducts((current) => {
+      if (current.some((item) => String(item._id || item.id) === productId)) {
+        return current.filter((item) => String(item._id || item.id) !== productId);
+      }
+      if (current.length >= 2) return current;
+      return [...current, product];
+    });
+  };
+
+  const removeCompareProduct = (productId) => {
+    setSelectedCompareProducts((current) =>
+      current.filter((item) => String(item._id || item.id) !== String(productId))
+    );
+  };
 
   // Fetch subcategory banner & description metadata
   useEffect(() => {
@@ -286,7 +308,7 @@ const Collection = () => {
   const shouldTruncateDescription = descriptionText.length > 140;
 
   return (
-    <div className="mx-auto w-full max-w-[1440px] pb-16">
+    <div className={`mx-auto w-full max-w-[1440px] ${selectedCompareProducts.length ? "pb-32" : "pb-16"}`}>
       <SeoHead
         title={collectionTitle}
         description={collectionDescription}
@@ -370,16 +392,16 @@ const Collection = () => {
         )}
       </section>
 
-      <div className="sticky top-0 z-30 border-y border-[#e9e5db] bg-[#fffefa]/95 px-4 py-3 shadow-[0_8px_24px_rgba(24,50,75,0.06)] backdrop-blur-md sm:px-8">
+      <div className="sticky top-0 z-30 border-y border-[var(--line)] bg-[var(--paper)] px-4 py-3 shadow-[0_8px_24px_rgba(24,50,75,0.06)] backdrop-blur-md sm:px-8">
         <div className="mx-auto grid max-w-[1440px] grid-cols-1 gap-3 sm:grid-cols-2 sm:items-end">
           <label className="block w-full sm:max-w-[280px]">
-            <span className="mb-1.5 block text-xs font-medium text-[#52606b]">Quality tier</span>
+            <span className="mb-1.5 block text-xs font-medium text-[var(--muted)]">Quality tier</span>
             <span className="relative block">
               <select
                 aria-label="Filter products by quality tier"
                 value={tierFilter}
                 onChange={(event) => handleTierFilterChange(event.target.value)}
-                className="h-10 w-full cursor-pointer appearance-none rounded-md border border-[#d9d6ce] bg-white px-3 pr-9 text-sm text-[#18324b] outline-none transition-colors hover:border-[#18324b]/50 focus:border-[#18324b] focus:ring-2 focus:ring-[#18324b]/15"
+                className="!border-[var(--line)] !bg-[var(--white)] !text-[var(--ink)] h-10 w-full cursor-pointer appearance-none rounded-md border px-3 pr-9 text-sm outline-none transition-colors hover:border-[var(--muted)] focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/15"
               >
                 <option value="all">All tiers</option>
                 <option value="S">S tier</option>
@@ -389,18 +411,18 @@ const Collection = () => {
               <ChevronDown
                 size={15}
                 aria-hidden="true"
-                className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[#52606b]"
+                className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--muted)]"
               />
             </span>
           </label>
           <label className="block w-full sm:max-w-[280px] sm:justify-self-end">
-            <span className="mb-1.5 block text-xs font-medium text-[#52606b]">Sort by</span>
+            <span className="mb-1.5 block text-xs font-medium text-[var(--muted)]">Sort by</span>
             <span className="relative block">
               <select
                 aria-label="Sort products"
                 value={sortType}
                 onChange={(event) => setSortType(event.target.value)}
-                className="h-10 w-full cursor-pointer appearance-none rounded-md border border-[#d9d6ce] bg-white px-3 pr-9 text-sm text-[#18324b] outline-none transition-colors hover:border-[#18324b]/50 focus:border-[#18324b] focus:ring-2 focus:ring-[#18324b]/15"
+                className="!border-[var(--line)] !bg-[var(--white)] !text-[var(--ink)] h-10 w-full cursor-pointer appearance-none rounded-md border px-3 pr-9 text-sm outline-none transition-colors hover:border-[var(--muted)] focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/15"
               >
                 <option value="relevant">Most relevant</option>
                 <option value="newest">Newest arrivals</option>
@@ -411,7 +433,7 @@ const Collection = () => {
               <ChevronDown
                 size={15}
                 aria-hidden="true"
-                className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[#52606b]"
+                className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--muted)]"
               />
             </span>
           </label>
@@ -446,13 +468,47 @@ const Collection = () => {
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-x-3 gap-y-8 sm:gap-x-5 md:grid-cols-3 lg:grid-cols-4 lg:gap-x-6">
-              {displayedProducts.map((item, index) => <ProductItem key={`${item._id || item.id}-${index}`} name={item.name} id={item._id || item.id} price={item.price} image={item.image} categoryImages={item.categoryImages} audienceCategory={category[0]} discount={item.discount} stockStatus={item.stockStatus} stockQuantity={item.stockQuantity ?? 0} variants={item.variants} rating={item.rating} reviewCount={item.reviewCount} newInStore={item.newInStore} bestseller={item.bestseller} tier={item.tier} />)}
+              {displayedProducts.map((item, index) => {
+                const itemId = String(item._id || item.id);
+                const isSelectedForComparison = selectedCompareProducts.some(
+                  (selected) => String(selected._id || selected.id) === itemId
+                );
+                return (
+                  <ProductItem
+                    key={`${itemId}-${index}`}
+                    name={item.name}
+                    id={itemId}
+                    price={item.price}
+                    image={item.image}
+                    categoryImages={item.categoryImages}
+                    audienceCategory={category[0]}
+                    discount={item.discount}
+                    stockStatus={item.stockStatus}
+                    stockQuantity={item.stockQuantity ?? 0}
+                    variants={item.variants}
+                    rating={item.rating}
+                    reviewCount={item.reviewCount}
+                    newInStore={item.newInStore}
+                    bestseller={item.bestseller}
+                    tier={item.tier}
+                    compareSelected={isSelectedForComparison}
+                    compareDisabled={selectedCompareProducts.length >= 2}
+                    onToggleCompare={() => toggleCompareProduct(item)}
+                  />
+                );
+              })}
             </div>
           )}
           <div ref={loadMoreRef} className="flex min-h-24 items-center justify-center py-10 text-xs font-bold uppercase tracking-widest text-[var(--muted)]">
             {isLoadingMore ? <div className="flex items-center gap-2 text-[var(--ink)]"><Loader2 className="animate-spin" size={18} /><span>Loading more products...</span></div> : hasNextPage ? <span>Scroll down for more items</span> : displayedProducts.length > 0 ? <span className="w-full border-t border-[var(--line)] pt-4 text-center text-gray-400">End of category</span> : null}
           </div>
       </div>
+      <ProductComparison
+        selectedProducts={selectedCompareProducts}
+        currency={currency}
+        onRemoveProduct={removeCompareProduct}
+        onClear={() => setSelectedCompareProducts([])}
+      />
     </div>
   );
 };

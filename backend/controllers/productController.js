@@ -90,6 +90,15 @@ const getFileByFieldname = (files, fieldname) => {
   return null;
 };
 
+const parseReturnExchangeWindowDays = (value) => {
+  const rawValue = String(value ?? "7").trim();
+  if (!/^(0|[1-9]\d*)$/.test(rawValue)) return { valid: false };
+  const days = Number(rawValue);
+  return Number.isInteger(days) && days <= 365
+    ? { valid: true, days }
+    : { valid: false };
+};
+
 const createRequestImageUploader = () => {
   const uploadedByHash = new Map();
   return async (file) => {
@@ -158,6 +167,7 @@ const addProduct = async (req, res) => {
       tier,
       pros,
       cons,
+      returnExchangeWindowDays,
       discount,
       costPrice,
       stockQuantity,
@@ -186,6 +196,14 @@ const addProduct = async (req, res) => {
         success: false,
         message: !prosResult.valid ? prosResult.message : consResult.message,
         code: "INVALID_PRODUCT_POINTS",
+      });
+    }
+    const returnWindowResult = parseReturnExchangeWindowDays(returnExchangeWindowDays);
+    if (!returnWindowResult.valid) {
+      return res.status(400).json({
+        success: false,
+        message: "Return and exchange window must be a whole number from 0 to 365 days.",
+        code: "INVALID_RETURN_EXCHANGE_WINDOW",
       });
     }
 
@@ -367,6 +385,7 @@ const addProduct = async (req, res) => {
       tier: tierResult.tier,
       pros: prosResult.points.map((point) => sanitizeText(point, { stripAllHtml: true })).filter(Boolean),
       cons: consResult.points.map((point) => sanitizeText(point, { stripAllHtml: true })).filter(Boolean),
+      returnExchangeWindowDays: returnWindowResult.days,
       sizes: [...new Set(parsedVariants.map((variant) => variant.size))],
       image: allImages,
       categoryImages: resolvedCategoryImages.value || {},
@@ -446,6 +465,7 @@ const updateProduct = async (req, res) => {
       tier,
       pros,
       cons,
+      returnExchangeWindowDays,
       discount,
       costPrice,
       stockQuantity,
@@ -476,6 +496,16 @@ const updateProduct = async (req, res) => {
         success: false,
         message: prosResult && !prosResult.valid ? prosResult.message : consResult.message,
         code: "INVALID_PRODUCT_POINTS",
+      });
+    }
+    const returnWindowResult = returnExchangeWindowDays !== undefined
+      ? parseReturnExchangeWindowDays(returnExchangeWindowDays)
+      : null;
+    if (returnWindowResult && !returnWindowResult.valid) {
+      return res.status(400).json({
+        success: false,
+        message: "Return and exchange window must be a whole number from 0 to 365 days.",
+        code: "INVALID_RETURN_EXCHANGE_WINDOW",
       });
     }
 
@@ -702,6 +732,7 @@ const updateProduct = async (req, res) => {
       ...(consResult && {
         cons: consResult.points.map((point) => sanitizeText(point, { stripAllHtml: true })).filter(Boolean),
       }),
+      ...(returnWindowResult && { returnExchangeWindowDays: returnWindowResult.days }),
       sizes: [...new Set(parsedVariants.map((variant) => variant.size))],
       image: allImages,
       ...(resolvedCategoryImages.value !== null && {

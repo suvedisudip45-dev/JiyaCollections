@@ -1,250 +1,214 @@
 /* eslint-disable react/prop-types */
-import { useEffect, useMemo, useState } from "react";
-import axios from "axios";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { X } from "lucide-react";
+import { ArrowLeftRight, X } from "lucide-react";
+import { getCloudinaryDeliveryUrl } from "../utils/cloudinaryDelivery";
 
 const getProductId = (product) => String(product?._id || product?.id || "");
-const getPoints = (points) => (
-  Array.isArray(points) ? points.filter((point) => typeof point === "string" && point.trim()) : []
-);
 
-const ProductComparison = ({ product, backendUrl, currency }) => {
+const getList = (value) => {
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => typeof item === "string" ? item.trim() : String(item?.name || "").trim())
+      .filter(Boolean);
+  }
+  if (typeof value !== "string" || !value.trim()) return [];
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed)) return getList(parsed);
+  } catch {
+    return [value.trim()];
+  }
+  return [value.trim()];
+};
+
+const getFirstImage = (value) => {
+  const images = getList(value);
+  return images[0] || "";
+};
+
+const getDisplayPrice = (product) => {
+  const price = Number(product?.price || 0);
+  const discount = Number(product?.discount || 0);
+  return discount > 0 ? Math.round(price * (1 - discount / 100)) : price;
+};
+
+const ProductComparison = ({ selectedProducts = [], currency, onRemoveProduct, onClear }) => {
   const [isOpen, setIsOpen] = useState(false);
-  const [products, setProducts] = useState([]);
-  const [selectedId, setSelectedId] = useState("");
-  const [comparedProduct, setComparedProduct] = useState(null);
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [page, setPage] = useState(1);
-  const [hasNextPage, setHasNextPage] = useState(false);
-
-  const productId = getProductId(product);
-  const currentSubcategory = String(product?.subCategory || "").trim();
-  const selectedProduct = useMemo(
-    () => products.find((candidate) => getProductId(candidate) === selectedId),
-    [products, selectedId]
-  );
+  const canCompare = selectedProducts.length === 2;
 
   useEffect(() => {
-    if (!isOpen || !currentSubcategory) return undefined;
-    let active = true;
-    setIsLoading(true);
-    setError("");
-    axios.get(`${backendUrl}/api/product/list`, {
-      params: {
-        subcategory: currentSubcategory,
-        subcategoryExact: true,
-        page,
-        limit: 50,
-      },
-    }).then((response) => {
-      if (!response.data?.success) {
-        throw new Error(response.data?.message || "Unable to load products for comparison.");
-      }
-      if (!active) return;
-      const matchingProducts = (response.data.products || []).filter((candidate) =>
-        getProductId(candidate) !== productId &&
-        String(candidate.subCategory || "").trim().toLowerCase() === currentSubcategory.toLowerCase()
-      );
-      setProducts((current) => page === 1
-        ? matchingProducts
-        : [...current, ...matchingProducts.filter((candidate) =>
-          !current.some((item) => getProductId(item) === getProductId(candidate))
-        )]);
-      setHasNextPage(Boolean(response.data.pagination?.hasNextPage));
-    }).catch((requestError) => {
-      if (active) setError(requestError.response?.data?.message || requestError.message || "Unable to load products for comparison.");
-    }).finally(() => {
-      if (active) setIsLoading(false);
-    });
-    return () => {
-      active = false;
+    if (!isOpen) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape") setIsOpen(false);
     };
-  }, [backendUrl, currentSubcategory, isOpen, page, productId]);
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [isOpen]);
 
-  const openComparison = () => {
-    setProducts([]);
-    setSelectedId("");
-    setComparedProduct(null);
-    setPage(1);
-    setIsOpen(true);
-  };
+  if (selectedProducts.length === 0) return null;
 
-  const closeComparison = () => setIsOpen(false);
+  const features = [
+    { label: "Quality tier", value: (product) => product.tier ? `Tier ${product.tier}` : "Not assigned" },
+    { label: "Price", value: (product) => `${currency}${getDisplayPrice(product).toLocaleString()}` },
+    { label: "Sizes", value: (product) => getList(product.sizes) },
+    { label: "Colors", value: (product) => getList(product.colors) },
+    { label: "Pros", value: (product) => getList(product.pros) },
+    { label: "Cons", value: (product) => getList(product.cons) },
+  ];
 
   return (
-    <section className="mt-5 rounded-2xl border border-stone-200 bg-white p-4 sm:p-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-bold text-gray-900">Garment details</h2>
-          <p className="mt-1 text-xs text-gray-500">Tier is a product classification. Compare the details and listed highlights to find what suits you.</p>
+    <>
+      <div
+        role="region"
+        aria-label="Product comparison selection"
+        className="fixed inset-x-3 bottom-3 z-[70] mx-auto max-w-3xl pb-[env(safe-area-inset-bottom)]"
+      >
+        <div className="flex flex-col gap-3 rounded-2xl border border-stone-200 bg-[var(--white)] p-3 shadow-[0_12px_40px_rgba(0,0,0,0.2)] backdrop-blur-md sm:flex-row sm:items-center sm:px-4">
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-bold text-[var(--ink)]">
+              Compare products <span className="font-medium text-[var(--muted)]">{selectedProducts.length}/2 selected</span>
+            </p>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {selectedProducts.map((product) => {
+                const productId = getProductId(product);
+                return (
+                  <span
+                    key={productId}
+                    className="inline-flex max-w-full items-center gap-1 rounded-full bg-stone-100 py-1 pl-2.5 pr-1 text-[10px] font-medium text-[var(--ink)]"
+                  >
+                    <span className="max-w-[9rem] truncate">{product.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => onRemoveProduct(productId)}
+                      aria-label={`Remove ${product.name} from comparison`}
+                      className="grid h-6 w-6 shrink-0 place-items-center rounded-full hover:bg-stone-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+                    >
+                      <X size={12} />
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClear}
+              className="min-h-10 rounded-lg px-3 text-xs font-semibold text-[var(--muted)] hover:bg-stone-100 hover:text-[var(--ink)]"
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsOpen(true)}
+              disabled={!canCompare}
+              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-[var(--ink)] px-4 text-xs font-bold text-[var(--paper)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--paper)] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <ArrowLeftRight size={15} />
+              Compare
+            </button>
+          </div>
         </div>
-        <button
-          type="button"
-          onClick={openComparison}
-          disabled={!currentSubcategory}
-          className="min-h-10 rounded-lg bg-[var(--ink)] px-4 py-2 text-xs font-bold uppercase tracking-wide text-white transition-colors hover:bg-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          Compare same type
-        </button>
       </div>
-      {(getPoints(product?.pros).length > 0 || getPoints(product?.cons).length > 0) && (
-        <div className="mt-4 grid gap-4 border-t border-stone-100 pt-4 sm:grid-cols-2">
-          <div>
-            <h3 className="text-xs font-bold uppercase tracking-wide text-emerald-800">Pros</h3>
-            {getPoints(product?.pros).length ? (
-              <ul className="mt-2 list-inside list-disc space-y-1 text-xs leading-5 text-gray-700">
-                {getPoints(product.pros).map((point, index) => <li key={`${point}-${index}`}>{point}</li>)}
-              </ul>
-            ) : <p className="mt-2 text-xs text-gray-400">Not listed</p>}
-          </div>
-          <div>
-            <h3 className="text-xs font-bold uppercase tracking-wide text-amber-800">Cons</h3>
-            {getPoints(product?.cons).length ? (
-              <ul className="mt-2 list-inside list-disc space-y-1 text-xs leading-5 text-gray-700">
-                {getPoints(product.cons).map((point, index) => <li key={`${point}-${index}`}>{point}</li>)}
-              </ul>
-            ) : <p className="mt-2 text-xs text-gray-400">Not listed</p>}
-          </div>
-        </div>
-      )}
 
-      {isOpen && (
+      {isOpen && canCompare && (
         <div
-          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-3 sm:p-6"
+          className="fixed inset-0 z-[100] flex items-end justify-center bg-black/60 p-2 sm:items-center sm:p-6"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) closeComparison();
+            if (event.target === event.currentTarget) setIsOpen(false);
           }}
         >
-          <div
+          <section
             role="dialog"
             aria-modal="true"
             aria-labelledby="product-comparison-title"
-            className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl sm:p-6"
+            className="max-h-[92dvh] w-full max-w-4xl overflow-y-auto rounded-t-2xl bg-white p-3 shadow-2xl sm:max-h-[90vh] sm:rounded-2xl sm:p-6"
           >
-            <div className="flex items-start justify-between gap-4">
+            <div className="flex items-start justify-between gap-3">
               <div>
-                <h2 id="product-comparison-title" className="text-lg font-bold text-gray-900">Compare {currentSubcategory} garments</h2>
-                <p className="mt-1 text-xs text-gray-500">Choose another published product from this exact subcategory.</p>
-              </div>
-              <button type="button" onClick={closeComparison} aria-label="Close comparison" className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-gray-600 hover:bg-stone-100">
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="mt-5 flex flex-col gap-3 sm:flex-row">
-              <label className="min-w-0 flex-1 text-xs font-semibold text-gray-700">
-                Product to compare
-                <select
-                  value={selectedId}
-                  onChange={(event) => {
-                    setSelectedId(event.target.value);
-                    setComparedProduct(null);
-                  }}
-                  className="mt-1.5 h-11 w-full rounded-lg border border-stone-300 bg-white px-3 text-sm"
-                  disabled={isLoading && products.length === 0}
-                >
-                  <option value="">Select a product</option>
-                  {products.map((candidate) => (
-                    <option key={getProductId(candidate)} value={getProductId(candidate)}>{candidate.name}</option>
-                  ))}
-                </select>
-              </label>
-              <button
-                type="button"
-                disabled={!selectedProduct}
-                onClick={() => setComparedProduct(selectedProduct)}
-                className="mt-auto min-h-11 rounded-lg bg-[var(--ink)] px-5 text-xs font-bold uppercase tracking-wide text-white hover:bg-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Compare products
-              </button>
-            </div>
-            {isLoading && <p role="status" className="mt-3 text-xs text-gray-500">Loading matching garments...</p>}
-            {error && <p role="alert" className="mt-3 text-xs font-semibold text-red-700">{error}</p>}
-            {!isLoading && !error && products.length === 0 && (
-              <p className="mt-4 rounded-lg bg-stone-50 p-4 text-sm text-gray-600">No other published garments were found in this subcategory.</p>
-            )}
-            {hasNextPage && (
-              <button
-                type="button"
-                disabled={isLoading}
-                onClick={() => setPage((current) => current + 1)}
-                className="mt-3 text-xs font-bold text-[var(--accent)] underline underline-offset-2 disabled:opacity-50"
-              >
-                Load more matching products
-              </button>
-            )}
-
-            {comparedProduct && (
-              <div className="mt-6 overflow-x-auto rounded-xl border border-stone-200">
-                <table className="w-full min-w-[560px] border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="bg-stone-50">
-                      <th className="w-28 border-b border-stone-200 p-3 font-semibold text-gray-500">Feature</th>
-                      {[product, comparedProduct].map((item) => (
-                        <th key={getProductId(item)} className="border-b border-stone-200 p-3 align-top">
-                          <Link to={`/product/${getProductId(item)}`} onClick={closeComparison} className="font-bold text-gray-900 underline decoration-stone-300 underline-offset-2 hover:text-[var(--accent)]">
-                            {item.name}
-                          </Link>
-                          <p className="mt-1 text-[10px] font-medium text-gray-500">{item.subCategory}</p>
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <th className="border-b border-stone-100 p-3 font-semibold text-gray-600">Tier</th>
-                      {[product, comparedProduct].map((item) => (
-                        <td key={getProductId(item)} className="border-b border-stone-100 p-3">
-                          {item.tier ? <span className="inline-flex rounded-full border border-stone-300 bg-stone-50 px-2.5 py-1 font-bold text-gray-800">Tier {item.tier}</span> : "Not assigned"}
-                        </td>
-                      ))}
-                    </tr>
-                    <tr>
-                      <th className="border-b border-stone-100 p-3 font-semibold text-gray-600">Price</th>
-                      {[product, comparedProduct].map((item) => (
-                        <td key={getProductId(item)} className="border-b border-stone-100 p-3 font-semibold text-gray-900">
-                          {currency}{Number(item.price || 0).toLocaleString()}
-                        </td>
-                      ))}
-                    </tr>
-                    {["pros", "cons"].map((field) => (
-                      <tr key={field}>
-                        <th className="border-b border-stone-100 p-3 align-top font-semibold capitalize text-gray-600">{field}</th>
-                        {[product, comparedProduct].map((item) => {
-                          const points = getPoints(item[field]);
-                          return (
-                            <td key={getProductId(item)} className="border-b border-stone-100 p-3 align-top">
-                              {points.length ? (
-                                <ul className="list-inside list-disc space-y-1">
-                                  {points.map((point, index) => <li key={`${point}-${index}`}>{point}</li>)}
-                                </ul>
-                              ) : <span className="text-gray-400">Not listed</span>}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    ))}
-                    <tr>
-                      <th className="p-3 align-top font-semibold text-gray-600">Sizes</th>
-                      {[product, comparedProduct].map((item) => (
-                        <td key={getProductId(item)} className="p-3 align-top">
-                          {Array.isArray(item.sizes) ? item.sizes.join(", ") : "Not listed"}
-                        </td>
-                      ))}
-                    </tr>
-                  </tbody>
-                </table>
-                <p className="border-t border-stone-100 px-3 py-2 text-[10px] text-gray-500">
-                  Tier is a product classification and is not a substitute for reviewing each garment&apos;s details.
+                <h2 id="product-comparison-title" className="text-lg font-bold text-[var(--ink)]">
+                  Compare products
+                </h2>
+                <p className="mt-1 text-xs text-[var(--muted)]">
+                  Review these products side by side.
                 </p>
               </div>
-            )}
-          </div>
+              <button
+                type="button"
+                onClick={() => setIsOpen(false)}
+                aria-label="Close comparison"
+                className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-[var(--muted)] hover:bg-stone-100 hover:text-[var(--ink)]"
+              >
+                <X size={19} />
+              </button>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-2 sm:gap-4">
+              {selectedProducts.map((product) => {
+                const productId = getProductId(product);
+                const image = getFirstImage(product.image);
+                return (
+                  <article key={productId} className="min-w-0 rounded-xl border border-stone-200 p-2.5 sm:p-4">
+                    {image && (
+                      <img
+                        src={getCloudinaryDeliveryUrl(image, { width: 320 })}
+                        alt=""
+                        className="mb-2 aspect-[4/3] w-full rounded-lg bg-stone-100 object-cover"
+                      />
+                    )}
+                    <Link
+                      to={`/product/${productId}`}
+                      onClick={() => setIsOpen(false)}
+                      className="line-clamp-2 text-xs font-bold leading-4 text-[var(--ink)] underline decoration-stone-300 underline-offset-2 hover:text-[var(--accent)] sm:text-sm"
+                    >
+                      {product.name}
+                    </Link>
+                    <p className="mt-1 text-[10px] text-[var(--muted)] sm:text-xs">
+                      {product.subCategory || "Product"}
+                    </p>
+                  </article>
+                );
+              })}
+            </div>
+
+            <div className="mt-3 divide-y divide-stone-200 rounded-xl border border-stone-200">
+              {features.map(({ label, value }) => (
+                <section key={label} aria-label={label} className="p-3 sm:p-4">
+                  <h3 className="mb-2 text-[10px] font-bold uppercase tracking-[0.1em] text-[var(--muted)] sm:text-xs">
+                    {label}
+                  </h3>
+                  <div className="grid grid-cols-2 gap-2 sm:gap-4">
+                    {selectedProducts.map((product) => {
+                      const result = value(product);
+                      return (
+                        <div key={getProductId(product)} className="min-w-0 break-words text-xs text-[var(--ink)] sm:text-sm">
+                          {Array.isArray(result) ? (
+                            result.length ? (
+                              <ul className="list-inside list-disc space-y-1">
+                                {result.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}
+                              </ul>
+                            ) : <span className="text-[var(--muted)]">Not listed</span>
+                          ) : result}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))}
+            </div>
+            <p className="mt-3 text-[10px] leading-4 text-[var(--muted)]">
+              Product tier is a classification; review each garment&apos;s details before choosing.
+            </p>
+          </section>
         </div>
       )}
-    </section>
+    </>
   );
 };
 

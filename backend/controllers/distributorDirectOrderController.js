@@ -262,7 +262,16 @@ export const createDistributorDirectOrder = async (req, res) => {
     phase = "load_products";
     const products = await prisma.product.findMany({
       where: { id: { in: productIds }, published: true, collaborationLink: null },
-      select: { id: true, name: true, image: true, category: true, subCategory: true, price: true, costPrice: true },
+      select: {
+        id: true,
+        name: true,
+        image: true,
+        category: true,
+        subCategory: true,
+        price: true,
+        costPrice: true,
+        returnExchangeWindowDays: true,
+      },
     });
     if (products.length !== productIds.length) {
       return res.status(404).json({ success: false, message: "One or more products are unavailable for sale." });
@@ -315,6 +324,7 @@ export const createDistributorDirectOrder = async (req, res) => {
         image: images,
         category: product.category || "",
         subCategory: product.subCategory || "",
+        returnExchangeWindowDays: Number(product.returnExchangeWindowDays ?? 7),
         size: sku.size,
         color: sku.color,
         quantity,

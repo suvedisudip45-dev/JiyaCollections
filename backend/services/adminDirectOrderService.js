@@ -176,7 +176,20 @@ export const createAdminDirectOrderWithStock = async ({
       throw Object.assign(new Error(stockValidation.message), { code: "ORDER_STOCK_INVALID" });
     }
 
-    const order = await tx.order.create({ data: orderData });
+    const productsById = new Map(currentProducts.map((product) => [product.id, product]));
+    const orderItems = Array.isArray(orderData.items)
+      ? orderData.items.map((item) => {
+        const productId = String(item.productId || item._id || item.id || "");
+        const product = productsById.get(productId);
+        return {
+          ...item,
+          returnExchangeWindowDays: Number(
+            item.returnExchangeWindowDays ?? product?.returnExchangeWindowDays ?? 7,
+          ),
+        };
+      })
+      : orderData.items;
+    const order = await tx.order.create({ data: { ...orderData, items: orderItems } });
     if (order.userId && !String(order.userId).startsWith("GUEST_")) {
       await createCustomerOrderNotification(tx, {
         customerProfileId: order.userId,

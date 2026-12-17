@@ -116,6 +116,27 @@ const getRequestClaimKey = (item) => [
   String(item.size || "").trim().toLowerCase(),
   String(item.color || "").trim().toLowerCase(),
 ].join("|");
+const getReturnExchangeDeadline = (order, item) => {
+  const deliveredAt = order.delivery?.deliveredAt ||
+    order.distributorDelivery?.deliveredAt ||
+    order.deliveryOrder?.deliveredAt ||
+    order.dateNum ||
+    order.date;
+  const deliveredAtTime = new Date(deliveredAt).getTime();
+  const configuredWindowDays = item.returnExchangeWindowDays ?? item.product?.returnExchangeWindowDays;
+  const windowDays = Number(configuredWindowDays);
+  if (
+    configuredWindowDays === undefined ||
+    configuredWindowDays === null ||
+    !Number.isFinite(deliveredAtTime) ||
+    !Number.isInteger(windowDays) ||
+    windowDays <= 0 ||
+    windowDays > 365
+  ) {
+    return null;
+  }
+  return deliveredAtTime + windowDays * 24 * 60 * 60 * 1000;
+};
 const getAvailableOrderItems = (order, returnRequests, exchangeRequests) => {
   const claims = new Map();
   const addClaims = (requests, isReturn) => {
@@ -143,6 +164,7 @@ const getAvailableOrderItems = (order, returnRequests, exchangeRequests) => {
     availableByKey.set(key, Math.max(0, (availableByKey.get(key) || 0) - quantity));
   }
 
+  const now = Date.now();
   return (order.items || []).map((item) => {
     const key = getRequestClaimKey(item);
     const availableQuantity = Math.min(
@@ -150,8 +172,21 @@ const getAvailableOrderItems = (order, returnRequests, exchangeRequests) => {
       availableByKey.get(key) || 0,
     );
     availableByKey.set(key, Math.max(0, (availableByKey.get(key) || 0) - availableQuantity));
-    return { ...item, availableQuantity };
-  }).filter((item) => item.availableQuantity > 0);
+    const returnExchangeExpiresAt = getReturnExchangeDeadline(order, item);
+    const configuredWindowDays = item.returnExchangeWindowDays ?? item.product?.returnExchangeWindowDays;
+    return {
+      ...item,
+      availableQuantity,
+      returnExchangeExpiresAt,
+      ...(configuredWindowDays === undefined || configuredWindowDays === null
+        ? {}
+        : { returnExchangeWindowDays: Number(configuredWindowDays) }),
+    };
+  }).filter((item) => (
+    item.availableQuantity > 0 &&
+    item.returnExchangeExpiresAt !== null &&
+    now <= item.returnExchangeExpiresAt
+  ));
 };
 const getInitialItemQuantities = (items = []) => Object.fromEntries(
   items.map((item, index) => [getOrderLineKey(item, index), index === 0 ? 1 : 0])
@@ -523,7 +558,7 @@ const Orders = () => {
   const openExchangeRequest = (order) => {
     const availableItems = getAvailableOrderItems(order, returnRequests, exchangeRequests);
     if (!availableItems.length) {
-      toast.info("No unclaimed quantities remain for exchange on this order.");
+      toast.info("No unclaimed items remain within the customer return and exchange period.");
       return;
     }
     const availableOrder = { ...order, items: availableItems };
@@ -583,7 +618,7 @@ const Orders = () => {
   const openReturnRequest = (order) => {
     const availableItems = getAvailableOrderItems(order, returnRequests, exchangeRequests);
     if (!availableItems.length) {
-      toast.info("No unclaimed quantities remain for return on this order.");
+      toast.info("No unclaimed items remain within the customer return and exchange period.");
       return;
     }
     setReturnOrderTarget({ ...order, items: availableItems });
@@ -847,11 +882,6 @@ const Orders = () => {
     return { original, replacement, complete };
   }, [exchangeOrderTarget, exchangeMode, exchangeQuantities, replacementProducts]);
   const exchangePriceDifference = exchangePriceSummary.replacement - exchangePriceSummary.original;
-  const exchangeDeliveryDate = exchangeOrderTarget?.deliveryOrder?.deliveredAt || Number(exchangeOrderTarget?.date || 0);
-  const exchangeAgeDays = exchangeDeliveryDate
-    ? (Date.now() - new Date(exchangeDeliveryDate).getTime()) / (1000 * 60 * 60 * 24)
-    : Infinity;
-  const exchangeWarrantyAvailable = exchangeAgeDays >= 0 && exchangeAgeDays <= 90;
   const exchangeRouteLabel = exchangeOrderTarget?.deliveryOrder?.ncmOrderId
     ? "NCM courier"
     : exchangeOrderTarget?.distributorDelivery?.deliveryType === "SELF_DELIVERY"
@@ -1139,11 +1169,6 @@ const Orders = () => {
               <button type="button" onClick={() => setExchangeMode("VARIANT_SWAP")} className={`rounded-md px-2 py-2 text-xs font-bold ${exchangeMode === "VARIANT_SWAP" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}`}>Exchange size/color</button>
               <button type="button" onClick={() => setExchangeMode("DIFFERENT_PRODUCT")} className={`rounded-md px-2 py-2 text-xs font-bold ${exchangeMode === "DIFFERENT_PRODUCT" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}`}>Exchange for another product</button>
             </div>
-            {exchangeWarrantyAvailable && (
-              <p className="rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-[11px] font-semibold text-violet-900">
-                3-Month Stitching &amp; Threading Warranty · Delivered {new Date(exchangeDeliveryDate).toLocaleDateString()}
-              </p>
-            )}
             {exchangeMode === "DIFFERENT_PRODUCT" && (
               <div className="space-y-2 rounded-lg border border-slate-200 p-3">
                 <label className="block text-xs font-semibold text-slate-700">Search active replacement products
@@ -1169,6 +1194,7 @@ const Orders = () => {
                     <div>
                       <p className="text-xs font-semibold text-slate-800">{item.name || "Product"}</p>
                       <p className="text-[11px] text-slate-500">Purchased {item.size || "One size"}{item.color ? ` · ${item.color}` : ""} · Qty {Number(item.quantity || 1)}</p>
+                      <p className="text-[10px] text-slate-500">Eligible through {new Date(item.returnExchangeExpiresAt).toLocaleDateString("en-US", { dateStyle: "medium" })}</p>
                       {exchangeMode === "VARIANT_SWAP" ? <div className="mt-2 grid grid-cols-2 gap-2">
                         <label className="text-[10px] font-semibold text-slate-500">Replacement size<select value={replacement.size} onChange={(event) => setReplacementVariants({ ...replacementVariants, [key]: { ...replacement, size: event.target.value } })} className="mt-1 w-full border border-slate-300 rounded-md px-2 py-1.5 text-xs text-slate-900"><option value="">One size</option>{sizes.map((size) => <option key={size} value={size}>{size}</option>)}</select></label>
                         <label className="text-[10px] font-semibold text-slate-500">Replacement color<select value={replacement.color} onChange={(event) => setReplacementVariants({ ...replacementVariants, [key]: { ...replacement, color: event.target.value } })} className="mt-1 w-full border border-slate-300 rounded-md px-2 py-1.5 text-xs text-slate-900"><option value="">Default color</option>{colors.map((color) => <option key={color} value={color}>{color}</option>)}</select></label>
@@ -1273,7 +1299,7 @@ const Orders = () => {
                 const selected = Number(returnQuantities[lineKey] || 0) > 0;
                 return (
                   <div key={`${key}-${index}`} className={`grid grid-cols-[1fr_92px] items-center gap-3 rounded-lg border p-3 transition-colors ${selected ? "border-rose-300 bg-rose-50/40" : "border-slate-200"}`}>
-                    <div><p className="text-xs font-semibold text-slate-800">{item.name || "Product"}</p><p className="text-[11px] text-slate-500">{item.size || "One size"}{item.color ? ` · ${item.color}` : ""} · Purchased {Number(item.quantity || 1)}</p></div>
+                    <div><p className="text-xs font-semibold text-slate-800">{item.name || "Product"}</p><p className="text-[11px] text-slate-500">{item.size || "One size"}{item.color ? ` · ${item.color}` : ""} · Purchased {Number(item.quantity || 1)}</p><p className="text-[10px] text-slate-500">Eligible through {new Date(item.returnExchangeExpiresAt).toLocaleDateString("en-US", { dateStyle: "medium" })}</p></div>
                     <label className="text-[10px] font-semibold text-slate-500">Qty<input type="number" min="0" max={Number(item.availableQuantity ?? item.quantity ?? 1)} step="1" value={returnQuantities[lineKey] ?? 0} onChange={(event) => setReturnQuantities({ ...returnQuantities, [lineKey]: event.target.value })} className="mt-1 w-full border border-slate-300 rounded-md px-2 py-1.5 text-xs text-slate-900" /></label>
                   </div>
                 );
@@ -1814,7 +1840,7 @@ const Orders = () => {
               <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                 <div className="text-[11px] text-slate-500 max-w-xs">
                   <p>Thank you for choosing {storeName}.</p>
-                  <p>All items covered under our 7-day hassle-free return and exchange policy.</p>
+                  <p>Return and exchange eligibility varies by product. Check your order history for each item&apos;s deadline.</p>
                 </div>
 
                 <div className="w-full sm:w-60 space-y-1.5 text-xs">

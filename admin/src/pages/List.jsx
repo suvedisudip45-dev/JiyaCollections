@@ -56,6 +56,7 @@ const List = ({ token }) => {
   const [editTier, setEditTier] = useState("");
   const [editProsText, setEditProsText] = useState("");
   const [editConsText, setEditConsText] = useState("");
+  const [editReturnExchangeWindowDays, setEditReturnExchangeWindowDays] = useState("7");
   const [editBestseller, setEditBestseller] = useState(false);
   const [editNewInStore, setEditNewInStore] = useState(false);
   const [editIsUnisex, setEditIsUnisex] = useState(false);
@@ -248,6 +249,7 @@ const List = ({ token }) => {
     setEditTier(product.tier || "");
     setEditProsText(parseArray(product.pros).join("\n"));
     setEditConsText(parseArray(product.cons).join("\n"));
+    setEditReturnExchangeWindowDays(String(product.returnExchangeWindowDays ?? 7));
     setEditBestseller(product.bestseller || false);
     setEditNewInStore(product.newInStore || false);
     setEditIsUnisex(Boolean(product.isUnisex || product.unisex || false));
@@ -601,6 +603,7 @@ const List = ({ token }) => {
       formData.append("tier", editTier);
       formData.append("pros", JSON.stringify(editProsText.split(/\r?\n/).map((point) => point.trim()).filter(Boolean)));
       formData.append("cons", JSON.stringify(editConsText.split(/\r?\n/).map((point) => point.trim()).filter(Boolean)));
+      formData.append("returnExchangeWindowDays", editReturnExchangeWindowDays);
       formData.append("bestseller", editBestseller);
       formData.append("newInStore", editNewInStore);
       formData.append("isUnisex", editIsUnisex);
@@ -1062,6 +1065,10 @@ const List = ({ token }) => {
                 values={editDescriptionSections}
                 onChange={setEditDescriptionSections}
                 token={token}
+                prosText={editProsText}
+                consText={editConsText}
+                onProsTextChange={setEditProsText}
+                onConsTextChange={setEditConsText}
               />
 
               {/* Pricing */}
@@ -1091,47 +1098,41 @@ const List = ({ token }) => {
 
               <section className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
                 <div className="mb-3">
-                  <h3 className="font-bold text-slate-800">Garment Tier &amp; Highlights</h3>
+                  <h3 className="font-bold text-slate-800">Garment Tier</h3>
                   <p className="mt-1 text-[10px] text-slate-500">
-                    Classification and factual garment notes for customer comparison.
+                    Product classification used when comparing garments.
                   </p>
                 </div>
-                <label className="mb-3 block max-w-xs font-bold text-slate-700">
-                  Product tier
-                  <select
-                    value={editTier}
-                    onChange={(event) => setEditTier(event.target.value)}
-                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-semibold"
-                  >
-                    <option value="">Unassigned</option>
-                    <option value="S">S tier</option>
-                    <option value="A">A tier</option>
-                    <option value="B">B tier</option>
-                  </select>
-                </label>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <label className="block font-bold text-slate-700">
-                    Pros
-                    <textarea
-                      value={editProsText}
-                      onChange={(event) => setEditProsText(event.target.value)}
-                      rows={4}
-                      placeholder="One point per line"
-                      className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-medium"
-                    />
+                    Product tier
+                    <select
+                      value={editTier}
+                      onChange={(event) => setEditTier(event.target.value)}
+                      className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-semibold"
+                    >
+                      <option value="">Unassigned</option>
+                      <option value="S">S tier</option>
+                      <option value="A">A tier</option>
+                      <option value="B">B tier</option>
+                    </select>
                   </label>
                   <label className="block font-bold text-slate-700">
-                    Cons
-                    <textarea
-                      value={editConsText}
-                      onChange={(event) => setEditConsText(event.target.value)}
-                      rows={4}
-                      placeholder="One point per line"
-                      className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-medium"
+                    Return &amp; exchange window (days)
+                    <input
+                      type="number"
+                      min="0"
+                      max="365"
+                      step="1"
+                      value={editReturnExchangeWindowDays}
+                      onChange={(event) => setEditReturnExchangeWindowDays(event.target.value)}
+                      className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-semibold"
                     />
+                    <span className="mt-1 block text-[10px] font-normal leading-4 text-slate-500">
+                      From confirmed delivery; 0 disables customer requests.
+                    </span>
                   </label>
                 </div>
-                <p className="mt-2 text-[10px] text-slate-500">Maximum 12 points per list; 180 characters per point.</p>
               </section>
 
               <div className="rounded-2xl border border-indigo-100 bg-indigo-50/50 p-3">

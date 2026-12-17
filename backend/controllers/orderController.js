@@ -221,6 +221,32 @@ const allocateOrderToDistributor = async (
   };
 };
 
+const parseOrderItemSnapshots = (items) => {
+  if (Array.isArray(items)) return items;
+  if (typeof items === "string") {
+    try {
+      const parsed = JSON.parse(items);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+};
+
+export const enrichOrderItemsWithCurrentProductWindows = (items, returnWindowByProductId) => (
+  items.map((orderItem) => {
+    if (orderItem.returnExchangeWindowDays !== undefined && orderItem.returnExchangeWindowDays !== null) {
+      return orderItem;
+    }
+    const productId = String(orderItem.productId || orderItem._id || orderItem.id || "");
+    const returnExchangeWindowDays = returnWindowByProductId.get(productId);
+    return returnExchangeWindowDays === undefined
+      ? orderItem
+      : { ...orderItem, returnExchangeWindowDays };
+  })
+);
+
 const buildOrderListItem = (order) => {
   const parsedReward = (() => {
     if (!order?.rewardApplied) return null;
@@ -247,17 +273,7 @@ const buildOrderListItem = (order) => {
     return [];
   })();
 
-  const parsedItems = (() => {
-    if (Array.isArray(order?.items)) return order.items;
-    if (typeof order?.items === "string") {
-      try {
-        return JSON.parse(order.items);
-      } catch {
-        return [];
-      }
-    }
-    return [];
-  })();
+  const parsedItems = parseOrderItemSnapshots(order?.items);
 
   const address = (() => {
     if (!order?.address) return {};
@@ -669,6 +685,7 @@ const placeOrder = async (req, res) => {
         category: matchedProduct ? matchedProduct.category : (cartItem.category || ""),
         subCategory: matchedProduct ? matchedProduct.subCategory : (cartItem.subCategory || ""),
         productTier: matchedProduct?.tier || null,
+        returnExchangeWindowDays: Number(matchedProduct?.returnExchangeWindowDays ?? 7),
         size: cartItem.size,
         quantity: qty,
         originalUnitPrice: originalUnitPrice,
@@ -1585,8 +1602,16 @@ const userOrders = async (req, res) => {
       }),
       prisma.order.count({ where }),
     ]);
-    const assignments = rawOrders.length
-      ? await prisma.orderAssignment.findMany({
+    const missingPolicyProductIds = [...new Set(rawOrders.flatMap((order) => (
+      parseOrderItemSnapshots(order.items)
+        .filter((item) => item.returnExchangeWindowDays === undefined || item.returnExchangeWindowDays === null)
+        .map((item) => item.productId || item._id || item.id)
+        .filter(Boolean)
+        .map(String)
+    )))];
+    const [assignments, productsWithReturnPolicy] = await Promise.all([
+      rawOrders.length
+        ? prisma.orderAssignment.findMany({
           where: { orderId: { in: rawOrders.map((item) => item.id) } },
           select: {
             orderId: true,
@@ -1600,25 +1625,42 @@ const userOrders = async (req, res) => {
             distributor: { select: { id: true, name: true } },
           },
         })
-      : [];
+        : Promise.resolve([]),
+      missingPolicyProductIds.length
+        ? prisma.product.findMany({
+          where: { id: { in: missingPolicyProductIds } },
+          select: { id: true, returnExchangeWindowDays: true },
+        })
+        : Promise.resolve([]),
+    ]);
     const assignmentByOrderId = new Map(assignments.map((assignment) => [assignment.orderId, assignment]));
-    const orders = rawOrders.map((item) => buildOrderListItem({
-      ...item,
-      assignedDistributorId: item.distributorId || assignmentByOrderId.get(item.id)?.distributorId || null,
-      distributorDelivery: (() => {
-        const assignment = assignmentByOrderId.get(item.id);
-        if (!assignment || String(assignment.deliveryType || "").toUpperCase() !== "SELF_DELIVERY") return null;
-        return {
-          deliveryType: "SELF_DELIVERY",
-          status: assignment.status,
-          assignedAt: assignment.assignedAt,
-          dispatchedAt: assignment.dispatchedAt,
-          onTheWayAt: assignment.onTheWayAt,
-          deliveredAt: assignment.deliveredAt,
-          distributor: assignment.distributor,
-        };
-      })(),
-    }));
+    const returnWindowByProductId = new Map(productsWithReturnPolicy.map((product) => [
+      product.id,
+      product.returnExchangeWindowDays,
+    ]));
+    const orders = rawOrders.map((item) => {
+      const orderItems = enrichOrderItemsWithCurrentProductWindows(
+        parseOrderItemSnapshots(item.items),
+        returnWindowByProductId,
+      );
+      const assignment = assignmentByOrderId.get(item.id);
+      return buildOrderListItem({
+        ...item,
+        items: orderItems,
+        assignedDistributorId: item.distributorId || assignment?.distributorId || null,
+        distributorDelivery: !assignment || String(assignment.deliveryType || "").toUpperCase() !== "SELF_DELIVERY"
+          ? null
+          : {
+            deliveryType: "SELF_DELIVERY",
+            status: assignment.status,
+            assignedAt: assignment.assignedAt,
+            dispatchedAt: assignment.dispatchedAt,
+            onTheWayAt: assignment.onTheWayAt,
+            deliveredAt: assignment.deliveredAt,
+            distributor: assignment.distributor,
+          },
+      });
+    });
     res.json(paginatedResponse("orders", orders, pagination, total));
   } catch (error) {
     console.log(error);
@@ -1896,6 +1938,7 @@ const adminCreateOrder = async (req, res) => {
         image: matchedProduct ? matchedProduct.image : cartItem.image || [],
         category: matchedProduct ? matchedProduct.category : cartItem.category || "",
         subCategory: matchedProduct ? matchedProduct.subCategory : cartItem.subCategory || "",
+        returnExchangeWindowDays: Number(matchedProduct?.returnExchangeWindowDays ?? 7),
         size: cartItem.size || "",
         color: cartItem.color || "",
         quantity: qty,

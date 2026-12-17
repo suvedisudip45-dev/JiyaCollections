@@ -48,6 +48,17 @@ test("hub-sale return window includes its exact deadline and rejects later physi
   );
 });
 
+test("admin-created return requests bypass the hub-sale policy window", async () => {
+  const sale = order(0);
+  const policy = await assertHubSaleReturnWithinWindow({
+    order: sale,
+    at: new Date("2026-02-01T10:00:00.000Z"),
+    allowAdminOverride: true,
+  });
+
+  assert.equal(policy.deadline.toISOString(), "2026-01-01T10:00:00.000Z");
+});
+
 test("legacy hub sales use the distributor's current setting and zero disables returns", async () => {
   const client = {
     distributor: {

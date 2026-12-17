@@ -21,7 +21,15 @@ const createSizeChart = () => ({
   fitTip: "",
 });
 
-const StructuredDescriptionEditor = ({ values = {}, onChange, token }) => {
+const StructuredDescriptionEditor = ({
+  values = {},
+  onChange,
+  token,
+  prosText,
+  consText,
+  onProsTextChange,
+  onConsTextChange,
+}) => {
   const [activeTab, setActiveTab] = useState("about");
   const [isTransliterating, setIsTransliterating] = useState(false);
   const isSizeChartTab = activeTab === "sizeChart";
@@ -268,6 +276,39 @@ const StructuredDescriptionEditor = ({ values = {}, onChange, token }) => {
         )
       ) : (
         <>
+          {activeTab === "fabricCare" && (
+            <section className="rounded-xl border border-indigo-100 bg-white p-3">
+              <div className="mb-3">
+                <h5 className="text-xs font-bold text-slate-800">Garment Pros &amp; Cons</h5>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Add clear, factual notes to help customers understand this garment.
+                </p>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block text-xs font-bold text-slate-700">
+                  Pros
+                  <textarea
+                    value={prosText}
+                    onChange={(event) => onProsTextChange(event.target.value)}
+                    rows={4}
+                    placeholder={"One point per line\nExample: Soft cotton fabric"}
+                    className="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs font-medium"
+                  />
+                </label>
+                <label className="block text-xs font-bold text-slate-700">
+                  Cons
+                  <textarea
+                    value={consText}
+                    onChange={(event) => onConsTextChange(event.target.value)}
+                    rows={4}
+                    placeholder={"One point per line\nExample: Limited color options"}
+                    className="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs font-medium"
+                  />
+                </label>
+              </div>
+              <p className="mt-2 text-[10px] text-slate-500">Maximum 12 points per list; 180 characters per point.</p>
+            </section>
+          )}
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={addParagraph} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-indigo-300">
               <Plus className="h-3.5 w-3.5" /> Paragraph

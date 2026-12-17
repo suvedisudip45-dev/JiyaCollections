@@ -56,6 +56,12 @@ import {
 } from "./returnExchangeClaims.js";
 import { recordNcmStatusHistory } from "./ncmStatusHistoryService.js";
 import { assertHubSaleReturnWithinWindow } from "./distributorHubSaleReturnPolicy.js";
+import {
+  assertCustomerReturnExchangeWindowOpen,
+  hasAdminReturnExchangeWindowOverride,
+  recordAdminReturnExchangeWindowOverride,
+  snapshotReturnExchangeWindow,
+} from "./productReturnExchangeWindow.js";
 
 const ACTIVE_RETURN_STATES = ACTIVE_RETURN_CLAIM_STATES;
 
@@ -214,6 +220,9 @@ export const returnItemsFromOrder = (orderItems, requestedItems, previousReturns
       quantity: Math.max(0, Number(item.quantity || 0)),
       unitPrice: Number(item.purchasedUnitPrice ?? item.price ?? 0),
       unitCostPrice: Number(item.agreedUnitCogsVatInclusiveAtAcceptance ?? item.costPrice ?? 0),
+      ...(item.returnExchangeWindowDays === undefined
+        ? {}
+        : { returnExchangeWindowDays: item.returnExchangeWindowDays }),
     };
     const key = itemKey(snapshot);
     const existing = purchased.get(key);
@@ -362,10 +371,11 @@ export const getAdminCustomerReturnOrderDetails = async (orderIdentifier) => {
       availableQuantity: Math.max(0, item.quantity - (returned.get(key) || 0)),
     }))
     .filter((item) => item.availableQuantity > 0);
+  const itemsWithWindow = await snapshotReturnExchangeWindow({ client: prisma, order, items });
 
   return {
     order: { id: order.id, orderReference: order.orderReference, status: order.status },
-    items,
+    items: itemsWithWindow,
   };
 };
 
@@ -388,10 +398,20 @@ export const createCustomerReturnRequest = async ({ orderId, customerId, adminId
       }
       return { returnRecord: existing, duplicate: true };
     }
-    await assertHubSaleReturnWithinWindow({ order, at: new Date(), client: tx });
+    if (actorRole === "CUSTOMER") {
+      await assertHubSaleReturnWithinWindow({ order, at: new Date(), client: tx });
+    }
 
     const previousClaims = await lockAndGetOrderReturnExchangeClaims(tx, orderId);
-    const processedItems = returnItemsFromOrder(order.items, items, previousClaims);
+    let processedItems = await snapshotReturnExchangeWindow({
+      client: tx,
+      order,
+      items: returnItemsFromOrder(order.items, items, previousClaims),
+    });
+    if (actorRole === "ADMIN") {
+      processedItems = recordAdminReturnExchangeWindowOverride(processedItems);
+    }
+    if (actorRole === "CUSTOMER") assertCustomerReturnExchangeWindowOpen(processedItems);
     const totalRefundAmount = processedItems.reduce((sum, item) => sum + item.refundAmount, 0);
     const taxPoint = await resolveOrderTaxPoint(order, { client: tx });
     const vatRate = await resolveOutputVatRatePercent(taxPoint, { client: tx });
@@ -1702,7 +1722,12 @@ export const decideCustomerReturnRequest = async ({
       }
       const approvedStatus = route.route === "DISTRIBUTOR" ? "DISTRIBUTOR_RETURN_PENDING" : "APPROVED_BY_ADMIN";
       const shippingConfig = await tx.shippingConfig.findFirst();
-      await assertHubSaleReturnWithinWindow({ order: orderPricing, at: new Date(), client: tx });
+      await assertHubSaleReturnWithinWindow({
+        order: orderPricing,
+        at: new Date(),
+        client: tx,
+        allowAdminOverride: hasAdminReturnExchangeWindowOverride(current.items),
+      });
       const taxPoint = orderPricing
         ? await resolveOrderTaxPoint(orderPricing, { client: tx })
         : new Date();
