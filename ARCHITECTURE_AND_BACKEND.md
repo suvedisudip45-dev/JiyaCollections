@@ -453,6 +453,7 @@ continues to reconcile already-recorded collaboration sales.
 - `POST /api/admin/location-discounts`
 - `POST /api/product/add`
 - `GET /api/product/list`
+- The public product-list endpoint accepts an optional `tier=S|A|B` filter alongside category and subcategory filters; tier filtering is applied in the database before pagination.
 - Public product-list/detail, best-seller, and active-offer product payloads use the allowlisted storefront product response rather than raw Prisma records. Active-offer responses include at most the ten products rendered per offer by the customer portal.
 - `POST /api/order/place`
 - `POST /api/order/:orderId/cancel`

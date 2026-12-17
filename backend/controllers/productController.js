@@ -880,12 +880,21 @@ const listProducts = async (req, res) => {
     const exactSubcategory = String(req.query.subcategoryExact || "").trim().toLowerCase() === "true";
     const requestedFeatured = String(req.query.featured || "").trim().toLowerCase();
     const requestedBestseller = String(req.query.bestseller || "").trim().toLowerCase();
+    const requestedTier = String(req.query.tier || "").trim().toUpperCase();
     const search = String(req.query.search || "").trim();
     const requestedCollection = String(req.query.collection || "").trim();
     const requestedProductIds = String(req.query.ids || "")
       .split(",")
       .map((id) => id.trim())
       .filter(Boolean);
+    if (requestedTier && !["S", "A", "B"].includes(requestedTier)) {
+      return res.status(400).json({
+        success: false,
+        message: "Product tier must be S, A, or B.",
+        code: "INVALID_PRODUCT_TIER",
+      });
+    }
+
     // Admin sees all products; Public customers see only published products
     // Both views exclude soft-deleted products
     const whereCondition = isAdmin ? { deletedAt: null } : {
@@ -911,6 +920,7 @@ const listProducts = async (req, res) => {
         ? { equals: String(req.query.subcategory || "").trim() }
         : { contains: requestedSubcategory };
     }
+    if (requestedTier) whereCondition.tier = requestedTier;
     if (requestedFeatured === "new") whereCondition.newInStore = true;
     if (requestedFeatured === "bestseller") whereCondition.bestseller = true;
     if (requestedBestseller === "true") whereCondition.bestseller = true;

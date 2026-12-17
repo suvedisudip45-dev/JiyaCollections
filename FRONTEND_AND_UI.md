@@ -94,7 +94,7 @@ The storefront app is bootstrapped through `frontend/src/App.jsx` and includes r
 | Route | Purpose |
 | --- | --- |
 | `/` | Home |
-| `/shop` | Product collection |
+| `/shop` | Product collection with category, subcategory, and S/A/B product-tier filters |
 | `/collections` | Published collaboration, handmade, and curated collection directory |
 | `/collections/:slug` | Collection landing page with category filters and assigned products |
 | `/combo-bundles` | Bundle directory |
@@ -110,6 +110,7 @@ The storefront app is bootstrapped through `frontend/src/App.jsx` and includes r
 | `/verify` | Verification flow |
 
 Product-detail breadcrumbs follow actual storefront routes (`Home > Shop > product name`). Product category and subcategory are classification/filter fields, not separate breadcrumb pages.
+The Shop collection page provides a labeled quality-tier dropdown that filters products through the paginated product-list API, preserves the selected tier in the URL, and offers S, A, B, or all tiers.
 Product cards in the Men/Women homepage showcases and category collections use the matching optional category-specific cover and hover photos configured in Admin > Add Product or Admin > Product List. These photos are selected from the product's shared gallery; unset overrides retain the regular gallery behavior.
 Admin and manufacturer image uploads accept JPEG, PNG, WebP, and AVIF; server-side validation checks the declared MIME type, matching extension, image container signature, and decoded image content.
 The Shop Women homepage image tile carousel only includes products with a configured Women cover photo, preventing a shared or Men cover from appearing there.
