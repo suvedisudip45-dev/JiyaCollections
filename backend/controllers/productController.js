@@ -583,6 +583,7 @@ const updateProduct = async (req, res) => {
     const combinedGallery = [...newGalleryUrls, ...currentImages];
     const resolvedCategoryImages = resolveCategoryImageSelections({
       selections: categoryImages !== undefined ? categoryImages : existingProduct.categoryImages,
+      existingSelections: existingProduct.categoryImages,
       categories: normalizeCategories(category !== undefined ? category : existingProduct.category),
       uploadedUrlsByFieldname,
       galleryUrls: combinedGallery,
