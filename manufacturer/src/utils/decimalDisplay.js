@@ -43,7 +43,11 @@ export const absoluteDecimalString = (value) => {
 
 export const formatNprAmount = (value) => {
   const parts = parseDecimalParts(value);
-  const normalized = formatDecimalParts(parts.coefficient, Math.max(2, parts.scale));
+  const scale = Math.max(2, parts.scale);
+  const normalized = formatDecimalParts(
+    parts.coefficient * (10n ** BigInt(scale - parts.scale)),
+    scale,
+  );
   const negative = normalized.startsWith("-");
   const unsigned = negative ? normalized.slice(1) : normalized;
   const [integer, fraction = ""] = unsigned.split(".");
