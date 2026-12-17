@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   assertHubSaleReturnWithinWindow,
+  isOnlineSelfDeliveryOrder,
   resolveHubSaleReturnWindow,
 } from "../services/distributorHubSaleReturnPolicy.js";
 
@@ -11,6 +12,25 @@ const order = (snapshot) => ({
   distributorId: "dist-1",
   date: BigInt(new Date("2026-01-01T10:00:00.000Z").getTime()),
   hubSaleReturnWindowDaysSnapshot: snapshot,
+});
+
+test("return service charge eligibility is limited to online self-delivery orders", () => {
+  assert.equal(isOnlineSelfDeliveryOrder(
+    { deliveryType: "SELF_DELIVERY" },
+    { orderType: "ONLINE_STORE", directOrderType: null },
+  ), true);
+  assert.equal(isOnlineSelfDeliveryOrder(
+    { deliveryType: "SELF_DELIVERY" },
+    { orderType: "DIRECT_DISTRIBUTOR", directOrderType: "HUB_VISIT" },
+  ), false);
+  assert.equal(isOnlineSelfDeliveryOrder(
+    { deliveryType: "SELF_DELIVERY" },
+    { orderType: "DIRECT_DISTRIBUTOR", directOrderType: "PHONE_ORDER" },
+  ), false);
+  assert.equal(isOnlineSelfDeliveryOrder(
+    { deliveryType: "NCM" },
+    { orderType: "ONLINE_STORE", directOrderType: null },
+  ), false);
 });
 
 test("hub-sale return window includes its exact deadline and rejects later physical receipt", async () => {

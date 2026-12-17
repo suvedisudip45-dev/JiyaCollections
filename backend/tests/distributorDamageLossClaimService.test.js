@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { reviewDistributorDamageLossCase } from "../services/distributorDamageLossClaimService.js";
+import {
+  listAdminDistributorDamageLossCases,
+  reviewDistributorDamageLossCase,
+} from "../services/distributorDamageLossClaimService.js";
 
 const makeClient = (discrepancy) => {
   const state = {
@@ -86,6 +89,30 @@ const runReview = (decision, { amount = "0", requestKey = "request-1" } = {}) =>
   });
   return { resultPromise, state };
 };
+
+test("damage/loss case list selects only valid StockTransfer fields", async () => {
+  let discrepancyQuery;
+  const expectedDiscrepancy = { id: "disc-1", stockTransfer: { id: "transfer-1" } };
+  const expectedClaim = { id: "claim-1" };
+  const result = await listAdminDistributorDamageLossCases("dist-1", {
+    client: {
+      distributor: { findUnique: async () => ({ id: "dist-1" }) },
+      inventoryDiscrepancy: {
+        findMany: async (query) => {
+          discrepancyQuery = query;
+          return [expectedDiscrepancy];
+        },
+      },
+      distributorDamageLossClaim: { findMany: async () => [expectedClaim] },
+    },
+  });
+
+  assert.deepEqual(discrepancyQuery.include.stockTransfer.select, { id: true });
+  assert.deepEqual(result, {
+    discrepancies: [expectedDiscrepancy],
+    claims: [expectedClaim],
+  });
+});
 
 test("company-approved compensation creates a payable and company loss journal", async () => {
   const { resultPromise, state } = runReview("COMPANY_COMPENSATION", { amount: "125.50" });

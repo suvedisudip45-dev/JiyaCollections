@@ -92,12 +92,11 @@ export const getDistributorEarningReconciliationReport = async ({
   const assignments = await client.orderAssignment.findMany({
     where: {
       distributorId,
-      deliveryType: "SELF_DELIVERY",
       status: { in: [...DELIVERED_ASSIGNMENT_STATUSES, ...PARTIAL_ASSIGNMENT_STATUSES] },
     },
     orderBy: [{ assignedAt: "asc" }, { id: "asc" }],
     take: safeLimit + 1,
-    select: { id: true, orderId: true, status: true },
+    select: { id: true, orderId: true, status: true, deliveryType: true },
   });
   const assignmentsTruncated = assignments.length > safeLimit;
   const scannedAssignments = assignments.slice(0, safeLimit);
@@ -157,6 +156,20 @@ export const getDistributorEarningReconciliationReport = async ({
     }
     if (order.directOrderType === "HUB_VISIT") continue;
     const deliveryOrder = deliveryOrdersByOrderId.get(assignment.orderId);
+    if (assignment.deliveryType === "NCM") {
+      if (String(deliveryOrder?.state || "").toUpperCase() !== "DELIVERED") continue;
+      expectedSources.push({
+        idempotencyKey: `DISTRIBUTOR_STOCK_TRANSFER_EARNING:${assignment.orderId}`,
+        orderId: assignment.orderId,
+        assignmentId: assignment.id,
+        attemptId: null,
+        attemptNumber: null,
+        serviceType: "STOCK_TRANSFER",
+        missingReason: "NCM_STOCK_TRANSFER_EARNING_MISSING",
+        remediation: "Verify the confirmed NCM delivery, delivered product quantities, and effective approved unit rate. Use an audited financial adjustment after confirming no existing earning or journal covers this delivery.",
+      });
+      continue;
+    }
     if (deliveryOrder && (
       deliveryOrder.ncmOrderId != null ||
       String(deliveryOrder.state || "").toUpperCase() !== "CANCELLED"
@@ -220,12 +233,12 @@ export const getDistributorEarningReconciliationReport = async ({
       assignmentId: source.assignmentId,
       fulfillmentAttemptId: source.attemptId,
       attemptNumber: source.attemptNumber,
-      serviceType: "DELIVERY",
+      serviceType: source.serviceType || "DELIVERY",
       payableAmount: "0.00",
       accountingDocumentId: null,
       journalEntryId: null,
-      reasons: ["DELIVERY_EARNING_MISSING"],
-      remediation: "Review delivery evidence, the effective rate card, and consumed-cost records. Use the audited reconciliation workflow; do not infer a posted amount.",
+      reasons: [source.missingReason || "DELIVERY_EARNING_MISSING"],
+      remediation: source.remediation || "Review delivery evidence, the effective rate card, and consumed-cost records. Use the audited reconciliation workflow; do not infer a posted amount.",
     });
   }
 

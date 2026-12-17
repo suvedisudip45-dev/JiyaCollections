@@ -19,6 +19,7 @@ import {
 } from "../services/distributorRateCardService.js";
 import {
   getDistributorFinancialStatement,
+  accrueUnrecordedReturnCharges,
   submitDistributorSettlementRequest,
   initiateAdminDistributorSettlement,
   executeAdminDistributorSettlement,
@@ -854,6 +855,8 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
   const mockOrder = {
     id: "order-1",
     userId: "cust-1",
+    orderType: "ONLINE_STORE",
+    directOrderType: null,
     date: BigInt(Date.now()),
     items: JSON.stringify([
       { productId: "prod-1", size: "M", color: "Black", quantity: 1, purchasedUnitPrice: 1000, agreedUnitCogsVatInclusiveAtAcceptance: 50 },
@@ -1098,6 +1101,7 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
   mockOrder.orderType = "DIRECT_DISTRIBUTOR";
   mockOrder.directOrderType = "HUB_VISIT";
   mockOrder.distributorId = "dist-1";
+  const serviceChargesBeforeHubReturn = serviceCharges.length;
   let hubReturnAccountingRecord;
   let reversedHubReturn;
   const hubReturn = await processSelfDeliveryReturn({
@@ -1121,7 +1125,7 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
       return [];
     },
     postAdminCustomerRefund: async () => assert.fail("Hub-sale returns must not create an Admin-funded refund."),
-    accrueServiceCharge: async () => {},
+    accrueServiceCharge: async (charge) => serviceCharges.push(charge),
     createLogisticsPayable: async () => null,
   });
   assert.equal(hubReturn.customerReturn.accountingJournalEntryId, "hub-return-journal");
@@ -1129,6 +1133,41 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
   assert.equal(hubReturnAccountingRecord.id, "return-1");
   assert.equal(reversedHubReturn.id, "return-1");
   assert.equal(hubReturn.customerReturn.refundPayer, "DISTRIBUTOR");
+  assert.equal(serviceCharges.length, serviceChargesBeforeHubReturn);
+});
+
+test("legacy return charge backfill applies only to online self-delivery returns", async () => {
+  const assignments = [
+    { id: "online-assignment", orderId: "online-order", deliveryType: "SELF_DELIVERY" },
+    { id: "hub-assignment", orderId: "hub-order", deliveryType: "SELF_DELIVERY" },
+    { id: "phone-assignment", orderId: "phone-order", deliveryType: "SELF_DELIVERY" },
+    { id: "ncm-assignment", orderId: "ncm-order", deliveryType: "SELF_DELIVERY" },
+    { id: "ncm-route-assignment", orderId: "ncm-route-order", deliveryType: "NCM" },
+  ];
+  const orders = [
+    { id: "online-order", orderType: "ONLINE_STORE", directOrderType: null },
+    { id: "hub-order", orderType: "DIRECT_DISTRIBUTOR", directOrderType: "HUB_VISIT" },
+    { id: "phone-order", orderType: "DIRECT_DISTRIBUTOR", directOrderType: "PHONE_ORDER" },
+    { id: "ncm-order", orderType: "ONLINE_STORE", directOrderType: null },
+    { id: "ncm-route-order", orderType: "ONLINE_STORE", directOrderType: null },
+  ];
+  const charges = [];
+  const client = {
+    orderAssignment: { findMany: async () => assignments },
+    order: { findMany: async () => orders },
+    distributorServiceEarning: { findMany: async () => [] },
+    deliveryOrder: { findMany: async () => [{ orderId: "ncm-order" }] },
+    distributorDeliveryChargeNegotiation: { findFirst: async () => null },
+  };
+
+  await accrueUnrecordedReturnCharges({
+    distributorId: "dist-1",
+    distributorName: "Distributor One",
+    client,
+    accrueServiceCharge: async (charge) => charges.push(charge),
+  });
+
+  assert.deepEqual(charges.map((charge) => charge.assignmentId), ["online-assignment"]);
 });
 
 test("self-delivery return QA requires an admin-approved return request", async (t) => {
@@ -1234,11 +1273,13 @@ test("6. Distributor Financial Statement calculates earnings, VAT breakdown, and
     { id: "a-2", orderId: "o-2", deliveryType: "SELF_DELIVERY", status: "delivered", deliveredAt: new Date() },
     { id: "a-4", orderId: "o-4", deliveryType: "SELF_DELIVERY", status: "delivered", deliveredAt: new Date() },
     { id: "a-3", orderId: "o-3", deliveryType: "SELF_DELIVERY", status: "returned", deliveredAt: new Date(), returnedAt: new Date() },
+    { id: "a-hub-return", orderId: "o-hub-return", deliveryType: "SELF_DELIVERY", status: "returned", deliveredAt: new Date(), returnedAt: new Date() },
     { id: "a-ncm", orderId: "o-ncm", deliveryType: "NCM", status: "delivered", deliveredAt: new Date() },
   ];
   const returned = [
     { id: "a-3", orderId: "o-3", deliveryType: "SELF_DELIVERY", status: "returned", returnedAt: new Date() },
     { id: "a-5", orderId: "o-5", deliveryType: "SELF_DELIVERY", status: "returned", returnedAt: new Date() },
+    { id: "a-hub-return", orderId: "o-hub-return", deliveryType: "SELF_DELIVERY", status: "returned", returnedAt: new Date() },
   ];
   const settlements = [
     { id: "s-1", distributorId: "dist-1", amount: 100, status: "SETTLED", settledAt: new Date() },
@@ -1266,11 +1307,17 @@ test("6. Distributor Financial Statement calculates earnings, VAT breakdown, and
   stubMethod(t, prisma.deliveryOrder, "findMany", async ({ where }) =>
     ["o-4", "o-5"].filter((orderId) => where.orderId.in.includes(orderId)).map((orderId) => ({ orderId }))
   );
-  stubMethod(t, prisma.order, "findMany", async () => [
-    { id: "o-1", amount: 1000, paymentMethod: "COD" },
-    { id: "o-2", amount: 2000, paymentMethod: "COD" },
-    { id: "o-4", amount: 3000, paymentMethod: "COD" },
-  ]);
+  stubMethod(t, prisma.order, "findMany", async ({ where }) => {
+    if (where.directOrderType === "HUB_VISIT") return [];
+    const orders = [
+      { id: "o-1", amount: 1000, paymentMethod: "COD", orderType: "ONLINE_STORE", directOrderType: null },
+      { id: "o-2", amount: 2000, paymentMethod: "COD", orderType: "ONLINE_STORE", directOrderType: null },
+      { id: "o-3", amount: 500, paymentMethod: "COD", orderType: "ONLINE_STORE", directOrderType: null },
+      { id: "o-4", amount: 3000, paymentMethod: "COD", orderType: "ONLINE_STORE", directOrderType: null },
+      { id: "o-hub-return", amount: 400, paymentMethod: "N/A", orderType: "DIRECT_DISTRIBUTOR", directOrderType: "HUB_VISIT" },
+    ];
+    return where.id?.in ? orders.filter((order) => where.id.in.includes(order.id)) : orders;
+  });
   stubMethod(t, prisma.distributorServiceEarning, "findMany", async () => [
     {
       id: "return-earning-1",
@@ -1305,6 +1352,7 @@ test("6. Distributor Financial Statement calculates earnings, VAT breakdown, and
       otherCharges: 70,
       vatAmount: 0,
       payableAmount: 70,
+      snapshot: { quantity: 1, unitCharge: "70.00", fulfillmentChannel: "NCM" },
       accountingDocumentId: "ncm-transfer-doc-1",
       journalEntryId: "ncm-transfer-je-1",
     },
@@ -1389,8 +1437,12 @@ test("6. Distributor Financial Statement calculates earnings, VAT breakdown, and
   assert.equal(statementWithVat.transactions.filter((item) => item.type === "SALARY").length, 1);
   assert.equal(statementWithVat.transactions.filter((item) => item.type === "DELIVERY").length, 3);
   assert.equal(statementWithVat.transactions.filter((item) => item.type === "RETURN").length, 1);
+  assert.equal(statementWithVat.transactions.some((item) => item.type === "RETURN" && item.referenceId === "o-hub-return"), false);
   assert.equal(statementWithVat.transactions.filter((item) => item.type === "EXCHANGE").length, 1);
   assert.equal(statementWithVat.transactions.filter((item) => item.type === "STOCK_TRANSFER").length, 1);
+  const ncmTransferTransaction = statementWithVat.transactions.find((item) => item.type === "STOCK_TRANSFER");
+  assert.match(ncmTransferTransaction.description, /^NCM-delivered product compensation/);
+  assert.equal(ncmTransferTransaction.fulfillmentChannel, "NCM");
   assert.equal(statementWithVat.transactions.filter((item) => item.type === "COUNTER_SALE").length, 1);
   assert.equal(statementWithVat.transactions.filter((item) => item.type === "COUNTER_SALE_REVERSAL").length, 1);
   assert.equal(

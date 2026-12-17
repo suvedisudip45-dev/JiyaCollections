@@ -992,6 +992,21 @@ export const getAdminDistributorFinanceTransactions = async (req, res) => {
           UNION ALL
           SELECT
             'RETURN' AS transactionType,
+            e.assignmentId AS sourceId,
+            e.orderId AS referenceId,
+            e.effectiveAt AS transactionDate,
+            0 AS orderAmount,
+            'N/A' AS paymentMethod,
+            e.payableAmount AS settlementAmount,
+            NULL AS status,
+            NULL AS notes,
+            NULL AS financialAccountId
+          FROM DistributorServiceEarning e
+          WHERE e.distributorId = ${distributorId}
+            AND e.serviceType = 'RETURN'
+          UNION ALL
+          SELECT
+            'RETURN' AS transactionType,
             a.id AS sourceId,
             a.orderId AS referenceId,
             COALESCE(a.returnedAt, a.assignedAt) AS transactionDate,
@@ -1002,8 +1017,19 @@ export const getAdminDistributorFinanceTransactions = async (req, res) => {
             NULL AS notes,
             NULL AS financialAccountId
           FROM OrderAssignment a
+          JOIN \`Order\` o ON o.id = a.orderId
           WHERE a.distributorId = ${distributorId}
+            AND a.deliveryType IN ('SELF_DELIVERY', 'self_delivery')
             AND a.status IN ('returned', 'Returned')
+            AND o.orderType = 'ONLINE_STORE'
+            AND COALESCE(o.directOrderType, '') = ''
+            AND NOT EXISTS (
+              SELECT 1 FROM DistributorServiceEarning e
+              WHERE e.assignmentId = a.id AND e.serviceType = 'RETURN'
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM DeliveryOrder d WHERE d.orderId = a.orderId
+            )
           UNION ALL
           SELECT
             'STOCK_TRANSFER' AS transactionType,
@@ -1074,6 +1100,19 @@ export const getAdminDistributorFinanceTransactions = async (req, res) => {
       : [];
     const savedEarningsByAssignment = new Map(savedEarnings.map((earning) => [earning.assignmentId, earning]));
     const savedEarningsById = new Map(savedEarnings.map((earning) => [earning.id, earning]));
+    const returnAssignmentIds = rows
+      .filter((row) => row.transactionType === "RETURN")
+      .map((row) => row.sourceId);
+    const savedReturnEarnings = returnAssignmentIds.length && prisma.distributorServiceEarning
+      ? await prisma.distributorServiceEarning.findMany({
+          where: {
+            distributorId,
+            serviceType: "RETURN",
+            assignmentId: { in: returnAssignmentIds },
+          },
+        })
+      : [];
+    const savedReturnEarningsByAssignment = new Map(savedReturnEarnings.map((earning) => [earning.assignmentId, earning]));
     const commission = 0;
     const transactions = rows.map((row) => {
       if (row.transactionType === "STOCK_TRANSFER") {
@@ -1194,18 +1233,25 @@ export const getAdminDistributorFinanceTransactions = async (req, res) => {
         };
       }
       if (row.transactionType === "RETURN") {
+        const earning = savedReturnEarningsByAssignment.get(row.sourceId);
+        const returnFee = Number(earning?.otherCharges ?? rateCard.returnCharge);
         return {
-          id: `tx-ret-${row.sourceId}`,
+          id: `tx-ret-${earning?.id || row.sourceId}`,
           type: "RETURN",
           referenceId: row.referenceId,
-          date: row.transactionDate,
+          date: earning?.effectiveAt || row.transactionDate,
           description: `Customer return QA processed for Order ${String(row.referenceId).slice(0, 8)}`,
-          grossAmount: Number(rateCard.returnCharge.toFixed(2)),
+          grossAmount: Number(returnFee.toFixed(2)),
           incentiveAmount: 0,
           discountChargeAmount: 0,
-          netAmount: Number(rateCard.returnCharge.toFixed(2)),
+          netAmount: Number(earning?.payableAmount ?? returnFee),
           orderAmount: 0,
           paymentMethod: "N/A",
+          earningId: earning?.id,
+          accountingDocumentId: earning?.accountingDocumentId,
+          journalEntryId: earning?.journalEntryId,
+          isRateSnapshotted: Boolean(earning?.snapshot && Object.keys(earning.snapshot).length),
+          rateCardId: earning?.rateCardId,
         };
       }
       const settlementAmount = Number(row.settlementAmount || 0);

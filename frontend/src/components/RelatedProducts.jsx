@@ -77,6 +77,7 @@ const RelatedProducts = ({ category, categories, subCategory, currentId }) => {
             stockStatus={item.stockStatus}
             stockQuantity={item.stockQuantity ?? 0}
             variants={item.variants}
+            tier={item.tier}
           />
         ))}
       </div>

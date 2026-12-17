@@ -4,6 +4,7 @@ import axios from "axios";
 import { ShopContext } from "../context/ShopContext";
 import { assets } from "../assets/assets";
 import RelatedProducts from "../components/RelatedProducts";
+import ProductComparison from "../components/ProductComparison";
 import ReviewSection from "../components/ReviewSection";
 import StructuredDescriptionContent from "../components/StructuredDescriptionContent";
 import SeoHead from "../components/SeoHead";
@@ -987,6 +988,11 @@ const Product = () => {
                   {productData.subCategory}
                 </span>
               )}
+              {productData.tier && (
+                <span className="rounded-md border border-stone-300 bg-stone-50 px-2.5 py-0.5 text-[11px] font-bold text-gray-800">
+                  Tier {productData.tier}
+                </span>
+              )}
               {(productData.collections || []).map((collection) => (
                 <Link
                   key={collection.id}
@@ -1007,6 +1013,7 @@ const Product = () => {
             <h1 className="break-words text-2xl sm:text-3xl font-extrabold text-gray-900 tracking-tight leading-snug">
               {productData.name}
             </h1>
+            <ProductComparison product={productData} backendUrl={backendUrl} currency={currency} />
 
             {/* Rating Summary & Quick Review Link */}
             <div className="flex items-center gap-2 mt-2.5">

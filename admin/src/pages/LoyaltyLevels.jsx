@@ -31,6 +31,7 @@ const LoyaltyLevels = ({ token }) => {
     discountAmount: 0,
     giftAmount: 0,
     giftDescription: "",
+    productTier: "ALL",
     letterIncluded: false,
     customPerk: "",
   });
@@ -74,6 +75,7 @@ const LoyaltyLevels = ({ token }) => {
       discountAmount: nextNum * 50,
       giftAmount: 0,
       giftDescription: "",
+      productTier: "ALL",
       letterIncluded: true,
       customPerk: "",
     });
@@ -97,6 +99,7 @@ const LoyaltyLevels = ({ token }) => {
       discountAmount: lvl.discountAmount || (lvl.rewardType === "DISCOUNT_AMOUNT" || lvl.rewardType === "FREE_SHIPPING_AND_DISCOUNT" ? lvl.rewardValue : 0) || 0,
       giftAmount: lvl.giftAmount || 0,
       giftDescription: lvl.giftDescription || "",
+      productTier: lvl.productTier || "ALL",
       letterIncluded: Boolean(lvl.letterIncluded || lvl.rewardType === "HANDWRITTEN_LETTER"),
       customPerk: lvl.customPerk || "",
     });
@@ -237,6 +240,9 @@ const LoyaltyLevels = ({ token }) => {
                     </span>
                   </div>
                   <p className="font-bold text-gray-900 mt-1">{lvl.rewardTitle}</p>
+                  <p className="mt-1 text-[10px] font-semibold text-amber-900">
+                    Eligible product tier: {lvl.productTier === "ALL" || !lvl.productTier ? "All tiers" : `${lvl.productTier} tier`}
+                  </p>
                   {lvl.rewardDescription && (
                     <p className="text-[11px] text-gray-600 mt-1 line-clamp-2">{lvl.rewardDescription}</p>
                   )}
@@ -546,6 +552,25 @@ const LoyaltyLevels = ({ token }) => {
                       <option value="FREE_DELIVERY_AND_200_GIFT">7. Free Delivery + Rs. 200 Off + Rs. 500 Gift</option>
                     </select>
                   </div>
+                </div>
+
+                {/* Grid of Modular Perks */}
+                <div className="rounded-xl border border-amber-200 bg-white p-3">
+                  <label className="block text-xs font-bold text-gray-900" htmlFor="loyalty-product-tier">
+                    Eligible product tier
+                  </label>
+                  <select
+                    id="loyalty-product-tier"
+                    value={form.productTier}
+                    onChange={(e) => setForm({ ...form, productTier: e.target.value })}
+                    className="mt-2 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs focus:border-indigo-600 focus:outline-none"
+                  >
+                    <option value="ALL">All tiers</option>
+                    <option value="S">S tier</option>
+                    <option value="A">A tier</option>
+                    <option value="B">B tier</option>
+                  </select>
+                  <p className="mt-1 text-[10px] text-gray-500">The reward requires at least one product in this tier; price discounts apply only to eligible product lines.</p>
                 </div>
 
                 {/* Grid of Modular Perks */}

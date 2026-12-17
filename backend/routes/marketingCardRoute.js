@@ -9,6 +9,7 @@ import {
   adminAssignCardsToOrganization,
   adminCreateCampaign,
   adminCreateOwnStoreCampaign,
+  adminUpdateOwnStoreCampaignBenefits,
   adminUploadCampaignMedia,
   adminDeactivateCampaign,
   adminApprovePartner,
@@ -75,6 +76,7 @@ marketingCardRouter.put("/admin/product-campaign-rules/:productId", authenticate
 marketingCardRouter.post("/admin/campaign-media", authenticate, authorize("marketing_card:admin_manage"), ...secureCampaignMediaUpload, adminUploadCampaignMedia);
 marketingCardRouter.post("/admin/campaigns", authenticate, authorize("marketing_card:admin_manage"), adminCreateCampaign);
 marketingCardRouter.post("/admin/own-store/campaigns", authenticate, authorize("marketing_card:own_store_manage"), adminCreateOwnStoreCampaign);
+marketingCardRouter.patch("/admin/own-store/campaigns/:campaignId/rewards", authenticate, authorize("marketing_card:own_store_manage"), adminUpdateOwnStoreCampaignBenefits);
 marketingCardRouter.patch("/admin/campaigns/:campaignId/deactivate", authenticate, authorize("marketing_card:admin_manage"), adminDeactivateCampaign);
 marketingCardRouter.post("/admin/batches", authenticate, authorize("marketing_card:admin_manage"), adminGenerateBatch);
 marketingCardRouter.post("/admin/assignments", authenticate, authorize("marketing_card:admin_manage"), adminAssignCards);

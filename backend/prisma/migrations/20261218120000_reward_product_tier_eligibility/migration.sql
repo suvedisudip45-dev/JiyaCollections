@@ -1,0 +1,8 @@
+ALTER TABLE `CustomerLevel`
+  ADD COLUMN `productTier` VARCHAR(3) NOT NULL DEFAULT 'ALL';
+
+ALTER TABLE `MarketingBenefit`
+  ADD COLUMN `productTier` VARCHAR(3) NOT NULL DEFAULT 'ALL';
+
+ALTER TABLE `GiftRewardEntitlement`
+  ADD COLUMN `productTier` VARCHAR(3) NOT NULL DEFAULT 'ALL';

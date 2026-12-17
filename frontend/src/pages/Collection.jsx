@@ -9,13 +9,15 @@ import { ChevronDown, Loader2 } from "lucide-react";
 
 const Collection = () => {
   const { search, showSearch, backendUrl } = useContext(ShopContext);
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   // Filters from URL
   const [category, setCategory] = useState([]);
   const [subCategory, setSubCategory] = useState([]);
   const [sortType, setSortType] = useState("relevant");
   const featuredFilter = searchParams.get("featured");
+  const requestedTier = (searchParams.get("tier") || "").toUpperCase();
+  const tierFilter = ["S", "A", "B"].includes(requestedTier) ? requestedTier : "all";
 
   // Metadata for subcategory / category banner & description
   const [subcategoryMeta, setSubcategoryMeta] = useState(null);
@@ -74,6 +76,7 @@ const Collection = () => {
         if (category[0]) params.set("category", category[0]);
         if (subCategory[0]) params.set("subcategory", subCategory[0]);
         if (featuredFilter) params.set("featured", featuredFilter);
+        if (tierFilter !== "all") params.set("tier", tierFilter);
         params.set("page", "1");
         params.set("limit", "12");
 
@@ -109,7 +112,7 @@ const Collection = () => {
       active = false;
       controller.abort();
     };
-  }, [backendUrl, category, subCategory, featuredFilter, searchParams]);
+  }, [backendUrl, category, subCategory, featuredFilter, searchParams, tierFilter]);
 
   // Infinite Scroll IntersectionObserver to fetch next chunk dynamically
   useEffect(() => {
@@ -130,6 +133,7 @@ const Collection = () => {
           if (category[0]) params.set("category", category[0]);
           if (subCategory[0]) params.set("subcategory", subCategory[0]);
           if (featuredFilter) params.set("featured", featuredFilter);
+          if (tierFilter !== "all") params.set("tier", tierFilter);
           params.set("page", String(nextPage));
           params.set("limit", "12");
 
@@ -165,7 +169,17 @@ const Collection = () => {
       isLoadingMoreRef.current = false;
       observer.disconnect();
     };
-  }, [backendUrl, category, subCategory, featuredFilter, hasNextPage, isLoading, page]);
+  }, [backendUrl, category, subCategory, featuredFilter, tierFilter, hasNextPage, isLoading, page]);
+
+  const handleTierFilterChange = (value) => {
+    const nextParams = new URLSearchParams(searchParams);
+    if (value === "all") {
+      nextParams.delete("tier");
+    } else {
+      nextParams.set("tier", value);
+    }
+    setSearchParams(nextParams, { replace: true });
+  };
 
   // Apply in-memory search and client-side sorting
   const getProcessedProducts = () => {
@@ -356,14 +370,37 @@ const Collection = () => {
         )}
       </section>
 
-      <div className="sticky top-0 z-30 border-b border-[var(--line)] bg-[var(--paper)]/95 px-4 py-2 backdrop-blur-md sm:px-8">
-          <div className="flex items-center justify-end">
-            <div className="relative">
+      <div className="sticky top-0 z-30 border-y border-[#e9e5db] bg-[#fffefa]/95 px-4 py-3 shadow-[0_8px_24px_rgba(24,50,75,0.06)] backdrop-blur-md sm:px-8">
+        <div className="mx-auto grid max-w-[1440px] grid-cols-1 gap-3 sm:grid-cols-2 sm:items-end">
+          <label className="block w-full sm:max-w-[280px]">
+            <span className="mb-1.5 block text-xs font-medium text-[#52606b]">Quality tier</span>
+            <span className="relative block">
+              <select
+                aria-label="Filter products by quality tier"
+                value={tierFilter}
+                onChange={(event) => handleTierFilterChange(event.target.value)}
+                className="h-10 w-full cursor-pointer appearance-none rounded-md border border-[#d9d6ce] bg-white px-3 pr-9 text-sm text-[#18324b] outline-none transition-colors hover:border-[#18324b]/50 focus:border-[#18324b] focus:ring-2 focus:ring-[#18324b]/15"
+              >
+                <option value="all">All tiers</option>
+                <option value="S">S tier</option>
+                <option value="A">A tier</option>
+                <option value="B">B tier</option>
+              </select>
+              <ChevronDown
+                size={15}
+                aria-hidden="true"
+                className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[#52606b]"
+              />
+            </span>
+          </label>
+          <label className="block w-full sm:max-w-[280px] sm:justify-self-end">
+            <span className="mb-1.5 block text-xs font-medium text-[#52606b]">Sort by</span>
+            <span className="relative block">
               <select
                 aria-label="Sort products"
                 value={sortType}
                 onChange={(event) => setSortType(event.target.value)}
-                className="h-9 w-44 cursor-pointer appearance-none bg-transparent pl-3 pr-8 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#18324b] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/30 sm:text-[11px]"
+                className="h-10 w-full cursor-pointer appearance-none rounded-md border border-[#d9d6ce] bg-white px-3 pr-9 text-sm text-[#18324b] outline-none transition-colors hover:border-[#18324b]/50 focus:border-[#18324b] focus:ring-2 focus:ring-[#18324b]/15"
               >
                 <option value="relevant">Most relevant</option>
                 <option value="newest">Newest arrivals</option>
@@ -372,12 +409,13 @@ const Collection = () => {
                 <option value="high-low">Price: High to Low</option>
               </select>
               <ChevronDown
-                size={14}
+                size={15}
                 aria-hidden="true"
-                className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[#18324b]"
+                className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[#52606b]"
               />
-            </div>
-          </div>
+            </span>
+          </label>
+        </div>
       </div>
 
       <div className="px-4 pt-4 sm:px-8 sm:pt-6">
@@ -387,13 +425,28 @@ const Collection = () => {
             </div>
           ) : displayedProducts.length === 0 ? (
             <div className="py-20 text-center flex flex-col items-center justify-center">
-              <p className="text-lg font-bold uppercase tracking-wider text-[var(--ink)]">No products found</p>
-              <p className="mt-1 max-w-sm text-xs text-[var(--muted)]">We couldn&apos;t find any items in this category yet.</p>
+              <p className="text-lg font-bold uppercase tracking-wider text-[var(--ink)]">
+                {tierFilter === "all" ? "No products found" : `No ${tierFilter} tier products found`}
+              </p>
+              <p className="mt-1 max-w-sm text-xs text-[var(--muted)]">
+                {tierFilter === "all"
+                  ? "We couldn't find any items in this category yet."
+                  : "Try another tier or choose all tiers to see more products."}
+              </p>
+              {tierFilter !== "all" && (
+                <button
+                  type="button"
+                  onClick={() => handleTierFilterChange("all")}
+                  className="mt-4 rounded-full border border-[var(--line)] bg-white px-4 py-2 text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--ink)] transition-colors hover:border-[var(--ink)]"
+                >
+                  Clear tier filter
+                </button>
+              )}
               <Link to="/shop" className="mt-6 inline-flex min-h-11 items-center bg-[var(--ink)] px-6 py-2.5 text-xs font-bold uppercase tracking-wider text-white transition-colors hover:bg-[var(--accent)]">View All Products</Link>
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-x-3 gap-y-8 sm:gap-x-5 md:grid-cols-3 lg:grid-cols-4 lg:gap-x-6">
-              {displayedProducts.map((item, index) => <ProductItem key={`${item._id || item.id}-${index}`} name={item.name} id={item._id || item.id} price={item.price} image={item.image} categoryImages={item.categoryImages} audienceCategory={category[0]} discount={item.discount} stockStatus={item.stockStatus} stockQuantity={item.stockQuantity ?? 0} variants={item.variants} rating={item.rating} reviewCount={item.reviewCount} newInStore={item.newInStore} bestseller={item.bestseller} />)}
+              {displayedProducts.map((item, index) => <ProductItem key={`${item._id || item.id}-${index}`} name={item.name} id={item._id || item.id} price={item.price} image={item.image} categoryImages={item.categoryImages} audienceCategory={category[0]} discount={item.discount} stockStatus={item.stockStatus} stockQuantity={item.stockQuantity ?? 0} variants={item.variants} rating={item.rating} reviewCount={item.reviewCount} newInStore={item.newInStore} bestseller={item.bestseller} tier={item.tier} />)}
             </div>
           )}
           <div ref={loadMoreRef} className="flex min-h-24 items-center justify-center py-10 text-xs font-bold uppercase tracking-widest text-[var(--muted)]">

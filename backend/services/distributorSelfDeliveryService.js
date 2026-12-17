@@ -17,6 +17,7 @@ import {
 } from "./distributorServiceEarningService.js";
 import {
   assertHubSaleReturnWithinWindow,
+  isOnlineSelfDeliveryOrder,
   isDistributorHubSale,
 } from "./distributorHubSaleReturnPolicy.js";
 import {
@@ -1357,29 +1358,31 @@ export const processSelfDeliveryReturn = async ({
         });
       }
     }
-    const distributorProfile = await tx.distributor.findUnique({
-      where: { id: distributorId },
-      select: { id: true, name: true },
-    });
-    if (!distributorProfile) throw fail("Distributor profile not found while recording the return service charge.", 404);
-    const returnRateCard = await resolveActiveRateCard({
-      distributorId,
-      effectiveAt: now,
-      client: tx,
-    });
-    await accrueServiceCharge({
-      distributorId,
-      distributorName: distributorProfile.name,
-      assignmentId: assignment.id,
-      orderId: order.id,
-      sourceId: customerReturn.id,
-      rateCardId: returnRateCard.rateCardId || null,
-      serviceType: "RETURN",
-      chargeAmount: returnRateCard.returnCharge,
-      vatRate: returnRateCard.vatRate,
-      effectiveAt: now,
-      client: tx,
-    });
+    if (isOnlineSelfDeliveryOrder(assignment, order)) {
+      const distributorProfile = await tx.distributor.findUnique({
+        where: { id: distributorId },
+        select: { id: true, name: true },
+      });
+      if (!distributorProfile) throw fail("Distributor profile not found while recording the return service charge.", 404);
+      const returnRateCard = await resolveActiveRateCard({
+        distributorId,
+        effectiveAt: now,
+        client: tx,
+      });
+      await accrueServiceCharge({
+        distributorId,
+        distributorName: distributorProfile.name,
+        assignmentId: assignment.id,
+        orderId: order.id,
+        sourceId: customerReturn.id,
+        rateCardId: returnRateCard.rateCardId || null,
+        serviceType: "RETURN",
+        chargeAmount: returnRateCard.returnCharge,
+        vatRate: returnRateCard.vatRate,
+        effectiveAt: now,
+        client: tx,
+      });
+    }
     const logisticsPayable = await createLogisticsPayable(tx, {
       ...customerReturn,
       deliveryRoute: "DISTRIBUTOR",

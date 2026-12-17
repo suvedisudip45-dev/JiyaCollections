@@ -7,6 +7,7 @@ import {
   accrueDistributorDeliveryEarning,
   accrueDistributorServiceCharge,
 } from "./distributorServiceEarningService.js";
+import { isOnlineSelfDeliveryOrder } from "./distributorHubSaleReturnPolicy.js";
 import { accrueClosedDistributorBonuses, getClosedDistributorBonusPreview } from "./distributorBonusService.js";
 import { accrueClosedDistributorSalary } from "./distributorSalaryService.js";
 import { recordSystemAudit } from "./auditService.js";
@@ -85,7 +86,7 @@ const validateOptionalText = (value, label, maxLength) => {
   return text || null;
 };
 
-const accrueUnrecordedReturnCharges = async ({
+export const accrueUnrecordedReturnCharges = async ({
   distributorId,
   distributorName,
   client,
@@ -101,7 +102,16 @@ const accrueUnrecordedReturnCharges = async ({
     select: { id: true, orderId: true, returnedAt: true, assignedAt: true },
   });
   if (!returnedAssignments.length) return;
-  const assignmentIds = returnedAssignments.map((assignment) => assignment.id);
+  const orders = await client.order.findMany({
+    where: { id: { in: returnedAssignments.map((assignment) => assignment.orderId) } },
+    select: { id: true, orderType: true, directOrderType: true },
+  });
+  const ordersById = new Map(orders.map((order) => [order.id, order]));
+  const eligibleAssignments = returnedAssignments.filter((assignment) =>
+    isOnlineSelfDeliveryOrder(assignment, ordersById.get(assignment.orderId))
+  );
+  if (!eligibleAssignments.length) return;
+  const assignmentIds = eligibleAssignments.map((assignment) => assignment.id);
   const existingEarnings = await client.distributorServiceEarning.findMany({
     where: {
       distributorId,
@@ -112,12 +122,12 @@ const accrueUnrecordedReturnCharges = async ({
   });
   const existingAssignmentIds = new Set(existingEarnings.map((earning) => earning.assignmentId));
   const ncmDeliveries = await client.deliveryOrder.findMany({
-    where: { orderId: { in: returnedAssignments.map((assignment) => assignment.orderId) } },
+    where: { orderId: { in: eligibleAssignments.map((assignment) => assignment.orderId) } },
     select: { orderId: true },
   });
   const ncmOrderIds = new Set(ncmDeliveries.map((delivery) => delivery.orderId));
 
-  for (const assignment of returnedAssignments) {
+  for (const assignment of eligibleAssignments) {
     if (existingAssignmentIds.has(assignment.id) || ncmOrderIds.has(assignment.orderId)) continue;
     const effectiveAt = assignment.returnedAt || assignment.assignedAt || new Date();
     const rateCard = await resolveActiveRateCard({ distributorId, effectiveAt, client });
@@ -481,6 +491,14 @@ export const getDistributorFinancialStatement = async ({
   const returnedAssignments = returnedAssignmentsFromQuery.filter(
     (assignment) => !ncmReturnedOrderIds.has(assignment.orderId),
   );
+  const deliveredAssignmentsByOrderId = new Map(deliveredAssignments.map((assignment) => [assignment.orderId, assignment]));
+  const ordersById = new Map(allDeliveredOrders.map((order) => [order.id, order]));
+  const eligibleReturnOrderIds = new Set(returnedAssignments
+    .filter((assignment) => isOnlineSelfDeliveryOrder(
+      deliveredAssignmentsByOrderId.get(assignment.orderId) || assignment,
+      ordersById.get(assignment.orderId),
+    ))
+    .map((assignment) => assignment.orderId));
 
   // 3. Fetch all settlements
   const settlementRequests = await client.distributorSettlementRequest.findMany({
@@ -713,11 +731,13 @@ export const getDistributorFinancialStatement = async ({
   // Itemize returns
   for (const assignment of returnedAssignments) {
     const earning = returnEarningByAssignment.get(assignment.id);
+    const isEligibleReturn = eligibleReturnOrderIds.has(assignment.orderId);
+    if (!earning && !isEligibleReturn) continue;
     const effectiveAt = assignment.returnedAt || assignment.assignedAt;
     const returnRateCard = earning
       ? null
       : await resolveActiveRateCard({ distributorId, effectiveAt: effectiveAt || new Date(), client });
-    const returnFee = Number(earning?.otherCharges ?? returnRateCard?.returnCharge ?? 0);
+    const returnFee = Number(earning?.otherCharges ?? (isEligibleReturn ? returnRateCard?.returnCharge : 0) ?? 0);
     returnFeesEarned += returnFee;
     if (earning) {
       snapshottedServiceSubtotal += returnFee;
@@ -778,6 +798,7 @@ export const getDistributorFinancialStatement = async ({
   for (const earning of stockTransferEarnings) {
     const transferFee = Number(earning.otherCharges || 0);
     const deliveredQuantity = Number(earning.snapshot?.quantity || 0);
+    const fulfillmentChannel = earning.snapshot?.fulfillmentChannel || null;
     stockTransferFeesEarned += transferFee;
     snapshottedServiceSubtotal += transferFee;
     snapshottedVatAmount += Number(earning.vatAmount || 0);
@@ -786,12 +807,15 @@ export const getDistributorFinancialStatement = async ({
       type: "STOCK_TRANSFER",
       referenceId: earning.orderId,
       date: earning.effectiveAt,
-      description: deliveredQuantity > 0
+      description: fulfillmentChannel === "NCM" && deliveredQuantity > 0
+        ? `NCM-delivered product compensation for ${deliveredQuantity} product unit(s) · Order ${earning.orderId.slice(0, 8)}`
+        : deliveredQuantity > 0
         ? `Stock-transfer compensation for ${deliveredQuantity} delivered product unit(s) · Order ${earning.orderId.slice(0, 8)}`
         : `Historical stock-transfer compensation · Order ${earning.orderId.slice(0, 8)}`,
       grossAmount: Number(transferFee.toFixed(2)),
       quantity: deliveredQuantity || undefined,
       unitCharge: Number(earning.snapshot?.unitCharge || 0),
+      fulfillmentChannel,
       incentiveAmount: 0,
       discountChargeAmount: 0,
       netAmount: Number(earning.payableAmount),
@@ -1124,6 +1148,7 @@ export const submitDistributorSettlementRequest = async ({
             returnCharge: item.type === "RETURN" ? item.grossAmount : 0,
             exchangeCharge: item.type === "EXCHANGE" ? item.grossAmount : 0,
             stockTransferCharge: ["NCM_TRANSFER", "STOCK_TRANSFER"].includes(item.type) ? item.grossAmount : 0,
+            fulfillmentChannel: item.fulfillmentChannel || null,
             counterSaleCharge: ["COUNTER_SALE", "COUNTER_SALE_REVERSAL"].includes(item.type) ? item.grossAmount : 0,
             commissionAmount: item.commissionAmount || item.discountChargeAmount || 0,
             commissionBasis: item.commissionBasis || null,

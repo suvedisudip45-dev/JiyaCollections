@@ -1144,6 +1144,7 @@ export const applyNcmStatus = async ({
   payload,
   source = "NCM_WEBHOOK",
   onStockTransferStatus = null,
+  accrueStockTransferEarning = accrueDistributorStockTransferEarning,
   actorId = null,
 }) => {
   const ids = webhookIdentifiers(payload);
@@ -1417,13 +1418,14 @@ export const applyNcmStatus = async ({
             if (!assignment?.distributor) {
               throw new Error("Cannot accrue stock-transfer compensation because the distributor assignment is missing.");
             }
-            await accrueDistributorStockTransferEarning({
+            await accrueStockTransferEarning({
               distributorId: assignment.distributor.id,
               distributorName: assignment.distributor.name,
               assignmentId: assignment.id,
               orderId: delivery.orderId,
               items: delivery.order.items,
               effectiveAt: delivery.deliveredAt || occurredAt,
+              fulfillmentChannel: "NCM",
               client: tx,
             });
           }

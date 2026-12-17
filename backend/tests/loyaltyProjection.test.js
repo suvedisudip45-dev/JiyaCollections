@@ -25,6 +25,7 @@ test('buildPublicLoyaltySummary keeps customer-visible values and strips sensiti
       giftDescription: '',
       letterIncluded: false,
       customPerk: '',
+      productTier: 'S',
       rewardOrderLimit: 1,
       createdAt: 'internal',
       updatedAt: 'internal',
@@ -62,6 +63,7 @@ test('buildPublicLoyaltySummary keeps customer-visible values and strips sensiti
       remainingUses: 0,
       perkTags: ['No perks'],
       isEligible: false,
+      productTier: 'S',
     },
     allLevels: [
       {
@@ -98,6 +100,8 @@ test('buildPublicLoyaltySummary keeps customer-visible values and strips sensiti
   assert.equal(summary.nextLevel.createdAt, undefined);
   assert.equal(summary.allLevels[0].createdAt, undefined);
   assert.equal(summary.activeReward.isEligible, false);
+  assert.equal(summary.currentLevel.productTier, 'S');
+  assert.equal(summary.activeReward.productTier, 'S');
 });
 
 test('loyalty tier spend uses the accepted decimal order snapshot', async (t) => {

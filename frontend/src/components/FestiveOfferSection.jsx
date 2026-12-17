@@ -168,6 +168,7 @@ const FestiveOfferBanner = ({ offer }) => {
                   reviewCount={item.reviewCount}
                   newInStore={item.newInStore}
                   bestseller={item.bestseller}
+                  tier={item.tier}
                 />
               </div>
             ))}

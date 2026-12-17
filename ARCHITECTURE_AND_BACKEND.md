@@ -453,6 +453,7 @@ continues to reconcile already-recorded collaboration sales.
 - `POST /api/admin/location-discounts`
 - `POST /api/product/add`
 - `GET /api/product/list`
+- The public product-list endpoint accepts an optional `tier=S|A|B` filter alongside category and subcategory filters; tier filtering is applied in the database before pagination.
 - Public product-list/detail, best-seller, and active-offer product payloads use the allowlisted storefront product response rather than raw Prisma records. Active-offer responses include at most the ten products rendered per offer by the customer portal.
 - `POST /api/order/place`
 - `POST /api/order/:orderId/cancel`
@@ -837,6 +838,8 @@ Own Store campaign creation and public/organization card assignment use the addi
 
 Checkout accepts a single explicit reward choice (`CARD`, `LOYALTY`, or `NONE`) and applies no reward when the choice is omitted. Card discounts are recalculated and validated from the claimed reward on the server, while redemption is changed to `REDEEMED` in the same transaction as order creation. Card and loyalty benefits cannot be stacked; loyalty reward usage is not consumed by an order using a card reward. A physical Own Store card's gift benefit creates an entitlement only after the customer scans and claims that card.
 Own Store percentage discounts may set an optional `MarketingBenefit.maxDiscountAmount`; checkout applies the lower of the percentage discount, that cap, and the eligible item subtotal.
+
+Own Store `MarketingBenefit.productTier` and loyalty `CustomerLevel.productTier` accept `ALL`, `S`, `A`, or `B`. Checkout uses backend-loaded product tiers and applies discounts only to matching-tier line subtotals; free shipping and non-discount loyalty perks require at least one matching-tier product. Claimed card gifts stay pending until a matching-tier order can reserve them. Admin may edit Own Store reward definitions only while the campaign has no generated cards or batches, avoiding retroactive changes to issued rewards.
 
 ### MFA / portal rules
 

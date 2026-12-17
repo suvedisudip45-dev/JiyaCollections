@@ -61,6 +61,15 @@ test("split checkout applies aggregate discounts without losing cents", () => {
   assert.equal(shares.reduce((total, amount) => total + amount, 0), 10);
 });
 
+test("tier-specific checkout discounts are allocated only to shipments with matching products", () => {
+  const shipments = [
+    { items: [{ productTier: "S", lineTotal: 100 }] },
+    { items: [{ productTier: "A", lineTotal: 100 }] },
+  ];
+
+  assert.deepEqual(allocateMoneyAcrossShipments(20, shipments, "S"), [20, 0]);
+});
+
 test("stock validation aggregates repeated product lines before accepting an order", () => {
   const validation = validateOrderStock([
     { productId: "shirt", quantity: 2 },

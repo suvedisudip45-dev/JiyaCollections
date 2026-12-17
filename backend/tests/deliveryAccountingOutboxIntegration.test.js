@@ -209,6 +209,7 @@ test("NCM delivery commits delivered state and accounting outbox event in one tr
   const delivery = {
     id: "delivery-ncm-1",
     orderId: "order-ncm-1",
+    distributorId: "dist-1",
     state: "IN_TRANSIT",
     ncmOrderId: 12345,
     codAmount: 0,
@@ -227,11 +228,13 @@ test("NCM delivery commits delivered state and accounting outbox event in one tr
     orderType: "ONLINE_STORE",
     userId: "customer-1",
   };
+  delivery.order.items = order.items;
   let committedDeliveryState = delivery.state;
   let committedAccountingEvent = null;
   let stagedDeliveryState = null;
   let stagedAccountingEvent = null;
   let orderUpdateData = null;
+  const stockTransferEarnings = [];
   const tx = {
     deliveryEvent: { create: async () => ({ id: "delivery-event-1" }) },
     deliveryOrder: {
@@ -253,6 +256,10 @@ test("NCM delivery commits delivered state and accounting outbox event in one tr
     orderExchangeRequest: { findFirst: async () => null },
     orderAssignment: {
       findUnique: async () => null,
+      findFirst: async () => ({
+        id: "assignment-ncm-1",
+        distributor: { id: "dist-1", name: "Distributor One" },
+      }),
       updateMany: async () => ({ count: 1 }),
     },
     collaborationSale: { updateMany: async () => ({ count: 0 }) },
@@ -283,6 +290,10 @@ test("NCM delivery commits delivered state and accounting outbox event in one tr
 
   try {
     const result = await applyNcmStatus({
+      accrueStockTransferEarning: async (earning) => {
+        stockTransferEarnings.push(earning);
+        return null;
+      },
       payload: {
         order_id: "12345",
         status: "Delivered",
@@ -300,6 +311,9 @@ test("NCM delivery commits delivered state and accounting outbox event in one tr
     assert.equal(orderUpdateData.status, "Delivered");
     assert.equal(orderUpdateData.payment, true);
     assert.equal(committedAccountingEvent.payload.order.payment, true);
+    assert.equal(stockTransferEarnings.length, 1);
+    assert.equal(stockTransferEarnings[0].fulfillmentChannel, "NCM");
+    assert.equal(stockTransferEarnings[0].items, order.items);
   } finally {
     restore();
   }

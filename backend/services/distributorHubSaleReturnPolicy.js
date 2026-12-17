@@ -10,6 +10,11 @@ export const isDistributorHubSale = (order) =>
   order?.orderType === "DIRECT_DISTRIBUTOR" &&
   String(order?.directOrderType || "").toUpperCase() === "HUB_VISIT";
 
+export const isOnlineSelfDeliveryOrder = (assignment, order) =>
+  String(assignment?.deliveryType || "SELF_DELIVERY").trim().toUpperCase() === "SELF_DELIVERY" &&
+  String(order?.orderType || "").trim().toUpperCase() === "ONLINE_STORE" &&
+  !String(order?.directOrderType || "").trim();
+
 export const resolveHubSaleReturnWindow = async ({
   order,
   client = prisma,

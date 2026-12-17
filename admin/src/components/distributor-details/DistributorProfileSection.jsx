@@ -69,7 +69,6 @@ const DistributorProfileSection = ({ distributor, token, onUpdated }) => {
       deliveryCharge: numericValue(generalRate.deliveryCharge),
       returnCharge: numericValue(generalRate.returnCharge),
       stockTransferCharge: numericValue(generalRate.stockTransferCharge ?? generalRate.ncmTransferCharge),
-      ncmTransferCharge: numericValue(generalRate.ncmTransferCharge ?? generalRate.stockTransferCharge),
       counterSaleCharge: numericValue(generalRate.counterSaleCharge),
       commissionRate: numericValue(generalRate.commissionRate),
       commissionBasis: ["GROSS_PROFIT", "NET_PROFIT"].includes(generalRate.commissionBasis)
@@ -625,7 +624,6 @@ const DistributorProfileSection = ({ distributor, token, onUpdated }) => {
         {[
           ["deliveryCharge", `Self-delivery / phone order compensation (${currency})`],
           ["counterSaleCharge", `Hub counter sale compensation (${currency})`],
-          ["ncmTransferCharge", `NCM transfer compensation (${currency})`],
           ["returnCharge", `Return service charge (${currency})`],
           ["commissionRate", "Sales commission (%)"],
           ["vatRate", "VAT rate (%)"],
@@ -647,7 +645,7 @@ const DistributorProfileSection = ({ distributor, token, onUpdated }) => {
         </label>
         <label className="flex items-center gap-2 text-xs font-semibold text-slate-600"><input type="checkbox" checked={Boolean(rate.vatInclusive)} onChange={(event) => setRate((current) => ({ ...current, vatInclusive: event.target.checked }))} disabled={!canEdit} /> VAT inclusive</label>
         <p className="text-[11px] leading-5 text-amber-800">Use the rate supported by the distributor&apos;s service invoice or agreement. This rate-card screen does not verify invoice evidence or approve input VAT.</p>
-        <p className="rounded-lg bg-blue-50 p-3 text-xs leading-5 text-blue-800">All components are additive: delivery, store dispatch, counter-sale, NCM, return, commission, and monthly bonus pay separately. Net-sales commission excludes delivery charges and tax. Gross-profit commission is net product sales less delivered-unit COGS, excludes operating overhead, and never becomes negative.</p>
+        <p className="rounded-lg bg-blue-50 p-3 text-xs leading-5 text-blue-800">All components are additive: delivery, per-unit product compensation, counter-sale, return, commission, and monthly bonus pay separately. NCM deliveries earn the per-unit product compensation; NCM carrier fees are settled separately. Net-sales commission excludes delivery charges and tax. Gross-profit commission is net product sales less delivered-unit COGS, excludes operating overhead, and never becomes negative.</p>
         {canEdit && <button type="submit" disabled={savingRate} className="w-full rounded-lg bg-indigo-700 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50">{savingRate ? "Saving…" : "Save approved rates"}</button>}
       </form>
       </div>
