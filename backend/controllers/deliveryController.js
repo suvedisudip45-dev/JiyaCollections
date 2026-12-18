@@ -384,6 +384,7 @@ export const adminResolveNcmDeliveryReconciliation = async (req, res) => {
     }
 
     const actorId = req.auth?.accountId || null;
+    const actorRole = String(req.auth?.role || "ADMIN").trim().toUpperCase();
     if (decision === "CONFIRM_DELIVERED") {
       await applyNcmStatus({
         payload: {
@@ -395,6 +396,7 @@ export const adminResolveNcmDeliveryReconciliation = async (req, res) => {
         },
         source: "ADMIN_RECONCILIATION_DECISION",
         actorId,
+        actorRole,
       });
     } else {
       const now = new Date();

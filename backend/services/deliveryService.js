@@ -1146,6 +1146,7 @@ export const applyNcmStatus = async ({
   onStockTransferStatus = null,
   accrueStockTransferEarning = accrueDistributorStockTransferEarning,
   actorId = null,
+  actorRole = "SYSTEM",
 }) => {
   const ids = webhookIdentifiers(payload);
   const results = [];
@@ -1168,7 +1169,7 @@ export const applyNcmStatus = async ({
       rawJson: payload,
       source,
       actorId,
-      actorRole: "SYSTEM",
+      actorRole,
     });
     if (appliedReturnStatus) {
       results.push({
@@ -1510,7 +1511,8 @@ export const applyNcmStatus = async ({
             distributorId: assignment.distributorId,
             assignmentId: assignment.id,
             items: parseJson(fullOrder.items, []),
-            actorRole: "NCM",
+            actorId: actorId || "SYSTEM",
+            actorRole: actorRole || "SYSTEM",
           });
           fullOrder.items = inventoryConsumption.accountingItems;
           await tx.order.update({
