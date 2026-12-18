@@ -4,18 +4,19 @@ import { QUEUE_NAMES } from "../constants.js";
 
 const buildAmqpUrl = (config) => {
   const protocol = config.rabbit.tlsEnabled ? "amqps" : "amqp";
-  const username = encodeURIComponent(config.rabbit.username);
+  const username = encodeURIComponent(String(config.rabbit.username || "").trim());
   const password = encodeURIComponent(config.rabbit.password);
-  const virtualHost = encodeURIComponent(config.rabbit.virtualHost);
-  return `${protocol}://${username}:${password}@${config.rabbit.host}:${config.rabbit.port}/${virtualHost}?heartbeat=${config.rabbit.heartbeatSeconds}`;
+  const virtualHost = encodeURIComponent(String(config.rabbit.virtualHost || "").trim());
+  const host = String(config.rabbit.host || "").trim();
+  return `${protocol}://${username}:${password}@${host}:${config.rabbit.port}/${virtualHost}?heartbeat=${config.rabbit.heartbeatSeconds}`;
 };
 
 export const connectNotificationBroker = async (config) => {
   logger.info("Connecting to RabbitMQ notification broker", {
-    host: config.rabbit.host,
+    host: String(config.rabbit.host || "").trim(),
     port: config.rabbit.port,
     tlsEnabled: config.rabbit.tlsEnabled,
-    virtualHost: config.rabbit.virtualHost,
+    virtualHost: String(config.rabbit.virtualHost || "").trim(),
   });
   const connection = await amqp.connect(buildAmqpUrl(config));
   const channel = await connection.createConfirmChannel();
