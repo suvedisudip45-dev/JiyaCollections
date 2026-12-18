@@ -15,11 +15,9 @@ import {
 } from "./authService.js";
 import { loadOtpConfig } from "./otpService.js";
 
-const PASSWORD_RESET_PORTALS = new Set(["CUSTOMER", "MANUFACTURER", "DISTRIBUTOR", "DRIVER"]);
+const PASSWORD_RESET_PORTALS = new Set(["CUSTOMER", "MANUFACTURER", "DISTRIBUTOR", "DRIVER", "ADMIN", "MARKETING_PARTNER"]);
 const PASSWORD_RESET_OTP_LENGTH = 8;
 const PASSWORD_RESET_OTP_LIMIT = 10 ** PASSWORD_RESET_OTP_LENGTH;
-const DEVELOPMENT_PASSWORD_RESET_OTP = "111111";
-const DEVELOPMENT_PASSWORD_RESET_OTP_LENGTH = DEVELOPMENT_PASSWORD_RESET_OTP.length;
 const PASSWORD_RESET_MAX_RESENDS = 3;
 const PASSWORD_RESET_RESEND_COOLDOWN_SECONDS = 60;
 
@@ -99,7 +97,7 @@ const ensureProductionRecoveryConfiguration = (env, notificationConfig = null) =
   ];
   if (
     required.some((name) => !String(env[name] || "").trim()) ||
-    (notificationConfig && (!notificationConfig.enabled || !notificationConfig.sms?.enabled))
+    (notificationConfig && (!notificationConfig.enabled || !notificationConfig.sms?.enabled && !notificationConfig.email?.enabled))
   ) {
     throw fail("Password recovery is temporarily unavailable.", 503, "PASSWORD_RESET_NOT_CONFIGURED");
   }
@@ -107,17 +105,13 @@ const ensureProductionRecoveryConfiguration = (env, notificationConfig = null) =
 
 const normalizePortal = (value) => String(value || "").trim().toUpperCase();
 const maskPhone = (phone) => `${phone.slice(0, 2)}${"*".repeat(Math.max(4, phone.length - 4))}${phone.slice(-2)}`;
-const getUtcMonthlyKey = (date) => date.toISOString().slice(0, 7);
-const isDevelopmentOtpEnabled = (env) => {
-  const nodeEnv = String(env.NODE_ENV || "").toLowerCase();
-  if (!["development", "test"].includes(nodeEnv)) return false;
-  return env === process.env || env.PASSWORD_RESET_DEVELOPMENT_OTP === DEVELOPMENT_PASSWORD_RESET_OTP;
+const maskEmail = (email) => {
+  const [local, domain] = String(email || "").split("@");
+  return local && domain ? `${local.slice(0, 1)}${"*".repeat(Math.max(3, Math.min(local.length - 1, 8)))}@${domain}` : "";
 };
-const getPasswordResetOtpLength = (env) => isDevelopmentOtpEnabled(env)
-  ? DEVELOPMENT_PASSWORD_RESET_OTP_LENGTH
-  : PASSWORD_RESET_OTP_LENGTH;
+const getUtcMonthlyKey = (date) => date.toISOString().slice(0, 7);
+const getPasswordResetOtpLength = () => PASSWORD_RESET_OTP_LENGTH;
 export const generatePasswordResetOtp = (env = process.env) => {
-  if (isDevelopmentOtpEnabled(env)) return DEVELOPMENT_PASSWORD_RESET_OTP;
   return crypto
     .randomInt(0, PASSWORD_RESET_OTP_LIMIT)
     .toString()
@@ -159,6 +153,7 @@ const genericResendResult = (challengeId) => ({
 export const requestPasswordResetOtp = async ({
   email: rawEmail,
   phone: rawPhone,
+  method: rawMethod,
   portal: rawPortal,
   ipAddress = "",
   userAgent = "",
@@ -170,11 +165,13 @@ export const requestPasswordResetOtp = async ({
 } = {}) => {
   const email = String(rawEmail || "").trim().toLowerCase();
   const phone = normalizePhoneNumber(rawPhone);
+  const method = String(rawMethod || "SMS").trim().toUpperCase();
   const portal = normalizePortal(rawPortal);
   if (!validator.isEmail(email) || email.length > 255) {
     throw fail("Enter a valid account email address.", 400, "PASSWORD_RESET_EMAIL_INVALID");
   }
-  if (!isValidMobileNumber(phone)) throw fail("Enter a valid Nepal mobile number.", 400, "PASSWORD_RESET_PHONE_INVALID");
+  if (!["SMS", "EMAIL"].includes(method)) throw fail("Delivery method must be SMS or EMAIL.", 400, "PASSWORD_RESET_METHOD_INVALID");
+  if (method === "SMS" && !isValidMobileNumber(phone)) throw fail("Enter a valid Nepal mobile number.", 400, "PASSWORD_RESET_PHONE_INVALID");
   if (!PASSWORD_RESET_PORTALS.has(portal)) throw fail("Password recovery is not available for this portal.", 400, "PASSWORD_RESET_PORTAL_INVALID");
   ensurePasswordResetAvailable(env);
 
@@ -183,8 +180,8 @@ export const requestPasswordResetOtp = async ({
   const { expiryMinutes, maxAttempts } = loadPasswordResetConfig(env);
   const otpLength = getPasswordResetOtpLength(env);
   const notificationConfig = suppliedNotificationConfig || loadNotificationConfig(env);
-  if (!notificationConfig.enabled || !notificationConfig.sms?.enabled) {
-    throw fail("SMS verification is temporarily unavailable.", 503, "PASSWORD_RESET_SMS_UNAVAILABLE");
+  if (!notificationConfig.enabled || !notificationConfig[method.toLowerCase()]?.enabled) {
+    throw fail(`${method} verification is temporarily unavailable.`, 503, `PASSWORD_RESET_${method}_UNAVAILABLE`);
   }
   if (!["development", "test"].includes(String(env.NODE_ENV || "").toLowerCase())) {
     ensureProductionRecoveryConfiguration(env, notificationConfig);
@@ -197,7 +194,7 @@ export const requestPasswordResetOtp = async ({
 
   const requestResult = await client.$transaction(async (tx) => {
     const account = await tx.authAccount.findUnique({
-      where: { phone },
+      where: method === "SMS" ? { phone } : { email },
       select: {
         id: true,
         email: true,
@@ -208,6 +205,8 @@ export const requestPasswordResetOtp = async ({
         passwordResetMonthlyKey: true,
         passwordResetMonthlyCount: true,
         customerProfile: { select: { id: true, isDisabled: true } },
+        adminProfile: { select: { id: true } },
+        marketingPartnerProfile: { select: { id: true } },
         manufacturerProfile: { select: { id: true } },
         distributorProfile: { select: { id: true, status: true, isActive: true } },
         roleMappings: {
@@ -219,8 +218,8 @@ export const requestPasswordResetOtp = async ({
 
     if (
       !activeAccountForPortal(accountWithDriver, portal) ||
-      !isValidMobileNumber(account.phone) ||
-      normalizePhoneNumber(account.phone) !== phone ||
+      (method === "SMS" && (!isValidMobileNumber(account.phone) || normalizePhoneNumber(account.phone) !== phone)) ||
+      (method === "EMAIL" && phone && normalizePhoneNumber(account.phone) !== phone) ||
       String(account.email || "").trim().toLowerCase() !== email
     ) {
       throw fail(
@@ -290,7 +289,7 @@ export const requestPasswordResetOtp = async ({
         accountId: account.id,
         targetPortal: portal,
         purpose: "PASSWORD_RESET",
-        method: "SMS",
+        method,
         otpHash: hashOtp(challengeId, otp, secret),
         status: "PENDING",
         attemptCount: 0,
@@ -303,13 +302,14 @@ export const requestPasswordResetOtp = async ({
     });
 
     const notification = await createNotificationInTransaction({
-      channel: "SMS",
-      recipientAddress: account.phone,
+      channel: method,
+      recipientAddress: method === "SMS" ? account.phone : account.email,
       recipientName: "Account holder",
       notificationType: "PASSWORD_RESET",
       template: "password-reset-code",
       idempotencyKey: `password-reset:${challengeId}`,
       payload: {
+        ...(method === "EMAIL" ? { subject: "Password reset verification code" } : {}),
         secureContent: encryptNotificationText(
           `Your Aashrit Corner password reset code is ${otp}. It expires in ${expiryMinutes} minutes. Do not share this code.`,
           secret,
@@ -324,7 +324,7 @@ export const requestPasswordResetOtp = async ({
 
     return {
       challengeId: challenge.id,
-      maskedPhone: maskPhone(account.phone),
+      ...(method === "SMS" ? { maskedPhone: maskPhone(account.phone) } : { maskedEmail: maskEmail(account.email), method }),
       otpLength,
       message: "Verification code queued for delivery to the registered contact.",
       expiresAt: expiresAt.toISOString(),
@@ -353,8 +353,8 @@ export const resendPasswordResetOtp = async ({
   if (secret.length < 32) throw fail("Password recovery is temporarily unavailable.", 503, "PASSWORD_RESET_NOT_CONFIGURED");
   const { expiryMinutes, maxAttempts, maxResends, resendCooldownSeconds } = loadPasswordResetConfig(env);
   const notificationConfig = suppliedNotificationConfig || loadNotificationConfig(env);
-  if (!notificationConfig.enabled || !notificationConfig.sms?.enabled) {
-    throw fail("SMS verification is temporarily unavailable.", 503, "PASSWORD_RESET_SMS_UNAVAILABLE");
+  if (!notificationConfig.enabled) {
+    throw fail("Verification delivery is temporarily unavailable.", 503, "PASSWORD_RESET_DELIVERY_UNAVAILABLE");
   }
   if (!["development", "test"].includes(String(env.NODE_ENV || "").toLowerCase())) {
     ensureProductionRecoveryConfiguration(env, notificationConfig);
@@ -376,6 +376,8 @@ export const resendPasswordResetOtp = async ({
             role: true,
             status: true,
             customerProfile: { select: { id: true, isDisabled: true } },
+            adminProfile: { select: { id: true } },
+            marketingPartnerProfile: { select: { id: true } },
             manufacturerProfile: { select: { id: true } },
             distributorProfile: { select: { id: true, status: true, isActive: true } },
             roleMappings: {
@@ -390,7 +392,7 @@ export const resendPasswordResetOtp = async ({
       !challenge ||
       challenge.purpose !== "PASSWORD_RESET" ||
       challenge.targetPortal !== portal ||
-      challenge.method !== "SMS" ||
+      !["SMS", "EMAIL"].includes(challenge.method) ||
       challenge.status !== "PENDING" ||
       !challenge.otpHash ||
       !activeAccountForPortal(challengeAccount, portal)
@@ -422,6 +424,10 @@ export const resendPasswordResetOtp = async ({
     if (challenge.lastSentAt && now.getTime() - challenge.lastSentAt.getTime() < resendCooldownSeconds * 1000) {
       throw fail(TOO_MANY_REQUESTS_MESSAGE, 429, "PASSWORD_RESET_RESEND_COOLDOWN");
     }
+    const method = challenge.method;
+    if (!notificationConfig[method.toLowerCase()]?.enabled) {
+      throw fail(`${method} verification is temporarily unavailable.`, 503, `PASSWORD_RESET_${method}_UNAVAILABLE`);
+    }
 
     const otp = makeOtp(otpGenerator, env);
     const otpHash = hashOtp(challenge.id, otp, secret);
@@ -433,7 +439,7 @@ export const resendPasswordResetOtp = async ({
         accountId: challenge.accountId,
         targetPortal: portal,
         purpose: "PASSWORD_RESET",
-        method: "SMS",
+        method,
         status: "PENDING",
         attemptCount: challenge.attemptCount,
         resendCount: challenge.resendCount,
@@ -477,13 +483,14 @@ export const resendPasswordResetOtp = async ({
     }
 
     const notification = await createNotificationInTransaction({
-      channel: "SMS",
-      recipientAddress: challenge.account.phone,
+      channel: method,
+      recipientAddress: method === "SMS" ? challenge.account.phone : challenge.account.email,
       recipientName: "Account holder",
       notificationType: "PASSWORD_RESET",
       template: "password-reset-code",
       idempotencyKey: `password-reset:${challenge.id}:resend:${nextResendCount}`,
       payload: {
+        ...(method === "EMAIL" ? { subject: "Password reset verification code" } : {}),
         secureContent: encryptNotificationText(
           `Your Aashrit Corner password reset code is ${otp}. It expires in ${expiryMinutes} minutes. Do not share this code.`,
           secret,
@@ -514,7 +521,7 @@ export const resendPasswordResetOtp = async ({
       ipAddress,
       userAgent,
       status: "SUCCESS",
-      metadata: { method: "SMS" },
+      metadata: { method },
     }, { client: tx });
   });
 
@@ -566,6 +573,8 @@ export const verifyPasswordResetOtp = async ({
             role: true,
             status: true,
             customerProfile: { select: { id: true, isDisabled: true } },
+            adminProfile: { select: { id: true } },
+            marketingPartnerProfile: { select: { id: true } },
             manufacturerProfile: { select: { id: true } },
             distributorProfile: { select: { id: true, status: true, isActive: true } },
             roleMappings: {
@@ -740,6 +749,8 @@ export const completePasswordReset = async ({
           role: true,
           status: true,
           customerProfile: { select: { id: true, isDisabled: true } },
+          adminProfile: { select: { id: true } },
+          marketingPartnerProfile: { select: { id: true } },
           manufacturerProfile: { select: { id: true } },
           distributorProfile: { select: { id: true, status: true, isActive: true } },
           roleMappings: {
@@ -776,6 +787,8 @@ export const completePasswordReset = async ({
             role: true,
             status: true,
             customerProfile: { select: { id: true, isDisabled: true } },
+            adminProfile: { select: { id: true } },
+            marketingPartnerProfile: { select: { id: true } },
             manufacturerProfile: { select: { id: true } },
             distributorProfile: { select: { id: true, status: true, isActive: true } },
             roleMappings: {

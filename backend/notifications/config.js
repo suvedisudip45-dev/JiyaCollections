@@ -23,7 +23,14 @@ export const loadNotificationConfig = (env = process.env) => {
   const enabled = parseBoolean("NOTIFICATIONS_ENABLED", env.NOTIFICATIONS_ENABLED);
   const smsEnabled = enabled && parseBoolean("SMS_ENABLED", env.SMS_ENABLED);
   const emailEnabled = enabled && parseBoolean("EMAIL_ENABLED", env.EMAIL_ENABLED);
+  const emailProvider = String(env.EMAIL_PROVIDER || "SMTP").trim().toUpperCase();
+  if (!["SMTP", "EMAILJS"].includes(emailProvider)) {
+    throw new Error("EMAIL_PROVIDER must be SMTP or EMAILJS.");
+  }
   const rabbitEnabled = enabled;
+  const gmailUser = env.GMAIL_USER || "";
+  const gmailPassword = env.PASSWORD || env.GMAIL_PASS || "";
+  const gmailConfigured = Boolean(gmailUser && gmailPassword);
 
   const config = {
     enabled,
@@ -47,16 +54,21 @@ export const loadNotificationConfig = (env = process.env) => {
     },
     email: {
       enabled: emailEnabled,
-      host: env.SMTP_HOST || "",
-      port: parsePositiveInteger("SMTP_PORT", env.SMTP_PORT, 587, 65535),
-      username: env.SMTP_USERNAME || "",
-      password: env.SMTP_PASSWORD || "",
-      from: env.SMTP_FROM || "",
+      provider: emailProvider,
+      host: env.SMTP_HOST || (gmailConfigured ? "smtp.gmail.com" : ""),
+      port: parsePositiveInteger("SMTP_PORT", env.SMTP_PORT, gmailConfigured ? 587 : 587, 65535),
+      username: env.SMTP_USERNAME || gmailUser,
+      password: env.SMTP_PASSWORD || gmailPassword,
+      from: env.SMTP_FROM || gmailUser,
       auth: parseBoolean("SMTP_AUTH", env.SMTP_AUTH, true),
       startTls: parseBoolean("SMTP_STARTTLS", env.SMTP_STARTTLS, true),
       connectionTimeoutMs: parsePositiveInteger("SMTP_CONNECTION_TIMEOUT_MS", env.SMTP_CONNECTION_TIMEOUT_MS, 10000, 120000),
       greetingTimeoutMs: parsePositiveInteger("SMTP_GREETING_TIMEOUT_MS", env.SMTP_GREETING_TIMEOUT_MS, 10000, 120000),
       socketTimeoutMs: parsePositiveInteger("SMTP_SOCKET_TIMEOUT_MS", env.SMTP_SOCKET_TIMEOUT_MS, 20000, 300000),
+      serviceId: env.EMAILJS_SERVICE_ID || "",
+      templateId: env.EMAILJS_TEMPLATE_ID || "",
+      publicKey: env.EMAILJS_PUBLIC_KEY || "",
+      privateKey: env.EMAILJS_PRIVATE_KEY || "",
     },
     retry: {
       maxAttempts: parsePositiveInteger("NOTIFICATION_MAX_ATTEMPTS", env.NOTIFICATION_MAX_ATTEMPTS, 5, 20),
@@ -103,14 +115,22 @@ export const loadNotificationConfig = (env = process.env) => {
   }
 
   if (emailEnabled) {
-    requireValues([
-      ["SMTP_HOST", config.email.host],
-      ["SMTP_USERNAME", config.email.username],
-      ["SMTP_PASSWORD", config.email.password],
-      ["SMTP_FROM", config.email.from],
-    ]);
-    if (config.email.auth && !config.email.startTls && env.NODE_ENV === "production") {
-      throw new Error("SMTP_STARTTLS must be true for authenticated production SMTP.");
+    if (emailProvider === "EMAILJS") {
+      requireValues([
+        ["EMAILJS_SERVICE_ID", config.email.serviceId],
+        ["EMAILJS_TEMPLATE_ID", config.email.templateId],
+        ["EMAILJS_PUBLIC_KEY", config.email.publicKey],
+      ]);
+    } else {
+      requireValues([
+        ["SMTP_HOST", config.email.host],
+        ["SMTP_USERNAME", config.email.username],
+        ["SMTP_PASSWORD", config.email.password],
+        ["SMTP_FROM", config.email.from],
+      ]);
+      if (config.email.auth && !config.email.startTls && env.NODE_ENV === "production") {
+        throw new Error("SMTP_STARTTLS must be true for authenticated production SMTP.");
+      }
     }
   }
 

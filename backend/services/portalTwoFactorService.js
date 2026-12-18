@@ -90,18 +90,7 @@ const hashOtp = (challengeId, otp, secret) => crypto
   .update(`admin-2fa:v1:${challengeId}:${otp}`)
   .digest("hex");
 
-const DEV_STATIC_OTP = "111111";
-
-const isDevStaticOtpEligible = (env = process.env, portal = null) => {
-  if (env.NODE_ENV !== "development") return false;
-  if (!portal) return true;
-  return ["ADMIN", "MARKETING_PARTNER", "MANUFACTURER", "DISTRIBUTOR", "DRIVER"].includes(portal);
-};
-
 const compareOtp = (challengeId, otp, storedHash, secret, portal = null, env = process.env) => {
-  if (isDevStaticOtpEligible(env, portal) && String(otp).trim() === DEV_STATIC_OTP) {
-    return true;
-  }
   const expected = Buffer.from(String(storedHash || ""), "hex");
   const actual = Buffer.from(hashOtp(challengeId, otp, secret), "hex");
   return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
@@ -118,9 +107,6 @@ const portalLabelFor = (portal) => ({
 })[portal];
 
 const generateConfiguredOtp = (config, env = process.env, portal) => {
-  if (isDevStaticOtpEligible(env, portal)) {
-    return String(env.ADMIN_2FA_DEVELOPMENT_OTP || DEV_STATIC_OTP);
-  }
   return generateOtp(config.length);
 };
 

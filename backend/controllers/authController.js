@@ -241,6 +241,7 @@ export const requestPasswordReset = async (req, res) => {
     const result = await requestPasswordResetOtp({
       email: req.body?.email,
       phone: req.body?.phone,
+      method: req.body?.method,
       portal: req.body?.portal,
       ...passwordResetRequestContext(req),
     });

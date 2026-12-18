@@ -1,0 +1,65 @@
+import { NotificationProviderError } from "../providerError.js";
+
+export const createEmailJsEmailProvider = ({ config, fetchImpl = globalThis.fetch }) => {
+  if (!config.enabled) {
+    return {
+      send: async () => {
+        throw new NotificationProviderError("Email sending is disabled.", { code: "EMAIL_DISABLED", category: "CONFIGURATION" });
+      },
+      close: () => {},
+    };
+  }
+
+  const send = async ({ to, subject, text, html }) => {
+    if (!String(to || "").trim() || (!text && !html)) {
+      throw new NotificationProviderError("Email recipient and body are required.", { code: "EMAIL_INPUT_INVALID", category: "PERMANENT" });
+    }
+    const body = {
+      service_id: config.serviceId,
+      template_id: config.templateId,
+      user_id: config.publicKey,
+      ...(config.privateKey ? { accessToken: config.privateKey } : {}),
+      template_params: {
+        to_email: String(to).trim(),
+        recipient: String(to).trim(),
+        subject: String(subject || ""),
+        otp: String(text || "").match(/\d{4,10}/)?.[0] || "",
+        message: String(text || html || ""),
+        text: String(text || ""),
+        html: String(html || ""),
+      },
+    };
+
+    try {
+      const response = await fetchImpl("https://api.emailjs.com/api/v1.0/email/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const responseText = await response.text();
+      if (!response.ok) {
+        throw new NotificationProviderError("EmailJS did not accept the message.", {
+          code: `EMAILJS_${response.status}`,
+          category: response.status >= 500 || response.status === 429 ? "TRANSIENT" : "PERMANENT",
+          retryable: response.status >= 500 || response.status === 429,
+          httpStatus: response.status,
+        });
+      }
+      return {
+        provider: "EMAILJS",
+        status: "ACCEPTED",
+        providerMessageId: responseText || null,
+        providerStatus: "EMAILJS_ACCEPTED",
+      };
+    } catch (error) {
+      if (error instanceof NotificationProviderError) throw error;
+      throw new NotificationProviderError("EmailJS request failed.", {
+        code: "EMAILJS_REQUEST_FAILED",
+        category: "UNKNOWN",
+        retryable: false,
+      });
+    }
+  };
+
+  return { send, close: () => {} };
+};

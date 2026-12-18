@@ -328,7 +328,7 @@ test("admin OTP is queued encrypted and verification creates MFA-marked sessions
   }), /Invalid or expired/);
 });
 
-test("fixed OTP is available only through explicit development configuration", async () => {
+test("development configuration does not override with a fixed OTP", async () => {
   const harness = createHarness();
   const developmentEnvironment = {
     ...environment,
@@ -336,7 +336,8 @@ test("fixed OTP is available only through explicit development configuration", a
     ADMIN_2FA_DEVELOPMENT_OTP: "111111",
   };
   const challenge = await createChallengeAndSendCode(harness, new Date(), "ADMIN", developmentEnvironment);
-  assert.equal(challenge.otp, "111111");
+  assert.match(challenge.otp, /^\d{6}$/);
+  assert.notEqual(challenge.otp, "111111");
   const resent = await resendPortalTwoFactorCode({ challengeId: challenge.challengeId }, {
     client: harness.client,
     notificationConfig,
@@ -345,8 +346,9 @@ test("fixed OTP is available only through explicit development configuration", a
   });
   assert.equal(resent.queued, true);
   const resentMessage = decryptNotificationText(harness.state.notification.payload.secureContent, secret);
-  assert.equal(resentMessage.match(/code is (\d{6})/)?.[1], "111111");
-  const result = await verifyAdminTwoFactorCode(challenge, {
+  const resentCode = resentMessage.match(/code is (\d{6})/)?.[1];
+  assert.match(resentCode || "", /^\d{6}$/);
+  const result = await verifyAdminTwoFactorCode({ ...challenge, otp: resentCode }, {
     client: harness.client,
     env: developmentEnvironment,
     now: new Date(challenge.now.getTime() + 32_000),
@@ -360,7 +362,7 @@ test("fixed OTP is available only through explicit development configuration", a
     "MANUFACTURER",
     developmentEnvironment,
   );
-  assert.equal(manufacturerChallenge.otp, "111111");
+  assert.match(manufacturerChallenge.otp, /^\d{6}$/);
 
   const marketingHarness = createHarness("MARKETING_PARTNER");
   const marketingChallenge = await createChallengeAndSendCode(
@@ -369,7 +371,7 @@ test("fixed OTP is available only through explicit development configuration", a
     "MARKETING_PARTNER",
     developmentEnvironment,
   );
-  assert.equal(marketingChallenge.otp, "111111");
+  assert.match(marketingChallenge.otp, /^\d{6}$/);
   const marketingResult = await verifyPortalTwoFactorCode(marketingChallenge, {
     client: marketingHarness.client,
     env: developmentEnvironment,
