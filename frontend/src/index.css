@@ -13,6 +13,18 @@ a.active hr {
   box-sizing: border-box;
 }
 
+.customer-password-input::-ms-reveal,
+.customer-password-input::-ms-clear {
+  display: none;
+}
+
+.customer-password-input::-webkit-textfield-decoration-container,
+.customer-password-input::-webkit-credentials-auto-fill-button,
+.customer-password-input::-webkit-reveal {
+  -webkit-appearance: none;
+  display: none;
+}
+
 :root {
   color: #161714;
   background: #f8f7f4;
