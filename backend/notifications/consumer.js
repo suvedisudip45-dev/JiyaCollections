@@ -55,6 +55,8 @@ const recordFailure = async ({ notification, attemptNumber, claimToken, error, c
     attemptNumber,
     providerCode: code,
     providerCategory: category,
+    providerHttpStatus: error instanceof NotificationProviderError ? error.httpStatus : null,
+    providerMessage: message,
     retryable,
   });
 
@@ -273,7 +275,15 @@ export const startNotificationConsumers = async ({ channel, providers, config, c
   const consume = (queue) => channel.consume(queue, (message) => {
     if (!message) return;
     processNotificationMessage({ message, channel, providers, client, retryConfig: config.retry })
-      .catch(() => channel.nack(message, false, false));
+      .catch((error) => {
+        logger.error("Notification consumer processing failed.", {
+          queue,
+          errorName: error?.name || "UnknownError",
+          errorCode: error?.code || "NOTIFICATION_CONSUMER_ERROR",
+          errorMessage: error?.message || "Notification consumer processing failed.",
+        });
+        channel.nack(message, false, false);
+      });
   }, { noAck: false });
 
   const consumers = [];
