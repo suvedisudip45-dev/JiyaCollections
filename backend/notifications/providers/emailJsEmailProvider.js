@@ -14,6 +14,19 @@ export const createEmailJsEmailProvider = ({ config, fetchImpl = globalThis.fetc
     if (!String(to || "").trim() || (!text && !html)) {
       throw new NotificationProviderError("Email recipient and body are required.", { code: "EMAIL_INPUT_INVALID", category: "PERMANENT" });
     }
+    const passcode = String(text || "").match(/\b\d{4,10}\b/)?.[0] || "";
+    const expiryMinutesMatch = String(text || "").match(/expires in (\d+) minutes/i);
+    const expiryMinutes = expiryMinutesMatch ? Number(expiryMinutesMatch[1]) : (Number(config.expiryMinutes || 5) || 5);
+    const expiresAt = new Date(Date.now() + expiryMinutes * 60 * 1000);
+    const time = `${expiresAt.toLocaleString("en-US", {
+      timeZone: "UTC",
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "short",
+    })}`;
     const body = {
       service_id: config.serviceId,
       template_id: config.templateId,
@@ -22,8 +35,11 @@ export const createEmailJsEmailProvider = ({ config, fetchImpl = globalThis.fetc
       template_params: {
         to_email: String(to).trim(),
         recipient: String(to).trim(),
+        email: String(to).trim(),
         subject: String(subject || ""),
-        otp: String(text || "").match(/\d{4,10}/)?.[0] || "",
+        otp: passcode,
+        passcode,
+        time,
         message: String(text || html || ""),
         text: String(text || ""),
         html: String(html || ""),

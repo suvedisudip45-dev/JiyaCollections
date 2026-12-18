@@ -9,6 +9,16 @@ import { decryptNotificationText } from "../utils/secureNotificationPayload.js";
 const queueForChannel = { SMS: QUEUE_NAMES.SMS, EMAIL: QUEUE_NAMES.EMAIL };
 const deadRouteForChannel = { SMS: QUEUE_NAMES.SMS_DEAD_ROUTE, EMAIL: QUEUE_NAMES.EMAIL_DEAD_ROUTE };
 
+const recipientForLog = (recipient) => {
+  const value = String(recipient || "").trim();
+  if (value.includes("@")) {
+    const [local, domain] = value.split("@");
+    return `${local.slice(0, 1)}***@${domain || "unknown"}`;
+  }
+  if (/^\d+$/.test(value)) return `${"*".repeat(Math.max(0, value.length - 4))}${value.slice(-4)}`;
+  return "[masked]";
+};
+
 const addDeadLetterOutbox = async (tx, notification) => {
   await tx.notificationOutbox.create({
     data: {
@@ -38,6 +48,15 @@ const recordFailure = async ({ notification, attemptNumber, claimToken, error, c
   const retryAt = status === "RETRYING"
     ? nextRetryAt({ attemptNumber, ...retryConfig })
     : null;
+  logger.error("Notification provider delivery failed.", {
+    notificationId: notification.id,
+    channel: notification.channel,
+    recipient: recipientForLog(notification.recipientAddress),
+    attemptNumber,
+    providerCode: code,
+    providerCategory: category,
+    retryable,
+  });
 
   await client.$transaction(async (tx) => {
     const ownership = await tx.notification.updateMany({
@@ -84,12 +103,10 @@ export const processNotificationMessage = async ({ message, channel, providers, 
     logger.info("RabbitMQ notification message received", {
       queue: queueForChannel[channel.name] || channel.queueName || "unknown",
       routingKey: message.fields?.routingKey || null,
-      messageId: message.properties?.messageId || null,
-      payloadPreview: JSON.stringify(body).slice(0, 250),
+      notificationId: body?.notificationId || null,
     });
   } catch (error) {
     logger.error("RabbitMQ notification message invalid JSON", {
-      messageId: message?.properties?.messageId || null,
       errorMessage: error?.message || "Invalid JSON in queue message",
     });
     channel.nack(message, false, false);
@@ -242,6 +259,12 @@ export const processNotificationMessage = async ({ message, channel, providers, 
         eventTimestamp: completedAt,
       },
     });
+  });
+  logger.info("Notification provider accepted delivery.", {
+    notificationId: notification.id,
+    channel: notification.channel,
+    recipient: recipientForLog(notification.recipientAddress),
+    provider: result.provider,
   });
   channel.ack(message);
 };

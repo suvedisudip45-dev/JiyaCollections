@@ -65,6 +65,7 @@ export const loadNotificationConfig = (env = process.env) => {
       connectionTimeoutMs: parsePositiveInteger("SMTP_CONNECTION_TIMEOUT_MS", env.SMTP_CONNECTION_TIMEOUT_MS, 10000, 120000),
       greetingTimeoutMs: parsePositiveInteger("SMTP_GREETING_TIMEOUT_MS", env.SMTP_GREETING_TIMEOUT_MS, 10000, 120000),
       socketTimeoutMs: parsePositiveInteger("SMTP_SOCKET_TIMEOUT_MS", env.SMTP_SOCKET_TIMEOUT_MS, 20000, 300000),
+      expiryMinutes: parsePositiveInteger("OTP_EXPIRY_MINUTES", env.OTP_EXPIRY_MINUTES, 5, 60),
       serviceId: env.EMAILJS_SERVICE_ID || "",
       templateId: env.EMAILJS_TEMPLATE_ID || "",
       publicKey: env.EMAILJS_PUBLIC_KEY || "",

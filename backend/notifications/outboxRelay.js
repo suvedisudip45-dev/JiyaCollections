@@ -37,7 +37,6 @@ export const publishPendingOutbox = async ({ client = prisma, channel, limit = 2
       routingKey: row.routingKey,
       eventKey: row.eventKey,
       attemptCount: row.attemptCount + 1,
-      payloadPreview: row.payload ? JSON.stringify(row.payload).slice(0, 250) : null,
     });
 
     try {
