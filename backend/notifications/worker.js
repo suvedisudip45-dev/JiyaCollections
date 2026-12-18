@@ -23,6 +23,11 @@ export const startNotificationWorker = async ({
     return;
   }
 
+  logger.info("Notification worker configuration loaded.", {
+    smsEnabled: Boolean(config.sms?.enabled),
+    emailEnabled: Boolean(config.email?.enabled),
+    emailProvider: config.email?.provider || "UNKNOWN",
+  });
   const providers = providerFactory({ config });
   let stopping = false;
   let activeConnection = null;

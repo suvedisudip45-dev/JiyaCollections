@@ -1,4 +1,3 @@
-import "../utils/requireMaintenanceDatabaseSafety.js";
 import dotenv from "dotenv";
 import { prisma } from "../config/db.js";
 import { loadNotificationConfig } from "../notifications/config.js";
