@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { allocateExchangeSettlementOverride } from "../services/exchangeCustomerSettlement.js";
 import {
@@ -32,6 +33,24 @@ test("return refund adjustments recompute VAT and policy charge while retaining 
   assert.equal(result.refundPolicySnapshot.customerReturnCharge, "207.00");
   assert.equal(result.refundPolicySnapshot.originalDeliveryFee, "120.00");
   assert.equal(result.refundPolicySnapshot.adminOverride.previousApprovedRefundAmount, "1146.65");
+});
+
+test("return refund adjustments accept Prisma Decimal values", () => {
+  const result = calculateAdjustedReturnRefund({
+    returnRecord: {
+      approvedRefundAmount: "100.00",
+      totalRefundAmount: 3100,
+      refundPolicySnapshot: {
+        returnedProductValue: "3100.00",
+        vatRatePercent: "0.00",
+      },
+    },
+    amount: new Prisma.Decimal("3100.00"),
+    reason: "Admin-approved refund correction",
+    adminId: "admin-1",
+  });
+
+  assert.equal(result.approvedRefundAmount.toFixed(2), "3100.00");
 });
 
 test("return refund adjustments reject amounts above returned value and exchange-converted returns", () => {

@@ -51,6 +51,7 @@ import {
   adminRegisterExchangeNcmWaybills,
   adminReconcileExchange,
   adminRetryExchangeSubmission,
+  adminCreateNcmExchangeWaybills,
   customerCreateExchangeRequest,
   customerListExchangeRequests,
   distributorProcessExchangeRequest,
@@ -119,6 +120,7 @@ returnsRouter.post("/exchange/admin/:id/exception-resolution", authenticate, aut
 returnsRouter.post("/exchange/admin/:id/replacement-recovery", authenticate, authorize("exchange:admin_review"), adminRecordExchangeReplacementRecovery);
 returnsRouter.post("/exchange/admin/:id/original-item/dispatch", authenticate, authorize("exchange:admin_review"), adminDispatchExchangeOriginalItem);
 returnsRouter.post("/exchange/admin/:id/original-item/delivered", authenticate, authorize("exchange:admin_review"), adminConfirmExchangeOriginalItemDelivered);
+returnsRouter.post("/exchange/admin/:id/create-ncm-waybills", authenticate, authorize("exchange:admin_review"), adminCreateNcmExchangeWaybills);
 returnsRouter.post("/exchange/admin/:id/retry-ncm", authenticate, authorize("exchange:admin_review"), adminRetryExchangeSubmission);
 returnsRouter.post("/exchange/admin/:id/reconcile", authenticate, authorize("exchange:admin_reconcile"), adminReconcileExchange);
 returnsRouter.post("/exchange/admin/:id/inspection", authenticate, authorize("exchange:admin_review"), adminRecordExchangeInspection);

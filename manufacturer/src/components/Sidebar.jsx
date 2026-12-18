@@ -20,6 +20,7 @@ import {
   ArrowLeftRight,
   ClipboardCheck,
   ClipboardList,
+  RotateCcw,
 } from "lucide-react";
 import { useManufacturer, backendUrl } from "../context/ManufacturerContext";
 
@@ -194,6 +195,13 @@ const Sidebar = ({ isOpen = false, onClose }) => {
                 <div className="flex items-center gap-3">
                   <Truck className="w-4 h-4 text-emerald-600" />
                   <span>Self-Delivery Orders</span>
+                </div>
+              </NavLink>
+
+              <NavLink to="/distributor/exchanges" className={navLinkStyle}>
+                <div className="flex items-center gap-3">
+                  <RotateCcw className="w-4 h-4 text-amber-700" />
+                  <span>Customer Exchanges</span>
                 </div>
               </NavLink>
 

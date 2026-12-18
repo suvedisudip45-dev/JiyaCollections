@@ -1379,9 +1379,9 @@ export const decideCustomerExchangeRequest = async ({
         category: "CUSTOMER_EXCHANGE",
         title: normalizedDecision === "APPROVE" ? "NCM exchange approved" : "Exchange request declined",
         message: normalizedDecision === "APPROVE"
-          ? `Exchange for order ${current.orderId} was approved. Admin controls NCM booking; inspect and restock the returned item when it reaches your hub.`
+          ? `Exchange for order ${current.orderId} was approved. Open Customer Exchanges to create and submit the NCM exchange orders, then inspect and restock the RTV item when it reaches your hub.`
           : `The exchange request for order ${current.orderId} was declined by Admin.`,
-        href: "/distributor/deliveries",
+        href: "/distributor/exchanges",
         entityType: "OrderExchangeRequest",
         entityId: current.id,
         dedupeKey: `CUSTOMER_EXCHANGE_REVIEWED:${current.id}:${nextStatus}`,
@@ -1394,7 +1394,7 @@ export const decideCustomerExchangeRequest = async ({
         category: "CUSTOMER_EXCHANGE",
         title: normalizedDecision === "APPROVE" ? "Exchange request approved" : "Exchange request declined",
         message: `The exchange request for order ${current.orderId} was ${normalizedDecision === "APPROVE" ? "approved" : "declined"} by Admin.`,
-        href: "/distributor/deliveries",
+        href: "/distributor/exchanges",
         entityType: "OrderExchangeRequest",
         entityId: current.id,
         dedupeKey: `CUSTOMER_EXCHANGE_REVIEWED:${current.id}:${nextStatus}`,
@@ -1437,6 +1437,8 @@ export const submitApprovedExchange = async (
     actorId = null,
     packageDetails = null,
     requireDistributorControl = false,
+    adminControl = false,
+    readyConfirmed = false,
     adminNormalizationOnly = false,
   } = {},
 ) => {
@@ -1452,6 +1454,21 @@ export const submitApprovedExchange = async (
       include: { order: { include: { deliveryOrder: true } } },
     });
     if (!request) throw fail("Exchange request not found.", "EXCHANGE_NOT_FOUND", 404);
+    if (adminControl && (!actorId || readyConfirmed !== true)) {
+      throw fail("Admin identity and confirmation that the exchanged product is ready are required.", "NCM_EXCHANGE_READY_CONFIRMATION_REQUIRED", 400);
+    }
+    if (adminControl && (
+      request.deliveryRoute !== "NCM" ||
+      request.status !== "APPROVED" ||
+      request.ncmReturnOrderId ||
+      request.ncmReplacementOrderId ||
+      request.ncmSubmissionAttemptedAt
+    )) {
+      throw fail("Only an approved NCM exchange with no existing waybills can be booked by Admin.", "NCM_EXCHANGE_ADMIN_BOOKING_NOT_ALLOWED", 409);
+    }
+    if (adminControl && !request.replacementStockReservedAt) {
+      throw fail("The exchanged/replacement product must be reserved and ready before Admin creates the NCM waybills.", "NCM_EXCHANGE_PRODUCT_NOT_READY", 409);
+    }
     if (requireDistributorControl && (
       request.deliveryRoute !== "NCM" ||
       (request.distributorId !== distributorId && request.settlementDistributorId !== distributorId)
@@ -1769,7 +1786,7 @@ export const submitApprovedExchange = async (
       fromStatus: previousStatus,
       toStatus: "SUBMITTING",
       actorId: actorId || undefined,
-      actorRole: requireDistributorControl ? "DISTRIBUTOR" : "SYSTEM",
+      actorRole: adminControl ? "ADMIN" : requireDistributorControl ? "DISTRIBUTOR" : "SYSTEM",
       metadata: {
         attemptNumber,
         ncmOrderId,
@@ -1790,7 +1807,7 @@ export const submitApprovedExchange = async (
       standardOrderStrategy,
       standardOrderPayloads,
       actorId,
-      actorRole: requireDistributorControl ? "DISTRIBUTOR" : "SYSTEM",
+      actorRole: adminControl ? "ADMIN" : requireDistributorControl ? "DISTRIBUTOR" : "SYSTEM",
     };
   }, { isolationLevel: "Serializable" });
 
@@ -2340,8 +2357,8 @@ export const submitApprovedExchange = async (
           recipientRole: "DISTRIBUTOR",
           category: "CUSTOMER_EXCHANGE",
           title: "NCM exchange booking rejected",
-          message: `NCM rejected the exchange booking for order ${current.orderId}. Review the NCM response and submit the corrected package details from your dashboard.`,
-          href: "/distributor/deliveries",
+          message: `NCM rejected the exchange booking for order ${current.orderId}. Admin will review the NCM response and create the waybills again when ready.`,
+          href: "/distributor/exchanges",
           entityType: "OrderExchangeRequest",
           entityId: current.id,
           dedupeKey: `CUSTOMER_EXCHANGE_NCM_REJECTED:${current.id}:${submission.attempt.id}`,
@@ -2362,6 +2379,16 @@ export const submitDistributorApprovedExchange = ({
   actorId,
   packageDetails,
   requireDistributorControl: true,
+});
+
+export const submitAdminApprovedExchange = ({
+  requestId,
+  actorId,
+  readyConfirmed,
+}) => submitApprovedExchange(requestId, {
+  actorId,
+  readyConfirmed,
+  adminControl: true,
 });
 
 export const registerNcmExchangeWaybills = async ({
@@ -3442,8 +3469,8 @@ export const resolveCustomerExchangeException = async ({
           recipientRole: "DISTRIBUTOR",
           category: "CUSTOMER_EXCHANGE",
           title: "NCM exchange ready to resubmit",
-          message: `Admin reviewed the NCM exchange retry for order ${current.orderId}. Submit it from your dashboard with the exchange package details.`,
-          href: "/distributor/deliveries",
+          message: `Admin reviewed the NCM exchange retry for order ${current.orderId}. Open Customer Exchanges and submit it with the exchange package details.`,
+          href: "/distributor/exchanges",
           entityType: "OrderExchangeRequest",
           entityId: current.id,
           dedupeKey: `CUSTOMER_EXCHANGE_RETRY_APPROVED:${current.id}:${Date.now()}`,
