@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import bcrypt from "bcryptjs";
+import nodemailer from "nodemailer";
 import { prisma } from "../config/db.js";
 import { TOO_MANY_REQUESTS_MESSAGE } from "../utils/rateLimitMessage.js";
 
@@ -30,10 +31,25 @@ export const otpProvider = {
     return true;
   },
   sendEmail: async (destination, code, purpose) => {
-    // In production, integrate SMTP / Sendgrid / Resend
-    if (process.env.NODE_ENV !== "production") {
-      console.log(`[DEV OTP PROVIDER] Email sent to ${destination} for ${purpose}. Code hash reference created.`);
+    const user = process.env.GMAIL_USER || process.env.SMTP_USERNAME;
+    const pass = process.env.PASSWORD || process.env.GMAIL_PASS || process.env.SMTP_PASSWORD;
+    if (!user || !pass) {
+      if (process.env.NODE_ENV !== "production") {
+        console.log(`[DEV OTP PROVIDER] Email sent to ${destination} for ${purpose}. Code hash reference created.`);
+        return true;
+      }
+      throw new Error("Email OTP delivery is not configured.");
     }
+    const transporter = nodemailer.createTransport({
+      service: "gmail",
+      auth: { user, pass },
+    });
+    await transporter.sendMail({
+      from: process.env.GMAIL_USER || user,
+      to: destination,
+      subject: `${purpose} verification code`,
+      text: `Your verification code is ${code}. It expires in ${loadOtpConfig().expiryMinutes} minutes.`,
+    });
     return true;
   },
 };
@@ -42,9 +58,6 @@ export const otpProvider = {
  * Generates a cryptographically secure 6-digit OTP
  */
 export const generateSecureOtp = (length = loadOtpConfig().length) => {
-  if (process.env.NODE_ENV !== "production") {
-    return "111111";
-  }
   if (!Number.isInteger(length) || length < 4 || length > 10) {
     throw new Error("OTP length must be an integer from 4 to 10.");
   }
@@ -62,6 +75,13 @@ export const createOtpChallenge = async ({
   channel = "SMS",
   purpose = "LOGIN",
 }) => {
+  const normalizedChannel = String(channel || "SMS").trim().toUpperCase();
+  if (!["SMS", "EMAIL"].includes(normalizedChannel)) {
+    const error = new Error("OTP channel must be SMS or EMAIL.");
+    error.statusCode = 400;
+    error.code = "OTP_CHANNEL_INVALID";
+    throw error;
+  }
   const cleanDestination = String(destination || "").trim().toLowerCase();
   const now = new Date();
 
@@ -103,7 +123,7 @@ export const createOtpChallenge = async ({
     data: {
       accountId,
       destination: cleanDestination,
-      channel,
+      channel: normalizedChannel,
       purpose,
       codeHash,
       expiresAt,
@@ -114,7 +134,7 @@ export const createOtpChallenge = async ({
   });
 
   // Dispatch through provider
-  if (channel === "SMS") {
+  if (normalizedChannel === "SMS") {
     await otpProvider.sendSms(cleanDestination, otpCode, purpose);
   } else {
     await otpProvider.sendEmail(cleanDestination, otpCode, purpose);
@@ -166,9 +186,7 @@ export const verifyOtpChallenge = async ({ destination, purpose, code }) => {
     throw error;
   }
 
-  const isMatch = (process.env.NODE_ENV !== "production" && String(code).trim() === "111111")
-    ? true
-    : await bcrypt.compare(String(code).trim(), challenge.codeHash);
+  const isMatch = await bcrypt.compare(String(code).trim(), challenge.codeHash);
   if (!isMatch) {
     const updatedAttempts = challenge.attemptCount + 1;
     const shouldInvalidate = updatedAttempts >= challenge.maxAttempts;

@@ -100,6 +100,7 @@ const MainLayout = () => {
                 <Route path="/direct-orders" element={activeWorkspace === "DISTRIBUTOR" ? <DirectOrders /> : <Navigate to="/" replace />} />
                 <Route path="/inventory" element={activeWorkspace === "DISTRIBUTOR" ? <DistributorInventory /> : <Navigate to="/" replace />} />
                 <Route path="/distributor/deliveries" element={activeWorkspace === "DISTRIBUTOR" ? <DistributorSelfDelivery /> : <Navigate to="/" replace />} />
+                <Route path="/distributor/exchanges" element={activeWorkspace === "DISTRIBUTOR" ? <DistributorSelfDelivery /> : <Navigate to="/" replace />} />
                 <Route path="/distributor/logistics" element={activeWorkspace === "DISTRIBUTOR" ? <DistributorLogistics /> : <Navigate to="/" replace />} />
                 <Route path="/distributor/peer-transfers" element={activeWorkspace === "DISTRIBUTOR" ? <DistributorPeerTransfers /> : <Navigate to="/" replace />} />
                 <Route path="/ncm" element={activeWorkspace === "DISTRIBUTOR" ? <NcmDeliveries /> : <Navigate to="/" replace />} />

@@ -8,6 +8,8 @@ const PasswordResetFlow = ({ backendUrl, onBack, onComplete }) => {
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [maskedPhone, setMaskedPhone] = useState("");
+  const [method, setMethod] = useState("SMS");
+  const [deliveryDestination, setDeliveryDestination] = useState("");
   const [challengeId, setChallengeId] = useState("");
   const [otp, setOtp] = useState("");
   const [otpLength, setOtpLength] = useState(6);
@@ -26,10 +28,12 @@ const PasswordResetFlow = ({ backendUrl, onBack, onComplete }) => {
         const response = await axios.post(`${backendUrl}/api/auth/password-reset/request`, {
           email,
           phone,
+          method,
           portal: "CUSTOMER",
         });
         setChallengeId(response.data.challengeId);
         setMaskedPhone(response.data.maskedPhone);
+        setDeliveryDestination(response.data.maskedEmail || response.data.maskedPhone || "");
         setOtpLength(response.data.otpLength || 6);
         setStep("otp");
       } else if (step === "otp") {
@@ -77,14 +81,25 @@ const PasswordResetFlow = ({ backendUrl, onBack, onComplete }) => {
       </button>
       <h1 className="text-2xl font-semibold">Reset your password</h1>
       <p className="mt-2 text-sm text-gray-500">
-        {step === "phone" && "Enter the email and mobile number linked to your customer account."}
-        {step === "otp" && <>Enter the SMS code sent to <span className="font-semibold text-gray-800">{maskedPhone}</span>.</>}
+        {step === "phone" && "Enter the account email and choose where to receive the reset code."}
+        {step === "otp" && <>Enter the code sent via {method === "EMAIL" ? "email" : "SMS"} to <span className="font-semibold text-gray-800">{deliveryDestination}</span>.</>}
         {step === "password" && "Choose a new password for your account."}
       </p>
       {error && <p role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
       <form onSubmit={submit} className="mt-6 space-y-4">
         {step === "phone" && (
           <>
+            <fieldset>
+              <legend className="mb-2 block text-sm font-medium">Delivery method</legend>
+              <div className="grid grid-cols-2 gap-2">
+                {["SMS", "EMAIL"].map((option) => (
+                  <label key={option} className={`rounded-lg border px-3 py-2 text-center text-sm ${method === option ? "border-black bg-gray-50" : "border-gray-300"}`}>
+                    <input className="mr-2" type="radio" name="reset-method" value={option} checked={method === option} onChange={() => setMethod(option)} />
+                    {option === "SMS" ? "SMS" : "Email"}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
             <label htmlFor="customer-reset-email" className="block text-sm font-medium">Account email</label>
             <input
               id="customer-reset-email"
@@ -104,19 +119,19 @@ const PasswordResetFlow = ({ backendUrl, onBack, onComplete }) => {
               type="tel"
               inputMode="tel"
               autoComplete="tel"
-              required
+              required={method === "SMS"}
               maxLength={16}
               value={phone}
               onChange={(event) => setPhone(event.target.value)}
               placeholder="98XXXXXXXX"
               className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm outline-none focus:border-black"
             />
-            <p className="text-xs leading-5 text-gray-500">Both details must match an active customer account. We send a code by SMS only. Requests are limited to once every 7 days and three times per month.</p>
+            <p className="text-xs leading-5 text-gray-500">The supplied details must match an active customer account. Requests are limited to once every 7 days and three times per month.</p>
           </>
         )}
         {step === "otp" && (
           <>
-            <label htmlFor="customer-reset-otp" className="block text-sm font-medium">SMS verification code</label>
+            <label htmlFor="customer-reset-otp" className="block text-sm font-medium">Verification code</label>
             <input
               id="customer-reset-otp"
               type="text"

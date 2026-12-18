@@ -37,7 +37,9 @@ const exchangeNcmUpdateLock = "COD_UPDATE_PENDING";
 const ncmAttemptTimeoutMs = 2 * 60 * 1000;
 
 const decimalAmount = (value, { allowNegative = false, label = "Amount" } = {}) => {
-  const text = typeof value === "number" && Number.isFinite(value)
+  const text = Prisma.Decimal.isDecimal(value)
+    ? value.toString()
+    : typeof value === "number" && Number.isFinite(value)
     ? String(value)
     : typeof value === "string"
       ? value.trim()

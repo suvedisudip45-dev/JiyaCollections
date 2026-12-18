@@ -3,6 +3,8 @@ import { useNavigate, useLocation, Link } from "react-router-dom";
 import { ArrowLeft, BadgeCheck, Eye, EyeOff, Loader2, AlertCircle, MailCheck, RefreshCw, ShieldCheck, Smartphone } from "lucide-react";
 import { useAuth } from "../../auth/AuthContext";
 import { authApi } from "../../api/auth";
+import api, { backendUrl } from "../../api/client";
+import { encryptPassword, getPasswordPolicyError } from "../../api/passwordEncryption";
 
 const formatCountdown = (seconds) => `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 
@@ -24,6 +26,15 @@ const LoginPage = () => {
   const [expiresAt, setExpiresAt] = useState("");
   const [resendAvailableAt, setResendAvailableAt] = useState("");
   const [clock, setClock] = useState(0);
+  const [resetStep, setResetStep] = useState("");
+  const [resetMethod, setResetMethod] = useState("EMAIL");
+  const [resetPhone, setResetPhone] = useState("");
+  const [resetChallengeId, setResetChallengeId] = useState("");
+  const [resetOtp, setResetOtp] = useState("");
+  const [resetOtpLength, setResetOtpLength] = useState(8);
+  const [resetTfaToken, setResetTfaToken] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
 
   useEffect(() => {
     const updateClock = () => setClock(Date.now());
@@ -41,6 +52,54 @@ const LoginPage = () => {
     navigate(from, { replace: true });
     return null;
   }
+
+  const submitPasswordReset = async (event) => {
+    event.preventDefault();
+    setError("");
+    setLoading(true);
+    try {
+      if (resetStep === "request") {
+        const response = await api.post("/api/auth/password-reset/request", {
+          email: email.trim().toLowerCase(),
+          phone: resetPhone,
+          method: resetMethod,
+          portal: "MARKETING_PARTNER",
+        });
+        setResetChallengeId(response.data.challengeId);
+        setResetOtpLength(response.data.otpLength || 8);
+        setResetStep("otp");
+      } else if (resetStep === "otp") {
+        const response = await api.post("/api/auth/password-reset/verify", {
+          challengeId: resetChallengeId,
+          otp: resetOtp,
+          portal: "MARKETING_PARTNER",
+        });
+        setResetTfaToken(response.data.tfaToken);
+        setResetStep("password");
+      } else {
+        const policyError = getPasswordPolicyError(newPassword);
+        if (policyError) throw new Error(policyError);
+        if (newPassword !== confirmPassword) throw new Error("New passwords do not match.");
+        const [newPasswordEnvelope, confirmPasswordEnvelope] = await Promise.all([
+          encryptPassword(newPassword, "PASSWORD_RESET_NEW", backendUrl),
+          encryptPassword(confirmPassword, "PASSWORD_RESET_CONFIRM", backendUrl),
+        ]);
+        await api.post("/api/auth/password-reset/complete", {
+          challengeId: resetChallengeId,
+          tfaToken: resetTfaToken,
+          newPasswordEnvelope,
+          confirmPasswordEnvelope,
+          portal: "MARKETING_PARTNER",
+        });
+        setResetStep("");
+        setError("Password reset successfully. Sign in with your new password.");
+      }
+    } catch (resetError) {
+      setError(resetError.response?.data?.message || resetError.message || "Password recovery could not be completed.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -142,7 +201,7 @@ const LoginPage = () => {
             )}
 
             {/* Form */}
-            {loginStep === "credentials" && <form onSubmit={handleSubmit} noValidate className="space-y-4">
+            {loginStep === "credentials" && !resetStep && <form onSubmit={handleSubmit} noValidate className="space-y-4">
               {/* Email */}
               <div>
                 <label htmlFor="email" className="block text-sm font-semibold text-[var(--mp-ink)] mb-1.5">
@@ -201,7 +260,39 @@ const LoginPage = () => {
                   </>
                 ) : "Sign In"}
               </button>
+              <button type="button" onClick={() => { setError(""); setResetStep("request"); }} className="w-full text-sm font-semibold text-[var(--mp-muted)] hover:text-[var(--mp-ink)]">
+                Forgot password?
+              </button>
             </form>}
+
+            {resetStep && (
+              <form onSubmit={submitPasswordReset} className="space-y-4">
+                <h2 className="text-xl font-bold text-[var(--mp-ink)]">Reset password</h2>
+                {resetStep === "request" && (
+                  <>
+                    <div className="grid grid-cols-2 gap-2">
+                      {["EMAIL", "SMS"].map((option) => (
+                        <label key={option} className={`rounded-xl border p-3 text-center text-sm ${resetMethod === option ? "border-brand-600 bg-brand-50" : "border-[var(--mp-line)]"}`}>
+                          <input className="mr-2" type="radio" checked={resetMethod === option} onChange={() => setResetMethod(option)} />{option === "EMAIL" ? "Email" : "SMS"}
+                        </label>
+                      ))}
+                    </div>
+                    {resetMethod === "SMS" && <input value={resetPhone} onChange={(e) => setResetPhone(e.target.value)} required placeholder="Registered mobile number" className="w-full rounded-xl border px-4 py-3 text-sm" />}
+                  </>
+                )}
+                {resetStep === "otp" && <input value={resetOtp} onChange={(e) => setResetOtp(e.target.value.replace(/\D/g, "").slice(0, resetOtpLength))} maxLength={resetOtpLength} required placeholder={`${resetOtpLength}-digit code`} className="w-full rounded-xl border px-4 py-3 text-center text-xl tracking-widest" />}
+                {resetStep === "password" && (
+                  <>
+                    <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} required placeholder="New password" className="w-full rounded-xl border px-4 py-3" />
+                    <input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} required placeholder="Confirm new password" className="w-full rounded-xl border px-4 py-3" />
+                  </>
+                )}
+                <button disabled={loading} type="submit" className="w-full rounded-xl bg-brand-700 py-3 font-bold text-white disabled:opacity-60">
+                  {loading ? "Please wait…" : resetStep === "request" ? "Send reset code" : resetStep === "otp" ? "Verify code" : "Set new password"}
+                </button>
+                <button type="button" onClick={() => setResetStep("")} className="w-full text-sm text-[var(--mp-muted)]">Back to sign in</button>
+              </form>
+            )}
 
             {loginStep === "method" && (
               <form onSubmit={handleSubmit} className="space-y-4">

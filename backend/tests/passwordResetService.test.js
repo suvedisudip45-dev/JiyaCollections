@@ -247,7 +247,7 @@ test("password recovery generates unpredictable eight-digit OTPs outside develop
   assert.equal(generated.has("11111111"), false);
 });
 
-test("password recovery uses 111111 only when development OTP is explicitly enabled", async () => {
+test("password recovery generates a genuine OTP instead of a fixed development code", async () => {
   const { client, challenges, notifications } = makeClient();
   const env = { ...TEST_ENV, PASSWORD_RESET_DEVELOPMENT_OTP: "111111" };
   const request = await requestPasswordResetOtpService({
@@ -260,10 +260,12 @@ test("password recovery uses 111111 only when development OTP is explicitly enab
     now: new Date("2026-10-15T10:00:00.000Z"),
   });
 
-  assert.equal(request.otpLength, 6);
+  assert.equal(request.otpLength, 8);
   const challenge = challenges.get(request.challengeId);
   let notification = notifications.get(challenge.notificationId);
-  assert.match(decryptNotificationText(notification.payload.secureContent, SECRET), /code is 111111\./);
+  const firstCode = decryptNotificationText(notification.payload.secureContent, SECRET).match(/code is (\d{8})\./)?.[1];
+  assert.match(firstCode || "", /^\d{8}$/);
+  assert.notEqual(firstCode, "11111111");
 
   await resendPasswordResetOtp({
     challengeId: request.challengeId,
@@ -274,11 +276,13 @@ test("password recovery uses 111111 only when development OTP is explicitly enab
     now: new Date("2026-10-15T10:01:01.000Z"),
   });
   notification = notifications.get(challenges.get(request.challengeId).notificationId);
-  assert.match(decryptNotificationText(notification.payload.secureContent, SECRET), /code is 111111\./);
+  const resendCode = decryptNotificationText(notification.payload.secureContent, SECRET).match(/code is (\d{8})\./)?.[1];
+  assert.match(resendCode || "", /^\d{8}$/);
+  assert.notEqual(resendCode, "11111111");
 
   const verified = await verifyPasswordResetOtp({
     challengeId: request.challengeId,
-    otp: "111111",
+    otp: resendCode,
     portal: "CUSTOMER",
     client,
     env,

@@ -75,9 +75,6 @@ const hashOtp = (challengeId, otp, secret) => crypto
   .digest("hex");
 
 const compareOtp = (challengeId, otp, storedHash, secret) => {
-  if (process.env.NODE_ENV !== "production" && String(otp).trim() === "111111") {
-    return true;
-  }
   const expected = Buffer.from(String(storedHash || ""), "hex");
   const actual = Buffer.from(hashOtp(challengeId, otp, secret), "hex");
   return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
@@ -228,8 +225,7 @@ export const sendPortalTwoFactorCode = async ({ challengeId, method }, {
     throw failure("Selected verification method is unavailable.", 503, "ADMIN_2FA_DELIVERY_UNAVAILABLE");
   }
 
-  // const otp = generateOtp(config.length);
-  const otp = 111111;
+  const otp = generateOtp(config.length);
   const expiresAt = new Date(now.getTime() + config.expiryMinutes * 60 * 1000);
   const otpHash = hashOtp(challengeId, otp, config.secret);
 
@@ -319,8 +315,7 @@ export const resendPortalTwoFactorCode = async ({ challengeId }, {
   const config = loadAdminTwoFactorConfig(env);
   if (!/^[0-9a-f-]{36}$/i.test(String(challengeId || ""))) throw failure();
 
-  // const otp = generateOtp(config.length);
-  const otp = 111111;
+  const otp = generateOtp(config.length);
   const otpHash = hashOtp(challengeId, otp, config.secret);
   const expiresAt = new Date(now.getTime() + config.expiryMinutes * 60 * 1000);
 

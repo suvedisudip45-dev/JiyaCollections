@@ -22,6 +22,7 @@ const DistributorHome = () => {
   const [draftSkuId, setDraftSkuId] = useState("");
   const [draftQuantity, setDraftQuantity] = useState("1");
   const [requestLines, setRequestLines] = useState([]);
+  const [exchangeRequests, setExchangeRequests] = useState([]);
   const [receivingLine, setReceivingLine] = useState(null);
   const [receiptDraft, setReceiptDraft] = useState({ goodQuantity: 0, damagedQuantity: 0, missingQuantity: 0, damageType: "DELIVERY_DAMAGE", evidence: "", note: "" });
   const [loading, setLoading] = useState(true);
@@ -79,7 +80,11 @@ const DistributorHome = () => {
         .catch((error) => {
           toast.error(error?.response?.data?.message || error?.message || "Could not load inbound transfers.");
         });
-      await Promise.all([catalogRequest, transfersRequest]);
+      const exchangesRequest = axios
+        .get(`${backendUrl}/api/returns/exchange/distributor`, { headers })
+        .then(({ data }) => setExchangeRequests(Array.isArray(data?.requests) ? data.requests : []))
+        .catch(() => setExchangeRequests([]));
+      await Promise.all([catalogRequest, transfersRequest, exchangesRequest]);
     } finally {
       setLoading(false);
     }
@@ -317,6 +322,24 @@ const DistributorHome = () => {
             </div>
             <span className="text-xs font-semibold px-2 py-1 rounded-md bg-white border border-[#dedbd3] text-[#171717]">
               Dispatch →
+            </span>
+          </a>
+
+          <a
+            href="/distributor/exchanges"
+            className="flex items-center justify-between p-4 rounded-xl bg-[#fffaf0] border border-amber-200 hover:border-amber-500 transition-all group"
+          >
+            <div>
+              <p className="text-xs text-[#575757] font-medium">Customer Exchanges</p>
+              <h4 className="text-sm font-bold text-[#171717] group-hover:text-amber-800 transition-colors">
+                Exchange Requests
+              </h4>
+              <p className="mt-1 text-[11px] text-[#575757]">
+                {exchangeRequests.length} approved request{exchangeRequests.length === 1 ? "" : "s"}
+              </p>
+            </div>
+            <span className="text-xs font-semibold px-2 py-1 rounded-md bg-white border border-[#dedbd3] text-[#171717]">
+              Open →
             </span>
           </a>
 

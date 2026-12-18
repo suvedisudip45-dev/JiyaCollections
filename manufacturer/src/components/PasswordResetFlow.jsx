@@ -14,6 +14,8 @@ const PasswordResetFlow = ({ backendUrl, portal, onBack, onComplete }) => {
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [maskedPhone, setMaskedPhone] = useState("");
+  const [maskedEmail, setMaskedEmail] = useState("");
+  const [method, setMethod] = useState("SMS");
   const [challengeId, setChallengeId] = useState("");
   const [otp, setOtp] = useState("");
   const [otpLength, setOtpLength] = useState(8);
@@ -34,10 +36,12 @@ const PasswordResetFlow = ({ backendUrl, portal, onBack, onComplete }) => {
         const response = await axios.post(`${backendUrl}/api/auth/password-reset/request`, {
           email,
           phone,
+          method,
           portal,
         });
         setChallengeId(response.data.challengeId);
         setMaskedPhone(response.data.maskedPhone);
+        setMaskedEmail(response.data.maskedEmail);
         setOtpLength(response.data.otpLength || 8);
         setStep("otp");
       } else if (step === "otp") {
@@ -115,6 +119,17 @@ const PasswordResetFlow = ({ backendUrl, portal, onBack, onComplete }) => {
         <form onSubmit={submit} className="space-y-4">
           {step === "phone" && (
             <>
+              <fieldset>
+                <legend className="mb-2 text-sm font-medium text-slate-200">Delivery method</legend>
+                <div className="grid grid-cols-2 gap-2">
+                  {["SMS", "EMAIL"].map((option) => (
+                    <label key={option} className={`rounded-xl border px-3 py-2.5 text-center text-sm text-slate-200 ${method === option ? "border-emerald-500 bg-emerald-500/10" : "border-slate-700"}`}>
+                      <input className="mr-2" type="radio" name="reset-method" value={option} checked={method === option} onChange={() => setMethod(option)} />
+                      {option === "SMS" ? "SMS" : "Email"}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
               <label className="block text-sm font-medium text-slate-200" htmlFor="reset-email">Account email</label>
               <input
                 id="reset-email"
@@ -134,21 +149,21 @@ const PasswordResetFlow = ({ backendUrl, portal, onBack, onComplete }) => {
                 type="tel"
                 inputMode="tel"
                 autoComplete="tel"
-                required
+                required={method === "SMS"}
                 maxLength={16}
                 value={phone}
                 onChange={(event) => setPhone(event.target.value)}
                 placeholder="98XXXXXXXX"
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-sm text-white outline-none focus:border-emerald-500"
               />
-              <p className="text-xs leading-5 text-slate-400">If an eligible account matches both details, recovery instructions will be sent by SMS. Password reset is limited to once every 7 days and three times per month.</p>
+              <p className="text-xs leading-5 text-slate-400">Password reset is limited to once every 7 days and three times per month.</p>
             </>
           )}
           {step === "otp" && (
             <>
               <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-sm text-slate-300">
                 <MessageSquareText className="mr-2 inline h-4 w-4 text-emerald-400" />
-                Enter the code sent to <span className="font-semibold text-white">{maskedPhone}</span>.
+                Enter the code sent via {method === "EMAIL" ? "email" : "SMS"} to <span className="font-semibold text-white">{method === "EMAIL" ? maskedEmail : maskedPhone}</span>.
               </div>
               <label className="block text-sm font-medium text-slate-200" htmlFor="reset-otp">SMS verification code</label>
               <OtpInput
