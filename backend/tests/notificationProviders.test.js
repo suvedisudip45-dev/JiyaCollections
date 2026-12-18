@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { classifySparrowError, createSparrowSmsProvider } from "../notifications/providers/sparrowSmsProvider.js";
 import { createSmtpEmailProvider } from "../notifications/providers/smtpEmailProvider.js";
+import { createEmailJsEmailProvider } from "../notifications/providers/emailJsEmailProvider.js";
 
 const smsConfig = {
   enabled: true,
@@ -105,4 +106,36 @@ test("SMTP adapter records acceptance, not delivery, and configures STARTTLS", a
   assert.equal(result.status, "ACCEPTED");
   assert.equal(result.providerMessageId, "provider-id");
   assert.notEqual(result.status, "DELIVERED");
+});
+
+test("EmailJS adapter sends the recipient address and OTP template parameters", async () => {
+  let request;
+  const provider = createEmailJsEmailProvider({
+    config: {
+      enabled: true,
+      serviceId: "service_test",
+      templateId: "template_test",
+      publicKey: "public_test",
+      privateKey: "private_test",
+      expiryMinutes: 5,
+    },
+    fetchImpl: async (url, options) => {
+      request = { url: String(url), options };
+      return new Response("OK", { status: 200 });
+    },
+  });
+
+  await provider.send({
+    to: "recipient@example.test",
+    subject: "OTP",
+    text: "Your verification code is 233423432. It expires in 5 minutes.",
+  });
+
+  const body = JSON.parse(request.options.body);
+  assert.equal(request.url, "https://api.emailjs.com/api/v1.0/email/send");
+  assert.equal(body.template_params.email, "recipient@example.test");
+  assert.equal(body.template_params.passcode, "233423432");
+  assert.match(body.template_params.time, /UTC|GMT|Z|2026/);
+  assert.equal(body.accessToken, "private_test");
+  assert.equal(body.template_params.otp, "233423432");
 });
