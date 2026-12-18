@@ -53,7 +53,6 @@ export const publishConfirmed = (channel, routingKey, payload, properties = {}) 
   const message = Buffer.from(JSON.stringify(payload));
   logger.info("Publishing RabbitMQ notification message", {
     routingKey,
-    payloadPreview: JSON.stringify(payload).slice(0, 250),
     messageId: properties?.messageId || null,
   });
   channel.publish(
