@@ -48,9 +48,9 @@ export const createEmailJsEmailProvider = ({ config, fetchImpl = globalThis.fetc
       user_id: config.publicKey,
       ...(config.privateKey ? { accessToken: config.privateKey } : {}),
       template_params: {
+        email: String(to).trim(),
         to_email: String(to).trim(),
         recipient: String(to).trim(),
-        email: String(to).trim(),
         subject: String(subject || ""),
         otp: passcode,
         passcode,
