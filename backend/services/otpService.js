@@ -3,6 +3,7 @@ import bcrypt from "bcryptjs";
 import nodemailer from "nodemailer";
 import { prisma } from "../config/db.js";
 import { TOO_MANY_REQUESTS_MESSAGE } from "../utils/rateLimitMessage.js";
+import { createBrevoEmailProvider } from "../notifications/providers/brevoEmailProvider.js";
 
 const MAX_ATTEMPTS = 5;
 const RESEND_COOLDOWN_SECONDS = 60;
@@ -31,6 +32,28 @@ export const otpProvider = {
     return true;
   },
   sendEmail: async (destination, code, purpose) => {
+    if (String(process.env.EMAIL_PROVIDER || "").trim().toUpperCase() === "BREVO") {
+      const brevoApiKey = process.env.BREVO_API_KEY || "";
+      const brevoSenderEmail = process.env.BREVO_SENDER_EMAIL || "";
+      if (!brevoApiKey || !brevoSenderEmail) {
+        throw new Error("Brevo email delivery is not configured.");
+      }
+      const provider = createBrevoEmailProvider({
+        config: {
+          enabled: true,
+          brevoApiKey,
+          brevoSenderEmail,
+          brevoSenderName: process.env.BREVO_SENDER_NAME || "",
+        },
+      });
+      await provider.send({
+        to: destination,
+        subject: `${purpose} verification code`,
+        text: `Your verification code is ${code}. It expires in ${loadOtpConfig().expiryMinutes} minutes.`,
+      });
+      return true;
+    }
+
     const user = process.env.GMAIL_USER || process.env.SMTP_USERNAME;
     const pass = process.env.PASSWORD || process.env.GMAIL_PASS || process.env.SMTP_PASSWORD;
     if (!user || !pass) {
