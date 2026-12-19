@@ -1106,14 +1106,12 @@ export const listDistributorExchangeRequests = async ({ distributorId }) => {
         { distributorId, deliveryRoute: "DISTRIBUTOR", status: { in: ["APPROVED_FOR_DISTRIBUTOR", "IN_PROGRESS", "COMPLETED"] } },
         {
           deliveryRoute: "NCM",
-          ncmReturnOrderId: { not: null },
-          ncmReplacementOrderId: { not: null },
           OR: ncmOwnership,
         },
       ],
     },
     include: {
-      order: { select: { id: true, address: true, deliveryOrder: { select: { distributorId: true } } } },
+      order: { select: { id: true, address: true, deliveryOrder: { select: { distributorId: true, ncmOrderId: true } } } },
       events: { orderBy: { occurredAt: "asc" } },
       ncmAttempts: {
         where: { operation: "CREATE_EXCHANGE" },
@@ -1174,6 +1172,7 @@ export const listDistributorExchangeRequests = async ({ distributorId }) => {
     const assignment = assignmentsByOrder.get(request.orderId);
     return {
       ...request,
+      originalNcmOrderId: request.order?.deliveryOrder?.ncmOrderId || null,
       originalPaperBillRequested: Boolean(assignment?.paperBillRequested),
       originalBillMedium: assignment?.billMedium || "NOT_SELECTED",
       originalPaperBillNumber: assignment?.paperBillNumber || null,

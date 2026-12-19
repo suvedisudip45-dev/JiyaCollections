@@ -86,11 +86,6 @@ export const calculateAdjustedReturnRefund = ({
     policy.returnedProductValue ?? returnRecord.totalRefundAmount,
     { label: "Returned product value" },
   );
-  const totalRefund = decimalAmount(returnRecord.totalRefundAmount, { label: "Returned product value" });
-  const maxRefund = Prisma.Decimal.min(returnedValue, totalRefund);
-  if (approvedAmount.greaterThan(maxRefund)) {
-    throw fail(`The approved refund cannot exceed ${maxRefund.toFixed(2)}.`, "REFUND_AMOUNT_EXCEEDS_RETURN_VALUE");
-  }
 
   const vatRate = decimalAmount(policy.vatRatePercent ?? 0, { label: "VAT refund rate" });
   if (vatRate.greaterThan(100)) {
@@ -104,10 +99,14 @@ export const calculateAdjustedReturnRefund = ({
   const vatRefunded = approvedAmount.minus(
     approvedAmount.div(vatDivisor).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
   );
-  const customerReturnCharge = returnedValue
-    .plus(originalDeliveryFeeRefunded)
-    .minus(approvedAmount)
-    .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  const customerReturnCharge = Prisma.Decimal.max(
+    returnedValue.plus(originalDeliveryFeeRefunded).minus(approvedAmount),
+    0,
+  ).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  const overRefundAmount = Prisma.Decimal.max(
+    approvedAmount.minus(returnedValue.plus(originalDeliveryFeeRefunded)),
+    0,
+  ).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   const adjustmentReason = reasonText(reason);
 
   return {
@@ -116,6 +115,7 @@ export const calculateAdjustedReturnRefund = ({
     refundPolicySnapshot: {
       ...policy,
       customerReturnCharge: customerReturnCharge.toFixed(2),
+      overRefundAmount: overRefundAmount.toFixed(2),
       approvedRefundAmount: approvedAmount.toFixed(2),
       adminOverride: {
         previousApprovedRefundAmount: String(

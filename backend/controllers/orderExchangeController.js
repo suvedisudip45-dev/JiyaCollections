@@ -15,7 +15,6 @@ import {
   resolveUnknownExchangeSubmission,
   resolveCustomerExchangeException,
   submitApprovedExchange,
-  submitAdminApprovedExchange,
   submitDistributorApprovedExchange,
   verifyNcmExchangeReplacementItems,
 } from "../services/orderExchangeService.js";
@@ -85,11 +84,21 @@ export const distributorProcessExchangeRequest = async (req, res) => {
 };
 
 export const distributorSubmitNcmExchange = async (req, res) => {
-  return res.status(403).json({
-    success: false,
-    code: "NCM_EXCHANGE_ADMIN_CONTROL_REQUIRED",
-    message: "Only Admin may create NCM exchange waybills after confirming the exchanged product is ready.",
-  });
+  try {
+    const distributorId = req.distributorId || req.auth?.distributorId;
+    if (!distributorId) {
+      return res.status(403).json({ success: false, code: "DISTRIBUTOR_PROFILE_REQUIRED", message: "An approved distributor profile is required." });
+    }
+    const request = await submitDistributorApprovedExchange({
+      requestId: req.params.id,
+      distributorId,
+      actorId: req.auth?.accountId || req.auth?.userId,
+      packageDetails: req.body?.packageDetails,
+    });
+    return res.json({ success: true, request, ncmSubmission: "NCM_SUBMITTED" });
+  } catch (error) {
+    return sendError(res, error);
+  }
 };
 
 export const distributorSubmitExchangePaymentEvidence = async (req, res) => {
@@ -202,16 +211,11 @@ export const adminRetryExchangeSubmission = async (req, res) => {
 };
 
 export const adminCreateNcmExchangeWaybills = async (req, res) => {
-  try {
-    const request = await submitAdminApprovedExchange({
-      requestId: req.params.id,
-      actorId: req.auth?.accountId || req.auth?.userId,
-      readyConfirmed: req.body?.exchangedProductReady === true,
-    });
-    return res.json({ success: true, request, ncmSubmission: "NCM_CREATED" });
-  } catch (error) {
-    return sendError(res, error);
-  }
+  return res.status(403).json({
+    success: false,
+    code: "NCM_EXCHANGE_DISTRIBUTOR_CONTROL_REQUIRED",
+    message: "The assigned distributor must create NCM exchange waybills.",
+  });
 };
 
 export const adminReconcileExchange = async (req, res) => {

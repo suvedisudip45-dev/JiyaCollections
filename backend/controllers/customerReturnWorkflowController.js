@@ -172,6 +172,8 @@ export const adminRegisterCustomerReturnNcmWaybills = async (req, res) => {
       adminId: req.adminId,
       pickupOrderId: req.body.pickupOrderId,
       dropoffOrderId: req.body.dropoffOrderId,
+      pickupCodCharge: req.body.pickupCodCharge,
+      dropoffCodCharge: req.body.dropoffCodCharge,
       reason: req.body.reason,
     });
     return res.json({ success: true, returnRecord });

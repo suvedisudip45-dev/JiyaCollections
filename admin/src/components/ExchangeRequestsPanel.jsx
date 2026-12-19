@@ -836,19 +836,9 @@ const ExchangeRequestsPanel = ({ token }) => {
             {isNcmRoute && request.status === "APPROVED" && (
               <div className="space-y-2 rounded-md border border-blue-200 bg-blue-50 p-3">
                 <p className="text-xs text-blue-950">
-                  Create both NCM waybills only after the exchanged/replacement product is physically ready at the assigned hub.
+                  Exchange accepted. The assigned distributor must enter the replacement package details and create both NCM waybills.
                 </p>
-                <button
-                  disabled={busyId === request.id || !request.replacementStockReservedAt}
-                  onClick={() => {
-                    if (window.confirm("Confirm that the exchanged/replacement product is ready at the assigned hub. Create both NCM waybills now?")) {
-                      postAction(request.id, "create-ncm-waybills", { exchangedProductReady: true }, "NCM exchange return and replacement waybills created");
-                    }
-                  }}
-                  className="rounded-md bg-blue-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
-                >
-                  Exchanged product ready — create both waybills
-                </button>
+                <p className="text-[11px] font-semibold text-blue-900">Assigned distributor: {request.distributorName || request.distributorId || "Not assigned"}</p>
               </div>
             )}
 

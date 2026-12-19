@@ -1069,11 +1069,23 @@ export const registerCustomerReturnNcmWaybills = async ({
   adminId,
   pickupOrderId,
   dropoffOrderId,
+  pickupCodCharge,
+  dropoffCodCharge,
   reason,
 }) => {
   const pickupId = Number(pickupOrderId);
   const dropoffId = Number(dropoffOrderId);
   const registrationReason = String(reason || "").trim();
+  const recordedCod = (value, label) => {
+    if (value === undefined || value === null || String(value).trim() === "") return null;
+    const text = String(value).trim();
+    if (!/^\d{1,18}(?:\.\d{1,2})?$/.test(text)) {
+      throw fail(`${label} must be a non-negative amount with no more than two decimal places.`, "INVALID_NCM_RETURN_COD");
+    }
+    return new Prisma.Decimal(text).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  };
+  const recordedPickupCod = recordedCod(pickupCodCharge, "Pickup COD");
+  const recordedDropoffCod = recordedCod(dropoffCodCharge, "Drop-off COD");
   if (
     !returnId ||
     !Number.isSafeInteger(pickupId) ||
@@ -1150,7 +1162,13 @@ export const registerCustomerReturnNcmWaybills = async ({
         idempotencyKey: `RETURN:${returnId}:REGISTER_RETURN_WAYBILLS:${attemptNumber}`,
         attemptNumber,
         requestUrl: "/api/v1/order/status?id=<pickup-waybill> and /api/v1/order/status?id=<dropoff-waybill>",
-        requestJson: { pickupOrderId: pickupId, dropoffOrderId: dropoffId, reason: registrationReason },
+        requestJson: {
+          pickupOrderId: pickupId,
+          dropoffOrderId: dropoffId,
+          pickupCodCharge: recordedPickupCod?.toFixed(2) ?? null,
+          dropoffCodCharge: recordedDropoffCod?.toFixed(2) ?? null,
+          reason: registrationReason,
+        },
         result: "STARTED",
       },
     });
@@ -1198,10 +1216,10 @@ export const registerCustomerReturnNcmWaybills = async ({
       }
       const codCharge = new Prisma.Decimal(codText).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
       codCharges[role] = codCharge;
-      if (registration.current.refundPayer !== "NCM" && !codCharge.isZero()) {
-        throw Object.assign(new Error(`Set COD to zero on the NCM ${role} waybill ${expectedId} before registering the refund.`), {
-          code: "NCM_RETURN_WAYBILL_COD_MUST_BE_ZERO",
-        });
+      const recordedCodCharge = role === "pickup" ? recordedPickupCod : recordedDropoffCod;
+      codCharges[role] = recordedCodCharge ?? codCharge;
+      if (recordedCodCharge) {
+        codCharges[`${role}Label`] = codCharge;
       }
     }
     if (!Array.isArray(pickupResponse.data) || !Array.isArray(dropoffResponse.data)) {
@@ -1224,6 +1242,10 @@ export const registerCustomerReturnNcmWaybills = async ({
         source: "NCM_PORTAL_REFUND",
         pickupLabel,
         dropoffLabel,
+        pickupLabelCodCharge: codCharges.pickupLabel?.toFixed(2) ?? codCharges.pickup.toFixed(2),
+        dropoffLabelCodCharge: codCharges["drop-offLabel"]?.toFixed(2) ?? codCharges["drop-off"].toFixed(2),
+        recordedPickupCodCharge: codCharges.pickup.toFixed(2),
+        recordedDropoffCodCharge: codCharges["drop-off"].toFixed(2),
         customerRefundAmount: String(registration.current.approvedRefundAmount ?? registration.current.totalRefundAmount ?? 0),
         refundPayer: registration.current.refundPayer || "ADMIN",
         pickupStatusHistory: pickupResponse.data,
