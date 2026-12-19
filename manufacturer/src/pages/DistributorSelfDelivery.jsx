@@ -61,6 +61,27 @@ const getExchangeSettlementAmount = (request) => (
   Math.round(Number(request.customerExchangeCharge || 0) * 100)
 ) / 100;
 
+const isReturnProceeded = (request) => Boolean(
+  request?.ncmSubmissionAttemptedAt ||
+  request?.ncmReturnOrderId ||
+  request?.ncmReturnPickupOrderId ||
+  request?.ncmReturnDropoffOrderId ||
+  request?.returnPickupCompletedAt ||
+  request?.manufacturerReceivedAt ||
+  request?.distributorReceivedAt ||
+  request?.inspectedAt
+);
+
+const isExchangeProceeded = (request) => Boolean(
+  request?.ncmSubmissionAttemptedAt ||
+  request?.ncmReturnOrderId ||
+  request?.ncmReplacementOrderId ||
+  request?.returnPickupCompletedAt ||
+  request?.manufacturerReceivedAt ||
+  request?.replacementDeliveredAt ||
+  request?.inspectedAt
+);
+
 const formatNcmAttemptResult = (attempt) => {
   if (!attempt) return "No NCM submission recorded";
   return `Attempt ${attempt.attemptNumber} · ${attempt.result}${attempt.httpStatus ? ` · HTTP ${attempt.httpStatus}` : ""}`;
@@ -149,6 +170,8 @@ const DistributorSelfDelivery = () => {
   const [submittingExchange, setSubmittingExchange] = useState(false);
   const [ncmExchangePackageForms, setNcmExchangePackageForms] = useState({});
   const [submittingNcmExchangeId, setSubmittingNcmExchangeId] = useState(null);
+  const [expandedReturnId, setExpandedReturnId] = useState(null);
+  const [expandedExchangeId, setExpandedExchangeId] = useState(null);
   const [exchangePaymentToSubmit, setExchangePaymentToSubmit] = useState(null);
   const [exchangePaymentForm, setExchangePaymentForm] = useState({
     amount: "",
@@ -860,8 +883,50 @@ const DistributorSelfDelivery = () => {
               {customerReturnRequests.length + exchangeRequests.length} request(s)
             </span>
           </div>
-          <div className="grid gap-3 lg:grid-cols-2">
-            {customerReturnRequests.map((request) => (
+          <div className="space-y-5">
+            <div className="space-y-2">
+              <h3 className="text-sm font-bold text-rose-900">Customer returns</h3>
+              <div className="overflow-x-auto rounded-xl border border-rose-200">
+                <table className="w-full min-w-[760px] text-left text-[11px]">
+                  <thead className="bg-rose-50 text-rose-950">
+                    <tr>
+                      <th className="px-3 py-2">Request</th>
+                      <th className="px-3 py-2">Order</th>
+                      <th className="px-3 py-2">Customer</th>
+                      <th className="px-3 py-2">Route</th>
+                      <th className="px-3 py-2">Status</th>
+                      <th className="px-3 py-2">Progress</th>
+                      <th className="px-3 py-2">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-rose-100 bg-white">
+                    {customerReturnRequests.map((request) => {
+                      const proceeded = isReturnProceeded(request);
+                      return (
+                        <tr key={request.id}>
+                          <td className="px-3 py-2 font-semibold">RMA-{String(request.id).slice(0, 8).toUpperCase()}</td>
+                          <td className="px-3 py-2">#{String(request.orderId || "").slice(0, 8).toUpperCase()}</td>
+                          <td className="px-3 py-2">{request.customerName || "Customer"}</td>
+                          <td className="px-3 py-2">{request.deliveryRoute || "—"}</td>
+                          <td className="px-3 py-2">{request.lifecycleStatus || "—"}</td>
+                          <td className="px-3 py-2">
+                            <span className={`rounded-full px-2 py-1 font-bold ${proceeded ? "bg-slate-100 text-slate-700" : "bg-emerald-100 text-emerald-800"}`}>
+                              {proceeded ? "Already proceeded" : "New"}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2">
+                            <button type="button" onClick={() => setExpandedReturnId(expandedReturnId === request.id ? null : request.id)} className="rounded border border-rose-300 px-2 py-1 font-bold text-rose-800">
+                              {expandedReturnId === request.id ? "Hide details" : "View details"}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            {customerReturnRequests.map((request) => expandedReturnId === request.id ? (
               <article key={request.id} className="rounded-xl border border-rose-200 bg-rose-50/40 p-3">
                 <div className="flex items-start justify-between gap-3">
                   <div>
@@ -1118,7 +1183,49 @@ const DistributorSelfDelivery = () => {
                   </div>
                 )}
               </article>
-            ))}
+            ) : null)}
+            <div className="space-y-2">
+              <h3 className="text-sm font-bold text-indigo-900">Customer exchanges</h3>
+              <div className="overflow-x-auto rounded-xl border border-indigo-200">
+                <table className="w-full min-w-[760px] text-left text-[11px]">
+                  <thead className="bg-indigo-50 text-indigo-950">
+                    <tr>
+                      <th className="px-3 py-2">Request</th>
+                      <th className="px-3 py-2">Order</th>
+                      <th className="px-3 py-2">Customer</th>
+                      <th className="px-3 py-2">Route</th>
+                      <th className="px-3 py-2">Status</th>
+                      <th className="px-3 py-2">Progress</th>
+                      <th className="px-3 py-2">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-indigo-100 bg-white">
+                    {exchangeRequests.map((request) => {
+                      const proceeded = isExchangeProceeded(request);
+                      return (
+                        <tr key={request.id}>
+                          <td className="px-3 py-2 font-semibold">EX-{String(request.id).slice(0, 8).toUpperCase()}</td>
+                          <td className="px-3 py-2">#{String(request.orderId || "").slice(0, 8).toUpperCase()}</td>
+                          <td className="px-3 py-2">{request.customerName || "Customer"}</td>
+                          <td className="px-3 py-2">{request.deliveryRoute || "—"}</td>
+                          <td className="px-3 py-2">{request.status || "—"}</td>
+                          <td className="px-3 py-2">
+                            <span className={`rounded-full px-2 py-1 font-bold ${proceeded ? "bg-slate-100 text-slate-700" : "bg-emerald-100 text-emerald-800"}`}>
+                              {proceeded ? "Already proceeded" : "New"}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2">
+                            <button type="button" onClick={() => setExpandedExchangeId(expandedExchangeId === request.id ? null : request.id)} className="rounded border border-indigo-300 px-2 py-1 font-bold text-indigo-800">
+                              {expandedExchangeId === request.id ? "Hide details" : "View details"}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
             {exchangeRequests.map((request) => {
               const difference = Number(request.priceDifference || 0);
               const exchangeCharge = Number(request.customerExchangeCharge || 0);
@@ -1159,6 +1266,7 @@ const DistributorSelfDelivery = () => {
               const canInspectReturn = request.deliveryRoute === "NCM"
                 ? Boolean(request.manufacturerReceivedAt && !request.inspectedAt)
                 : !isNcmExchange && !request.inspectedAt;
+              if (expandedExchangeId !== request.id) return null;
               return (
               <article key={request.id} className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3">
                 <p className="text-xs font-bold text-[#171717]">Exchange · Order #{String(request.orderId || "").slice(0, 8).toUpperCase()}</p>
