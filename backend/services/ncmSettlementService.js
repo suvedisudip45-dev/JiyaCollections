@@ -69,7 +69,13 @@ const getReturnNcmOrderIds = async (client, orderIds) => {
       ncmReturnOrderId: { not: null },
       requestKey: { not: null },
     },
-    select: { id: true, orderId: true, ncmReturnOrderId: true },
+    select: {
+      id: true,
+      orderId: true,
+      ncmReturnOrderId: true,
+      ncmDeliveryCharge: true,
+      logisticsSettlementAmount: true,
+    },
   });
   return new Map(returns.map((record) => [record.orderId, record]));
 };
@@ -330,13 +336,13 @@ export const listNcmSettlementCandidates = async ({
     where: {
       state: "DELIVERED",
       ncmOrderId: { not: null },
-      ncmPaymentStatus: "COMPLETED",
       deliveredAt: { gte: range.start, lt: range.endExclusive },
     },
     select: {
       id: true,
       orderId: true,
       ncmOrderId: true,
+      ncmPaymentStatus: true,
       deliveredAt: true,
     },
     orderBy: [{ deliveredAt: "desc" }, { id: "desc" }],
@@ -356,7 +362,6 @@ export const listNcmSettlementCandidates = async ({
         priceDifferenceSettlement: "NCM_COD_COLLECTION",
         priceDifferenceCodAmount: { gt: 0 },
         replacementStatus: "DELIVERED",
-        ncmPaymentStatus: "COMPLETED",
         replacementDeliveredAt: { gte: range.start, lt: range.endExclusive },
         ncmReplacementOrderId: { not: null },
         ncmSettlementBatchItems: { none: { batch: { status: { not: "REVERSED" } } } },
@@ -369,6 +374,8 @@ export const listNcmSettlementCandidates = async ({
         ncmPaymentStatus: true,
         replacementDeliveredAt: true,
         priceDifferenceCodAmount: true,
+        priceDifference: true,
+        customerExchangeCharge: true,
       },
     }),
     getReturnNcmOrderIds(client, deliveries.map(({ orderId }) => orderId)),
@@ -406,9 +413,12 @@ export const listNcmSettlementCandidates = async ({
     const returnRecord = returnRecordsByOrderId.get(delivery.orderId);
     const cod = quantizeNprAmount(getSettlementCod(settlement));
     const fee = quantizeNprAmount(getSettlementFee(settlement));
+    const paymentEligible = delivery.ncmPaymentStatus === undefined
+      ? true
+      : String(delivery.ncmPaymentStatus || "").toUpperCase() === "COMPLETED";
     return [{
       id: settlement.id,
-      candidateType: "DELIVERY_COD",
+      candidateType: paymentEligible ? "DELIVERY_COD" : "DELIVERY_COD_PENDING_PAYMENT",
       deliveryOrderId: delivery.id,
       orderId: delivery.orderId,
       returnRequestId: returnRecord?.id || null,
@@ -420,6 +430,9 @@ export const listNcmSettlementCandidates = async ({
       codAmount: cod.toFixed(2),
       carrierFee: fee.toFixed(2),
       calculatedNetDeposit: quantizeNprAmount(subtractDecimals(cod, fee)).toFixed(2),
+      eligible: paymentEligible,
+      ncmPaymentStatus: delivery.ncmPaymentStatus === undefined ? "COMPLETED" : (delivery.ncmPaymentStatus || "NOT_REPORTED"),
+      returnCarrierCharge: returnRecord?.ncmDeliveryCharge == null ? null : quantizeNprAmount(accountingDecimal(String(returnRecord.ncmDeliveryCharge))).toFixed(2),
     }];
   });
   for (const shipment of stockShipments) {
@@ -460,6 +473,9 @@ export const listNcmSettlementCandidates = async ({
   const exchangeDocumentsBySource = new Map(exchangeDocuments.map((document) => [document.sourceId, document]));
   for (const exchange of exchangeRequests) {
     const codAmount = quantizeNprAmount(accountingDecimal(String(exchange.priceDifferenceCodAmount)));
+    const paymentEligible = exchange.ncmPaymentStatus === undefined
+      ? true
+      : String(exchange.ncmPaymentStatus || "").toUpperCase() === "COMPLETED";
     const document = exchangeDocumentsBySource.get(`EXCHANGE-${exchange.id}`);
     if (
       !document ||
@@ -470,7 +486,7 @@ export const listNcmSettlementCandidates = async ({
     ) continue;
     candidates.push({
       id: `${EXCHANGE_CANDIDATE_PREFIX}${exchange.id}`,
-      candidateType: "EXCHANGE_COD",
+      candidateType: paymentEligible ? "EXCHANGE_COD" : "EXCHANGE_COD_PENDING_PAYMENT",
       deliveryOrderId: null,
       orderId: exchange.orderId,
       exchangeRequestId: exchange.id,
@@ -483,6 +499,10 @@ export const listNcmSettlementCandidates = async ({
       codAmount: codAmount.toFixed(2),
       carrierFee: "0.00",
       calculatedNetDeposit: codAmount.toFixed(2),
+      eligible: paymentEligible,
+      ncmPaymentStatus: exchange.ncmPaymentStatus === undefined ? "COMPLETED" : (exchange.ncmPaymentStatus || "NOT_REPORTED"),
+      priceDifference: quantizeNprAmount(accountingDecimal(String(exchange.priceDifference || 0))).toFixed(2),
+      exchangeCharge: quantizeNprAmount(accountingDecimal(String(exchange.customerExchangeCharge || 0))).toFixed(2),
     });
   }
   candidates.sort((left, right) =>

@@ -60,6 +60,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
   const [inspections, setInspections] = useState({});
   const [resolutions, setResolutions] = useState({});
   const [ncmWaybills, setNcmWaybills] = useState({});
+  const [ncmCodEdits, setNcmCodEdits] = useState({});
   const [refundAdjustmentForms, setRefundAdjustmentForms] = useState({});
   const [page, setPage] = useState(1);
   const [pagination, setPagination] = useState({ page: 1, limit: PAGE_SIZE, total: 0, totalPages: 0 });
@@ -178,7 +179,18 @@ const CustomerReturnRequestsPanel = ({ token }) => {
         };
         const latestNcmAttempt = (record.ncmAttempts || []).slice(-1)[0];
         const requiresReturnWaybillId = latestNcmAttempt?.operation === "CREATE_RETURN_ORDER";
-        const ncmWaybillForm = ncmWaybills[record.id] || { pickupOrderId: "", dropoffOrderId: "", reason: "" };
+        const ncmWaybillForm = ncmWaybills[record.id] || {
+          pickupOrderId: "",
+          dropoffOrderId: "",
+          reason: "",
+          pickupCodCharge: "",
+          dropoffCodCharge: "",
+        };
+        const ncmCodEdit = ncmCodEdits[record.id] || {
+          pickupCodCharge: record.ncmReturnPickupCodCharge == null ? "" : String(record.ncmReturnPickupCodCharge),
+          dropoffCodCharge: record.ncmReturnDropoffCodCharge == null ? "" : String(record.ncmReturnDropoffCodCharge),
+          reason: "",
+        };
         const isNcmRoute = record.deliveryRoute === "NCM";
         const isDistributorRoute = record.deliveryRoute === "DISTRIBUTOR";
         const selectedRefundPayer = refundPayers[record.id] || "ADMIN";
@@ -257,7 +269,11 @@ const CustomerReturnRequestsPanel = ({ token }) => {
               <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Requested by {readable(requestedBy)}</p>
             <div className={`rounded-md border p-3 text-xs ${isNcmRoute ? "border-blue-200 bg-blue-50 text-blue-950" : isDistributorRoute ? "border-violet-200 bg-violet-50 text-violet-950" : "border-amber-200 bg-amber-50 text-amber-950"}`}>
               <p className="font-bold">
-                {isNcmRoute ? "NCM handles this return" : isDistributorRoute ? "Assigned distributor handles this return" : "Delivery route needs verification"}
+                {isNcmRoute
+                  ? record.refundPayer === "NCM"
+                    ? "NCM refund settlement"
+                    : "Admin refund settlement"
+                  : isDistributorRoute ? "Assigned distributor handles this return" : "Delivery route needs verification"}
               </p>
               <p className="mt-1">
                 {isNcmRoute
@@ -523,6 +539,41 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                 </div>
               </div>
             )}
+            {isNcmRoute && record.ncmReturnPickupOrderId && record.refundPayer !== "NCM" && (
+              <div className="grid gap-2 rounded-md border border-slate-300 bg-slate-50 p-3 sm:grid-cols-[1fr_1fr_2fr_auto]">
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={ncmCodEdit.pickupCodCharge}
+                  onChange={(event) => setNcmCodEdits({ ...ncmCodEdits, [record.id]: { ...ncmCodEdit, pickupCodCharge: event.target.value } })}
+                  className="rounded-md border border-slate-300 px-3 py-2 text-xs"
+                  placeholder="Recorded pickup COD"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={ncmCodEdit.dropoffCodCharge}
+                  onChange={(event) => setNcmCodEdits({ ...ncmCodEdits, [record.id]: { ...ncmCodEdit, dropoffCodCharge: event.target.value } })}
+                  className="rounded-md border border-slate-300 px-3 py-2 text-xs"
+                  placeholder="Recorded drop-off COD"
+                />
+                <input
+                  value={ncmCodEdit.reason}
+                  onChange={(event) => setNcmCodEdits({ ...ncmCodEdits, [record.id]: { ...ncmCodEdit, reason: event.target.value } })}
+                  className="rounded-md border border-slate-300 px-3 py-2 text-xs"
+                  placeholder="Reason for recorded COD update"
+                />
+                <button
+                  disabled={busyId === record.id || ncmCodEdit.reason.trim().length < 5}
+                  onClick={() => postAction(record.id, "ncm-cod", ncmCodEdit, "Recorded NCM COD values updated")}
+                  className="rounded-md bg-slate-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+                >
+                  Update recorded COD
+                </button>
+              </div>
+            )}
             {isNcmRoute && ["APPROVED_BY_ADMIN", "NCM_REJECTED"].includes(record.lifecycleStatus) && !record.ncmReturnOrderId && (
               <div className="space-y-2 rounded-md border border-blue-200 bg-blue-50 p-3">
                 <p className="text-xs font-bold text-blue-950">Register the existing NCM refund waybills</p>
@@ -572,7 +623,14 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                   />
                 </div>
                 <button
-                  disabled={busyId === record.id || !/^\d+$/.test(ncmWaybillForm.pickupOrderId) || !/^\d+$/.test(ncmWaybillForm.dropoffOrderId) || ncmWaybillForm.reason.trim().length < 5}
+                  disabled={
+                    busyId === record.id ||
+                    !/^\d+$/.test(ncmWaybillForm.pickupOrderId) ||
+                    !/^\d+$/.test(ncmWaybillForm.dropoffOrderId) ||
+                    ncmWaybillForm.reason.trim().length < 5 ||
+                    !/^\d{1,18}(?:\.\d{1,2})?$/.test(String(ncmWaybillForm.pickupCodCharge ?? "").trim()) ||
+                    !/^\d{1,18}(?:\.\d{1,2})?$/.test(String(ncmWaybillForm.dropoffCodCharge ?? "").trim())
+                  }
                   onClick={() => postAction(record.id, "ncm-waybills", ncmWaybillForm, "NCM refund waybills verified and registered")}
                   className="px-3 py-2 rounded-md bg-blue-800 text-white text-xs font-bold disabled:opacity-50"
                 >

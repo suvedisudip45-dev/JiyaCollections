@@ -322,7 +322,7 @@ test("NCM settlement candidates are date-filtered and paginated for manual selec
   });
 
   assert.equal(deliveryFilter.state, "DELIVERED");
-  assert.equal(deliveryFilter.ncmPaymentStatus, "COMPLETED");
+  assert.equal(deliveryFilter.ncmPaymentStatus, undefined);
   assert.ok(deliveryFilter.deliveredAt.gte instanceof Date);
   assert.ok(deliveryFilter.deliveredAt.lt instanceof Date);
   assert.deepEqual(result.candidates.map(({ id }) => id), ["settlement-b"]);

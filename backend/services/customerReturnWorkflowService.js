@@ -1104,6 +1104,9 @@ export const registerCustomerReturnNcmWaybills = async ({
     if (current.deliveryRoute !== "NCM" || !["APPROVED_BY_ADMIN", "NCM_REJECTED"].includes(current.lifecycleStatus)) {
       throw fail("Register NCM refund waybills only for an approved NCM return awaiting carrier IDs.", "RETURN_NCM_WAYBILLS_NOT_REGISTERABLE", 409);
     }
+    if (current.refundPayer !== "NCM" && (!recordedPickupCod || !recordedDropoffCod)) {
+      throw fail("Admin-funded returns require explicit recorded COD values for both waybills; enter 0 when COD is zero.", "NCM_ADMIN_COD_REQUIRED");
+    }
     const previousStatus = current.lifecycleStatus;
     const originalId = Number(current.originalNcmOrderId);
     if (!Number.isSafeInteger(originalId) || originalId <= 0 || [pickupId, dropoffId].includes(originalId)) {
@@ -1794,6 +1797,38 @@ export const decideCustomerReturnRequest = async ({
         },
         idempotencyKey: `RETURN:${returnId}:${approvedStatus}`,
       });
+      if (selectedRefundPayer !== "NCM" && refundPolicy.approvedRefundAmount.greaterThan(0)) {
+        const existingPayable = await tx.accountPayable.findFirst({
+          where: { referenceType: "CUSTOMER_REFUND", referenceId: returnId },
+          select: { id: true },
+        });
+        if (existingPayable) {
+          await tx.accountPayable.update({
+            where: { id: existingPayable.id },
+            data: {
+              totalAmount: refundPolicy.approvedRefundAmount,
+              remainingBalance: refundPolicy.approvedRefundAmount,
+              status: "UNPAID",
+            },
+          });
+        } else {
+          await tx.accountPayable.create({
+            data: {
+              title: `Customer Refund: RMA #${returnId.slice(0, 8)} (${current.customerName || "Customer"})`,
+              payeeName: current.customerName || "Customer",
+              category: "OPERATING_EXPENSE",
+              referenceType: "CUSTOMER_REFUND",
+              referenceId: returnId,
+              totalAmount: refundPolicy.approvedRefundAmount,
+              paidAmount: 0,
+              remainingBalance: refundPolicy.approvedRefundAmount,
+              status: "UNPAID",
+              priority: "HIGH",
+              notes: "Admin-approved customer refund. Settle this payable to pay the customer.",
+            },
+          });
+        }
+      }
       await recordSystemAudit(actorContext, {
         action: "CUSTOMER_RETURN_APPROVED",
         entityType: "CustomerReturn",
@@ -2465,6 +2500,73 @@ export const reconcileCustomerReturnNcmStatus = async ({ returnId, adminId = nul
       502,
     );
   }
+  const labelResponses = await Promise.allSettled(
+    waybills.map(async (waybill) => ({
+      ...waybill,
+      response: await getOrderLabel(waybill.ncmOrderId),
+    })),
+  );
+  const codByLeg = {};
+  for (const labelResult of labelResponses) {
+    if (labelResult.status !== "fulfilled") continue;
+    const { leg, ncmOrderId: waybillId, response } = labelResult.value;
+    const label = response?.data?.data || response?.data;
+    const codText = typeof label?.cod_charge === "number"
+      ? String(label.cod_charge)
+      : String(label?.cod_charge ?? "").trim();
+    if (/^\d{1,18}(?:\.\d{1,2})?$/.test(codText)) {
+      codByLeg[leg] = new Prisma.Decimal(codText).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    }
+  }
+  await prisma.$transaction(async (tx) => {
+    const latest = await tx.customerReturn.findUnique({ where: { id: returnId } });
+    if (!latest) return;
+    const codPatch = {};
+    if (latest.ncmReturnPickupCodCharge == null && codByLeg.PICKUP) {
+      codPatch.ncmReturnPickupCodCharge = codByLeg.PICKUP;
+    }
+    if (latest.ncmReturnDropoffCodCharge == null && codByLeg.RETURN) {
+      codPatch.ncmReturnDropoffCodCharge = codByLeg.RETURN;
+    }
+    if (Object.keys(codPatch).length) {
+      await tx.customerReturn.update({ where: { id: returnId }, data: codPatch });
+    }
+    if (latest.refundPayer !== "NCM") {
+      const refundAmount = new Prisma.Decimal(String(latest.approvedRefundAmount ?? latest.totalRefundAmount ?? 0))
+        .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      if (refundAmount.greaterThan(0)) {
+        const payable = await tx.accountPayable.findFirst({
+          where: { referenceType: "CUSTOMER_REFUND", referenceId: returnId },
+          select: { id: true, status: true, paidAmount: true, remainingBalance: true },
+        });
+        if (!payable) {
+          await tx.accountPayable.create({
+            data: {
+              title: `Customer Refund: RMA #${returnId.slice(0, 8)} (${latest.customerName || "Customer"})`,
+              payeeName: latest.customerName || "Customer",
+              category: "OPERATING_EXPENSE",
+              referenceType: "CUSTOMER_REFUND",
+              referenceId: returnId,
+              totalAmount: refundAmount,
+              paidAmount: 0,
+              remainingBalance: refundAmount,
+              status: "UNPAID",
+              priority: "HIGH",
+              notes: "Admin-approved customer refund reconciled. Settle this payable to pay the customer.",
+            },
+          });
+        } else if (
+          String(payable.status).toUpperCase() === "UNPAID" &&
+          new Prisma.Decimal(String(payable.paidAmount || 0)).isZero()
+        ) {
+          await tx.accountPayable.update({
+            where: { id: payable.id },
+            data: { totalAmount: refundAmount, remainingBalance: refundAmount },
+          });
+        }
+      }
+    }
+  }, { isolationLevel: "Serializable" });
   if (responses.some(({ response }) => !Array.isArray(response.data))) {
     throw fail("NCM returned an invalid status-history response for one or more return waybills.", "NCM_RETURN_STATUS_INVALID", 502);
   }
@@ -2514,6 +2616,56 @@ export const reconcileCustomerReturnNcmStatus = async ({ returnId, adminId = nul
       ? `Reconciled ${processedStatusCount} of ${statusHistory.length} NCM status entries; ${skippedStatusCount} were missing usable status/timestamp data or were no longer applicable.`
       : `Reconciled ${processedStatusCount} NCM status entries.`,
   };
+};
+
+export const updateCustomerReturnRecordedNcmCod = async ({
+  returnId,
+  pickupCodCharge,
+  dropoffCodCharge,
+  adminId,
+  reason,
+}) => {
+  const parseCod = (value, label) => {
+    const text = String(value ?? "").trim();
+    if (!/^\d{1,18}(?:\.\d{1,2})?$/.test(text)) {
+      throw fail(`${label} must be a non-negative amount with no more than two decimal places.`, "INVALID_NCM_RETURN_COD");
+    }
+    return new Prisma.Decimal(text).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  };
+  if (String(reason || "").trim().length < 5) {
+    throw fail("Enter a reason for updating the recorded COD values.", "ADJUSTMENT_REASON_REQUIRED");
+  }
+  const pickup = parseCod(pickupCodCharge, "Pickup COD");
+  const dropoff = parseCod(dropoffCodCharge, "Drop-off COD");
+  return prisma.$transaction(async (tx) => {
+    const current = await tx.customerReturn.findUnique({ where: { id: returnId } });
+    if (!current || current.deliveryRoute !== "NCM") throw fail("NCM return not found.", "RETURN_NOT_FOUND", 404);
+    if (current.refundPayer === "NCM") throw fail("NCM-funded COD is carrier settlement data and cannot be changed as an Admin refund override.", "NCM_RETURN_COD_READ_ONLY");
+    const updated = await tx.customerReturn.update({
+      where: { id: returnId },
+      data: {
+        ncmReturnPickupCodCharge: pickup,
+        ncmReturnDropoffCodCharge: dropoff,
+      },
+    });
+    await addReturnEvent(tx, {
+      returnId,
+      eventType: "NCM_RETURN_RECORDED_COD_UPDATED",
+      fromStatus: current.lifecycleStatus,
+      toStatus: current.lifecycleStatus,
+      actorId: adminId,
+      actorRole: "ADMIN",
+      reason: String(reason).trim(),
+      metadata: {
+        previousPickupCodCharge: current.ncmReturnPickupCodCharge == null ? null : String(current.ncmReturnPickupCodCharge),
+        previousDropoffCodCharge: current.ncmReturnDropoffCodCharge == null ? null : String(current.ncmReturnDropoffCodCharge),
+        pickupCodCharge: pickup.toFixed(2),
+        dropoffCodCharge: dropoff.toFixed(2),
+      },
+      idempotencyKey: `RETURN:${returnId}:RECORDED_COD:${pickup.toFixed(2)}:${dropoff.toFixed(2)}:${Date.now()}`,
+    });
+    return updated;
+  }, { isolationLevel: "Serializable" });
 };
 
 export const resolveCustomerReturnException = async ({
