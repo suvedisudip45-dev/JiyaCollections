@@ -3,6 +3,7 @@ import test from "node:test";
 import { classifySparrowError, createSparrowSmsProvider } from "../notifications/providers/sparrowSmsProvider.js";
 import { createSmtpEmailProvider } from "../notifications/providers/smtpEmailProvider.js";
 import { createEmailJsEmailProvider } from "../notifications/providers/emailJsEmailProvider.js";
+import { createBrevoEmailProvider } from "../notifications/providers/brevoEmailProvider.js";
 
 const smsConfig = {
   enabled: true,
@@ -71,6 +72,43 @@ test("Sparrow provider errors classify permanent recipient and credit failures",
   assert.equal(classifySparrowError(1013).category, "INSUFFICIENT_CREDIT");
   assert.equal(classifySparrowError(1013).retryable, false);
   assert.equal(classifySparrowError(null, 503).retryable, true);
+});
+
+test("Brevo adapter sends the API-key authenticated transactional email", async () => {
+  let request;
+  const provider = createBrevoEmailProvider({
+    config: {
+      enabled: true,
+      brevoApiKey: "test-api-key",
+      brevoSenderEmail: "verified@example.test",
+      brevoSenderName: "Jiya Collections",
+    },
+    fetchImpl: async (url, options) => {
+      request = { url: String(url), options };
+      return new Response(JSON.stringify({ messageId: "<provider-id@example.test>" }), {
+        status: 201,
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+  });
+
+  const result = await provider.send({
+    to: "customer@example.test",
+    subject: "Verification code",
+    text: "Your code is 123456.",
+  });
+
+  assert.equal(request.url, "https://api.brevo.com/v3/smtp/email");
+  assert.equal(request.options.headers["api-key"], "test-api-key");
+  assert.deepEqual(JSON.parse(request.options.body), {
+    sender: { email: "verified@example.test", name: "Jiya Collections" },
+    to: [{ email: "customer@example.test" }],
+    subject: "Verification code",
+    textContent: "Your code is 123456.",
+  });
+  assert.equal(result.provider, "BREVO");
+  assert.equal(result.status, "ACCEPTED");
+  assert.equal(result.providerMessageId, "<provider-id@example.test>");
 });
 
 test("SMTP adapter records acceptance, not delivery, and configures STARTTLS", async () => {

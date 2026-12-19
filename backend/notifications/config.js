@@ -24,8 +24,8 @@ export const loadNotificationConfig = (env = process.env) => {
   const smsEnabled = enabled && parseBoolean("SMS_ENABLED", env.SMS_ENABLED);
   const emailEnabled = enabled && parseBoolean("EMAIL_ENABLED", env.EMAIL_ENABLED);
   const emailProvider = String(env.EMAIL_PROVIDER || "SMTP").trim().toUpperCase();
-  if (!["SMTP", "EMAILJS"].includes(emailProvider)) {
-    throw new Error("EMAIL_PROVIDER must be SMTP or EMAILJS.");
+  if (!["SMTP", "EMAILJS", "BREVO"].includes(emailProvider)) {
+    throw new Error("EMAIL_PROVIDER must be SMTP, EMAILJS, or BREVO.");
   }
   const rabbitEnabled = enabled;
   const gmailUser = env.GMAIL_USER || "";
@@ -70,6 +70,9 @@ export const loadNotificationConfig = (env = process.env) => {
       templateId: env.EMAILJS_TEMPLATE_ID || "",
       publicKey: env.EMAILJS_PUBLIC_KEY || "",
       privateKey: env.EMAILJS_PRIVATE_KEY || "",
+      brevoApiKey: env.BREVO_API_KEY || "",
+      brevoSenderEmail: env.BREVO_SENDER_EMAIL || "",
+      brevoSenderName: env.BREVO_SENDER_NAME || "",
     },
     retry: {
       maxAttempts: parsePositiveInteger("NOTIFICATION_MAX_ATTEMPTS", env.NOTIFICATION_MAX_ATTEMPTS, 5, 20),
@@ -121,6 +124,11 @@ export const loadNotificationConfig = (env = process.env) => {
         ["EMAILJS_SERVICE_ID", config.email.serviceId],
         ["EMAILJS_TEMPLATE_ID", config.email.templateId],
         ["EMAILJS_PUBLIC_KEY", config.email.publicKey],
+      ]);
+    } else if (emailProvider === "BREVO") {
+      requireValues([
+        ["BREVO_API_KEY", config.email.brevoApiKey],
+        ["BREVO_SENDER_EMAIL", config.email.brevoSenderEmail],
       ]);
     } else {
       requireValues([
