@@ -266,7 +266,7 @@ test("manual NCM return registration verifies both zero-COD waybills without cre
   ]);
 });
 
-test("manual NCM return registration rejects a waybill with nonzero COD", async (t) => {
+test("manual Admin NCM return registration accepts portal-confirmed nonzero COD", async (t) => {
   const state = createTransaction({
     id: "return-nonzero-cod",
     orderId: "order-nonzero-cod",
@@ -289,7 +289,7 @@ test("manual NCM return registration rejects a waybill with nonzero COD", async 
     const parsedUrl = new URL(String(url));
     const labelMatch = parsedUrl.pathname.match(/\/label\/(\d+)$/);
     const payload = labelMatch
-      ? { orderid: Number(labelMatch[1]), cod_charge: labelMatch[1] === "2001" ? "-10" : "0" }
+      ? { orderid: Number(labelMatch[1]), cod_charge: labelMatch[1] === "2001" ? "25" : "0" }
       : [];
     return new Response(JSON.stringify(payload), {
       status: 200,
@@ -309,15 +309,15 @@ test("manual NCM return registration rejects a waybill with nonzero COD", async 
     else process.env.NCM_API_BASE_URL = originalBaseUrl;
   });
 
-  await assert.rejects(registerCustomerReturnNcmWaybills({
+  const result = await registerCustomerReturnNcmWaybills({
     returnId: "return-nonzero-cod",
     adminId: "admin-123",
     pickupOrderId: 2001,
     dropoffOrderId: 2002,
     reason: "Refund pair verified in the NCM portal",
-  }), /Set COD to zero/);
-  assert.equal(state.current.lifecycleStatus, "APPROVED_BY_ADMIN");
-  assert.equal(state.stockTransferCreates.length, 0);
+  });
+  assert.equal(String(result.ncmReturnPickupCodCharge), "25.00");
+  assert.equal(state.stockTransferCreates.length, 1);
 });
 
 test("NCM-funded registration stores the NCM COD pair independently from the customer refund", async (t) => {

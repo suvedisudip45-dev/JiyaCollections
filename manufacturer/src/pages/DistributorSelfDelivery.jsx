@@ -1134,7 +1134,10 @@ const DistributorSelfDelivery = () => {
                 Number(event.amount) === Math.abs(settlementAmount),
               );
               const hasExchangeWaybills = Boolean(request.ncmReturnOrderId || request.ncmReplacementOrderId);
-              const canSubmitNcmBooking = false;
+              const canSubmitNcmBooking = request.deliveryRoute === "NCM"
+                && ["APPROVED", "NCM_REJECTED", "NCM_MANUAL_REQUIRED"].includes(request.status)
+                && !request.ncmReturnOrderId
+                && !request.ncmReplacementOrderId;
               const latestNcmAttempt = request.ncmAttempts?.[0];
               const ncmStatusEvents = (request.events || []).filter((event) =>
                 event.eventType.startsWith("NCM_") ||

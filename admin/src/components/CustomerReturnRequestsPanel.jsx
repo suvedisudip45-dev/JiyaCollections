@@ -229,7 +229,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
           !["REFUND_PENDING", "REFUNDED", "COMPLETED", "REJECTED_BY_ADMIN", "CLOSED_UNFULFILLED", "DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW"].includes(record.lifecycleStatus);
         const refundAdjustmentAmountValid =
           /^\d{1,18}(?:\.\d{1,2})?$/.test(String(refundAdjustment.amount).trim()) &&
-          Number(refundAdjustment.amount) <= Number(record.totalRefundAmount || 0);
+          Number(refundAdjustment.amount) >= 0;
         return (
           <details key={record.id} className="group rounded-lg border border-slate-200 bg-white">
             <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 p-4 [&::-webkit-details-marker]:hidden">
@@ -263,7 +263,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                 {isNcmRoute
                   ? isNcmRefund
                     ? "NCM is selected to pay the customer refund. Register the NCM refund pair; its COD values are recorded separately and may differ from the actual customer refund amount entered in this system."
-                    : "Admin is selected to pay the customer refund. Create the return pair in the NCM portal with COD set to zero on both waybills; Admin then settles the approved refund through the system."
+                    : "Admin is selected to pay the customer refund. Register the NCM return pair with portal-confirmed COD values (including zero); Admin settles the approved refund independently through the system."
                   : isDistributorRoute
                     ? `Approval assigns the return to distributor ${record.distributorId || "(profile unavailable)"} for customer pickup, receipt, QA, and inventory/refund processing.`
                     : "The original delivery route is not recorded on this request. Verify the delivered order route before approving."}
@@ -384,15 +384,14 @@ const CustomerReturnRequestsPanel = ({ token }) => {
               <div className="space-y-2 rounded-md border border-blue-200 bg-blue-50 p-3">
                 <p className="text-xs font-bold text-blue-950">Adjust approved customer refund</p>
                 <p className="text-[11px] text-blue-900">
-                  Maximum {money(record.totalRefundAmount)}. This sets the actual amount to the customer. {isNcmRefund
+                  Enter the exact actual amount to settle. This is not limited to a system-generated estimate. {isNcmRefund
                     ? "NCM COD remains as recorded on the labels; any difference is shown for reconciliation."
-                    : "For Admin settlement, both NCM waybills must remain at zero COD."}
+                    : "The Admin settlement amount is recorded independently of waybill COD values."}
                 </p>
                 <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto]">
                   <input
                     type="number"
                     min="0"
-                    max={record.totalRefundAmount}
                     step="0.01"
                     value={refundAdjustment.amount}
                     onChange={(event) => setRefundAdjustmentForms({
@@ -530,7 +529,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                 <p className="text-[11px] text-blue-900">
                   {isNcmRefund
                     ? "Register the pickup and drop-off IDs created by NCM's refund flow. The backend records both label COD values; the approved refund amount is the actual amount to the customer and may differ. Successful pickup status is required before Admin can complete the NCM refund."
-                    : "Set COD to zero on both NCM waybills. The backend verifies both labels and statuses; Admin pays the approved refund separately."}
+                    : "Enter each NCM portal-confirmed COD value (0 is allowed). The backend records label COD values and statuses; Admin pays the approved refund separately."}
                 </p>
                 <div className="grid gap-2 sm:grid-cols-2">
                   <input
@@ -552,6 +551,24 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                     onChange={(event) => setNcmWaybills({ ...ncmWaybills, [record.id]: { ...ncmWaybillForm, reason: event.target.value } })}
                     className="min-w-0 border border-blue-300 rounded-md px-3 py-2 text-xs sm:col-span-2"
                     placeholder="NCM portal verification note (required)"
+                  />
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={ncmWaybillForm.pickupCodCharge ?? ""}
+                    onChange={(event) => setNcmWaybills({ ...ncmWaybills, [record.id]: { ...ncmWaybillForm, pickupCodCharge: event.target.value } })}
+                    className="min-w-0 border border-blue-300 rounded-md px-3 py-2 text-xs"
+                    placeholder="Recorded pickup COD (0 or any amount)"
+                  />
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={ncmWaybillForm.dropoffCodCharge ?? ""}
+                    onChange={(event) => setNcmWaybills({ ...ncmWaybills, [record.id]: { ...ncmWaybillForm, dropoffCodCharge: event.target.value } })}
+                    className="min-w-0 border border-blue-300 rounded-md px-3 py-2 text-xs"
+                    placeholder="Recorded drop-off COD (0 or any amount)"
                   />
                 </div>
                 <button

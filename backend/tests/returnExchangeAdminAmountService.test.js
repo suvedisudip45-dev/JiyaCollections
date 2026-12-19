@@ -53,7 +53,7 @@ test("return refund adjustments accept Prisma Decimal values", () => {
   assert.equal(result.approvedRefundAmount.toFixed(2), "3100.00");
 });
 
-test("return refund adjustments reject amounts above returned value and exchange-converted returns", () => {
+test("return refund adjustments allow explicit Admin settlement overrides and reject exchange-converted returns", () => {
   const base = {
     approvedRefundAmount: "100.00",
     totalRefundAmount: 100,
@@ -62,10 +62,14 @@ test("return refund adjustments reject amounts above returned value and exchange
       vatRatePercent: "0.00",
     },
   };
-  assert.throws(
-    () => calculateAdjustedReturnRefund({ returnRecord: base, amount: "100.01", reason: "More than value", adminId: "admin-1" }),
-    { code: "REFUND_AMOUNT_EXCEEDS_RETURN_VALUE" },
-  );
+  const overridden = calculateAdjustedReturnRefund({
+    returnRecord: base,
+    amount: "100.01",
+    reason: "NCM/Admin settlement adjustment",
+    adminId: "admin-1",
+  });
+  assert.equal(overridden.approvedRefundAmount.toFixed(2), "100.01");
+  assert.equal(overridden.refundPolicySnapshot.overRefundAmount, "0.01");
   assert.throws(
     () => calculateAdjustedReturnRefund({
       returnRecord: { ...base, refundPolicySnapshot: { ...base.refundPolicySnapshot, exchangeSettlement: {} } },
