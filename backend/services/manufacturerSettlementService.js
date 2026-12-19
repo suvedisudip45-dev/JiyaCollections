@@ -49,6 +49,7 @@ export const getManufacturerSettlementSummary = async (manufacturerId, { client 
             party: { is: { partyType: "MANUFACTURER", sourceEntityId: manufacturerId } },
             sourceType: { in: ["MANUFACTURER_PRODUCTION", "MANUFACTURER_DELIVERY_COGS", "MANUFACTURER_DELIVERY_RETURN", "MANUFACTURER_DAMAGE_CLAIM"] },
             side: { in: ["PAYABLE", "RECEIVABLE"] },
+            status: { not: "CANCELLED" },
           },
           select: {
             side: true,
@@ -65,7 +66,10 @@ export const getManufacturerSettlementSummary = async (manufacturerId, { client 
 
   const accountingLines = payableAccount
     ? await client.journalLine.findMany({
-        where: { accountId: payableAccount.id },
+        where: {
+          accountId: payableAccount.id,
+          journalEntry: { status: "POSTED" },
+        },
         select: {
           debit: true,
           credit: true,

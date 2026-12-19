@@ -60,6 +60,7 @@ import {
   requestAccountingActionApproval,
   reviewAccountingActionApproval,
 } from "../services/accountingActionApprovalService.js";
+import { getOpenPartyObligations } from "../services/partyObligationAdjustmentService.js";
 
 const getAccountingAdminActor = (req) => ({
   accountId: req.auth?.accountId || req.auth?.userId || null,
@@ -302,6 +303,55 @@ export const getAccountingActionApprovals = async (req, res) => {
   } catch (error) {
     console.error("Get Accounting Action Approvals Error:", error);
     return res.status(error.statusCode || 500).json({ success: false, code: error.code, message: error.message });
+  }
+};
+
+export const getOpenPartyObligationsController = async (_req, res) => {
+  try {
+    const obligations = await getOpenPartyObligations();
+    return res.status(200).json({ success: true, obligations });
+  } catch (error) {
+    console.error("Get Open Party Obligations Error:", error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      code: error.code || "OPEN_PARTY_OBLIGATIONS_LOAD_FAILED",
+      message: error.message || "Unable to load manufacturer and distributor obligations.",
+    });
+  }
+};
+
+export const requestPartyObligationAdjustmentController = async (req, res) => {
+  try {
+    const result = await requestAccountingActionApproval({
+      actionType: "PARTY_OPEN_OBLIGATION_ADJUSTMENT",
+      requestKey: getAccountingRequestKey(req),
+      payload: {
+        documentId: req.params.documentId,
+        adjustmentAmount: req.body?.adjustmentAmount,
+        expectedOriginalAmount: req.body?.expectedOriginalAmount,
+        expectedAllocatedAmount: req.body?.expectedAllocatedAmount,
+        expectedRemainingAmount: req.body?.expectedRemainingAmount,
+        offsetAllocations: req.body?.offsetAllocations,
+        reason: req.body?.reason,
+        evidenceReference: req.body?.evidenceReference,
+      },
+      actor: getAccountingAdminActor(req),
+      auditContext: getAccountingAuditContext(req),
+    });
+    return res.status(result.isReplay ? 200 : 202).json({
+      success: true,
+      message: result.isReplay
+        ? "This open-obligation adjustment request already exists."
+        : "Open-obligation adjustment submitted for independent Admin approval; no amount or journal has changed yet.",
+      approvalRequest: result.approvalRequest,
+    });
+  } catch (error) {
+    console.error("Request Party Obligation Adjustment Error:", error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      code: error.code || "PARTY_OBLIGATION_ADJUSTMENT_REQUEST_FAILED",
+      message: error.message || "Unable to request this obligation adjustment.",
+    });
   }
 };
 

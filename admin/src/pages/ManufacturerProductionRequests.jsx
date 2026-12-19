@@ -468,7 +468,7 @@ const ManufacturerProductionRequests = ({ token }) => {
               {awaitingQuote && <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">Waiting for the manufacturer to submit per-piece pricing and batch expenses.</p>}
               {pendingAcceptance && <section className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4">
                 <h3 className="text-xs font-bold text-amber-950">Inspect production receipt before stock is accepted</h3>
-                <p className="mt-1 text-xs text-amber-900">No inventory or manufacturer payable has been recorded. Accepting posts only good units to stock; production payable remains due on customer delivery.</p>
+                <p className="mt-1 text-xs text-amber-900">No inventory or manufacturer payable has been recorded yet. Accepting production records only accepted good units, inventory value, and the manufacturer payable; it does not issue payment. COGS is recognized when the accepted units are delivered.</p>
                 <div className="mt-3 overflow-x-auto rounded-lg border border-amber-200 bg-white">
                   <table className="w-full text-left text-xs">
                     <thead className="bg-amber-50 text-amber-950"><tr><th className="p-2">Size / color</th><th className="p-2">Requested</th><th className="p-2">Reported</th><th className="p-2">Damaged</th><th className="p-2">Good units</th></tr></thead>

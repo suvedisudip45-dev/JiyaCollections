@@ -81,12 +81,12 @@ The route/service names above identify source-code paths only. The mounted route
 
 - Distributor-held inventory is Aama-owned; distributor receipt and custody do not transfer ownership.
 - Stock transfer is not a sale, and stock receipt does not create distributor AP/AR or a second manufacturer product payable.
-- The prior wording in the target-accounting document that manufacturer-owned consignment continues “until sale/delivery” must not be applied to stock already transferred to a distributor. It is narrowed for this state by the confirmed P5-R14 distributor-ownership policy.
+- The older manufacturer-consignment wording in the target-accounting document is superseded for accepted good production by the user-selected 2026-12-19 platform-ownership policy. The distributor-held custody rule remains: transfer/receipt does not transfer ownership or create a sale. This policy direction does not independently verify contract title/risk terms or historical balances.
 - The older manufacturer/distributor architecture plan and Admin operations guide already describe platform-owned distributor stock and custody-only stock returns; P5-R14 makes that rule explicit and governing.
 
 ### Still open; do not silently resolve
 
-- **Manufacturer-held stock before distributor dispatch:** current production code records platform ownership and recognizes manufacturer payable at completion; the older `04-target-accounting-domain-model.md` describes manufacturer consignment and payable/COGS at delivery. The distributor rule does not decide the pre-dispatch legal title, risk, or production accounting policy.
+- **Manufacturer-held stock before distributor dispatch:** the user selected platform ownership and manufacturer payable recognition at Admin acceptance of good production units on 2026-12-19, aligning with current production code and the canonical `PLATFORM` factory location. Signed title/risk terms and accountant approval remain unverified; 1140 physical existence, complete cost-layer coverage, and 2160 source reconciliation are still open.
 - **Supplier-purchased stock:** no active accepted supplier receipt/cost layer exists; title and recognition require an approved procurement policy.
 - **Loss/damage/shortage responsibility:** custody status and discrepancy evidence do not establish contractual liability. No distributor receivable, penalty, expense or write-off should be posted automatically.
 - **Customer return ownership/disposition:** company ownership of distributor-held stock does not define whether returned goods are restockable, repairable, quarantined, written off, or refunded; accepted receipt, inspection, source cost and approved policy are still needed.

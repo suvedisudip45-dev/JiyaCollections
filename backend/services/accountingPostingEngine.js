@@ -1738,7 +1738,7 @@ export const postConfirmedDeliveryReturnAccounting = async ({ returnRecord, deli
         mappingKey: "COGS",
         debit: 0,
         credit: productionInventoryRecognizedCogs,
-        description: `Reverse COGS for returned pre-cutover production-batch inventory on Order #${order.id.slice(-6)}`,
+        description: `Reverse COGS for returned production-batch inventory on Order #${order.id.slice(-6)}`,
         accountingPartyId: manufacturerParty?.id,
       },
     );

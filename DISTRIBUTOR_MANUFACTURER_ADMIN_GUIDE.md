@@ -57,6 +57,13 @@ dispatch the NCM replacement. Provider operations are recorded for future
 integration, but no IRD API is configured or called; records are not statutory
 submission or legal advice.
 
+After an NCM exchange completes, the distributor can refresh the replacement
+waybill payment status from the exchange dashboard. NCM exchange COD settlement
+requires the latest reported status to be `COMPLETED` and synced within 24
+hours; stale, missing, or future-dated sync records are not eligible. The
+refresh records the provider status and an exchange audit event without
+changing the exchange amount or posting accounting entries.
+
 Customer return submission suspends the reward on the order's marketing card;
 Admin sees whether a partner benefit was already provided. Rejecting the return
 restores the reward's prior state. Exchanges keep the original card and reward
@@ -268,6 +275,20 @@ itemizes open accounting documents on both sides, including COD, verified
 refunds, service earnings, delivery charges, incentives, and bonuses. The net
 position is derived from remaining document balances and allocations, not a
 manually maintained counter.
+
+In **General Ledger → Accounting Approvals**, an Admin with journal-create
+access can request a signed increase or decrease for a supported open NPR
+manufacturer or distributor document. Enter a reason and evidence reference,
+then split the absolute adjustment across one or more compatible offset
+accounts; the split must equal the change exactly. A different Admin must
+approve it. Approval updates the source document balance and posts a balanced
+control-account journal atomically, with before/after amounts, line-level
+account choices, and both Admins retained in history. The new total cannot
+fall below amounts already paid or allocated. This is not a cash payment or
+collection; use the existing settlement flow for cash. Settled records are not
+overwritten. Legacy `AccountPayable` and unmapped sources remain read-only
+until source-to-GL reconciliation is complete. Setting an unallocated
+obligation to zero cancels it rather than recording it as paid.
 
 ## Distributor COD and customer refund cash
 
@@ -1104,6 +1125,8 @@ Relevant endpoints:
 | `GET /api/distributor/finance/statement` | Distributor | `distributor:profile_read` | View itemized earnings, bonuses, deductions, and VAT breakdown (toggleable). |
 | `GET /api/distributor/finance/remittances` | Distributor | `distributor:profile_read` | View distributor remittances, unified gross/net subledger balances, open documents, and settlement history. |
 | `GET /api/admin/distributors/settlement-positions` | Admin | `finance:payables_read` | View paginated distributor-wise open receivable/payable/net balances and company-wide gross/per-distributor net totals. |
+| `GET /api/accounting/party-obligations` | Admin | `accounting:approval_read` | List open manufacturer/distributor accounting documents and their adjustment history; unsupported sources are read-only. |
+| `POST /api/accounting/party-obligations/:documentId/adjustment-approval` | Admin | `accounting:journal_create` | Submit a reasoned, evidence-backed change to an open NPR obligation for independent Admin approval; no financial mutation occurs at submission. |
 | `POST /api/admin/distributors/:id/finance/settlements` | Admin | `finance:receivable_collect` and `finance:payable_settle` | Issue an idempotent partial/full request for the distributor's current net balance; snapshots cash and set-off allocations by source document for later posting. |
 | `POST /api/distributor/finance/settlement-requests/:requestId/evidence` | Distributor | `distributor:profile_read` | Submit transfer reference and evidence for an open company-collection request issued by Admin. |
 | `POST /api/distributor/finance/settlement-requests/:requestId/acknowledge` | Distributor | `distributor:profile_read` | Acknowledge receipt of a company payout after Admin records the transfer and evidence. |

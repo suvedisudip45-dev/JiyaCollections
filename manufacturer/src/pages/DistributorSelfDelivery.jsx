@@ -615,7 +615,8 @@ const DistributorSelfDelivery = () => {
       );
       toast.success(response.data.message || (
         action === "RECEIVE_AND_INSPECT" ? "Returned items received and inspected." :
-          action === "DISPATCH" ? "Replacement dispatched." : "Replacement marked delivered."
+          action === "DISPATCH" ? "Replacement dispatched." :
+            action === "SYNC_PAYMENT_STATUS" ? "NCM replacement payment status refreshed." : "Replacement marked delivered."
       ));
       setExchangeToInspect(null);
       await loadOrders();
@@ -1495,6 +1496,21 @@ const DistributorSelfDelivery = () => {
                   >
                     {updatingId === request.id ? "Updating..." : "Confirm NCM replacement delivered"}
                   </button>
+                )}
+                {isNcmExchange && request.status === "COMPLETED" && request.ncmReplacementOrderId && (
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <p className="text-[10px] text-slate-600">
+                      NCM payment: {request.ncmPaymentStatus || "Not reported"} · checked {request.ncmPaymentStatusSyncedAt ? new Date(request.ncmPaymentStatusSyncedAt).toLocaleString() : "not yet"}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleExchangeAction(request, "SYNC_PAYMENT_STATUS")}
+                      disabled={updatingId === request.id}
+                      className="rounded-lg border border-slate-300 px-3 py-2 text-[10px] font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      {updatingId === request.id ? "Refreshing..." : "Refresh NCM payment status"}
+                    </button>
+                  </div>
                 )}
               </article>
               );

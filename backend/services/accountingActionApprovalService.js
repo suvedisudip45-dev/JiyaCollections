@@ -35,6 +35,7 @@ import {
   resolveNcmSettlementVariance,
 } from "./ncmSettlementService.js";
 import { queueNcmDeliveryAccountingBackfill } from "./accountingOutboxService.js";
+import { applyOpenPartyObligationAdjustment } from "./partyObligationAdjustmentService.js";
 
 const ACTION_TYPES = new Set([
   "MANUAL_JOURNAL",
@@ -50,6 +51,7 @@ const ACTION_TYPES = new Set([
   "DISTRIBUTOR_REFUND_PAYOUT",
   "FIXED_ASSET_DISPOSAL",
   "SETTLEMENT_CORRECTION",
+  "PARTY_OPEN_OBLIGATION_ADJUSTMENT",
   "DISTRIBUTOR_SETTLEMENT_PAYOUT",
   "DISTRIBUTOR_REFUND_NETTING",
   "NCM_SETTLEMENT_CONFIRM",
@@ -356,6 +358,53 @@ const normalizePayload = (actionType, input) => {
       reason: text(input.reason, "Correction reason", 2000, { required: true, minLength: 3 }),
       evidenceReference: text(input.evidenceReference, "Correction evidence reference", 191, { required: true }),
       cashTransactionId: text(input.cashTransactionId, "Cash transaction ID", 191) || null,
+    };
+  }
+
+  if (actionType === "PARTY_OPEN_OBLIGATION_ADJUSTMENT") {
+    const adjustmentAmount = parseNprAmountString(String(input.adjustmentAmount ?? ""), "Adjustment amount", {
+      allowNegative: true,
+      allowZero: false,
+    });
+    const expectedOriginalAmount = parseNprAmountString(String(input.expectedOriginalAmount ?? ""), "Expected current amount", { allowZero: false });
+    const expectedAllocatedAmount = parseNprAmountString(String(input.expectedAllocatedAmount ?? ""), "Expected allocated amount", { allowZero: true });
+    const expectedRemainingAmount = parseNprAmountString(String(input.expectedRemainingAmount ?? ""), "Expected remaining amount", { allowZero: false });
+    if (!expectedOriginalAmount.equals(expectedAllocatedAmount.plus(expectedRemainingAmount))) {
+      throw fail("The expected current amount must equal allocated plus remaining balances.");
+    }
+    if (expectedOriginalAmount.plus(adjustmentAmount).lessThan(expectedAllocatedAmount)) {
+      throw fail("The adjustment cannot reduce the obligation below amounts already allocated or paid.");
+    }
+    if (!Array.isArray(input.offsetAllocations) || input.offsetAllocations.length < 1 || input.offsetAllocations.length > 20) {
+      throw fail("Provide between 1 and 20 offset-account allocations.");
+    }
+    const seenOffsetAccountIds = new Set();
+    const offsetAllocations = input.offsetAllocations.map((allocation) => {
+      if (!allocation || typeof allocation !== "object" || Array.isArray(allocation)) {
+        throw fail("Every offset allocation must include an account and amount.");
+      }
+      const accountId = text(allocation.accountId, "Offset account ID", 191, { required: true });
+      if (seenOffsetAccountIds.has(accountId)) throw fail("Each offset account may only be selected once.");
+      seenOffsetAccountIds.add(accountId);
+      const amount = parseNprAmountString(String(allocation.amount ?? ""), "Offset allocation amount", { allowZero: false });
+      return { accountId, amount: amount.toFixed(2) };
+    });
+    const offsetAllocationTotal = offsetAllocations.reduce(
+      (total, allocation) => total.plus(allocation.amount),
+      parseNprAmountString("0"),
+    );
+    if (!offsetAllocationTotal.equals(adjustmentAmount.abs())) {
+      throw fail("Offset-account allocations must add up exactly to the absolute adjustment amount.");
+    }
+    return {
+      documentId: text(input.documentId, "Accounting document ID", 191, { required: true }),
+      adjustmentAmount: adjustmentAmount.toFixed(2),
+      expectedOriginalAmount: expectedOriginalAmount.toFixed(2),
+      expectedAllocatedAmount: expectedAllocatedAmount.toFixed(2),
+      expectedRemainingAmount: expectedRemainingAmount.toFixed(2),
+      offsetAllocations,
+      reason: text(input.reason, "Adjustment reason", 2000, { required: true, minLength: 3 }),
+      evidenceReference: text(input.evidenceReference, "Adjustment evidence reference", 191, { required: true }),
     };
   }
 
@@ -882,6 +931,29 @@ const executeApprovedAction = async (tx, approval, reviewer, auditContext) => {
       reversalTransactionId: result.reversalTransactionId,
       reversalJournalEntryId: result.reversalJournalEntryId,
       status: result.status || result.restoredStatus || "CORRECTED",
+    };
+  }
+
+  if (approval.actionType === "PARTY_OPEN_OBLIGATION_ADJUSTMENT") {
+    const result = await applyOpenPartyObligationAdjustment({
+      approvalId: approval.id,
+      ...payload,
+      adjustedByAccountId: approval.makerAccountId,
+      approvedByAccountId: reviewer.accountId,
+      auditContext,
+      client: tx,
+    });
+    return {
+      entityType: "AccountingDocument",
+      entityId: result.documentId,
+      adjustmentId: result.adjustmentId,
+      journalEntryId: result.journalEntryId,
+      journalNumber: result.journalNumber,
+      amountBefore: result.amountBefore,
+      amountAfter: result.amountAfter,
+      remainingBefore: result.remainingBefore,
+      remainingAfter: result.remainingAfter,
+      status: result.status,
     };
   }
 

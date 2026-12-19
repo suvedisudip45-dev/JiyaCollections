@@ -974,14 +974,20 @@ const AccountingHealth = ({ token }) => {
                   <td className="px-5 py-3 font-medium">{row.label}</td>
                   <td className="px-5 py-3 font-mono">{row.controlAccountCode}</td>
                   <td className="px-5 py-3 text-right">{Number(row.documentCount || 0).toLocaleString()}</td>
-                  <td className="px-5 py-3 text-right font-mono">Rs {Number(row.subledgerTotal || 0).toLocaleString()}</td>
-                  <td className="px-5 py-3 text-right font-mono">Rs {Number(row.glControlBalance || 0).toLocaleString()}</td>
-                  <td className={`px-5 py-3 text-right font-mono ${Number(row.variance || 0) === 0 ? "text-emerald-700" : "text-rose-700"}`}>
-                    Rs {Number(row.variance || 0).toLocaleString()}
+                  <td className="px-5 py-3 text-right font-mono">Rs {formatNprAmount(row.subledgerTotal ?? "0")}</td>
+                  <td className="px-5 py-3 text-right font-mono">Rs {formatNprAmount(row.glControlBalance ?? "0")}</td>
+                  <td className={`px-5 py-3 text-right font-mono ${compareDecimalStrings(row.variance ?? "0", "0") === 0 ? "text-emerald-700" : "text-rose-700"}`}>
+                    Rs {formatNprAmount(row.variance ?? "0")}
                   </td>
                   <td className="px-5 py-3 text-right">
                     <span className={`rounded-full px-2 py-1 text-[10px] font-bold ${row.isReconciled ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
-                      {row.isReconciled ? "MATCH" : "REVIEW"}
+                      {row.isReconciled
+                        ? "RECONCILED"
+                        : row.coverageStatus === "ACCOUNT_MISSING"
+                          ? "CONTROL MISSING"
+                          : row.balanceMatches
+                            ? "BALANCE MATCH · SCOPE LIMITED"
+                            : "VARIANCE"}
                     </span>
                   </td>
                 </tr>
@@ -1061,7 +1067,7 @@ const AccountingHealth = ({ token }) => {
                     {row.categories?.length > 0 && <span className="mt-1 block text-[10px] text-slate-400">{row.categories.join(", ")}</span>}
                   </td>
                   <td className="px-5 py-3 text-right font-mono">Rs {Number(row.registerBalance || 0).toLocaleString()}</td>
-                  <td className="px-5 py-3 text-right font-mono">Rs {Number(row.glBalance || 0).toLocaleString()}</td>
+                  <td className="px-5 py-3 text-right font-mono">Rs {formatNprAmount(row.glBalance ?? "0")}</td>
                   <td className={`px-5 py-3 text-right font-mono ${Math.abs(Number(row.variance || 0)) <= 0.05 ? "text-emerald-700" : "text-rose-700"}`}>Rs {Number(row.variance || 0).toLocaleString()}</td>
                   <td className="px-5 py-3 text-right font-mono">{Number(row.assetCount || 0).toLocaleString()}</td>
                   <td className="px-5 py-3 text-right font-mono">{Number(row.bookMismatchCount || 0) + Number(row.unsupportedCategoryCount || 0)}</td>

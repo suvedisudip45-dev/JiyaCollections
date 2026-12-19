@@ -501,6 +501,8 @@ test("dispatch consumes reserved stock without issuing another bill", async (t) 
     assert.equal(result.status, "COMPLETED");
     assert.equal(result.replacementStatus, "DELIVERED");
     assert.ok(updatedRequest.replacementDeliveredAt instanceof Date);
+    assert.equal(updatedRequest.ncmPaymentStatus, "COMPLETED");
+    assert.ok(updatedRequest.ncmPaymentStatusSyncedAt instanceof Date);
     assert.equal(codPostings.length, 1);
     assert.equal(accountingPostings.length, 1);
     assert.equal(codPostings[0].exchangeRequest.replacementDeliveredAt instanceof Date, true);
@@ -541,6 +543,52 @@ test("dispatch consumes reserved stock without issuing another bill", async (t) 
         },
       }),
     }), { code: "NCM_EXCHANGE_COD_PAYMENT_NOT_CONFIRMED" });
+  });
+
+  test("assigned distributor can refresh payment status after an NCM exchange completes", async (t) => {
+    let updatedRequest;
+    let event;
+    const request = {
+      id: "ncm-exchange-payment-refresh",
+      orderId: "order-ncm-refresh",
+      distributorId: "dist-1",
+      deliveryRoute: "NCM",
+      status: "COMPLETED",
+      replacementStatus: "DELIVERED",
+      ncmReplacementOrderId: 8123,
+      ncmPaymentStatus: "COMPLETED",
+    };
+    const tx = {
+      orderExchangeRequest: {
+        findFirst: async () => request,
+        update: async ({ data }) => {
+          updatedRequest = { ...request, ...data };
+          return updatedRequest;
+        },
+      },
+      orderExchangeEvent: {
+        create: async ({ data }) => {
+          event = data;
+          return data;
+        },
+      },
+    };
+    stubMethod(t, prisma.orderExchangeRequest, "findFirst", async () => request);
+    stubMethod(t, prisma, "$transaction", (callback) => callback(tx));
+
+    const result = await processDistributorExchange({
+      requestId: request.id,
+      distributorId: "dist-1",
+      actorId: "account-1",
+      action: "SYNC_PAYMENT_STATUS",
+      fetchOrder: async () => ({ data: { payment_status: "Pending" } }),
+    });
+
+    assert.equal(result.ncmPaymentStatus, "PENDING");
+    assert.ok(result.ncmPaymentStatusSyncedAt instanceof Date);
+    assert.equal(event.eventType, "NCM_PAYMENT_STATUS_SYNCED");
+    assert.equal(event.metadata.ncmReplacementOrderId, 8123);
+    assert.match(event.idempotencyKey, new RegExp(`^EXCHANGE:${request.id}:NCM_PAYMENT_STATUS_SYNCED:`));
   });
 
   assert.equal(result.replacementStatus, "DISPATCHED");

@@ -574,3 +574,60 @@ test("paid expenses and Other Income enter the independent approval queue with n
   assert.equal(expense.approvalRequest.payload.amount, "45.75");
   assert.equal(expense.approvalRequest.payload.requestPayloadHash, "a".repeat(64));
 });
+
+test("open party obligation adjustments enter maker-checker approval with normalized balances", async () => {
+  const { client, state } = createApprovalClient();
+  const submitted = await requestAccountingActionApproval({
+    actionType: "PARTY_OPEN_OBLIGATION_ADJUSTMENT",
+    requestKey: "party-obligation-adjustment-1",
+    payload: {
+      documentId: "document-1",
+      adjustmentAmount: "25.00",
+      expectedOriginalAmount: "100.00",
+      expectedAllocatedAmount: "25.00",
+      expectedRemainingAmount: "75.00",
+      offsetAllocations: [
+        { accountId: "expense-account-1", amount: "15.00" },
+        { accountId: "inventory-account-1", amount: "10.00" },
+      ],
+      reason: "Corrected against the approved supplier invoice.",
+      evidenceReference: "INV-2026-125",
+    },
+    actor: { accountId: "obligation-maker", role: "ADMIN" },
+    client,
+  });
+
+  assert.equal(submitted.approvalRequest.actionType, "PARTY_OPEN_OBLIGATION_ADJUSTMENT");
+  assert.equal(submitted.approvalRequest.status, "PENDING");
+  assert.equal(submitted.approvalRequest.payload.adjustmentAmount, "25.00");
+  assert.equal(submitted.approvalRequest.payload.expectedAllocatedAmount, "25.00");
+  assert.equal(submitted.approvalRequest.payload.offsetAllocations.length, 2);
+  assert.equal(state.events[0].eventType, "SUBMITTED");
+});
+
+test("open party obligation adjustments reject offset splits that do not equal the signed change", async () => {
+  const { client, state } = createApprovalClient();
+  await assert.rejects(
+    requestAccountingActionApproval({
+      actionType: "PARTY_OPEN_OBLIGATION_ADJUSTMENT",
+      requestKey: "party-obligation-adjustment-invalid-split",
+      payload: {
+        documentId: "document-1",
+        adjustmentAmount: "-25.00",
+        expectedOriginalAmount: "100.00",
+        expectedAllocatedAmount: "25.00",
+        expectedRemainingAmount: "75.00",
+        offsetAllocations: [
+          { accountId: "expense-account-1", amount: "10.00" },
+          { accountId: "inventory-account-1", amount: "10.00" },
+        ],
+        reason: "Corrected against the approved supplier invoice.",
+        evidenceReference: "INV-2026-125",
+      },
+      actor: { accountId: "obligation-maker", role: "ADMIN" },
+      client,
+    }),
+    /must add up exactly/i,
+  );
+  assert.equal(state.approval, null);
+});

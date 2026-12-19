@@ -44,6 +44,18 @@ Do not assume the frontend is trusted to enforce business rules. The code explic
 
 Financial source records and posted journals are append-only evidence. Correct them through audited reversals or adjustments, not edit/delete operations. Allocate receipts and payouts to the source-party documents they settle, and do not claim a party balance is reconciled when only a legacy table or a subset of source types was checked. VAT changes must be future effective-dated versions; a later rate must never rewrite a posted transaction or approved refund snapshot.
 
+Admin amount changes to manufacturer/distributor obligations are limited to
+supported open NPR manufacturer/distributor `AccountingDocument` rows. Require
+a distinct maker-checker approval, a signed delta, reason/evidence reference,
+expected current/allocated/remaining amounts, and one or more source-compatible
+offset allocations whose sum equals the absolute delta. Update the subledger,
+post a balanced journal to the mapped control account and each offset account,
+and persist before/after and line-level history atomically. This is non-cash;
+never edit paid allocations or settled cash. Reject stale, inconsistent,
+closed-period, unsupported-source, invalid-account, and below-allocated
+adjustments. A zeroed unallocated document is `CANCELLED`, not `PAID`. Do not treat legacy
+`AccountPayable` balances as reconciled by this workflow.
+
 Manufacturer settlement-request money and eligibility use the shared Decimal helpers. Keep request amounts as decimal strings through validation and serialization, and require a stable client idempotency key for `POST /api/manufacturer/finance/settlement-request`; never generate a fresh server key that makes transport retries create distinct requests. A passing mock test does not establish persisted concurrency or payable-to-journal reconciliation.
 
 Generic payable-payout initiation and receivable collection also require stable caller idempotency keys. Do not silently mint a fresh key for a financial retry. Collection request amounts must remain decimal strings through the Admin caller, validation, calculation, and API serialization; use the shared Decimal helper and preserve HALF_EVEN only at approved posting boundaries. The key must be validated before database reads or side effects; changed-payload reuse must conflict, and confirmation/failure of an existing payout retains its existing payout-ID contract.
