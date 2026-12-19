@@ -193,7 +193,7 @@ const assertRefundNotSettled = async (tx, returnRecord) => {
   const [payable, refundEvent, journal] = await Promise.all([
     tx.accountPayable.findFirst({
       where: { referenceType: "CUSTOMER_REFUND", referenceId: returnRecord.id },
-      select: { id: true },
+      select: { id: true, status: true, paidAmount: true, remainingBalance: true },
     }),
     tx.distributorCashEvent.findFirst({
       where: {
@@ -208,7 +208,15 @@ const assertRefundNotSettled = async (tx, returnRecord) => {
       select: { id: true },
     }),
   ]);
-  if (payable || refundEvent || journal) {
+  if (
+    refundEvent ||
+    journal ||
+    (payable && (
+      String(payable.status).toUpperCase() !== "UNPAID" ||
+      new Prisma.Decimal(String(payable.paidAmount || 0)).greaterThan(0) ||
+      new Prisma.Decimal(String(payable.remainingBalance || 0)).lessThanOrEqualTo(0)
+    ))
+  ) {
     throw fail("The customer refund already has accounting or payment activity and cannot be changed.", "RETURN_REFUND_ADJUSTMENT_LOCKED");
   }
 };
@@ -303,7 +311,22 @@ export const updateCustomerReturnApprovedRefund = async ({
         reason: adjustmentReason,
       },
     }, { client: tx });
-    return tx.customerReturn.findUnique({ where: { id: returnId } });
+    const saved = await tx.customerReturn.findUnique({ where: { id: returnId } });
+    if (saved && ["PENDING_ADMIN_REVIEW", "APPROVED_BY_ADMIN", "NCM_RETURN_INITIATED"].includes(saved.lifecycleStatus)) {
+      const payable = await tx.accountPayable.findFirst({
+        where: { referenceType: "CUSTOMER_REFUND", referenceId: returnId, status: "UNPAID" },
+      });
+      if (payable) {
+        await tx.accountPayable.update({
+          where: { id: payable.id },
+          data: {
+            totalAmount: update.approvedRefundAmount,
+            remainingBalance: update.approvedRefundAmount,
+          },
+        });
+      }
+    }
+    return saved;
   }, { isolationLevel: "Serializable" });
 };
 

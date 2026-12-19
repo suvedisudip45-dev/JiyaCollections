@@ -23,6 +23,7 @@ import {
   adminInspectReturn,
   adminListReturnRequests,
   adminReconcileCustomerReturnNcmStatus,
+  adminUpdateCustomerReturnRecordedNcmCod,
   adminReconcileActiveNcmReturnExchange,
   adminRegisterCustomerReturnNcmWaybills,
   adminResolveUnknownReturn,
@@ -144,6 +145,7 @@ returnsRouter.get("/customer/admin/requests", authenticate, authorize("returns:a
 returnsRouter.post("/admin/ncm/reconcile-active", authenticate, authorizeAny("returns:admin_review", "exchange:admin_reconcile"), adminReconcileActiveNcmReturnExchange);
 returnsRouter.post("/customer/admin/:id/decision", authenticate, authorize("returns:admin_review"), adminDecideReturnRequest);
 returnsRouter.post("/customer/admin/:id/reconcile-ncm", authenticate, authorize("returns:admin_review"), adminReconcileCustomerReturnNcmStatus);
+returnsRouter.post("/customer/admin/:id/ncm-cod", authenticate, authorize("returns:admin_review"), adminUpdateCustomerReturnRecordedNcmCod);
 returnsRouter.post("/customer/admin/:id/ncm-waybills", authenticate, authorize("returns:admin_review"), adminRegisterCustomerReturnNcmWaybills);
 returnsRouter.post("/customer/admin/:id/resolve-ncm", authenticate, authorize("returns:admin_review"), adminResolveUnknownReturn);
 returnsRouter.post("/customer/admin/:id/exception-resolution", authenticate, authorize("returns:admin_review"), adminResolveCustomerReturnException);

@@ -250,6 +250,8 @@ test("manual NCM return registration verifies both zero-COD waybills without cre
     adminId: "admin-123",
     pickupOrderId: 1001,
     dropoffOrderId: 1002,
+    pickupCodCharge: "0",
+    dropoffCodCharge: "0",
     reason: "Refund pair verified in the NCM portal",
   });
 
@@ -314,6 +316,8 @@ test("manual Admin NCM return registration accepts portal-confirmed nonzero COD"
     adminId: "admin-123",
     pickupOrderId: 2001,
     dropoffOrderId: 2002,
+    pickupCodCharge: "25",
+    dropoffCodCharge: "0",
     reason: "Refund pair verified in the NCM portal",
   });
   assert.equal(String(result.ncmReturnPickupCodCharge), "25.00");

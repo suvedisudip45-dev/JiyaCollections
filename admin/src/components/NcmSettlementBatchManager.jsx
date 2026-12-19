@@ -140,6 +140,10 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
   }, [startDate, endDate]);
 
   const toggleRow = (row) => {
+    if (row.eligible === false) {
+      toast.info(`NCM payment status is ${row.ncmPaymentStatus || "not reported"}; reconcile it before settlement.`);
+      return;
+    }
     if (row.candidateType === "STOCK_TRANSFER_FREIGHT") {
       toast.info("Stock-transfer freight is reconciled through stock-transfer freight settlement, not customer COD remittance.");
       return;
@@ -160,7 +164,7 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
         candidates.forEach((row) => next.delete(row.id));
       } else {
         for (const row of candidates) {
-          if (row.candidateType === "STOCK_TRANSFER_FREIGHT") continue;
+          if (row.candidateType === "STOCK_TRANSFER_FREIGHT" || row.eligible === false) continue;
           if (next.size >= 100) break;
           next.set(row.id, row);
         }
@@ -385,7 +389,7 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
                 {!loading && candidates.length === 0 && <tr><td colSpan="7" className="px-3 py-8 text-center text-slate-500">No unsettled delivered NCM orders or exchanges in this period.</td></tr>}
                 {!loading && candidates.map((row) => (
                   <tr key={row.id} className={selectedRows.has(row.id) ? "bg-indigo-50/60" : ""}>
-                    <td className="px-3 py-3"><input type="checkbox" checked={selectedRows.has(row.id)} disabled={row.candidateType === "STOCK_TRANSFER_FREIGHT"} onChange={() => toggleRow(row)} aria-label={`Select order ${row.orderId}`} /></td>
+                    <td className="px-3 py-3"><input type="checkbox" checked={selectedRows.has(row.id)} disabled={row.candidateType === "STOCK_TRANSFER_FREIGHT" || row.eligible === false} onChange={() => toggleRow(row)} aria-label={`Select order ${row.orderId}`} /></td>
                     <td className="whitespace-nowrap px-3 py-3 text-xs">{formatDeliveredAt(row.deliveredAt)}</td>
                     <td className="px-3 py-3 font-mono text-xs">
                       <span>Order #{row.orderId}</span>
@@ -394,6 +398,7 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
                           <span className="ml-1 rounded bg-indigo-100 px-1 py-0.5 font-sans text-[10px] text-indigo-800">Exchange COD</span>
                           <span className="mt-1 block text-slate-500">Exchange request #{row.exchangeRequestId}</span>
                           <span className="block text-slate-500">Return NCM #{row.returnNcmOrderId || "—"} · Replacement NCM #{row.replacementNcmOrderId || "—"}</span>
+                          <span className="block text-slate-500">Price difference NPR {money(row.priceDifference)} · Exchange charge NPR {money(row.exchangeCharge)}</span>
                         </>
                       )}
                       {row.candidateType === "DELIVERY_COD" && (
@@ -401,6 +406,9 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
                           <span className="mt-1 block text-slate-500">NCM #{row.ncmOrderId}</span>
                           {row.returnRequestId && (
                             <span className="block text-slate-500">Return request #{row.returnRequestId} · Return NCM #{row.returnNcmOrderId || "—"}</span>
+                          )}
+                          {row.returnCarrierCharge != null && (
+                            <span className="block text-slate-500">Return carrier charge NPR {money(row.returnCarrierCharge)}</span>
                           )}
                           {row.candidateType === "STOCK_TRANSFER_FREIGHT" && (
                             <>
@@ -416,7 +424,11 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
                     <td className="px-3 py-3 text-right tabular-nums">NPR {money(row.codAmount)}</td>
                     <td className="px-3 py-3 text-right tabular-nums">NPR {money(row.carrierFee)}</td>
                     <td className="px-3 py-3 text-right font-medium tabular-nums">NPR {money(row.calculatedNetDeposit)}</td>
-                    <td className="px-3 py-3 text-xs">{row.candidateType === "EXCHANGE_COD" ? "COD receivable" : row.ncmTicketId ? `Ticket #${row.ncmTicketId}` : row.settlementState}</td>
+                    <td className="px-3 py-3 text-xs">
+                      {row.eligible === false
+                        ? `Not eligible · NCM payment ${row.ncmPaymentStatus || "not reported"}`
+                        : row.candidateType === "EXCHANGE_COD" ? "COD receivable" : row.ncmTicketId ? `Ticket #${row.ncmTicketId}` : row.settlementState}
+                    </td>
                   </tr>
                 ))}
               </tbody>

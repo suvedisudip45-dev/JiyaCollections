@@ -13,6 +13,7 @@ import {
   registerCustomerReturnNcmWaybills,
   resolveCustomerReturnException,
   resolveUnknownCustomerReturn,
+  updateCustomerReturnRecordedNcmCod,
 } from "../services/customerReturnWorkflowService.js";
 import {
   requestDistributorRefundAdjustment,
@@ -358,6 +359,21 @@ export const adminReconcileCustomerReturnNcmStatus = async (req, res) => {
       success: true,
       ...result,
     });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+export const adminUpdateCustomerReturnRecordedNcmCod = async (req, res) => {
+  try {
+    const returnRecord = await updateCustomerReturnRecordedNcmCod({
+      returnId: req.params.id,
+      pickupCodCharge: req.body.pickupCodCharge,
+      dropoffCodCharge: req.body.dropoffCodCharge,
+      adminId: req.adminId,
+      reason: req.body.reason,
+    });
+    return res.json({ success: true, returnRecord });
   } catch (error) {
     return sendError(res, error);
   }
