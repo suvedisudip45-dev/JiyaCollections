@@ -1,8 +1,10 @@
+import { accountingDecimal, serializeAccountingDecimal } from "./accountingDecimal.js";
+
 const CONTROL_ACCOUNT_COVERAGE = [
   { accountCode: "1110", label: "Cash on Hand", source: "Mapped Treasury account balances and recorded physical cash-count snapshots", status: "TREASURY_REGISTER_ONLY", gap: "Cash-count snapshots are not automatically tested for coverage or currentness; full cash-control reconciliation remains incomplete." },
   { accountCode: "1120", label: "Bank Accounts", source: "Mapped Treasury account balances and imported bank statement snapshots", status: "TREASURY_REGISTER_ONLY", gap: "Statement snapshots are not automatically tested for coverage or currentness; historical bank-control completeness remains unresolved." },
   { accountCode: "1130", label: "Accounts Receivable", source: "Legacy AccountReceivable records, source-scoped collaboration fee invoices, and AccountingDocument integrity checks", status: "LEGACY_PARTIAL", gap: "Document arithmetic and allocation links are checked separately, but do not establish source completeness or control mapping; COD, gateway, legacy, and other customer receivables are not fully reconciled." },
-  { accountCode: "1140", label: "Merchandise Inventory", source: "Current platform-owned balance and production cost-layer records", status: "SOURCE_SCOPED", gap: "Uncosted/legacy stock, source completeness, physical existence, damaged/in-transit/return treatment, and approved valuation remain unresolved." },
+  { accountCode: "1140", label: "Merchandise Inventory", source: "Current platform-owned balance and production cost-layer records", status: "SOURCE_SCOPED", gap: "The owner selected platform ownership at accepted production; signed-term/accountant confirmation, uncosted/legacy stock, source completeness, physical existence, damaged/in-transit/return treatment, and approved valuation remain unresolved." },
   { accountCode: "1150", label: "Input VAT Receivable", source: "No complete reconciliation source", status: "NOT_RECONCILED", gap: "Tax-credit evidence is not reconciled to the full input VAT GL balance." },
   { accountCode: "1160", label: "Supplier Advances and Prepaids", source: "No complete reconciliation source", status: "NOT_RECONCILED", gap: "Advance and prepaid balances lack a complete account-level reconciliation." },
   { accountCode: "1170", label: "NCM COD Receivable", source: "NCM_COD_SALE accounting documents", status: "SOURCE_SCOPED", gap: "Historical NCM COD and other carrier receivables require migration and reconciliation." },
@@ -21,6 +23,8 @@ const CONTROL_ACCOUNT_COVERAGE = [
   { accountCode: "2160", label: "Manufacturer Payable", source: "Accepted production bills, delivery-recognized legacy costs, and dispatched local-freight bills", status: "NOT_RECONCILED", gap: "Accepted-production and local-freight sources are checked separately; legacy delivery accruals, other payable sources, and historical balances remain unresolved." },
   { accountCode: "2170", label: "Marketing Partner Payable", source: "Source-scoped Marketing CPA redemption events, journal-to-bill matching, and cash payout allocations", status: "NOT_RECONCILED", gap: "Historical redemption rates, legacy settlements, withholding treatment, and the full control balance remain unreconciled." },
   { accountCode: "2180", label: "NCM Carrier Payable", source: "NCM carrier-fee accruals, bills, allocations, and remittance journals", status: "SOURCE_SCOPED", gap: "The NCM fee settlement path is checked separately; historical fees and other carrier obligations remain outside this check." },
+  { accountCode: "2185", label: "NCM Remittance Variance Suspense", source: "NCM overpayment/shortfall settlement journals and variance resolutions", status: "SOURCE_SCOPED", gap: "NCM statements, external ticket evidence, and complete historical variance populations are not established." },
+  { accountCode: "2186", label: "NCM Exchange COD Clearing", source: "NCM exchange replacement-delivery COD journals and exchange completion reversals", status: "SOURCE_SCOPED", gap: "Exchange source documents and complete replacement COD/settlement populations require separate reconciliation." },
   { accountCode: "2190", label: "Distributor Payable", source: "DISTRIBUTOR_DELIVERY_EARNING accounting documents", status: "SOURCE_SCOPED", gap: "Refund, bonus, legacy settlement, and other distributor payables are outside this source check." },
   { accountCode: "2191", label: "Distributor Security Deposits", source: "DISTRIBUTOR_DEPOSIT and DISTRIBUTOR_DEPOSIT_REFUND journals", status: "SOURCE_SCOPED", gap: "Deposits are reconciled only for holdings and refunds created through this deposit lifecycle." },
   { accountCode: "2510", label: "Bank Term Loans and Credit Facilities", source: "No loan reconciliation source connected", status: "NOT_RECONCILED", gap: "Lender statements, principal schedules, and interest accruals are not reconciled to this control." },
@@ -35,7 +39,7 @@ export const buildAccountingControlCoverage = ({ accounts = [] } = {}) => {
       label: account?.accountName || control.label,
       accountId: account?.id || null,
       accountExists: Boolean(account),
-      glBalance: Number(account?.currentBalance || 0),
+      glBalance: serializeAccountingDecimal(accountingDecimal(account?.currentBalance ?? "0", "GL account balance")),
       status: account ? control.status : "ACCOUNT_MISSING",
       gap: account ? control.gap : "The expected control account is missing from the chart of accounts.",
     };

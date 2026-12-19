@@ -27,10 +27,22 @@ import {
   getAccountingActionApprovals,
   reviewAccountingActionApprovalController,
   requestNcmDeliveryAccountingBackfill,
+  getOpenPartyObligationsController,
+  requestPartyObligationAdjustmentController,
 } from "../controllers/accountingController.js";
 import { authenticate, authorize } from "../middleware/unifiedAuth.js";
 
 const accountingRouter = express.Router();
+const requireAccountingAdminRole = (req, res, next) => {
+  if (req.auth?.role !== "ADMIN") {
+    return res.status(403).json({
+      success: false,
+      code: "ADMIN_ROLE_REQUIRED",
+      message: "Only administrators can manage manufacturer and distributor obligations.",
+    });
+  }
+  return next();
+};
 
 // Chart of Accounts
 accountingRouter.get("/chart-of-accounts", authenticate, authorize("accounting:coa_read"), getChartOfAccounts);
@@ -44,6 +56,20 @@ accountingRouter.post("/manual-journal", authenticate, authorize("accounting:jou
 accountingRouter.post("/reverse-journal", authenticate, authorize("accounting:journal_reverse"), reverseJournalEntry);
 accountingRouter.get("/approval-requests", authenticate, authorize("accounting:approval_read"), getAccountingActionApprovals);
 accountingRouter.post("/approval-requests/review", authenticate, authorize("accounting:approval_review"), reviewAccountingActionApprovalController);
+accountingRouter.get(
+  "/party-obligations",
+  authenticate,
+  authorize("accounting:approval_read"),
+  requireAccountingAdminRole,
+  getOpenPartyObligationsController,
+);
+accountingRouter.post(
+  "/party-obligations/:documentId/adjustment-approval",
+  authenticate,
+  authorize("accounting:journal_create"),
+  requireAccountingAdminRole,
+  requestPartyObligationAdjustmentController,
+);
 accountingRouter.post("/delivery-accounting/backfill-approval", authenticate, authorize("accounting:journal_create"), requestNcmDeliveryAccountingBackfill);
 
 // Reports Derived Directly from General Ledger

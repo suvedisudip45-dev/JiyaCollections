@@ -1738,7 +1738,7 @@ export const postConfirmedDeliveryReturnAccounting = async ({ returnRecord, deli
         mappingKey: "COGS",
         debit: 0,
         credit: productionInventoryRecognizedCogs,
-        description: `Reverse COGS for returned pre-cutover production-batch inventory on Order #${order.id.slice(-6)}`,
+        description: `Reverse COGS for returned production-batch inventory on Order #${order.id.slice(-6)}`,
         accountingPartyId: manufacturerParty?.id,
       },
     );
@@ -1920,6 +1920,11 @@ export const postCollaborationFeeInvoiceAccounting = async ({ invoice, partner, 
 /**
  * NCM Carrier Settlement Posting
  * Bank remittance clears COD receivable and recognizes carrier fee expense.
+ */
+/**
+ * @deprecated Legacy remittance poster. Production NCM settlement confirmation uses
+ * postNcmRemittanceAccounting through ncmSettlementService. Retained only for
+ * historical/test compatibility; do not mount or call for new settlement batches.
  */
 export const postNcmSettlementAccounting = async ({ settlement, client = prisma }) => {
   if (!settlement || !settlement.id) return null;

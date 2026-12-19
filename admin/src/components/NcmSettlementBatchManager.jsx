@@ -381,7 +381,7 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
                   <th className="px-3 py-3 text-right">COD</th>
                   <th className="px-3 py-3 text-right">Carrier fee</th>
                   <th className="px-3 py-3 text-right">Calculated net</th>
-                  <th className="px-3 py-3">NCM request</th>
+                  <th className="px-3 py-3">Local settlement state</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -427,7 +427,13 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
                     <td className="px-3 py-3 text-xs">
                       {row.eligible === false
                         ? `Not eligible · NCM payment ${row.ncmPaymentStatus || "not reported"}`
-                        : row.candidateType === "EXCHANGE_COD" ? "COD receivable" : row.ncmTicketId ? `Ticket #${row.ncmTicketId}` : row.settlementState}
+                        : row.candidateType === "EXCHANGE_COD"
+                          ? "COD receivable"
+                          : row.ncmTicketId
+                            ? `Ticket #${row.ncmTicketId} · local ${row.settlementState}; external NCM status unknown`
+                            : row.settlementState
+                              ? `Local ${row.settlementState} · no linked NCM ticket; external status unknown`
+                              : "No linked NCM ticket; external status unknown"}
                     </td>
                   </tr>
                 ))}
@@ -507,6 +513,18 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
                 <div>Calculated net: <strong>NPR {money(totals.net)}</strong> · Actual: <strong>NPR {money(actualDeposit)}</strong> · Difference: <strong className={compareDecimalStrings(variance, "0") < 0 ? "text-rose-700" : "text-emerald-700"}>{compareDecimalStrings(variance, "0") < 0 ? "−" : "+"} NPR {money(absoluteAmount(variance))}</strong></div>
                 <button type="button" onClick={submitConfirmation} disabled={submitting || uploadingEvidence || !selected.length || !financialAccountId || !actualDeposit || !reference.trim() || !evidenceUrl} className="rounded-md bg-emerald-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{submitting ? "Recording…" : `Record one batch for ${selected.length} deliveries`}</button>
               </div>
+              {selected.length > 0 && (
+                <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-xs">
+                  <p className="font-bold text-slate-800">Posting preview</p>
+                  <div className="mt-2 grid gap-1 sm:grid-cols-2">
+                    <p>Debit selected treasury account: <strong>NPR {money(actualDeposit)}</strong></p>
+                    <p>Debit 2180 carrier payable: <strong>NPR {money(totals.fee)}</strong></p>
+                    <p>Credit 1170 NCM COD receivable: <strong>NPR {money(totals.cod)}</strong></p>
+                    <p>Net variance: <strong>{compareDecimalStrings(variance, "0") === 0 ? "No variance" : `${money(absoluteAmount(variance))} NPR (${compareDecimalStrings(variance, "0") < 0 ? "1170 receivable shortfall" : "2185 suspense overpayment"})`}</strong></p>
+                  </div>
+                  <p className="mt-2 text-slate-500">This preview is not posted until an independent approval confirms the evidence-backed action.</p>
+                </div>
+              )}
               <p className="text-xs text-slate-500">A difference is posted to NCM suspense for follow-up; it is not automatically written off as an expense or income.</p>
             </div>
           )}

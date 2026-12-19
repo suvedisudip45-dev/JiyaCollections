@@ -7,6 +7,7 @@ import {
   listNcmSettlementCandidates,
   resolveNcmSettlementVariance,
   summarizeNcmSettlementTotals,
+  validateNcmSettlementSelection,
 } from "../services/ncmSettlementService.js";
 
 const confirmWithEvidence = (options) => confirmNcmSettlementBatch({
@@ -299,8 +300,8 @@ test("NCM settlement candidates are date-filtered and paginated for manual selec
       findMany: async ({ where }) => {
         deliveryFilter = where;
         return [
-          { id: "delivery-a", orderId: "order-a", ncmOrderId: 101, deliveredAt: new Date("2026-10-02T10:00:00Z") },
-          { id: "delivery-b", orderId: "order-b", ncmOrderId: 102, deliveredAt: new Date("2026-10-01T10:00:00Z") },
+          { id: "delivery-a", orderId: "order-a", ncmOrderId: 101, ncmPaymentStatus: "COMPLETED", ncmReconciliationRequired: false, lastSyncedAt: new Date(), deliveredAt: new Date("2026-10-02T10:00:00Z") },
+          { id: "delivery-b", orderId: "order-b", ncmOrderId: 102, ncmPaymentStatus: "COMPLETED", ncmReconciliationRequired: false, lastSyncedAt: new Date(), deliveredAt: new Date("2026-10-01T10:00:00Z") },
         ];
       },
     },
@@ -379,6 +380,8 @@ test("NCM settlement candidates include delivered exchange COD receivables by re
         orderId: "order-1",
         ncmReturnOrderId: 98764,
         ncmReplacementOrderId: 98765,
+        ncmPaymentStatus: "COMPLETED",
+        ncmPaymentStatusSyncedAt: new Date(),
         replacementDeliveredAt: exchangeDate,
         priceDifferenceCodAmount: "200.00",
       }],
@@ -404,6 +407,68 @@ test("NCM settlement candidates include delivered exchange COD receivables by re
   assert.equal(result.candidates[0].replacementNcmOrderId, 98765);
   assert.equal(result.candidates[0].codAmount, "200.00");
   assert.equal(result.candidates[0].calculatedNetDeposit, "200.00");
+});
+
+test("NCM exchange COD candidates require a current completed payment status", async () => {
+  const now = Date.now();
+  const requests = [
+    { id: "missing-sync", ncmPaymentStatus: "COMPLETED", ncmPaymentStatusSyncedAt: null },
+    { id: "stale-sync", ncmPaymentStatus: "COMPLETED", ncmPaymentStatusSyncedAt: new Date(now - 25 * 60 * 60 * 1000) },
+    { id: "future-sync", ncmPaymentStatus: "COMPLETED", ncmPaymentStatusSyncedAt: new Date(now + 60 * 1000) },
+    { id: "pending-payment", ncmPaymentStatus: "PENDING", ncmPaymentStatusSyncedAt: new Date(now) },
+  ];
+  const result = await listNcmSettlementCandidates({
+    startDate: "2026-10-01",
+    endDate: "2026-10-02",
+  }, {
+    deliveryOrder: { findMany: async () => [] },
+    deliveryFinancialSettlement: { findMany: async () => [] },
+    orderExchangeRequest: {
+      findMany: async () => requests.map((request) => ({
+        ...request,
+        orderId: "order-1",
+        ncmReturnOrderId: null,
+        ncmReplacementOrderId: 98765,
+        replacementDeliveredAt: new Date("2026-10-02T10:00:00Z"),
+        priceDifferenceCodAmount: "200.00",
+      })),
+    },
+    accountingDocument: {
+      findMany: async () => requests.map(({ id }) => ({
+        id: `doc-${id}`,
+        idempotencyKey: `NCM_COD_SALE:EXCHANGE-${id}`,
+        sourceId: `EXCHANGE-${id}`,
+        originalAmount: "200.00",
+        allocatedAmount: "0.00",
+        remainingAmount: "200.00",
+      })),
+    },
+  });
+
+  const candidates = new Map(result.candidates.map((candidate) => [candidate.exchangeRequestId, candidate]));
+  assert.equal(candidates.get("missing-sync").eligible, false);
+  assert.equal(candidates.get("missing-sync").ncmPaymentStatus, "PAYMENT_STATUS_SYNC_STALE");
+  assert.equal(candidates.get("stale-sync").eligible, false);
+  assert.equal(candidates.get("future-sync").eligible, false);
+  assert.equal(candidates.get("pending-payment").eligible, false);
+});
+
+test("NCM exchange settlement selection rejects stale payment status", async () => {
+  await assert.rejects(
+    validateNcmSettlementSelection({
+      settlementIds: ["exchange-cod:exchange-stale"],
+      startDate: "2026-10-01",
+      endDate: "2026-10-02",
+    }, {
+      orderExchangeRequest: {
+        findMany: async () => [{
+          id: "exchange-stale",
+          ncmPaymentStatusSyncedAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+        }],
+      },
+    }),
+    { code: "NCM_EXCHANGE_PAYMENT_STATUS_STALE" },
+  );
 });
 
 test("NCM batch history bounds resolution details but derives remaining variance from all resolutions", async () => {
@@ -496,6 +561,8 @@ test("NCM batch matches exchange COD directly with regular delivery remittances"
       deliveryRoute: "NCM",
       priceDifferenceSettlement: "NCM_COD_COLLECTION",
       priceDifferenceCodAmount: "200.00",
+      ncmPaymentStatus: "COMPLETED",
+      ncmPaymentStatusSyncedAt: new Date(),
       replacementStatus: "DELIVERED",
       replacementDeliveredAt: exchangeDate,
       ncmReplacementOrderId: 98765,

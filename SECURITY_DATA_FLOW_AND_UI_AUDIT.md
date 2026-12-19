@@ -114,6 +114,14 @@ The `all:function` permission is a server-side authorization bypass and must rem
 
 Payable/receivable corrections and NCM remittance-batch corrections are source-aware workflows, not generic journal edits. They require an authenticated Admin, a correction mode, a reason, and an external evidence reference; their source balances, treasury movements, journals, linked accounting-document allocations, and audit records are updated atomically. Marketing CPA payout correction is restricted to the selected settled payout with verified returned-funds evidence; it restores the bill and Treasury, records a reversal allocation, reverses the payout journal, and marks the payout reversed. It cannot void a confirmed transfer or proceed while another CPA payout is initiated. NCM corrections also restore captured delivery settlement states, cancel the batch-only fee/suspense documents, retain reversed resolution history, and allow a corrected delivery to be settled again. Historical NCM batches without a captured prior delivery state fail closed for manual reconciliation.
 
+Open manufacturer/distributor document amount changes are Admin-only and
+maker-checker protected. The request records a signed delta, expected balance
+values, reason/evidence, and offset-account split; the split must equal the
+absolute delta. Approval revalidates the open document, preserves its
+allocations, posts the corresponding mapped control-account journal and
+line-level offsets, and stores the before/after adjustment record atomically.
+It does not move cash or directly alter settled/legacy obligations.
+
 Collaboration-fee credit application is a finance-permission-protected receivable offset, guarded by `finance:receivable_collect`. The backend verifies the credit note and target invoice against the same marketing-partner identity, currency, dates, source invoice records, and posted 1130 journals. It atomically updates both open document balances, records paired allocations against the existing credit journal, and writes a system-audit record; it does not issue a cash refund or a second journal. A separate mapped-Treasury payout workflow is required before any partner credit can be refunded.
 
 Monthly period close uses distinct `accounting:period_close_submit` and

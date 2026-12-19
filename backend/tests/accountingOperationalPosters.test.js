@@ -2703,7 +2703,7 @@ test("unpaid direct manufacturer COD returns clear customer receivables instead 
 });
 
 test("production-layer return restores inventory without reversing batch freight overhead per order", async () => {
-  const { client } = createComprehensiveHarness();
+  const { client, state } = createComprehensiveHarness();
   client.order.findUnique = async () => ({
     id: "ord-production-return-006",
     userId: "user-cust-006",
@@ -2719,6 +2719,9 @@ test("production-layer return restores inventory without reversing batch freight
         costLayerId: "layer-return-legacy",
         manufacturerPayableRecognizedAtProduction: true,
         unitCogs: "100.00",
+        unitVatAmount: "13.00",
+        vatInvoiceVerified: true,
+        inputVatRecoverable: true,
         unitDeliveryCost: "10.00",
       }],
       legacyCostQuantity: 0,
@@ -2734,7 +2737,9 @@ test("production-layer return restores inventory without reversing batch freight
 
   assert.equal(journal.totalDebit.toFixed(2), journal.totalCredit.toFixed(2));
   assert.equal(journal.lines.some((line) => line.account.accountCode === "2160"), false);
+  assert.equal(journal.lines.some((line) => line.account.accountCode === "1150"), false);
   assert.equal(journal.lines.some((line) => line.account.accountCode === "6430"), false);
+  assert.equal(state.documents.some((document) => document.documentType === "CREDIT_NOTE"), false);
   assert.equal(inventoryRestock.debit.toFixed(2), "200.00");
   assert.equal(cogsReversal.credit.toFixed(2), "200.00");
 });

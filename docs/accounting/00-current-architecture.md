@@ -10,7 +10,7 @@ The project is a multi-portal commerce and manufacturing platform with a shared 
 
 These are not currently one coherent accounting source of truth. Many operational records are written first and GL entries are posted asynchronously or independently. Finance statements are recalculated from orders, products, expenses, fixed assets, treasury balances, and generic AP/AR rather than derived from the GL. Monetary values are predominantly JavaScript `Number` and Prisma `Float`.
 
-The requested manufacturer rule is not implemented as a ledger rule today. Sales posting recognizes COGS at order creation using the global product cost; it does not wait for a delivered/non-returned outcome or create a manufacturer-specific AP party balance. A separate manufacturer finance summary calculates a payable/receivable view from current inventory costs and commission data.
+**Historical finding, superseded by later implementation and policy:** at this 2026-09-28 snapshot, sales posting recognized COGS at order creation using global product cost. On 2026-12-19, the user selected platform ownership and manufacturer payable recognition at Admin acceptance of good production units, with COGS/inventory relief at delivery. Current production posting follows that timing; complete source reconciliation and signed-term/accountant confirmation remain outstanding.
 
 “No room for error” cannot be guaranteed by architecture alone. The achievable objective is to prevent invalid postings by construction, persist business/accounting events atomically, make posting idempotent, retain immutable audit history, reconcile subledgers to GL, and test concurrency and failure paths.
 
@@ -112,7 +112,7 @@ Current poster functions cover sales/order, customer payment, inbound shipment, 
 
 ## User-Required Manufacturer COGS Rule
 
-Target rule provided for this project:
+Historical target rule provided for this project (2026-09-28; superseded 2026-12-19):
 
 > Only when a product/order is delivered and not returned to the manufacturer should the mutually agreed COGS be shown as payable for admin and receivable for that specific manufacturer.
 
@@ -120,14 +120,18 @@ Accounting interpretation: one posted manufacturer-party payable in the company 
 
 ### Owner decisions received (2026-09-28)
 
-- Manufacturer-supplied inventory is manufacturer-owned consignment stock until sale/delivery; do not treat it as company-owned inventory on hub receipt.
-- Recognize the agreed COGS/payable at NCM `DELIVERED`; if the customer product is subsequently returned to the manufacturer, reverse all linked sales/VAT/customer-settlement and manufacturer COGS/payable entries. Restock only after manufacturer receipt/inspection. The COGS basis is admin-approved agreed cost, not proposed cost, snapshotted at manufacturer acceptance.
+- Historical rule, superseded 2026-12-19: manufacturer-supplied inventory was treated as manufacturer-owned consignment stock until sale/delivery, with agreed COGS/payable recognized at NCM `DELIVERED`.
 - Agreed COGS is VAT-inclusive at the current 13% rate. Claim input VAT only when a valid manufacturer tax invoice is recorded; otherwise treat gross cost as cost. Rates must be configurable/effective-dated rather than constants.
 - Customer-facing prices are VAT-inclusive. Recognize customer sales revenue and VAT on delivery. Preserve separate gross COD receivable and carrier-fee payable to NCM until bank settlement is confirmed.
 - **Superseded by the owner on 2026-10-28:** remove manufacturer commission proposals, rates, future calculations, and schema fields. Direct manufacturer sale margin is calculated from sales less approved COGS. Preserve previously posted commission journals and the legacy return-reversal path.
 - Include Marketing Partner CPA per verified benefit redemption and NCM delivery/COD accounting. Use NPR and a Nepali fiscal year from Shrawan 1 through Ashadh end in Asia/Kathmandu time. Corporate income tax estimates must use an effective-dated configurable policy and remain estimates until accountant approval.
 - The company is the seller and collector for manufacturer-originated orders too.
 - Manufacturer acceptance requires admin-approved COGS; direct sales no longer require commission approval.
+
+### Superseding inventory recognition direction (2026-12-19)
+
+- The user selected platform ownership of accepted good production units and recognition of the manufacturer payable when Admin accepts production. The existing poster records inventory and payable at that event; delivery later records COGS and inventory relief from the accepted cost layer.
+- This is the current software policy direction, not evidence that the signed manufacturer agreement transfers title at that point or that a Nepal-qualified accountant approved the treatment. Preserve the unreconciled status until those documents and physical/source balances are checked. Do not rewrite historical journals or inventory without a separately approved cutover.
 - Readiness gating applies to finance/accounting operations only; do not block catalog/product or customer order operations on accounting setup.
 
 The September commission policy above is superseded by the October 28 removal decision. Current code no longer configures or accrues new manufacturer commissions; historic journal entries remain available for financial reporting and return reversal.

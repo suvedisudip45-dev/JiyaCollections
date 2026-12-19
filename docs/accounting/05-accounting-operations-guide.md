@@ -337,6 +337,8 @@ A Treasury account is not reconciled just because it has a balance. It must be m
 
 - reconcile Treasury accounts daily or at a fixed close cycle
 - confirm the actual bank statement or cash count before marking a balance final
+- use Admin Treasury Reconciliation to save a mapped bank-statement CSV comparison or a physical cash-count snapshot; verify the account, period, opening balances, and source evidence
+- treat only exact paisa equality as a match; any nonzero cash-count variance needs an explanation, and neither reconciliation flow posts an adjustment to Treasury or the GL
 - review unsupported categories and blocked entries
 - keep the reason and reference for every movement
 
@@ -357,7 +359,7 @@ The system intentionally blocks or warns on these patterns:
 
 ### 9.1 AP and AR are document-ledger based
 
-The system is designed so that actual open payables and receivables reconcile to control accounts. Manufacturer production bills are created when delivered goods trigger payable recognition; manufacturer payments allocate to those open bills. A confirmed return creates a supplier credit note only when the original delivery bill exists. Older manufacturer journals remain a legacy balance until reconciled.
+The system is designed so that actual open payables and receivables reconcile to control accounts. Accepted good production creates a manufacturer bill/payable under the user-selected 2026-12-19 working policy; manufacturer payments allocate to those open bills. Delivery recognizes COGS and relieves the accepted inventory layer without creating a second production payable. Supplier credits require an evidenced supplier credit or other contract-supported event; older delivery-recognized manufacturer journals remain a legacy balance until reconciled. Signed-term/accountant confirmation of the ownership rule remains outstanding.
 
 New distributor settlement requests do not create an AP from the amount requested. Requests backed by distributor earning documents are linked to those documents. Requests without matching earning documents are marked for reconciliation and cannot be paid until historical earnings are backfilled/reconciled. Pre-existing request-accrual AP records remain on the compatibility path pending controlled migration.
 

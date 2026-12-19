@@ -16,18 +16,19 @@ test("control coverage explicitly lists operational, legacy, treasury-only, and 
   });
 
   assert.equal(result.coverageStatus, "PARTIAL");
-  assert.equal(result.controlAccountCount, 25);
+  assert.equal(result.controlAccountCount, 27);
   assert.equal(result.unreconciledCount, result.controlAccountCount);
   assert.equal(result.controls.find((row) => row.accountCode === "1170").status, "SOURCE_SCOPED");
   assert.equal(result.controls.find((row) => row.accountCode === "1195").status, "SOURCE_SCOPED");
-  assert.equal(result.controls.find((row) => row.accountCode === "1195").glBalance, 0);
+  assert.equal(result.controls.find((row) => row.accountCode === "1195").glBalance, "0");
   assert.equal(result.controls.find((row) => row.accountCode === "1130").status, "LEGACY_PARTIAL");
   assert.equal(result.controls.find((row) => row.accountCode === "1110").status, "TREASURY_REGISTER_ONLY");
   assert.equal(result.controls.find((row) => row.accountCode === "1140").status, "SOURCE_SCOPED");
+  assert.match(result.controls.find((row) => row.accountCode === "1140").gap, /owner selected platform ownership at accepted production/);
   assert.equal(result.controls.find((row) => row.accountCode === "1510").status, "SOURCE_SCOPED");
   assert.equal(result.controls.find((row) => row.accountCode === "2170").status, "NOT_RECONCILED");
   assert.match(result.controls.find((row) => row.accountCode === "2170").gap, /full control balance remain unreconciled/);
-  assert.equal(result.controls.find((row) => row.accountCode === "1170").glBalance, 150);
+  assert.equal(result.controls.find((row) => row.accountCode === "1170").glBalance, "150");
 });
 
 test("missing configured control accounts are surfaced and never count as reconciled", () => {

@@ -77,7 +77,7 @@ The deployed/system-of-record state is `NOT_VERIFIABLE_WITHOUT_DATABASE`. Static
 | Customer orders | Normal automatic storefront allocation considers eligible distributor locations and stock. A manufacturer direct-order route file exists but was not mounted in `server.js`; a legacy manufacturer assignment surface may remain. | Manufacturer direct order is `LEGACY_OR_UNMOUNTED`; do not treat manufacturer portal code or a route file as a live customer fulfillment contract. |
 | Payables and settlement | Production creates manufacturer payable accounting in the supported path. Manufacturer settlement request/history routes exist; Admin payout and approval routes are mounted. | `PARTIAL`. No dedicated manufacturer supplier-bill lifecycle was established, and the manufacturer Finance UI has no caller for the mounted settlement request POST. Broader payout bases and source completeness remain mixed. |
 
-**Policy discrepancy requiring resolution:** `04-target-accounting-domain-model.md` documents manufacturer consignment, no company inventory asset at factory receipt, and manufacturer COGS/payable at delivery. Current production completion code and the newer inventory audit record PLATFORM-owned factory stock plus manufacturer payable at production completion. The older manufacturer/distributor plan also describes PLATFORM ownership. These are materially different recognition/title models. This architecture records current code as code behavior only; management must ratify the business rule, and documentation and code must be aligned before extending or reversing it. Do not silently reinterpret existing journals, layers, or stock.
+**Policy update (2026-12-19):** The user selected platform ownership and manufacturer payable recognition at Admin acceptance of good production units, followed by COGS/inventory relief at delivery. This aligns with current production completion code and the inventory audit. Signed contract/title terms and Nepal-qualified accountant review remain unverified, and 1140/2160 source/physical balances remain incomplete. Do not reclassify historical journals, layers, or stock without a separately approved cutover.
 
 ## 4. Distributor workflow map
 
@@ -155,7 +155,7 @@ This is not yet a complete inventory source of truth:
 
 P5-R14 confirms that all stock transferred to distributors remains Aama-owned while held by them; distributors are custodians, and transfer/receipt is not a sale. The canonical ledger's `inventoryOwner = PLATFORM` convention and the existing manufacturer/distributor operations plan are consistent with that distributor-held rule, but neither proves physical stock or external legal title by itself. The older `04-target-accounting-domain-model.md` consignment wording must not be applied to stock already transferred to a distributor.
 
-This decision does not resolve title, risk, or recognition for manufacturer-held stock before dispatch. Current production code records platform-owned factory stock and manufacturer payable at completion, while the older target-accounting document describes manufacturer consignment and payable/COGS at delivery. Keep that conflict open pending an explicit upstream policy decision. Do not reclassify historical stock or journals without source evidence and a reconciled migration plan.
+The user selected platform ownership and manufacturer payable recognition at acceptance of good production on 2026-12-19. This updates the software policy direction but does not independently verify contract title/risk terms or accountant approval. Do not reclassify historical stock or journals without source evidence and a reconciled migration plan.
 
 ## 8. Procurement and production architecture
 
@@ -308,7 +308,7 @@ Do not start Phase 6 or Phase 7. The existing roadmap and tracker remain authori
 
 **P5-R14 proposal — Reconcile distributor transfer movements before any stock-writer cutover.**
 
-The distributor-held ownership rule is now confirmed. The remaining policy decision is manufacturer-held inventory before dispatch: reconcile current code's PLATFORM factory inventory and manufacturer payable at accepted production completion with the older consignment design's no platform inventory at factory receipt and COGS/payable at delivery. Do not extend that unresolved conflict to distributor-held stock.
+The distributor-held ownership rule is confirmed. The user has also selected platform ownership and manufacturer payable at accepted production completion; this supersedes the older consignment-at-delivery design. Verify signed manufacturer terms/accountant treatment and reconcile physical/source balances before treating the policy as externally validated or changing historical data.
 
 The next code slice should be read-only: extend the existing source-scoped Accounting Health inventory comparison to reconcile StockTransfer authorization/dispatch/receipt/discrepancy quantities against canonical ledger movements and balances, including `PLATFORM` ownership, in-transit/damaged/missing/uncosted populations, and partial shipments. Preserve existing API compatibility; report exceptions without auto-correcting stock or creating accounting entries.
 

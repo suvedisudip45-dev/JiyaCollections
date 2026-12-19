@@ -1,7 +1,7 @@
 # Accounting Design 04: Target Domain Model And Posting Rules
 
 **Status:** Provisional technical design; the commission policy was superseded by the 2026-10-28 removal decision.  
-**Policy decisions:** Confirmed by the owner on 2026-09-28; manufacturer commission policy superseded on 2026-10-28.  
+**Policy decisions:** Original decisions confirmed 2026-09-28; manufacturer commission policy superseded 2026-10-28; accepted-production inventory ownership selected 2026-12-19, pending signed-term/accountant verification.
 **Review gate:** Tax account classifications, fiscal-calendar conversion and final statutory reporting require qualified accountant review.
 
 ## Design Principles
@@ -12,18 +12,18 @@
 4. Snapshots capture approved commercial terms before posting. Later product, inventory, commission, tax-rate or party-name changes do not rewrite history.
 5. Amount calculations use exact decimal arithmetic and a documented NPR rounding rule; JavaScript floating-point math is not the posting authority.
 6. Posted entries are immutable. Corrections use linked reversal/adjustment events.
-7. A confirmed manufacturer return is a physical receipt/inspection event, not merely an NCM return request. A pre-delivery return has no sale/COGS entry; a post-delivery return reverses linked entries after receipt confirmation.
+7. Customer returns and supplier/manufacturer returns are distinct events. A customer return requires source-linked sales/VAT and inventory/COGS treatment based on physical receipt and saleability; a manufacturer payable changes only through an evidenced supplier credit or other contract-supported event.
 
 ## Owner-Approved Business Rules
 
 | Rule | Approved behavior |
 | --- | --- |
-| Inventory ownership | Manufacturer-held stock was described by this earlier design as consigned until sale/delivery; that treatment conflicts with current production-completion accounting and remains unresolved. Once stock is transferred to a distributor, Aama Clothings owns it and the distributor is a custodian; transfer and distributor receipt are not a sale. |
+| Inventory ownership | User-selected 2026-12-19 working policy: accepted good production units become Aama Clothings inventory and the production payable is recognized at Admin acceptance; at distributor locations Aama remains owner and distributors are custodians. Verify manufacturer title/risk terms and accounting treatment with signed agreements and a Nepal-qualified accountant; the selection is not independent evidence. |
 | Sale recognition | Company is seller and collector, including manufacturer-originated orders; revenue and VAT recognized at delivery |
 | Customer prices | Product and delivery prices are VAT-inclusive |
-| Manufacturer COGS | Admin-approved agreed COGS, VAT-inclusive, at NCM `DELIVERED`; never proposed/global cost |
+| Manufacturer cost recognition | Accepted good units create inventory and the manufacturer bill/payable at Admin acceptance; delivery recognizes COGS and relieves that inventory layer. Never accrue the same production payable again at delivery. |
 | Cost snapshot | Lock the agreed unit cost at manufacturer acceptance; no retroactive edits |
-| Manufacturer return | After confirmed receipt, reverse linked sales/VAT/customer settlement and manufacturer COGS/payable; restock only after inspection |
+| Returns | A confirmed customer return adjusts the sale and COGS/inventory according to physical receipt and saleability. A supplier/manufacturer credit adjusts the production bill/payable only when supported by a supplier credit note or contract evidence; do not infer one from a customer return. |
 | Input VAT | Recover only when a verified supplier invoice exists and the business is VAT-registered at acquisition; otherwise capitalize the VAT into inventory/COGS |
 | Direct manufacturer sale margin | Platform receivable is direct-sale product revenue less approved COGS; no manufacturer commission rate or accrual |
 | Marketing CPA | Accrue per verified benefit redemption; settlement approval controls payout, not recognition |
@@ -87,9 +87,10 @@ Exact account codes are configurable mappings and require accountant approval. T
 | Event | Debit | Credit | Notes |
 | --- | --- | --- | --- |
 | Delivered company sale | Customer/channel receivable or actual cash/clearing for VAT-inclusive total | Product and delivery revenue ex-VAT; output VAT payable | Determine tender from actual receipts, not only `Order.payment=true` |
-| Delivered manufacturer COGS, valid invoice | COGS ex-recoverable input VAT; input VAT receivable | Manufacturer AP for VAT-inclusive approved COGS | No inventory credit: manufacturer owns stock until delivery |
-| Delivered manufacturer COGS, no valid invoice | COGS for gross approved COGS | Manufacturer AP for gross approved COGS | No unsupported input VAT claim |
-| Confirmed post-delivery return | Sales return/contra revenue; output VAT reversal; manufacturer AP reversal; customer refund/receivable clearing | Cash/refund payable/customer balance and COGS/input VAT reversal as applicable | Link to original delivery journals; never edit/delete the originals |
+| Accepted good production, valid invoice | Inventory for approved cost excluding recoverable input VAT; input VAT receivable | Manufacturer AP for gross approved production amount | Company ownership is the user-selected working policy; external title and invoice evidence still require review |
+| Accepted good production, no valid invoice | Inventory for gross approved production cost | Manufacturer AP for gross approved production amount | No unsupported input VAT claim |
+| Delivered production-layer units | COGS for the approved cost; relieve inventory | No new manufacturer AP for the same accepted production layer | Tie the consumed layer and order line to the original production bill |
+| Confirmed customer return | Sales return/contra revenue, applicable output VAT correction, customer refund/receivable clearing, and COGS/inventory adjustment only when supported by physical receipt and disposition | Cash/refund payable/customer balance and approved inventory/COGS effect | Link to the original sale; do not reverse manufacturer AP absent an evidenced supplier credit |
 | Verified Marketing Partner redemption | Marketing CPA expense | Marketing Partner AP | One accrual per verified redemption; settlement approval controls payout |
 | NCM bank remittance | Bank | NCM COD receivable | Clear only on verified bank settlement |
 | NCM carrier fee settlement | NCM carrier AP | Bank | Preserve gross COD receivable and carrier payable; any netting is a settlement/offset record |

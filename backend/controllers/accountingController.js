@@ -40,6 +40,8 @@ import {
   getCollaborationFeeCreditApplications as listCollaborationFeeCreditApplications,
 } from "../services/collaborationFeeCreditApplicationService.js";
 import { buildNcmCarrierFeeReconciliation } from "../services/ncmCarrierFeeReconciliationService.js";
+import { buildNcmExchangeCodClearingReconciliation } from "../services/ncmExchangeCodClearingReconciliationService.js";
+import { buildNcmOperationalExceptions } from "../services/ncmOperationalExceptionService.js";
 import { buildMarketingCpaPayableReconciliation } from "../services/marketingCpaPayableReconciliationService.js";
 import { buildFixedAssetReconciliation } from "../services/fixedAssetReconciliationService.js";
 import { buildInventoryValuationReconciliation } from "../services/inventoryValuationReconciliationService.js";
@@ -58,6 +60,7 @@ import {
   requestAccountingActionApproval,
   reviewAccountingActionApproval,
 } from "../services/accountingActionApprovalService.js";
+import { getOpenPartyObligations } from "../services/partyObligationAdjustmentService.js";
 
 const getAccountingAdminActor = (req) => ({
   accountId: req.auth?.accountId || req.auth?.userId || null,
@@ -300,6 +303,55 @@ export const getAccountingActionApprovals = async (req, res) => {
   } catch (error) {
     console.error("Get Accounting Action Approvals Error:", error);
     return res.status(error.statusCode || 500).json({ success: false, code: error.code, message: error.message });
+  }
+};
+
+export const getOpenPartyObligationsController = async (_req, res) => {
+  try {
+    const obligations = await getOpenPartyObligations();
+    return res.status(200).json({ success: true, obligations });
+  } catch (error) {
+    console.error("Get Open Party Obligations Error:", error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      code: error.code || "OPEN_PARTY_OBLIGATIONS_LOAD_FAILED",
+      message: error.message || "Unable to load manufacturer and distributor obligations.",
+    });
+  }
+};
+
+export const requestPartyObligationAdjustmentController = async (req, res) => {
+  try {
+    const result = await requestAccountingActionApproval({
+      actionType: "PARTY_OPEN_OBLIGATION_ADJUSTMENT",
+      requestKey: getAccountingRequestKey(req),
+      payload: {
+        documentId: req.params.documentId,
+        adjustmentAmount: req.body?.adjustmentAmount,
+        expectedOriginalAmount: req.body?.expectedOriginalAmount,
+        expectedAllocatedAmount: req.body?.expectedAllocatedAmount,
+        expectedRemainingAmount: req.body?.expectedRemainingAmount,
+        offsetAllocations: req.body?.offsetAllocations,
+        reason: req.body?.reason,
+        evidenceReference: req.body?.evidenceReference,
+      },
+      actor: getAccountingAdminActor(req),
+      auditContext: getAccountingAuditContext(req),
+    });
+    return res.status(result.isReplay ? 200 : 202).json({
+      success: true,
+      message: result.isReplay
+        ? "This open-obligation adjustment request already exists."
+        : "Open-obligation adjustment submitted for independent Admin approval; no amount or journal has changed yet.",
+      approvalRequest: result.approvalRequest,
+    });
+  } catch (error) {
+    console.error("Request Party Obligation Adjustment Error:", error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      code: error.code || "PARTY_OBLIGATION_ADJUSTMENT_REQUEST_FAILED",
+      message: error.message || "Unable to request this obligation adjustment.",
+    });
   }
 };
 
@@ -1592,9 +1644,68 @@ export const getSubledgerReconciliation = async (req, res) => {
         select: { id: true },
       })
       : [];
+    const [ncmExceptionDeliveries, ncmExceptionSettlements, ncmCodDocuments] = await Promise.all([
+      prisma.deliveryOrder.findMany({
+        where: { ncmOrderId: { not: null } },
+        select: { id: true, ncmOrderId: true, ncmPaymentStatus: true },
+      }),
+      prisma.deliveryFinancialSettlement.findMany({
+        where: { settlementState: { notIn: ["SETTLED", "CANCELLED"] } },
+        select: { deliveryOrderId: true, settlementState: true, ncmTicketId: true },
+      }),
+      prisma.accountingDocument.findMany({
+        where: { side: "RECEIVABLE", sourceType: "NCM_COD_SALE" },
+        select: { id: true, partyId: true, remainingAmount: true, sourceId: true },
+      }),
+    ]);
+    const ncmOperationalExceptions = buildNcmOperationalExceptions({
+      deliveries: ncmExceptionDeliveries,
+      settlements: ncmExceptionSettlements,
+      codDocuments: ncmCodDocuments,
+    });
     const accountingDocumentIntegrityReconciliation = buildAccountingDocumentIntegrityReconciliation({
       documents: accountingDocuments,
       journalEntryIds: accountingDocumentJournals.map((entry) => entry.id),
+    });
+    const [ncmExchangeClearingLines, ncmExchangeCodDocuments, ncmExchangeRequests] = await Promise.all([
+      prisma.journalLine.findMany({
+        where: {
+          account: { is: { accountCode: "2186" } },
+          journalEntry: { is: { status: "POSTED" } },
+        },
+        select: {
+          debit: true,
+          credit: true,
+          account: { select: { accountCode: true } },
+          journalEntry: { select: { status: true } },
+        },
+      }),
+      prisma.accountingDocument.findMany({
+        where: {
+          side: "RECEIVABLE",
+          sourceType: "NCM_COD_SALE",
+          sourceId: { startsWith: "EXCHANGE-" },
+        },
+        select: { status: true, remainingAmount: true, sourceId: true },
+      }),
+      prisma.orderExchangeRequest.findMany({
+        where: {
+          deliveryRoute: "NCM",
+          replacementStatus: "DELIVERED",
+          priceDifferenceCodAmount: { gt: 0 },
+        },
+        select: {
+          deliveryRoute: true,
+          replacementStatus: true,
+          priceDifferenceCodAmount: true,
+          status: true,
+        },
+      }),
+    ]);
+    const ncmExchangeCodClearingReconciliation = buildNcmExchangeCodClearingReconciliation({
+      journalLines: ncmExchangeClearingLines,
+      exchangeCodDocuments: ncmExchangeCodDocuments,
+      exchangeRequests: ncmExchangeRequests,
     });
 
     const arControlBalance = accountingDecimal(arAccount?.currentBalance ?? "0");
@@ -1711,6 +1822,8 @@ export const getSubledgerReconciliation = async (req, res) => {
         customerRefundPayableReconciliation,
         collaborationFeeReceivableReconciliation,
         ncmCarrierFeeReconciliation,
+        ncmExchangeCodClearingReconciliation,
+        ncmOperationalExceptions,
         marketingCpaPayableReconciliation,
         manufacturerProductionReconciliation,
         manufacturerLogisticsReconciliation,

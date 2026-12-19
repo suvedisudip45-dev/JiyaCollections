@@ -44,6 +44,12 @@ const normalizeIds = (settlementIds) => {
 
 const EXCHANGE_CANDIDATE_PREFIX = "exchange-cod:";
 const STOCK_TRANSFER_CANDIDATE_PREFIX = "stock-transfer-freight:";
+const NCM_PAYMENT_STATUS_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const isCurrentNcmPaymentStatus = (syncedAt, now = Date.now()) => {
+  const timestamp = syncedAt ? new Date(syncedAt).getTime() : Number.NaN;
+  const age = now - timestamp;
+  return Number.isFinite(timestamp) && age >= 0 && age <= NCM_PAYMENT_STATUS_MAX_AGE_MS;
+};
 const splitSettlementIds = (ids) => ({
   settlementIds: ids.filter((id) =>
     !id.startsWith(EXCHANGE_CANDIDATE_PREFIX) &&
@@ -130,18 +136,32 @@ const getNcmExchangeCodRecords = async (ids, period, client, { strict = false } 
       ncmReturnOrderId: true,
       ncmReplacementOrderId: true,
       ncmPaymentStatus: true,
+      ncmPaymentStatusSyncedAt: true,
       replacementDeliveredAt: true,
       priceDifferenceCodAmount: true,
     },
   });
-  if (strict && exchanges.length !== ids.length) {
+  const staleExchange = exchanges.find(({ ncmPaymentStatusSyncedAt }) =>
+    !isCurrentNcmPaymentStatus(ncmPaymentStatusSyncedAt)
+  );
+  if (strict && staleExchange) {
+    throw fail(
+      "The NCM exchange payment status is stale; refresh it from NCM before settlement.",
+      409,
+      "NCM_EXCHANGE_PAYMENT_STATUS_STALE",
+    );
+  }
+  const currentExchanges = exchanges.filter(({ ncmPaymentStatusSyncedAt }) =>
+    isCurrentNcmPaymentStatus(ncmPaymentStatusSyncedAt)
+  );
+  if (strict && currentExchanges.length !== ids.length) {
     throw fail("One or more selected NCM exchange waybills are no longer available for settlement.", 409, "SETTLEMENTS_CHANGED");
   }
-  if (!exchanges.length) return [];
+  if (!currentExchanges.length) return [];
 
   const documents = await client.accountingDocument.findMany({
     where: {
-      idempotencyKey: { in: exchanges.map(({ id }) => `NCM_COD_SALE:EXCHANGE-${id}`) },
+      idempotencyKey: { in: currentExchanges.map(({ id }) => `NCM_COD_SALE:EXCHANGE-${id}`) },
       side: "RECEIVABLE",
       sourceType: "NCM_COD_SALE",
       status: "OPEN",
@@ -149,7 +169,7 @@ const getNcmExchangeCodRecords = async (ids, period, client, { strict = false } 
   });
   const documentsBySource = new Map(documents.map((document) => [document.sourceId, document]));
   const records = [];
-  for (const exchange of exchanges) {
+  for (const exchange of currentExchanges) {
     const codAmount = quantizeNprAmount(accountingDecimal(String(exchange.priceDifferenceCodAmount)));
     const document = documentsBySource.get(`EXCHANGE-${exchange.id}`);
     const isFullOpenReceivable = document &&
@@ -343,6 +363,8 @@ export const listNcmSettlementCandidates = async ({
       orderId: true,
       ncmOrderId: true,
       ncmPaymentStatus: true,
+      ncmReconciliationRequired: true,
+      lastSyncedAt: true,
       deliveredAt: true,
     },
     orderBy: [{ deliveredAt: "desc" }, { id: "desc" }],
@@ -372,6 +394,7 @@ export const listNcmSettlementCandidates = async ({
         ncmReturnOrderId: true,
         ncmReplacementOrderId: true,
         ncmPaymentStatus: true,
+        ncmPaymentStatusSyncedAt: true,
         replacementDeliveredAt: true,
         priceDifferenceCodAmount: true,
         priceDifference: true,
@@ -413,9 +436,11 @@ export const listNcmSettlementCandidates = async ({
     const returnRecord = returnRecordsByOrderId.get(delivery.orderId);
     const cod = quantizeNprAmount(getSettlementCod(settlement));
     const fee = quantizeNprAmount(getSettlementFee(settlement));
-    const paymentEligible = delivery.ncmPaymentStatus === undefined
-      ? true
-      : String(delivery.ncmPaymentStatus || "").toUpperCase() === "COMPLETED";
+    const paymentStatus = String(delivery.ncmPaymentStatus || "").toUpperCase();
+    const syncIsCurrent = isCurrentNcmPaymentStatus(delivery.lastSyncedAt);
+    const paymentEligible = delivery.ncmReconciliationRequired !== true &&
+      paymentStatus === "COMPLETED" &&
+      syncIsCurrent;
     return [{
       id: settlement.id,
       candidateType: paymentEligible ? "DELIVERY_COD" : "DELIVERY_COD_PENDING_PAYMENT",
@@ -431,7 +456,11 @@ export const listNcmSettlementCandidates = async ({
       carrierFee: fee.toFixed(2),
       calculatedNetDeposit: quantizeNprAmount(subtractDecimals(cod, fee)).toFixed(2),
       eligible: paymentEligible,
-      ncmPaymentStatus: delivery.ncmPaymentStatus === undefined ? "COMPLETED" : (delivery.ncmPaymentStatus || "NOT_REPORTED"),
+      ncmPaymentStatus: delivery.ncmReconciliationRequired === true
+        ? "RECONCILIATION_REQUIRED"
+        : !syncIsCurrent
+          ? "PAYMENT_STATUS_SYNC_STALE"
+          : (delivery.ncmPaymentStatus || "NOT_REPORTED"),
       returnCarrierCharge: returnRecord?.ncmDeliveryCharge == null ? null : quantizeNprAmount(accountingDecimal(String(returnRecord.ncmDeliveryCharge))).toFixed(2),
     }];
   });
@@ -473,9 +502,9 @@ export const listNcmSettlementCandidates = async ({
   const exchangeDocumentsBySource = new Map(exchangeDocuments.map((document) => [document.sourceId, document]));
   for (const exchange of exchangeRequests) {
     const codAmount = quantizeNprAmount(accountingDecimal(String(exchange.priceDifferenceCodAmount)));
-    const paymentEligible = exchange.ncmPaymentStatus === undefined
-      ? true
-      : String(exchange.ncmPaymentStatus || "").toUpperCase() === "COMPLETED";
+    const paymentStatus = String(exchange.ncmPaymentStatus || "").toUpperCase();
+    const paymentSyncIsCurrent = isCurrentNcmPaymentStatus(exchange.ncmPaymentStatusSyncedAt);
+    const paymentEligible = paymentStatus === "COMPLETED" && paymentSyncIsCurrent;
     const document = exchangeDocumentsBySource.get(`EXCHANGE-${exchange.id}`);
     if (
       !document ||
@@ -500,7 +529,11 @@ export const listNcmSettlementCandidates = async ({
       carrierFee: "0.00",
       calculatedNetDeposit: codAmount.toFixed(2),
       eligible: paymentEligible,
-      ncmPaymentStatus: exchange.ncmPaymentStatus === undefined ? "COMPLETED" : (exchange.ncmPaymentStatus || "NOT_REPORTED"),
+      ncmPaymentStatus: !paymentStatus
+        ? "NOT_REPORTED"
+        : !paymentSyncIsCurrent
+          ? "PAYMENT_STATUS_SYNC_STALE"
+          : exchange.ncmPaymentStatus,
       priceDifference: quantizeNprAmount(accountingDecimal(String(exchange.priceDifference || 0))).toFixed(2),
       exchangeCharge: quantizeNprAmount(accountingDecimal(String(exchange.customerExchangeCharge || 0))).toFixed(2),
     });

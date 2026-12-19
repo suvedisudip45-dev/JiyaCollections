@@ -21,12 +21,13 @@ test("party subledger checks compare open source documents with their mapped GL 
   });
 
   assert.equal(rows.length, 5);
-  assert.equal(rows.find((row) => row.controlAccountCode === "1170").isReconciled, true);
-  assert.equal(rows.find((row) => row.controlAccountCode === "1190").variance, 75);
-  assert.equal(rows.find((row) => row.controlAccountCode === "1195").isReconciled, true);
-  assert.equal(rows.find((row) => row.controlAccountCode === "2180").variance, -5);
-  assert.equal(rows.find((row) => row.controlAccountCode === "2190").isReconciled, true);
-  assert.equal(rows.find((row) => row.controlAccountCode === "2190").subledgerTotal, 290);
+  assert.equal(rows.find((row) => row.controlAccountCode === "1170").balanceMatches, true);
+  assert.equal(rows.find((row) => row.controlAccountCode === "1170").isReconciled, false);
+  assert.equal(rows.find((row) => row.controlAccountCode === "1190").variance, "75");
+  assert.equal(rows.find((row) => row.controlAccountCode === "1195").balanceMatches, true);
+  assert.equal(rows.find((row) => row.controlAccountCode === "2180").variance, "-5");
+  assert.equal(rows.find((row) => row.controlAccountCode === "2190").balanceMatches, true);
+  assert.equal(rows.find((row) => row.controlAccountCode === "2190").subledgerTotal, "290");
   assert.ok(rows.every((row) => row.coverageStatus === "SOURCE_SCOPED"));
 });
 
@@ -37,10 +38,12 @@ test("party subledger checks report missing account or document balances as vari
     ],
   });
 
-  assert.equal(ncmReceivable.glControlBalance, 0);
-  assert.equal(ncmReceivable.subledgerTotal, 20.25);
-  assert.equal(ncmReceivable.variance, -20.25);
+  assert.equal(ncmReceivable.glControlBalance, "0");
+  assert.equal(ncmReceivable.subledgerTotal, "20.25");
+  assert.equal(ncmReceivable.variance, "-20.25");
   assert.equal(ncmReceivable.isReconciled, false);
+  assert.equal(ncmReceivable.balanceMatches, false);
+  assert.equal(ncmReceivable.coverageStatus, "ACCOUNT_MISSING");
 });
 
 test("hub-sale return credit notes reduce distributor receivable control reconciliation", () => {
@@ -65,6 +68,38 @@ test("hub-sale return credit notes reduce distributor receivable control reconci
   });
   const distributorReceivable = rows.find((row) => row.controlAccountCode === "1190");
 
-  assert.equal(distributorReceivable.subledgerTotal, 75);
-  assert.equal(distributorReceivable.isReconciled, true);
+  assert.equal(distributorReceivable.subledgerTotal, "75");
+  assert.equal(distributorReceivable.balanceMatches, true);
+  assert.equal(distributorReceivable.isReconciled, false);
+});
+
+test("party control comparisons use exact decimal values and do not tolerate small variances", () => {
+  const rows = buildPartySubledgerReconciliation({
+    documentGroups: [
+      { side: "RECEIVABLE", sourceType: "NCM_COD_SALE", _sum: { remainingAmount: "0.10" }, _count: { _all: 1 } },
+    ],
+    accounts: [{ accountCode: "1170", currentBalance: "0.11" }],
+  });
+  const ncmReceivable = rows.find((row) => row.controlAccountCode === "1170");
+
+  assert.equal(ncmReceivable.variance, "0.01");
+  assert.equal(ncmReceivable.balanceMatches, false);
+  assert.equal(ncmReceivable.isReconciled, false);
+});
+
+test("party control comparisons preserve amounts beyond JavaScript safe integer precision", () => {
+  const amount = "9007199254740993.01";
+  const rows = buildPartySubledgerReconciliation({
+    documentGroups: [
+      { side: "RECEIVABLE", sourceType: "NCM_COD_SALE", _sum: { remainingAmount: amount }, _count: { _all: 1 } },
+    ],
+    accounts: [{ accountCode: "1170", currentBalance: amount }],
+  });
+  const ncmReceivable = rows.find((row) => row.controlAccountCode === "1170");
+
+  assert.equal(ncmReceivable.glControlBalance, amount);
+  assert.equal(ncmReceivable.subledgerTotal, amount);
+  assert.equal(ncmReceivable.variance, "0");
+  assert.equal(ncmReceivable.balanceMatches, true);
+  assert.equal(ncmReceivable.isReconciled, false);
 });

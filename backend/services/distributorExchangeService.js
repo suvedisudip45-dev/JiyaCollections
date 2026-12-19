@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import {
@@ -41,7 +42,16 @@ const itemKey = (item) => JSON.stringify([
 ]);
 const fail = (message, code, status = 400) => Object.assign(new Error(message), { code, status });
 
-const addEvent = (tx, { requestId, type, fromStatus, toStatus, actorId, reason, metadata }) =>
+const addEvent = (tx, {
+  requestId,
+  type,
+  fromStatus,
+  toStatus,
+  actorId,
+  reason,
+  metadata,
+  idempotencyKey = `EXCHANGE:${requestId}:${type}`,
+}) =>
   tx.orderExchangeEvent.create({
     data: {
       exchangeRequestId: requestId,
@@ -52,7 +62,7 @@ const addEvent = (tx, { requestId, type, fromStatus, toStatus, actorId, reason, 
       actorRole: "DISTRIBUTOR",
       reason,
       metadata,
-      idempotencyKey: `EXCHANGE:${requestId}:${type}`,
+      idempotencyKey,
     },
   });
 
@@ -109,8 +119,67 @@ export const processDistributorExchange = async ({
   extractCharge = extractNcmDeliveryCharge,
 }) => {
   const normalizedAction = String(action || "").trim().toUpperCase();
-  if (!requestId || !distributorId || !actorId || !["RECEIVE_AND_INSPECT", "DISPATCH", "DELIVER"].includes(normalizedAction)) {
+  if (!requestId || !distributorId || !actorId || !["RECEIVE_AND_INSPECT", "DISPATCH", "DELIVER", "SYNC_PAYMENT_STATUS"].includes(normalizedAction)) {
     throw fail("A valid request, distributor, actor, and exchange action are required.", "INVALID_DISTRIBUTOR_EXCHANGE_ACTION");
+  }
+
+  if (normalizedAction === "SYNC_PAYMENT_STATUS") {
+    const request = await prisma.orderExchangeRequest.findFirst({
+      where: {
+        id: requestId,
+        distributorId,
+        deliveryRoute: "NCM",
+        status: "COMPLETED",
+        replacementStatus: "DELIVERED",
+        ncmReplacementOrderId: { not: null },
+      },
+    });
+    if (!request) {
+      throw fail("Only a completed NCM exchange with a delivered replacement waybill can refresh payment status.", "NCM_EXCHANGE_PAYMENT_STATUS_NOT_REFRESHABLE", 409);
+    }
+    const replacementDetail = await fetchOrder(request.ncmReplacementOrderId);
+    const paymentStatus = replacementDetail ? extractNcmPaymentStatus(replacementDetail.data) : null;
+    if (!paymentStatus) {
+      throw fail("NCM did not report a payment status for the replacement waybill.", "NCM_EXCHANGE_PAYMENT_STATUS_UNAVAILABLE", 502);
+    }
+    return prisma.$transaction(async (tx) => {
+      const currentRequest = await tx.orderExchangeRequest.findFirst({
+        where: {
+          id: requestId,
+          distributorId,
+          deliveryRoute: "NCM",
+          status: "COMPLETED",
+          replacementStatus: "DELIVERED",
+          ncmReplacementOrderId: request.ncmReplacementOrderId,
+        },
+      });
+      if (!currentRequest) {
+        throw fail("The exchange changed while NCM payment status was being refreshed. Reload and retry.", "NCM_EXCHANGE_PAYMENT_STATUS_CONFLICT", 409);
+      }
+      const syncedAt = new Date();
+      const updated = await tx.orderExchangeRequest.update({
+        where: { id: currentRequest.id },
+        data: {
+          ncmPaymentStatus: paymentStatus,
+          ncmPaymentStatusSyncedAt: syncedAt,
+        },
+      });
+      await addEvent(tx, {
+        requestId: currentRequest.id,
+        type: "NCM_PAYMENT_STATUS_SYNCED",
+        fromStatus: currentRequest.status,
+        toStatus: updated.status,
+        actorId,
+        reason: "Distributor refreshed the replacement-waybill payment status from NCM.",
+        metadata: {
+          ncmReplacementOrderId: currentRequest.ncmReplacementOrderId,
+          ncmPaymentStatus: paymentStatus,
+          syncedAt: syncedAt.toISOString(),
+        },
+        idempotencyKey: `EXCHANGE:${currentRequest.id}:NCM_PAYMENT_STATUS_SYNCED:${randomUUID()}`,
+      });
+      return updated;
+    }, { isolationLevel: "Serializable" });
   }
 
   const record = await prisma.$transaction(async (tx) => {
@@ -317,6 +386,7 @@ export const processDistributorExchange = async ({
       const returnCharge = returnDetail ? extractCharge(returnDetail.data) : null;
       const replacementCharge = replacementDetail ? extractCharge(replacementDetail.data) : null;
       const replacementPaymentStatus = replacementDetail ? extractNcmPaymentStatus(replacementDetail.data) : null;
+      const paymentStatusSyncedAt = new Date();
       if (replacementPaymentStatus !== "COMPLETED") {
         throw fail(
           "NCM has not confirmed COD payment for the replacement waybill. Reconcile the NCM payment status before completing the exchange.",
@@ -336,12 +406,15 @@ export const processDistributorExchange = async ({
             ncmTotalCharge: totalCharge,
             ncmChargeSource: "NCM_ORDER_DETAIL",
             ncmPaymentStatus: replacementPaymentStatus,
+            ncmPaymentStatusSyncedAt: paymentStatusSyncedAt,
           },
         });
       } else {
         settlementRecord = {
           ...settlementRecord,
           ncmChargeSource: "NCM_ORDER_DETAIL_UNAVAILABLE",
+          ncmPaymentStatus: replacementPaymentStatus,
+          ncmPaymentStatusSyncedAt: paymentStatusSyncedAt,
         };
       }
       const updated = await tx.orderExchangeRequest.update({
@@ -350,6 +423,8 @@ export const processDistributorExchange = async ({
           status: "COMPLETED",
           replacementDeliveredAt: now,
           completedAt: now,
+          ncmPaymentStatus: replacementPaymentStatus,
+          ncmPaymentStatusSyncedAt: paymentStatusSyncedAt,
         },
       });
       await postExchangeCod({

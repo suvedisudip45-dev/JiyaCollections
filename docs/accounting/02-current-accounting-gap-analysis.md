@@ -5,6 +5,8 @@
 
 > **Historical snapshot:** This document records the 2026-09-28 discovery state and contains findings superseded by later code. For current Phase 5 source/report coverage and report-basis behavior, use [P5-R1](./19-p5-r1-accounting-domain-and-report-basis-inventory.md) together with the current source; do not treat the dated findings below as current implementation evidence.
 
+**Later policy update (2026-12-19):** The user selected platform ownership and manufacturer payable recognition at Admin acceptance of good production units, with COGS recognized when accepted stock is delivered. This supersedes the older consignment-at-delivery decision below. Signed-term/accountant confirmation and full physical/source reconciliation remain outstanding.
+
 ## Priority Findings
 
 ### P0: Multiple financial sources of truth
@@ -120,10 +122,9 @@ The owner says there is currently no database data, but that has not been indepe
 
 Before retiring old tables/endpoints, verify all current UI/API callers. The existing `accountingEngine.test.js` writes to the configured DB and is not a safe default smoke test; future accounting tests should use isolated test databases/transactional fixtures or mocked clients.
 
-## Historical Owner-Confirmed Policy Decisions (2026-09-28)
+## Historical Owner-Confirmed Policy Decisions (2026-09-28; superseded where noted)
 
-- **Inventory ownership:** manufacturer owns supplied stock on consignment until sale/delivery.
-- **Manufacturer COGS trigger:** recognize admin-approved agreed COGS at NCM `DELIVERED`; reverse/adjust with a linked event if the item is subsequently returned to the manufacturer.
+- **Inventory ownership and manufacturer payable trigger:** this 2026-09-28 rule treated manufacturer-supplied stock as consignment until sale/delivery and is superseded by the user-selected 2026-12-19 policy above.
 - **Cost tax flag:** agreed COGS is VAT-inclusive at the current 13% rate; rates are configurable/effective-dated.
 - **Revenue/VAT event:** recognize on delivery; rates are configurable/effective-dated.
 - **Manufacturer commission:** this policy was superseded on 2026-10-28, when manufacturer commission configuration, new calculations, and schema fields were removed. Historical journals and return reversals are retained.

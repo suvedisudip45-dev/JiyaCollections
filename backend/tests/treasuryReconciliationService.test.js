@@ -119,6 +119,37 @@ test("unmatched statement lines are reported as variance, not auto-posted", asyn
   assert.equal(client.writes.length, 1);
 });
 
+test("a one-paisa bank statement difference remains a variance", async () => {
+  const client = makeClient({
+    account: bankAccount,
+    cashTransactions: [{
+      id: "cash-tx-1",
+      date: new Date("2026-01-04T18:30:00.000Z"),
+      amount: "5.00",
+      fromAccountId: null,
+      toAccountId: "bank-1",
+      externalPaymentReference: null,
+      invoiceNumber: null,
+      referenceId: null,
+    }],
+  });
+  const reconciliation = await createBankStatementReconciliation({
+    financialAccountId: "bank-1",
+    periodStart: "2026-01-01",
+    periodEnd: "2026-01-31",
+    statementOpeningBalance: "100.00",
+    statementClosingBalance: "105.01",
+    bookOpeningBalance: "100.00",
+    csvText: "Date,Amount\n2026-01-05,5.00",
+    sourceFileName: "statement.csv",
+    mapping: { date: "Date", amount: "Amount" },
+  }, client);
+
+  assert.equal(reconciliation.status, "VARIANCE");
+  assert.equal(reconciliation.summaryJson.statementMovementVariance, "0.01");
+  assert.equal(reconciliation.summaryJson.adjustedBalanceVariance, "-0.01");
+});
+
 test("ambiguous same-day amount candidates are not auto-matched", async () => {
   const transaction = (id) => ({
     id,
@@ -186,4 +217,25 @@ test("cash count requires an explanation for a variance and stores only an evide
   assert.equal(reconciliation.summaryJson.variance, "-5.00");
   assert.equal(client.writes.length, 1);
   assert.equal(client.writes[0].countedBalance, "95.00");
+});
+
+test("a one-paisa cash-count difference requires an explanation and is not reconciled", async () => {
+  const client = makeClient({ account: cashAccount });
+  await assert.rejects(
+    createCashCountReconciliation({
+      financialAccountId: "cash-1",
+      countedBalance: "100.01",
+    }, client),
+    { statusCode: 400, code: "INVALID_RECONCILIATION_INPUT" },
+  );
+  assert.equal(client.writes.length, 0);
+
+  const reconciliation = await createCashCountReconciliation({
+    financialAccountId: "cash-1",
+    countedBalance: "100.01",
+    notes: "One paisa variance.",
+  }, client);
+
+  assert.equal(reconciliation.status, "VARIANCE");
+  assert.equal(reconciliation.summaryJson.variance, "0.01");
 });

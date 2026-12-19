@@ -1,3 +1,11 @@
+import {
+  accountingDecimal,
+  addDecimals,
+  compareDecimals,
+  serializeAccountingDecimal,
+  subtractDecimals,
+} from "./accountingDecimal.js";
+
 const PARTY_CONTROL_ACCOUNTS = [
   { side: "RECEIVABLE", sourceTypes: ["NCM_COD_SALE"], accountCode: "1170", label: "NCM COD receivable" },
   {
@@ -19,29 +27,36 @@ const PARTY_CONTROL_ACCOUNTS = [
 export const buildPartySubledgerReconciliation = ({ documentGroups = [], accounts = [] } = {}) => {
   const balancesByCode = new Map(accounts.map((account) => [
     String(account.accountCode),
-    Number(account.currentBalance || 0),
+    accountingDecimal(account.currentBalance ?? "0", "GL control balance"),
   ]));
 
   return PARTY_CONTROL_ACCOUNTS.map((control) => {
     const groups = documentGroups.filter((item) => item.side === control.side && control.sourceTypes.includes(item.sourceType));
     const subledgerTotal = groups.reduce((total, item) => {
-      const amount = Number(item?._sum?.remainingAmount || 0);
-      return total + (item.documentType === "CREDIT_NOTE" ? -amount : amount);
-    }, 0);
+      const amount = accountingDecimal(item?._sum?.remainingAmount ?? "0", "Open document balance");
+      return item.documentType === "CREDIT_NOTE"
+        ? subtractDecimals(total, amount)
+        : addDecimals(total, amount);
+    }, accountingDecimal("0"));
     const documentCount = groups.reduce((total, item) => total + Number(item?._count?._all || 0), 0);
-    const glControlBalance = balancesByCode.get(control.accountCode) || 0;
-    const variance = Number((glControlBalance - subledgerTotal).toFixed(2));
+    const accountExists = balancesByCode.has(control.accountCode);
+    const glControlBalance = balancesByCode.get(control.accountCode) ?? accountingDecimal("0");
+    const variance = subtractDecimals(glControlBalance, subledgerTotal);
+    const balanceMatches = compareDecimals(glControlBalance, subledgerTotal) === 0;
+    const coverageStatus = accountExists ? "SOURCE_SCOPED" : "ACCOUNT_MISSING";
+
     return {
       side: control.side,
       sourceType: control.sourceTypes.length === 1 ? control.sourceTypes[0] : control.sourceTypes,
       label: control.label,
       controlAccountCode: control.accountCode,
-      glControlBalance,
-      subledgerTotal: Number(subledgerTotal.toFixed(2)),
+      glControlBalance: serializeAccountingDecimal(glControlBalance),
+      subledgerTotal: serializeAccountingDecimal(subledgerTotal),
       documentCount,
-      variance,
-      isReconciled: Math.abs(variance) <= 0.05,
-      coverageStatus: "SOURCE_SCOPED",
+      variance: serializeAccountingDecimal(variance),
+      balanceMatches,
+      isReconciled: coverageStatus === "COMPLETE" && balanceMatches,
+      coverageStatus,
     };
   });
 };

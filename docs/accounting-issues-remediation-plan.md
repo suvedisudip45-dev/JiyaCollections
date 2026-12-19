@@ -5,6 +5,8 @@
 **Prepared:** 2026-10-29  
 **Scope:** Complete resolution of technical, operational, and architectural accounting defects across GL, Treasury, AP/AR, Manufacturer, and Distributor modules.  
 **Authority:** `docs/accounting-system-redesign.md` and `docs/accounting/04-target-accounting-domain-model.md` remain the accounting policy baseline.
+**Policy update (2026-12-19):** The user-selected accepted-production ownership rule below supersedes the older consignment-at-delivery remediation. Signed contract terms and qualified-accountant confirmation remain required.
+**Historical-plan caution:** The detailed iterations were drafted 2026-10-29 and are not current instructions without revalidation. In particular, do not apply the historical Iteration A code proposal below to remove production inventory/payable posting.
 
 ---
 
@@ -16,11 +18,11 @@ This plan unifies the original security/audit findings and the operational/data-
 
 | ID | Category | Severity | Issue Summary | Exact Code / Schema Location | Target Architectural Fix |
 |---|---|---|---|---|---|
-| **I-1** | Production & Inventory | **High** | Production completion debits company inventory and recognizes manufacturer AP before delivery. | `completeProduction()` in `manufacturerProductionController.js` (lines 693–727) | Remove GL posting from production completion; record cost layer only; recognize inventory/COGS at delivery (consignment). |
+| **I-1** | Production & Inventory | **High** | Recognition timing follows the user-selected acceptance rule, but contract/title evidence and complete stock-to-GL reconciliation remain unverified. | `completeProduction()` in `manufacturerProductionController.js`; `postManufacturerProductionAccounting()` | Preserve accepted good-unit inventory/payable posting; verify signed terms and accountant treatment, then reconcile physical quantity, cost layers, 1140 and 2160. Do not shift recognition to delivery without a new approved policy. |
 | **I-2** | Payout Evidence | **High** | Payout status marks records "paid" immediately without verified bank transfer evidence or lifecycle tracking. | `payManufacturerSettlement()` & `executeAdminDistributorSettlement()` | Implement multi-state payment lifecycle: transfer reference is *evidence*, requiring reconciliation to confirm settlement. |
 | **I-3** | Internal Controls | **High** | Manufacturer self-reported production counts drive inventory and payable without an Admin acceptance gate. | `completeProduction()` in `manufacturerProductionController.js` | Introduce Admin Acceptance & QA Gate (`ACCEPT_PRODUCTION`) before stock enters available inventory. |
 | **I-4** | Subledger Integrity | **Med-High** | Distributor settlements split between subledger-backed and unverified legacy AP creation. | `submitDistributorSettlementRequest()` in `distributorFinanceService.js` | Enforce subledger document backing; replace raw amount AP creation with verified claim documents. |
-| **I-5** | Document Lineage | **Medium** | Manufacturer payables are calculated from aggregate GL lines rather than discrete, bill-level accounting documents. | `getManufacturerSettlementSummary()` in `manufacturerSettlementService.js` | Generate discrete `AccountingDocument` (BILL) per completed production batch at customer delivery. |
+| **I-5** | Document Lineage | **Medium** | Supported production bills exist, but legacy and historical manufacturer payable sources remain incompletely reconciled. | `postManufacturerProductionAccounting()`; `getManufacturerSettlementSummary()` | Retain the accepted-production bill and link payout allocations; complete source coverage and historical reconciliation before treating the aggregate payable as authoritative. |
 | **I-6** | Treasury Controls | **Medium** | Treasury currency validation missing; payout accounts default to arbitrary bank GL mappings. | `treasuryAccountingService.js` & `accountingPostingEngine.js` | Enforce currency matching (NPR) and explicit GL account code mapping for CASH, BANK, and WALLET accounts. |
 | **I-7** | Data Precision & State Split | **High** | `FinancialAccount.currentBalance`, `CashTransaction.amount`, `AccountPayable`, and `AccountReceivable` store `Float` balances while GL uses `Decimal(18, 4)`. Independently mutable balances diverge. | `schema.prisma` lines 1029, 1049, 1441–1443, 1465–1467 | Additive migration to `Decimal(18, 4)`; deprecate manual balance updates; derive real-time balances from immutable ledger entries. |
 | **I-8** | Entity Attribution | **Medium** | Manufacturer settlement summaries match lines by supplier name string fallback and calculate completed payments only from settlement requests. | `manufacturerSettlementService.js` lines 7–10, 117 | Eliminate name-string matching (require strict `partyId` / `supplierId`); compute completed payments from subledger allocations and linked cash transactions. |
@@ -36,7 +38,7 @@ This plan unifies the original security/audit findings and the operational/data-
 Every proposed code and schema modification must adhere to these non-negotiable principles:
 
 1. **Posted Journals are Immutable:** A posted `JournalEntry` and `JournalLine` can never be edited or deleted. Corrections are strictly posted as linked reversal entries (`REVERSAL`).
-2. **Consignment Inventory Model:** Goods produced by manufacturers remain manufacturer-owned consignment inventory. Merchandise inventory asset (Account `1140`) and Manufacturer Payable (Account `2160`) are recognized **only upon delivery to customer**, never at production completion.
+2. **Accepted Production Ownership (user-selected 2026-12-19):** Accepted good units are treated as platform-owned at Admin production acceptance; recognize inventory (1140) and manufacturer payable (2160) at that event. At customer delivery, recognize COGS and relieve inventory using the accepted cost layer without accruing the payable again. This supersedes the older consignment-at-delivery rule. Signed contract/title evidence and Nepal-qualified accountant review remain necessary before legal/statutory reliance; do not reclassify historical records without an approved cutover.
 3. **Decimal Precision Throughout:** All monetary figures, exchange rates, and transaction balances must be stored and computed using `Prisma.Decimal` or arbitrary-precision math. JavaScript IEEE 754 `Number` floating point math is prohibited for monetary storage.
 4. **Subledger-to-GL Lineage:** Every operational transaction (cash movement, bill, invoice, credit note) must possess a 1-to-1 or 1-to-many link to an `AccountingDocument`, `AccountingEvent`, and balanced `JournalEntry`.
 5. **Separation of Evidence and Proof:** A bank reference number entered by an operator is *payment evidence*. It transitions a payout to `INITIATED`. Final settlement (`SETTLED`) requires bank confirmation or reconciliation against an uploaded bank statement / statement line.
@@ -50,8 +52,8 @@ Every proposed code and schema modification must adhere to these non-negotiable 
 The remediation is organized into 13 discrete iterations (Iterations A through M) to prevent circular blockers and ensure incremental testability:
 
 ```
-[Phase 1: Consignment & Controls Core]
-Iteration A: Remove Premature Inventory Debit (I-1)
+[Phase 1: Accepted Production & Controls Core]
+Iteration A: Verify Accepted-Production Recognition and Reconcile 1140/2160 (I-1)
        │
        ├──► Iteration B: Admin Acceptance & QA Gate (I-3)
        │
@@ -87,9 +89,11 @@ Iteration A: Remove Premature Inventory Debit (I-1)
 
 ---
 
-### Iteration A — Remove Premature Inventory Debit at Production Completion (I-1)
+### Iteration A — Historical Consignment-Removal Proposal (Superseded 2026-12-19)
 
-**Target:** Eliminate premature balance sheet expansion (inventory debit & payable credit) when a manufacturer marks a production batch complete.  
+**Current direction:** Do not execute the historical target/code proposal in this section. The user selected platform ownership and manufacturer payable recognition at Admin acceptance of good production units. Preserve the current production posting; verify signed terms and accountant treatment, then reconcile accepted quantities, physical stock, 1140, production bills, and 2160. The selection is not evidence that these balances are reconciled.
+
+**Historical target, superseded:** Eliminate the inventory debit and payable credit at production completion and defer recognition until customer delivery under a consignment model. Do not copy or apply this proposal without a new approved policy decision.
 **Files Affected:**
 - `backend/controllers/manufacturerProductionController.js` (function `completeProduction`)
 - `backend/services/inventoryCostService.js`

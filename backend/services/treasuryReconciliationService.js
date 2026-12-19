@@ -8,7 +8,6 @@ import {
 
 const MAX_CSV_BYTES = 5 * 1024 * 1024;
 const MAX_CSV_ROWS = 10000;
-const VARIANCE_TOLERANCE = "0.01";
 const KATHMANDU_OFFSET_MS = 345 * 60 * 1000;
 
 const inputError = (message, code = "INVALID_RECONCILIATION_INPUT") =>
@@ -285,8 +284,8 @@ const summarizeBankReconciliation = ({ lines, transactions, financialAccountId, 
   const adjustedStatementClosingBalance = addDecimals(statementClosingBalance, outstandingBookMovement);
   const adjustedBalanceVariance = subtractDecimals(bookClosingBalance, adjustedStatementClosingBalance);
   const status = unmatchedStatementLineCount === 0 &&
-    statementMovementVariance.abs().lte(VARIANCE_TOLERANCE) &&
-    adjustedBalanceVariance.abs().lte(VARIANCE_TOLERANCE)
+    statementMovementVariance.isZero() &&
+    adjustedBalanceVariance.isZero()
     ? "RECONCILED"
     : "VARIANCE";
 
@@ -445,8 +444,8 @@ export const createCashCountReconciliation = async ({
     if (accountingDecimal(counted).lt(0)) throw inputError("A physical cash count cannot be negative.");
     const bookBalance = accountingDecimal(account.currentBalance, "Treasury book balance");
     const variance = subtractDecimals(counted, bookBalance);
-    if (variance.abs().gt(VARIANCE_TOLERANCE) && (!normalizedNotes || normalizedNotes.length < 10)) {
-      throw inputError("Explain a cash-count variance of more than NPR 0.01 in at least 10 characters.");
+    if (!variance.isZero() && (!normalizedNotes || normalizedNotes.length < 10)) {
+      throw inputError("Explain any nonzero cash-count variance in at least 10 characters.");
     }
     const summary = {
       bookBalance: bookBalance.toFixed(2),
@@ -458,7 +457,7 @@ export const createCashCountReconciliation = async ({
       data: {
         financialAccountId,
         reconciliationType: "CASH_COUNT",
-        status: variance.abs().lte(VARIANCE_TOLERANCE) ? "RECONCILED" : "VARIANCE",
+        status: variance.isZero() ? "RECONCILED" : "VARIANCE",
         countedBalance: counted,
         periodStart: new Date(Date.UTC(countDate.getUTCFullYear(), countDate.getUTCMonth(), countDate.getUTCDate())),
         periodEnd: new Date(Date.UTC(countDate.getUTCFullYear(), countDate.getUTCMonth(), countDate.getUTCDate())),

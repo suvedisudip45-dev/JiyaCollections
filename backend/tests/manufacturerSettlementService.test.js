@@ -47,40 +47,43 @@ test("manufacturer settlement summary uses recognized payable journals and all s
       findUnique: async () => ({ id: "payable-account" }),
     },
     journalLine: {
-      findMany: async () => [
-        {
-          debit: new Prisma.Decimal("0"),
-          credit: new Prisma.Decimal("100"),
-          supplierId: "mfg-1",
-          supplierName: "Textile Co",
-          accountingParty: null,
-          journalEntry: { sourceType: "MANUFACTURER_PRODUCTION" },
-        },
-        {
-          debit: new Prisma.Decimal("0"),
-          credit: new Prisma.Decimal("5"),
-          supplierId: "mfg-1",
-          supplierName: "Textile Co",
-          accountingParty: null,
-          journalEntry: { sourceType: "MANUFACTURER_LOGISTICS" },
-        },
-        {
-          debit: new Prisma.Decimal("12"),
-          credit: new Prisma.Decimal("0"),
-          supplierId: "mfg-1",
-          supplierName: "Textile Co",
-          accountingParty: null,
-          journalEntry: { sourceType: "SUPPLIER_PAYMENT" },
-        },
-        {
-          debit: new Prisma.Decimal("500"),
-          credit: new Prisma.Decimal("0"),
-          supplierId: "mfg-2",
-          supplierName: "Textile Co",
-          accountingParty: null,
-          journalEntry: { sourceType: "SUPPLIER_PAYMENT" },
-        },
-      ],
+      findMany: async (query) => {
+        assert.deepEqual(query.where.journalEntry, { status: "POSTED" });
+        return [
+          {
+            debit: new Prisma.Decimal("0"),
+            credit: new Prisma.Decimal("100"),
+            supplierId: "mfg-1",
+            supplierName: "Textile Co",
+            accountingParty: null,
+            journalEntry: { sourceType: "MANUFACTURER_PRODUCTION", status: "POSTED" },
+          },
+          {
+            debit: new Prisma.Decimal("0"),
+            credit: new Prisma.Decimal("5"),
+            supplierId: "mfg-1",
+            supplierName: "Textile Co",
+            accountingParty: null,
+            journalEntry: { sourceType: "MANUFACTURER_LOGISTICS", status: "POSTED" },
+          },
+          {
+            debit: new Prisma.Decimal("12"),
+            credit: new Prisma.Decimal("0"),
+            supplierId: "mfg-1",
+            supplierName: "Textile Co",
+            accountingParty: null,
+            journalEntry: { sourceType: "SUPPLIER_PAYMENT", status: "POSTED" },
+          },
+          {
+            debit: new Prisma.Decimal("500"),
+            credit: new Prisma.Decimal("0"),
+            supplierId: "mfg-2",
+            supplierName: "Textile Co",
+            accountingParty: null,
+            journalEntry: { sourceType: "SUPPLIER_PAYMENT", status: "POSTED" },
+          },
+        ];
+      },
     },
   };
 
@@ -105,35 +108,38 @@ test("manufacturer settlement summary reports supplier credits separately from g
     },
     account: { findUnique: async () => ({ id: "payable-account" }) },
     accountingDocument: {
-      findMany: async () => [
-        {
-          side: "PAYABLE",
-          sourceType: "MANUFACTURER_PRODUCTION",
-          sourceId: "production-1",
-          originalAmount: new Prisma.Decimal("50"),
-          allocatedAmount: new Prisma.Decimal("0"),
-          remainingAmount: new Prisma.Decimal("50"),
-          status: "OPEN",
-        },
-        {
-          side: "PAYABLE",
-          sourceType: "MANUFACTURER_DELIVERY_COGS",
-          sourceId: "order-1",
-          originalAmount: new Prisma.Decimal("100"),
-          allocatedAmount: new Prisma.Decimal("40"),
-          remainingAmount: new Prisma.Decimal("60"),
-          status: "PARTIALLY_PAID",
-        },
-        {
-          side: "RECEIVABLE",
-          sourceType: "MANUFACTURER_DELIVERY_RETURN",
-          sourceId: "return-1",
-          originalAmount: new Prisma.Decimal("10"),
-          allocatedAmount: new Prisma.Decimal("0"),
-          remainingAmount: new Prisma.Decimal("10"),
-          status: "OPEN",
-        },
-      ],
+      findMany: async ({ where }) => {
+        assert.deepEqual(where.status, { not: "CANCELLED" });
+        return [
+          {
+            side: "PAYABLE",
+            sourceType: "MANUFACTURER_PRODUCTION",
+            sourceId: "production-1",
+            originalAmount: new Prisma.Decimal("50"),
+            allocatedAmount: new Prisma.Decimal("0"),
+            remainingAmount: new Prisma.Decimal("50"),
+            status: "OPEN",
+          },
+          {
+            side: "PAYABLE",
+            sourceType: "MANUFACTURER_DELIVERY_COGS",
+            sourceId: "order-1",
+            originalAmount: new Prisma.Decimal("100"),
+            allocatedAmount: new Prisma.Decimal("40"),
+            remainingAmount: new Prisma.Decimal("60"),
+            status: "PARTIALLY_PAID",
+          },
+          {
+            side: "RECEIVABLE",
+            sourceType: "MANUFACTURER_DELIVERY_RETURN",
+            sourceId: "return-1",
+            originalAmount: new Prisma.Decimal("10"),
+            allocatedAmount: new Prisma.Decimal("0"),
+            remainingAmount: new Prisma.Decimal("10"),
+            status: "OPEN",
+          },
+        ];
+      },
     },
     journalLine: {
       findMany: async () => [
