@@ -103,7 +103,7 @@ export const buildPostedFinanceSnapshot = ({ lines = [], startDate, endDate }) =
     .reduce((total, code) => total + balance(code, closing), 0);
   const fixedAssets = ["1510", "1520", "1530", "1590"]
     .reduce((total, code) => total + balance(code, closing), 0);
-  const currentLiabilities = ["2110", "2120", "2130", "2140", "2150", "2160", "2170", "2180", "2185", "2190", "2191"]
+  const currentLiabilities = ["2110", "2120", "2130", "2140", "2150", "2160", "2170", "2180", "2185", "2186", "2190", "2191"]
     .reduce((total, code) => total + balance(code, closing), 0);
   const longTermLiabilities = balance("2510", closing);
   const totalAssets = currentAssets + fixedAssets;
@@ -156,6 +156,7 @@ export const buildPostedFinanceSnapshot = ({ lines = [], startDate, endDate }) =
       marketingPartnerPayable: toAmount(toCents(closingBalance("2170"))),
       carrierPayable: toAmount(toCents(closingBalance("2180"))),
       ncmVarianceSuspense: toAmount(toCents(closingBalance("2185"))),
+      ncmExchangeCodClearing: toAmount(toCents(closingBalance("2186"))),
       distributorPayable: toAmount(toCents(closingBalance("2190"))),
       currentLiabilities: toAmount(toCents(currentLiabilities)),
       longTermLiabilities: toAmount(toCents(longTermLiabilities)),

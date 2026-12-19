@@ -343,6 +343,8 @@ export const listNcmSettlementCandidates = async ({
       orderId: true,
       ncmOrderId: true,
       ncmPaymentStatus: true,
+      ncmReconciliationRequired: true,
+      lastSyncedAt: true,
       deliveredAt: true,
     },
     orderBy: [{ deliveredAt: "desc" }, { id: "desc" }],
@@ -413,9 +415,13 @@ export const listNcmSettlementCandidates = async ({
     const returnRecord = returnRecordsByOrderId.get(delivery.orderId);
     const cod = quantizeNprAmount(getSettlementCod(settlement));
     const fee = quantizeNprAmount(getSettlementFee(settlement));
-    const paymentEligible = delivery.ncmPaymentStatus === undefined
-      ? true
-      : String(delivery.ncmPaymentStatus || "").toUpperCase() === "COMPLETED";
+    const paymentStatus = String(delivery.ncmPaymentStatus || "").toUpperCase();
+    const syncTimestamp = delivery.lastSyncedAt ? new Date(delivery.lastSyncedAt).getTime() : Number.NaN;
+    const syncIsCurrent = Number.isFinite(syncTimestamp) &&
+      Date.now() - syncTimestamp <= 24 * 60 * 60 * 1000;
+    const paymentEligible = delivery.ncmReconciliationRequired !== true &&
+      paymentStatus === "COMPLETED" &&
+      syncIsCurrent;
     return [{
       id: settlement.id,
       candidateType: paymentEligible ? "DELIVERY_COD" : "DELIVERY_COD_PENDING_PAYMENT",
@@ -431,7 +437,11 @@ export const listNcmSettlementCandidates = async ({
       carrierFee: fee.toFixed(2),
       calculatedNetDeposit: quantizeNprAmount(subtractDecimals(cod, fee)).toFixed(2),
       eligible: paymentEligible,
-      ncmPaymentStatus: delivery.ncmPaymentStatus === undefined ? "COMPLETED" : (delivery.ncmPaymentStatus || "NOT_REPORTED"),
+      ncmPaymentStatus: delivery.ncmReconciliationRequired === true
+        ? "RECONCILIATION_REQUIRED"
+        : !syncIsCurrent
+          ? "PAYMENT_STATUS_SYNC_STALE"
+          : (delivery.ncmPaymentStatus || "NOT_REPORTED"),
       returnCarrierCharge: returnRecord?.ncmDeliveryCharge == null ? null : quantizeNprAmount(accountingDecimal(String(returnRecord.ncmDeliveryCharge))).toFixed(2),
     }];
   });

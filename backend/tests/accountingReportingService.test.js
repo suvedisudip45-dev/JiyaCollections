@@ -132,10 +132,12 @@ test("posted finance snapshot includes NCM suspense and all statutory current-li
       line("2140", "CREDIT", 0, "22.00", "2026-10-05T10:00:00.000Z"),
       line("2150", "CREDIT", 0, "33.00", "2026-10-05T10:00:00.000Z"),
       line("2185", "CREDIT", 0, "39.00", "2026-10-05T10:00:00.000Z"),
+      line("2186", "CREDIT", 0, "41.00", "2026-10-05T10:00:00.000Z"),
     ],
   });
 
   assert.equal(snapshot.balanceSheet.totalAssets, 105);
-  assert.equal(snapshot.balanceSheet.totalLiabilities, 105);
+  assert.equal(snapshot.balanceSheet.totalLiabilities, 146);
   assert.equal(snapshot.balanceSheet.ncmVarianceSuspense, 39);
+  assert.equal(snapshot.balanceSheet.ncmExchangeCodClearing, 41);
 });

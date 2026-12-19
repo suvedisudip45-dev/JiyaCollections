@@ -3456,9 +3456,7 @@ export const getPayablesAndReceivables = async (req, res) => {
     ncmSettlements.forEach((s) => {
       const cod = Number(s.codCollected || s.codExpected || 0);
       const fee = Number(s.deliveryFeeActual || s.deliveryFeeExpected || 0);
-      const netRemittance = Math.max(0, Number((cod - fee).toFixed(2)));
-
-      if (netRemittance > 0) {
+      if (cod > 0) {
         const existing = receivables.find((r) => r.referenceId === s.id || r.id === s.id);
         if (!existing) {
           receivables.push({
@@ -3468,14 +3466,14 @@ export const getPayablesAndReceivables = async (req, res) => {
             category: "CARRIER_COD_RECEIVABLE",
             referenceType: "DELIVERY_SETTLEMENT",
             referenceId: s.id,
-            totalAmount: netRemittance,
+            totalAmount: cod,
             receivedAmount: 0,
-            remainingBalance: netRemittance,
+            remainingBalance: cod,
             dueDate: null,
             invoiceNumber: s.ncmOrderId ? `NCM-${s.ncmOrderId}` : `NCM-${s.id.slice(0, 6).toUpperCase()}`,
             status: "UNPAID",
             priority: "HIGH",
-            notes: `Pending COD collection remittance from Nepal Can Move courier (Total COD: Rs ${cod}, Courier Fee: Rs ${fee}).`,
+            notes: `Gross COD due from Nepal Can Move: Rs ${cod}. Carrier fee Rs ${fee}; expected net is Rs ${Math.max(0, Number((cod - fee).toFixed(2)))}. This operational row is not a substitute for 1170 subledger reconciliation.`,
             collectionHistory: [],
             createdAt: s.createdAt,
             updatedAt: s.updatedAt,

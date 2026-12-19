@@ -259,6 +259,9 @@ const AccountingHealth = ({ token }) => {
   const controlCoverageRows = controlCoverage.controls || [];
   const ncmCarrierFees = reconciliation?.ncmCarrierFeeReconciliation || {};
   const ncmCarrierFeeRows = ncmCarrierFees.sources || [];
+  const ncmExchangeClearing = reconciliation?.ncmExchangeCodClearingReconciliation || {};
+  const ncmOperationalExceptions = reconciliation?.ncmOperationalExceptions || {};
+  const ncmExceptionRows = ncmOperationalExceptions.exceptions || [];
   const marketingCpaPayables = reconciliation?.marketingCpaPayableReconciliation || {};
   const marketingCpaPayableRows = marketingCpaPayables.sources || [];
   const collaborationFeeReceivables = reconciliation?.collaborationFeeReceivableReconciliation || {};
@@ -750,6 +753,59 @@ const AccountingHealth = ({ token }) => {
             </div>
           </div>
         )}
+      </section>
+
+      <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+        <div className="flex flex-col gap-2 border-b border-slate-100 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">NCM Exchange COD Clearing 2186</h2>
+            <p className="mt-1 text-xs text-slate-500">{ncmExchangeClearing.coverageNote || "Source-scoped comparison of 2186 clearing lines, exchange COD documents, and delivered exchange requests."}</p>
+          </div>
+          <span className={`w-fit rounded-full px-2.5 py-1 text-[10px] font-bold ${
+            ncmExchangeClearing.isReconciled ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"
+          }`}>
+            {ncmExchangeClearing.isReconciled ? "SOURCE MATCH" : "NEEDS REVIEW"}
+          </span>
+        </div>
+        <div className="grid grid-cols-2 gap-3 px-5 py-4 text-xs sm:grid-cols-5">
+          <div><span className="text-slate-500">2186 net credit</span><p className="mt-1 font-mono font-semibold">Rs {Number(ncmExchangeClearing.glNetCredit || 0).toLocaleString()}</p></div>
+          <div><span className="text-slate-500">Open COD documents</span><p className="mt-1 font-mono font-semibold">Rs {Number(ncmExchangeClearing.openDocumentBalance || 0).toLocaleString()}</p></div>
+          <div><span className="text-slate-500">Delivered source COD</span><p className="mt-1 font-mono font-semibold">Rs {Number(ncmExchangeClearing.sourceExpected || 0).toLocaleString()}</p></div>
+          <div><span className="text-slate-500">Document variance</span><p className="mt-1 font-mono font-semibold">Rs {Number(ncmExchangeClearing.documentVariance || 0).toLocaleString()}</p></div>
+          <div><span className="text-slate-500">Source variance</span><p className="mt-1 font-mono font-semibold">Rs {Number(ncmExchangeClearing.sourceVariance || 0).toLocaleString()}</p></div>
+        </div>
+      </section>
+
+      <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+        <div className="flex flex-col gap-2 border-b border-slate-100 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">NCM Operational Exceptions</h2>
+            <p className="mt-1 text-xs text-slate-500">Local settlement and provider-status exceptions requiring Admin review.</p>
+          </div>
+          <span className={`w-fit rounded-full px-2.5 py-1 text-[10px] font-bold ${ncmExceptionRows.length ? "bg-amber-100 text-amber-800" : "bg-emerald-100 text-emerald-800"}`}>
+            {ncmOperationalExceptions.count || 0} EXCEPTION(S)
+          </span>
+        </div>
+        <div className="max-h-80 overflow-auto">
+          <table className="min-w-full text-left text-xs">
+            <thead className="sticky top-0 bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
+              <tr><th className="px-5 py-3">Severity</th><th className="px-5 py-3">Code</th><th className="px-5 py-3">Reference</th><th className="px-5 py-3">Exception</th></tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {ncmExceptionRows.map((exception, index) => (
+                <tr key={`${exception.code}-${exception.deliveryOrderId || exception.documentId || index}`}>
+                  <td className="px-5 py-3"><span className={`rounded-full px-2 py-1 text-[10px] font-bold ${exception.severity === "HIGH" ? "bg-rose-50 text-rose-700" : "bg-amber-50 text-amber-800"}`}>{exception.severity}</span></td>
+                  <td className="px-5 py-3 font-mono">{exception.code}</td>
+                  <td className="px-5 py-3 font-mono">{exception.ncmOrderId ? `NCM ${exception.ncmOrderId}` : exception.documentId || exception.deliveryOrderId || "—"}</td>
+                  <td className="px-5 py-3 text-slate-700">{exception.message}</td>
+                </tr>
+              ))}
+              {ncmExceptionRows.length === 0 && (
+                <tr><td colSpan={4} className="px-5 py-8 text-center text-slate-400">No source-scoped NCM operational exceptions found.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       </section>
 
       <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">

@@ -299,8 +299,8 @@ test("NCM settlement candidates are date-filtered and paginated for manual selec
       findMany: async ({ where }) => {
         deliveryFilter = where;
         return [
-          { id: "delivery-a", orderId: "order-a", ncmOrderId: 101, deliveredAt: new Date("2026-10-02T10:00:00Z") },
-          { id: "delivery-b", orderId: "order-b", ncmOrderId: 102, deliveredAt: new Date("2026-10-01T10:00:00Z") },
+          { id: "delivery-a", orderId: "order-a", ncmOrderId: 101, ncmPaymentStatus: "COMPLETED", ncmReconciliationRequired: false, lastSyncedAt: new Date(), deliveredAt: new Date("2026-10-02T10:00:00Z") },
+          { id: "delivery-b", orderId: "order-b", ncmOrderId: 102, ncmPaymentStatus: "COMPLETED", ncmReconciliationRequired: false, lastSyncedAt: new Date(), deliveredAt: new Date("2026-10-01T10:00:00Z") },
         ];
       },
     },

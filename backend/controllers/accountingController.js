@@ -40,6 +40,8 @@ import {
   getCollaborationFeeCreditApplications as listCollaborationFeeCreditApplications,
 } from "../services/collaborationFeeCreditApplicationService.js";
 import { buildNcmCarrierFeeReconciliation } from "../services/ncmCarrierFeeReconciliationService.js";
+import { buildNcmExchangeCodClearingReconciliation } from "../services/ncmExchangeCodClearingReconciliationService.js";
+import { buildNcmOperationalExceptions } from "../services/ncmOperationalExceptionService.js";
 import { buildMarketingCpaPayableReconciliation } from "../services/marketingCpaPayableReconciliationService.js";
 import { buildFixedAssetReconciliation } from "../services/fixedAssetReconciliationService.js";
 import { buildInventoryValuationReconciliation } from "../services/inventoryValuationReconciliationService.js";
@@ -1592,9 +1594,68 @@ export const getSubledgerReconciliation = async (req, res) => {
         select: { id: true },
       })
       : [];
+    const [ncmExceptionDeliveries, ncmExceptionSettlements, ncmCodDocuments] = await Promise.all([
+      prisma.deliveryOrder.findMany({
+        where: { ncmOrderId: { not: null } },
+        select: { id: true, ncmOrderId: true, ncmPaymentStatus: true },
+      }),
+      prisma.deliveryFinancialSettlement.findMany({
+        where: { settlementState: { notIn: ["SETTLED", "CANCELLED"] } },
+        select: { deliveryOrderId: true, settlementState: true, ncmTicketId: true },
+      }),
+      prisma.accountingDocument.findMany({
+        where: { side: "RECEIVABLE", sourceType: "NCM_COD_SALE" },
+        select: { id: true, partyId: true, remainingAmount: true, sourceId: true },
+      }),
+    ]);
+    const ncmOperationalExceptions = buildNcmOperationalExceptions({
+      deliveries: ncmExceptionDeliveries,
+      settlements: ncmExceptionSettlements,
+      codDocuments: ncmCodDocuments,
+    });
     const accountingDocumentIntegrityReconciliation = buildAccountingDocumentIntegrityReconciliation({
       documents: accountingDocuments,
       journalEntryIds: accountingDocumentJournals.map((entry) => entry.id),
+    });
+    const [ncmExchangeClearingLines, ncmExchangeCodDocuments, ncmExchangeRequests] = await Promise.all([
+      prisma.journalLine.findMany({
+        where: {
+          account: { is: { accountCode: "2186" } },
+          journalEntry: { is: { status: "POSTED" } },
+        },
+        select: {
+          debit: true,
+          credit: true,
+          account: { select: { accountCode: true } },
+          journalEntry: { select: { status: true } },
+        },
+      }),
+      prisma.accountingDocument.findMany({
+        where: {
+          side: "RECEIVABLE",
+          sourceType: "NCM_COD_SALE",
+          sourceId: { startsWith: "EXCHANGE-" },
+        },
+        select: { status: true, remainingAmount: true, sourceId: true },
+      }),
+      prisma.orderExchangeRequest.findMany({
+        where: {
+          deliveryRoute: "NCM",
+          replacementStatus: "DELIVERED",
+          priceDifferenceCodAmount: { gt: 0 },
+        },
+        select: {
+          deliveryRoute: true,
+          replacementStatus: true,
+          priceDifferenceCodAmount: true,
+          status: true,
+        },
+      }),
+    ]);
+    const ncmExchangeCodClearingReconciliation = buildNcmExchangeCodClearingReconciliation({
+      journalLines: ncmExchangeClearingLines,
+      exchangeCodDocuments: ncmExchangeCodDocuments,
+      exchangeRequests: ncmExchangeRequests,
     });
 
     const arControlBalance = accountingDecimal(arAccount?.currentBalance ?? "0");
@@ -1711,6 +1772,8 @@ export const getSubledgerReconciliation = async (req, res) => {
         customerRefundPayableReconciliation,
         collaborationFeeReceivableReconciliation,
         ncmCarrierFeeReconciliation,
+        ncmExchangeCodClearingReconciliation,
+        ncmOperationalExceptions,
         marketingCpaPayableReconciliation,
         manufacturerProductionReconciliation,
         manufacturerLogisticsReconciliation,
