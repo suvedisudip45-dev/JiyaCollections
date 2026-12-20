@@ -26,3 +26,10 @@ export const getRewardExpiresAt = (claimedAt, validityDays) => {
   }
   return expiresAt;
 };
+
+export const isMarketingBenefitClaimable = (benefit, now = new Date()) => Boolean(
+  benefit &&
+  benefit.status === "ACTIVE" &&
+  (!benefit.startsAt || new Date(benefit.startsAt) <= now) &&
+  (!benefit.legacyExpiresAt || new Date(benefit.legacyExpiresAt) >= now)
+);

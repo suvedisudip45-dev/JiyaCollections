@@ -1420,7 +1420,9 @@ story/template delivery records.
 9. Use `/platform-features` (permission `platform:features_manage`) to enable or
    disable loyalty, marketing cards, and customer letters. Disabled operations
    are hidden from customer/distributor interfaces and rejected by their
-   feature-sensitive APIs. Disabling letters pauses printing without deleting
+   feature-sensitive APIs. Marketing Partner QR validation, redemption, and
+   rejection are also blocked, while partner login and other portal access
+   remain available. Disabling letters pauses printing without deleting
    the existing letter/story assignment, so re-enabling resumes the existing
    sequence. Disabling loyalty does not erase customer history or reward
    configuration.

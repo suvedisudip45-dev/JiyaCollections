@@ -132,6 +132,35 @@ test("return rejection removes a suspension-only record so an unclaimed reward b
   assert.equal(client.getRedemption(), null);
 });
 
+test("return suspension records and preserves a claimed reward's original expiry", async () => {
+  const rewardExpiresAt = new Date("2026-12-30T10:00:00.000Z");
+  const client = makeClient({
+    id: "redemption-1",
+    status: "CLAIMED",
+    claimedAt: new Date("2026-12-16T10:00:00.000Z"),
+    rewardExpiresAt,
+    redeemedAt: null,
+    suspendedFromStatus: null,
+    suspendedAt: null,
+    suspensionReason: null,
+    suspendedForReturnId: null,
+  });
+  client.marketingCard.findUnique = async () => ({
+    ...card,
+    campaign: { name: "Own Store campaign", isOwnStore: true },
+  });
+
+  const snapshot = await suspendMarketingCardRewardForReturn({
+    client,
+    orderId: "order-1",
+    customerId: "customer-1",
+    returnId: "return-expiry",
+  });
+
+  assert.equal(client.getRedemption().rewardExpiresAt, rewardExpiresAt);
+  assert.equal(snapshot.rewardExpiresAt, rewardExpiresAt.toISOString());
+});
+
 test("exchange snapshots expose a suspended redeemed reward without changing its historical state", async () => {
   const client = makeClient({
     id: "redemption-1",

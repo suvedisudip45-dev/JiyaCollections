@@ -356,7 +356,9 @@ const QrValidatorPage = () => {
       {result && (
         <div
           className={`rounded-3xl p-6 sm:p-8 border shadow-sm transition-all space-y-6 ${
-            result.valid
+            result.isRejected
+              ? "bg-rose-50 border-rose-300 text-rose-800"
+              : result.valid
               ? "bg-white border-emerald-300 shadow-emerald-50"
               : "bg-red-50 border-red-300 text-red-800"
           }`}
@@ -367,9 +369,13 @@ const QrValidatorPage = () => {
               <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 pb-4 border-b border-[var(--mp-line)]">
                 <div>
                   <div className="flex items-center gap-2">
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 font-bold text-xs uppercase tracking-wide">
-                      <CheckCircle2 size={13} />
-                      Genuine Partner Card
+                    <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-bold text-xs uppercase tracking-wide ${
+                      result.isRejected
+                        ? "bg-rose-200 text-rose-900"
+                        : "bg-emerald-100 text-emerald-800"
+                    }`}>
+                      {result.isRejected ? <AlertCircle size={13} /> : <CheckCircle2 size={13} />}
+                      {result.isRejected ? "Flagged / Rejected" : "Genuine Partner Card"}
                     </span>
                     <Badge status={result.physicalStatus} />
                   </div>
@@ -384,6 +390,12 @@ const QrValidatorPage = () => {
                   <p className="text-xs text-[var(--mp-muted)]">Target: {result.campaign?.targetScopeType}</p>
                 </div>
               </div>
+
+              {result.isRejected && (
+                <div role="alert" className="rounded-2xl border border-rose-200 bg-rose-100 px-4 py-3 text-sm font-semibold text-rose-900">
+                  {result.message || "This card has been rejected and cannot be redeemed."}
+                </div>
+              )}
 
               {/* Customer Details & Order Information Cards */}
               <div className="grid gap-4 sm:grid-cols-2">

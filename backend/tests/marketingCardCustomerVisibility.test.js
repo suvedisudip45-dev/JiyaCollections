@@ -99,6 +99,10 @@ test("claimed reward expiry is independent of legacy benefit and card expiration
               id: "campaign",
               name: "Test campaign",
               isOwnStore: true,
+              minOrderValue: 1500,
+              targetScopeType: "DISTRICT",
+              targetDistrict: "Kathmandu",
+              targetProvince: "Bagmati Province",
               cardExpiresAt: past,
               endsAt: past,
             },
@@ -112,4 +116,10 @@ test("claimed reward expiry is independent of legacy benefit and card expiration
 
   assert.equal(reward.rewardExpiresAt.toISOString(), rewardExpiry.toISOString());
   assert.equal(reward.benefit.rewardValidityDays, 2);
+  assert.deepEqual(reward.campaign, {
+    minOrderValue: 1500,
+    targetScopeType: "DISTRICT",
+    targetProvince: "Bagmati Province",
+    targetDistrict: "Kathmandu",
+  });
 });

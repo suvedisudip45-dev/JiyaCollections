@@ -27,6 +27,10 @@ const normalizeMapLocationName = (value = "") => String(value)
   .replace(/\s+district$/, "")
   .trim();
 
+const normalizeCampaignLocationName = (value = "") => normalizeMapLocationName(value)
+  .replace(/\s+province$/, "")
+  .trim();
+
 const PlaceOrder = () => {
   const location = useLocation();
   const [
@@ -274,8 +278,17 @@ const PlaceOrder = () => {
 
   const checkoutCardRewards = claimedCardRewards.filter((reward) => {
     const productTier = String(reward.benefit?.productTier || "ALL").toUpperCase();
+    const campaign = reward.campaign || {};
+    const minimumOrderValue = Number(campaign.minOrderValue || 0);
+    const scope = String(campaign.targetScopeType || "").toUpperCase();
+    const locationMatches = scope === "NATIONWIDE" ||
+      (scope === "PROVINCE" && normalizeCampaignLocationName(campaign.targetProvince) === normalizeCampaignLocationName(formData.province)) ||
+      (scope === "DISTRICT" && normalizeCampaignLocationName(campaign.targetDistrict) === normalizeCampaignLocationName(formData.district));
     return ["DISCOUNT", "VOUCHER"].includes(reward.benefit?.benefitType) &&
-      rewardTierEligibility.hasTier[productTier] === true;
+      rewardTierEligibility.hasTier[productTier] === true &&
+      Number.isFinite(minimumOrderValue) &&
+      orderSubtotal >= minimumOrderValue &&
+      locationMatches;
   });
   const selectedCardReward = checkoutCardRewards.find((reward) => reward.cardId === selectedCardRewardId) || checkoutCardRewards[0] || null;
   const loyaltyRewardProductTier = String(loyaltyData?.activeReward?.productTier || "ALL").toUpperCase();
@@ -1213,6 +1226,13 @@ const PlaceOrder = () => {
                   })}
                 </div>
               </section>
+
+              {claimedCardRewards.some((reward) => ["DISCOUNT", "VOUCHER"].includes(reward.benefit?.benefitType)) &&
+                checkoutCardRewards.length === 0 && (
+                  <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+                    Your claimed card discount or voucher does not match this order's product tier, minimum amount, or delivery area.
+                  </p>
+                )}
 
               {(checkoutCardRewards.length > 0 || loyaltyRewardAvailable) && (
                 <section className="mb-4 rounded-2xl border border-orange-200 bg-white p-4 shadow-sm">

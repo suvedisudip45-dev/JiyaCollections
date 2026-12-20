@@ -617,7 +617,9 @@ const MarketingCards = () => {
                   </div>
                 ) : !card.hasBenefit || card.benefits.length === 0 ? (
                   <div className="flex items-center gap-3 rounded-xl bg-slate-50 p-3.5 border border-slate-100">
-                    <p className="text-xs font-bold text-slate-800">No reward</p>
+                    <p className="text-xs font-bold text-slate-800">
+                      {card.isRejected ? "This card was rejected by the marketing partner and cannot be used." : "No reward"}
+                    </p>
                   </div>
                 ) : (
                   <div className="space-y-3">

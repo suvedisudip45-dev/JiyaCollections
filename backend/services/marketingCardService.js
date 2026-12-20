@@ -17,6 +17,108 @@ import {
 const MAX_BATCH_SIZE = 5000;
 const ACTIVE_CAMPAIGN_STATUSES = new Set(["ACTIVE"]);
 
+export const normalizeBenefitAllocation = (benefit) => {
+  const percentage = Number(benefit?.percentage || 0);
+  const rawQuantity = benefit?.quantity === undefined || benefit.quantity === null || benefit.quantity === ""
+    ? benefit?.maxQuantity ?? 0
+    : benefit.quantity;
+  const quantity = Number(rawQuantity);
+  if (!Number.isInteger(percentage) || percentage < 0 || percentage > 100) {
+    throw new Error("Benefit allocation percentage must be a whole number between 0 and 100.");
+  }
+  if (!Number.isInteger(quantity) || quantity < 0 || quantity > MAX_BATCH_SIZE) {
+    throw new Error(`Benefit quantity must be an integer between 0 and ${MAX_BATCH_SIZE}.`);
+  }
+  if (percentage > 0 && quantity > 0) {
+    throw new Error("Choose either percentage or fixed-quantity allocation for each benefit.");
+  }
+  return { percentage, quantity };
+};
+
+export const validateBenefitAllocationTotal = (benefits) => {
+  const totalPercentage = benefits.reduce((total, benefit) => total + benefit.percentage, 0);
+  if (totalPercentage > 100) {
+    throw new Error("Total benefit allocation percentage cannot exceed 100%.");
+  }
+};
+
+export const assertCampaignAcceptingCardDistribution = (campaign, now = new Date()) => {
+  if (!campaign || !ACTIVE_CAMPAIGN_STATUSES.has(campaign.status)) {
+    throw new Error("Only active campaigns can generate or assign cards.");
+  }
+  if (
+    (campaign.endsAt && new Date(campaign.endsAt) < now) ||
+    (campaign.cardExpiresAt && new Date(campaign.cardExpiresAt) < now)
+  ) {
+    throw new Error("Campaigns past their end date or card expiry cannot generate or assign cards.");
+  }
+};
+
+export const isMarketingCardRejected = (card) =>
+  Boolean(
+    card?.events?.some((event) => event.eventType === "CARD_REJECTED_BY_PARTNER") ||
+    card?.benefitRedemptions?.some((redemption) => redemption.status === "REJECTED")
+  );
+
+export const assertMarketingCardNotRejected = (card) => {
+  if (isMarketingCardRejected(card)) {
+    throw Object.assign(new Error("This card was rejected by the marketing partner and cannot be used."), {
+      code: "MARKETING_CARD_REJECTED",
+      statusCode: 409,
+    });
+  }
+};
+
+export const allocateBenefitsForBatch = ({ benefits, quantity, generatedQuantity }) => {
+  const activeBenefits = benefits.filter((benefit) => benefit.status === "ACTIVE");
+  const percentageBenefits = activeBenefits.filter((benefit) => benefit.percentage > 0);
+  const percentageTotal = percentageBenefits.reduce((total, benefit) => total + benefit.percentage, 0);
+  const generatedAfterBatch = generatedQuantity + quantity;
+  const targetPercentageWinners = Math.round((percentageTotal / 100) * generatedAfterBatch);
+  const percentageTargets = new Map(
+    percentageBenefits.map((benefit) => [
+      benefit.id,
+      Math.floor((benefit.percentage / 100) * generatedAfterBatch),
+    ]),
+  );
+  const remainderSeats = targetPercentageWinners -
+    [...percentageTargets.values()].reduce((total, target) => total + target, 0);
+  const remainderPriority = [...percentageBenefits].sort((a, b) => {
+    const aRemainder = (a.percentage / 100) * generatedAfterBatch - Math.floor((a.percentage / 100) * generatedAfterBatch);
+    const bRemainder = (b.percentage / 100) * generatedAfterBatch - Math.floor((b.percentage / 100) * generatedAfterBatch);
+    return bRemainder - aRemainder || String(a.id).localeCompare(String(b.id));
+  });
+  for (const benefit of remainderPriority.slice(0, remainderSeats)) {
+    percentageTargets.set(benefit.id, percentageTargets.get(benefit.id) + 1);
+  }
+
+  const targets = activeBenefits.map((benefit) => {
+    const assigned = Number(benefit.assignedQuantity || 0);
+    const target = benefit.percentage > 0
+      ? Math.max(assigned, percentageTargets.get(benefit.id) || 0)
+      : Math.max(assigned, Number(benefit.quantity || 0));
+    return { benefit, assigned, target };
+  });
+  const assignedNow = new Map(targets.map(({ benefit }) => [benefit.id, 0]));
+  const assignments = [];
+
+  while (assignments.length < quantity) {
+    const candidates = targets
+      .filter(({ benefit, assigned, target }) => assigned + assignedNow.get(benefit.id) < target)
+      .sort((a, b) => {
+        const aProgress = (a.assigned + assignedNow.get(a.benefit.id)) / Math.max(1, a.target);
+        const bProgress = (b.assigned + assignedNow.get(b.benefit.id)) / Math.max(1, b.target);
+        return aProgress - bProgress || String(a.benefit.id).localeCompare(String(b.benefit.id));
+      });
+    if (!candidates.length) break;
+    const selected = candidates[0].benefit;
+    assignments.push(selected.id);
+    assignedNow.set(selected.id, assignedNow.get(selected.id) + 1);
+  }
+
+  return { assignments, assignedNow };
+};
+
 /** Returns true if the campaign is still accepting new card-to-order attachments (not expired/cancelled). */
 const isCampaignAcceptingOrders = (campaign, now = new Date()) => {
   if (!ACTIVE_CAMPAIGN_STATUSES.has(campaign.status)) return false;
@@ -301,6 +403,7 @@ export const createCampaign = async ({
 
   const campaignBenefits = (Array.isArray(benefits) ? benefits : []).filter((benefit) => String(benefit?.name || "").trim()).map((benefit) => {
     const benefitType = String(benefit.benefitType || "CUSTOM").toUpperCase();
+    const allocation = normalizeBenefitAllocation(benefit);
     const rawMaxDiscountAmount = benefit.maxDiscountAmount;
     const maxDiscountAmount = rawMaxDiscountAmount === undefined || rawMaxDiscountAmount === null || rawMaxDiscountAmount === ""
       ? null
@@ -319,14 +422,14 @@ export const createCampaign = async ({
       benefitType,
       value: Number(benefit.value || 0),
       maxDiscountAmount,
-      percentage: Number(benefit.percentage || 0),
-      quantity: Number(benefit.quantity || benefit.maxQuantity || 0),
+      ...allocation,
       productTier: ownStore ? normalizedProductTier.tier : "ALL",
       terms: benefit.terms || null,
       startsAt: benefit.startsAt ? new Date(benefit.startsAt) : null,
       rewardValidityDays: normalizeRewardValidityDays(benefit.rewardValidityDays),
     };
   });
+  validateBenefitAllocationTotal(campaignBenefits);
   if (campaignBenefits.some((benefit) => !Number.isFinite(benefit.value) || benefit.value < 0)) throw new Error("Benefit value must be a non-negative number.");
   return prisma.$transaction(async (tx) => {
     const campaignData = {
@@ -369,6 +472,7 @@ export const updateOwnStoreCampaignBenefits = async ({ campaignId, benefits, cli
     .filter((benefit) => String(benefit?.name || "").trim())
     .map((benefit) => {
       const benefitType = String(benefit.benefitType || "CUSTOM").toUpperCase();
+      const allocation = normalizeBenefitAllocation(benefit);
       const rawMaxDiscountAmount = benefit.maxDiscountAmount;
       const maxDiscountAmount = rawMaxDiscountAmount === undefined || rawMaxDiscountAmount === null || rawMaxDiscountAmount === ""
         ? null
@@ -389,14 +493,14 @@ export const updateOwnStoreCampaignBenefits = async ({ campaignId, benefits, cli
         benefitType,
         value,
         maxDiscountAmount,
-        percentage: Number(benefit.percentage || 0),
-        quantity: Number(benefit.quantity || benefit.maxQuantity || 0),
+        ...allocation,
         productTier: normalizedProductTier.tier,
         terms: benefit.terms || null,
         startsAt: benefit.startsAt ? new Date(benefit.startsAt) : null,
         rewardValidityDays: normalizeRewardValidityDays(benefit.rewardValidityDays),
       };
     });
+  validateBenefitAllocationTotal(campaignBenefits);
   if (!campaignBenefits.length) throw new Error("At least one named campaign reward is required.");
 
   return client.$transaction(async (tx) => {
@@ -522,40 +626,36 @@ export const setMarketingCampaignProductRule = async ({ client = prisma, product
 
 export const generateBatch = async ({ campaignId, quantity, actorId }) => {
   const count = assertQuantity(quantity);
-  const campaign = await prisma.marketingCampaign.findUnique({ where: { id: campaignId }, include: { marketingPartner: true, benefits: true } });
-  if (!campaign) throw new Error("Campaign not found.");
-  if (!ACTIVE_CAMPAIGN_STATUSES.has(campaign.status)) throw new Error("Only active campaigns can generate cards.");
-
-  const partnerCode = campaign.marketingPartner?.code || "OWN";
-  const batchCode = `${normalizeCode(partnerCode)}-${geographyCode(campaign)}-${Date.now()}-${randomBatchSuffix()}`;
-  const batchSegment = randomBatchSuffix().slice(0, 4);
   const created = await prisma.$transaction(async (tx) => {
+    const campaign = await tx.marketingCampaign.findUnique({
+      where: { id: campaignId },
+      include: { marketingPartner: true, benefits: true },
+    });
+    if (!campaign) throw new Error("Campaign not found.");
+    assertCampaignAcceptingCardDistribution(campaign);
+
+    const partnerCode = campaign.marketingPartner?.code || "OWN";
+    const batchCode = `${normalizeCode(partnerCode)}-${geographyCode(campaign)}-${Date.now()}-${randomBatchSuffix()}`;
+    const batchSegment = randomBatchSuffix().slice(0, 4);
     const batch = await tx.marketingCardBatch.create({ data: { campaignId, batchCode, quantity: count } });
 
-    // Fetch active benefits to allocate to cards in this batch
     const activeBenefits = await tx.marketingBenefit.findMany({
       where: { campaignId, status: "ACTIVE" },
       orderBy: { id: "asc" },
     });
-
-    // Build array of benefit assignments for this batch
-    const benefitAssignments = [];
-    for (const benefit of activeBenefits) {
-      let targetCount = 0;
-      if (benefit.percentage && benefit.percentage > 0) {
-        // Percentage-based offer allocation (e.g. 10% of 500 = 50 cards)
-        targetCount = Math.round((Number(benefit.percentage) / 100) * count);
-      } else if (benefit.quantity && benefit.quantity > 0) {
-        // Fixed quantity offer allocation
-        const unassigned = Math.max(0, benefit.quantity - (benefit.assignedQuantity || 0));
-        targetCount = unassigned;
-      }
-
-      const toAssign = Math.min(count - benefitAssignments.length, targetCount);
-      for (let i = 0; i < toAssign; i++) {
-        benefitAssignments.push(benefit.id);
-      }
-      if (toAssign > 0) {
+    const normalizedActiveBenefits = activeBenefits.map((benefit) => ({
+      ...benefit,
+      ...normalizeBenefitAllocation(benefit),
+    }));
+    validateBenefitAllocationTotal(normalizedActiveBenefits);
+    const { assignments: benefitAssignments, assignedNow } = allocateBenefitsForBatch({
+      benefits: normalizedActiveBenefits,
+      quantity: count,
+      generatedQuantity: campaign.generatedQuantity,
+    });
+    for (const benefit of normalizedActiveBenefits) {
+      const toAssign = assignedNow.get(benefit.id) || 0;
+      if (toAssign) {
         await tx.marketingBenefit.update({
           where: { id: benefit.id },
           data: { assignedQuantity: { increment: toAssign } },
@@ -563,7 +663,6 @@ export const generateBatch = async ({ campaignId, quantity, actorId }) => {
       }
     }
 
-    // Fill remaining cards in the batch with null (non-winning cards: "Better luck next time")
     while (benefitAssignments.length < count) {
       benefitAssignments.push(null);
     }
@@ -919,6 +1018,13 @@ export const assignCards = async ({ campaignId, distributorId, quantity, cardIds
   const count = requestedIds ? requestedIds.length : assertQuantity(quantity);
 
   return prisma.$transaction(async (tx) => {
+    const campaign = await tx.marketingCampaign.findUnique({
+      where: { id: campaignId },
+      select: { id: true, status: true, endsAt: true, cardExpiresAt: true },
+    });
+    if (!campaign) throw new Error("Campaign not found.");
+    assertCampaignAcceptingCardDistribution(campaign);
+
     const cards = await tx.marketingCard.findMany({
       where: {
         campaignId,
@@ -1006,11 +1112,11 @@ export const assignCardsToOrganization = async ({
   return prisma.$transaction(async (tx) => {
     const campaign = await tx.marketingCampaign.findUnique({
       where: { id: campaignId },
-      select: { id: true, isOwnStore: true, status: true },
+      select: { id: true, isOwnStore: true, status: true, endsAt: true, cardExpiresAt: true },
     });
     if (!campaign) throw new Error("Campaign not found.");
     if (!campaign.isOwnStore) throw new Error("Organization assignment is only available for Own Store campaigns.");
-    if (!ACTIVE_CAMPAIGN_STATUSES.has(campaign.status)) throw new Error("Only active campaigns can be assigned.");
+    assertCampaignAcceptingCardDistribution(campaign);
 
     const cards = await tx.marketingCard.findMany({
       where: {

@@ -1,7 +1,12 @@
 import { prisma } from "../config/db.js";
-import { expireCampaignCards } from "./marketingCardService.js";
+import {
+  assertMarketingCardNotRejected,
+  expireCampaignCards,
+  isMarketingCardRejected,
+} from "./marketingCardService.js";
 import { postMarketingCpaRedemptionAccounting } from "./accountingPostingEngine.js";
 import { getPagination, paginatedResponse } from "../utils/pagination.js";
+import { isMarketingBenefitClaimable } from "../utils/marketingRewardExpiry.js";
 
 const HISTORICALLY_REDEEMED_WHERE = {
   OR: [
@@ -386,6 +391,10 @@ export const validatePartnerQr = async ({ partnerId, cardCode }) => {
         },
       },
       benefitRedemptions: true,
+      events: {
+        where: { eventType: "CARD_REJECTED_BY_PARTNER" },
+        select: { eventType: true },
+      },
     },
   });
 
@@ -401,7 +410,7 @@ export const validatePartnerQr = async ({ partnerId, cardCode }) => {
   const isRedeemed = redemptions.some((r) => (
     r.status === "REDEEMED" || (r.status === "SUSPENDED" && r.suspendedFromStatus === "REDEEMED")
   ));
-  const isRejected = redemptions.some((r) => r.status === "REJECTED");
+  const isRejected = redemptions.some((r) => r.status === "REJECTED") || isMarketingCardRejected(card);
   const hasBenefit = Boolean(card.hasBenefit && card.benefit);
 
   // Extract customer info from customer profile or order shipping address
@@ -538,6 +547,10 @@ export const redeemPartnerBenefit = async (
         benefit: true,
         partner: true,
         customerLinks: { where: { status: { not: "CANCELLED" } } },
+        events: {
+          where: { eventType: "CARD_REJECTED_BY_PARTNER" },
+          select: { eventType: true },
+        },
       },
     });
     if (!card) {
@@ -548,6 +561,7 @@ export const redeemPartnerBenefit = async (
     if (card.physicalStatus === "CANCELLED") {
       throw new Error("This card has been cancelled and cannot be redeemed.");
     }
+    assertMarketingCardNotRejected(card);
     if (card.exchangeLockRequestId) {
       throw new Error("This card is temporarily locked while an exchange is in progress.");
     }
@@ -555,8 +569,8 @@ export const redeemPartnerBenefit = async (
       throw new Error("This card does not carry any claimable benefit. Better luck next time!");
     }
     const benefit = card.benefit;
-    if (benefit.status !== "ACTIVE") {
-      throw new Error("Benefit is not active.");
+    if (!isMarketingBenefitClaimable(benefit)) {
+      throw new Error("Benefit is not currently valid.");
     }
     const existing = await tx.marketingBenefitRedemption.findFirst({
       where: { cardId: card.id, benefitId },
@@ -623,16 +637,19 @@ export const redeemPartnerBenefit = async (
   return typeof client.$transaction === "function" ? client.$transaction(redeem) : redeem(client);
 };
 
-export const rejectPartnerCard = async ({ partnerId, cardCode, reason }) =>
-  prisma.$transaction(async (tx) => {
-    await expireCampaignCards({ db: tx });
+export const rejectPartnerCard = async (
+  { partnerId, cardCode, reason },
+  { client = prisma, expireCards = expireCampaignCards } = {},
+) => {
+  const reject = async (tx) => {
+    await expireCards({ db: tx });
     const card = await tx.marketingCard.findFirst({
       where: { cardCode: String(cardCode).trim().toUpperCase(), partnerId },
       include: {
-        campaign: { include: { benefits: true } },
-        benefit: true,
-        customerLinks: { where: { status: { not: "CANCELLED" } } },
-        orderLink: { include: { order: true } },
+        events: {
+          where: { eventType: "CARD_REJECTED_BY_PARTNER" },
+          select: { id: true },
+        },
       },
     });
     if (!card) {
@@ -641,36 +658,17 @@ export const rejectPartnerCard = async ({ partnerId, cardCode, reason }) =>
       throw error;
     }
 
-    let customerId = card.customerLinks[0]?.customerId || card.orderLink?.order?.userId;
-    if (!customerId) {
-      const firstUser = await tx.user.findFirst({ select: { id: true } });
-      customerId = firstUser?.id;
-    }
-
-    const benefitId = card.benefitId || card.campaign.benefits[0]?.id;
-
-    let rejectionId = null;
-    if (benefitId && customerId) {
-      const rejection = await tx.marketingBenefitRedemption.create({
+    if (!card.events.length) {
+      await tx.marketingCardEvent.create({
         data: {
           cardId: card.id,
-          benefitId,
-          customerId,
-          status: "REJECTED",
+          eventType: "CARD_REJECTED_BY_PARTNER",
+          actorRole: "MARKETING_PARTNER",
+          actorId: partnerId,
+          metadata: { reason: reason || "Suspicious or invalid card presented" },
         },
       });
-      rejectionId = rejection.id;
     }
-
-    await tx.marketingCardEvent.create({
-      data: {
-        cardId: card.id,
-        eventType: "CARD_REJECTED_BY_PARTNER",
-        actorRole: "MARKETING_PARTNER",
-        actorId: partnerId,
-        metadata: { reason: reason || "Suspicious or invalid card presented", rejectionId },
-      },
-    });
 
     return {
       success: true,
@@ -678,7 +676,9 @@ export const rejectPartnerCard = async ({ partnerId, cardCode, reason }) =>
       status: "REJECTED",
       reason: reason || "Suspicious card flagged",
     };
-  });
+  };
+  return typeof client.$transaction === "function" ? client.$transaction(reject) : reject(client);
+};
 
 export const updatePartnerProfile = async ({ partnerId, name, contactPhone, website, address }) =>
   prisma.marketingPartner.update({
