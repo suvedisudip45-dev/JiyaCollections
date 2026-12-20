@@ -368,6 +368,7 @@ test("NCM remittance confirmation is queued with its selected settlements and de
       financialAccountId: "treasury-1",
       actualNetDeposit: "1250.00",
       reference: "BANK-REF-2026-01",
+      evidenceUrl: "https://example.com/ncm-bank-evidence.jpg",
       notes: "Carrier remittance for the selected COD orders.",
       reason: "Reconcile the carrier deposit against the selected NCM COD orders.",
     },
@@ -377,6 +378,32 @@ test("NCM remittance confirmation is queued with its selected settlements and de
 
   assert.equal(submitted.approvalRequest.actionType, "NCM_SETTLEMENT_CONFIRM");
   assert.equal(submitted.approvalRequest.status, "PENDING");
+  assert.equal(submitted.approvalRequest.payload.evidenceUrl, "https://example.com/ncm-bank-evidence.jpg");
+});
+
+test("NCM remittance approval requires valid HTTPS bank evidence before queueing", async () => {
+  const { client, state } = createApprovalClient();
+  const payload = {
+    settlementIds: ["settlement-1"],
+    financialAccountId: "treasury-1",
+    actualNetDeposit: "1250.00",
+    reference: "BANK-REF-2026-01",
+    notes: "Carrier remittance for the selected COD orders.",
+    reason: "Reconcile the carrier deposit against the selected NCM COD orders.",
+  };
+  for (const [index, evidenceUrl] of [undefined, "http://example.com/ncm-bank-evidence.jpg"].entries()) {
+    await assert.rejects(
+      requestAccountingActionApproval({
+        actionType: "NCM_SETTLEMENT_CONFIRM",
+        requestKey: `ncm-remittance-invalid-evidence-${index}`,
+        payload: { ...payload, evidenceUrl },
+        actor: { accountId: "ncm-maker", role: "ADMIN" },
+        client,
+      }),
+      (error) => error.code === (evidenceUrl ? "NCM_BANK_EVIDENCE_INVALID" : "ACCOUNTING_APPROVAL_ERROR"),
+    );
+  }
+  assert.equal(state.approval, null);
 });
 
 test("distributor refund netting is queued instead of executing during the request", async () => {

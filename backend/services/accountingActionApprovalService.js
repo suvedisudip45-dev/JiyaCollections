@@ -451,12 +451,23 @@ const normalizePayload = (actionType, input) => {
     if (ticketId !== null && (!Number.isSafeInteger(ticketId) || ticketId < 1)) {
       throw fail("NCM ticket ID must be a positive whole number.", 400, "INVALID_NCM_TICKET_ID");
     }
+    const evidenceUrl = text(input.evidenceUrl, "NCM bank evidence URL", 2048, { required: true });
+    let parsedEvidenceUrl;
+    try {
+      parsedEvidenceUrl = new URL(evidenceUrl);
+    } catch {
+      throw fail("Bank evidence must be a valid HTTPS URL.", 400, "NCM_BANK_EVIDENCE_INVALID");
+    }
+    if (parsedEvidenceUrl.protocol !== "https:" || parsedEvidenceUrl.username || parsedEvidenceUrl.password) {
+      throw fail("Bank evidence must be a valid HTTPS URL.", 400, "NCM_BANK_EVIDENCE_INVALID");
+    }
     return {
       settlementIds,
       financialAccountId: text(input.financialAccountId, "Treasury account ID", 191, { required: true }),
       actualNetDeposit,
       expectedNetDeposit,
       reference: text(input.reference, "NCM bank reference", 191),
+      evidenceUrl,
       notes: text(input.notes, "NCM settlement notes", 2000),
       reason: text(input.reason, "NCM settlement reason", 2000, { required: true, minLength: 3 }),
       varianceType: text(input.varianceType, "NCM variance type", 40),
