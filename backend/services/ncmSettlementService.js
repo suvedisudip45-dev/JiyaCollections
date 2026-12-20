@@ -44,6 +44,7 @@ const normalizeIds = (settlementIds) => {
 
 const EXCHANGE_CANDIDATE_PREFIX = "exchange-cod:";
 const STOCK_TRANSFER_CANDIDATE_PREFIX = "stock-transfer-freight:";
+const RETURN_REFUND_CANDIDATE_PREFIX = "ncm-return-refund:";
 const NCM_PAYMENT_STATUS_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const isCurrentNcmPaymentStatus = (syncedAt, now = Date.now()) => {
   const timestamp = syncedAt ? new Date(syncedAt).getTime() : Number.NaN;
@@ -53,7 +54,8 @@ const isCurrentNcmPaymentStatus = (syncedAt, now = Date.now()) => {
 const splitSettlementIds = (ids) => ({
   settlementIds: ids.filter((id) =>
     !id.startsWith(EXCHANGE_CANDIDATE_PREFIX) &&
-    !id.startsWith(STOCK_TRANSFER_CANDIDATE_PREFIX)
+    !id.startsWith(STOCK_TRANSFER_CANDIDATE_PREFIX) &&
+    !id.startsWith(RETURN_REFUND_CANDIDATE_PREFIX)
   ),
   exchangeIds: ids
     .filter((id) => id.startsWith(EXCHANGE_CANDIDATE_PREFIX))
@@ -61,6 +63,9 @@ const splitSettlementIds = (ids) => ({
   stockTransferShipmentIds: ids
     .filter((id) => id.startsWith(STOCK_TRANSFER_CANDIDATE_PREFIX))
     .map((id) => id.slice(STOCK_TRANSFER_CANDIDATE_PREFIX.length)),
+  returnRefundDocumentIds: ids
+    .filter((id) => id.startsWith(RETURN_REFUND_CANDIDATE_PREFIX))
+    .map((id) => id.slice(RETURN_REFUND_CANDIDATE_PREFIX.length)),
 });
 
 const getNcmSettlementPeriod = (startDate, endDate) =>
@@ -191,6 +196,58 @@ const getNcmExchangeCodRecords = async (ids, period, client, { strict = false } 
   return records;
 };
 
+const getNcmReturnRefundRecords = async (ids, client, { strict = false } = {}) => {
+  if (!ids.length) return [];
+  const documents = await client.accountingDocument.findMany({
+    where: {
+      id: { in: ids },
+      side: "RECEIVABLE",
+      documentType: "CREDIT_NOTE",
+      sourceType: "NCM_RETURN_REFUND",
+      status: { in: ["OPEN", "PARTIALLY_PAID"] },
+    },
+  });
+  if (strict && documents.length !== ids.length) {
+    throw fail("One or more selected NCM return refunds are no longer available for offset.", 409, "NCM_RETURN_REFUNDS_CHANGED");
+  }
+  const returnIds = documents.map(({ sourceId }) => sourceId);
+  const returns = returnIds.length
+    ? await client.customerReturn.findMany({
+      where: {
+        id: { in: returnIds },
+        deliveryRoute: "NCM",
+        refundPayer: "NCM",
+        refundStatus: "COMPLETED",
+        lifecycleStatus: "REFUNDED",
+        ncmReturnPickupOrderId: { not: null },
+      },
+      select: {
+        id: true,
+        orderId: true,
+        customerName: true,
+        ncmReturnPickupOrderId: true,
+        completedAt: true,
+      },
+    })
+    : [];
+  const returnsById = new Map(returns.map((record) => [record.id, record]));
+  const records = documents.flatMap((document) => {
+    const returnRecord = returnsById.get(document.sourceId);
+    const remainingAmount = accountingDecimal(String(document.remainingAmount));
+    if (
+      !returnRecord ||
+      document.idempotencyKey !== `NCM_RETURN_REFUND:${returnRecord.id}` ||
+      !remainingAmount.isFinite() ||
+      !remainingAmount.greaterThan(0)
+    ) return [];
+    return [{ document, returnRecord, offsetAmount: quantizeNprAmount(remainingAmount) }];
+  });
+  if (strict && records.length !== ids.length) {
+    throw fail("One or more selected NCM return refunds have not been confirmed by the carrier or have mismatched accounting.", 409, "NCM_RETURN_REFUND_SUBLEDGER_MISMATCH");
+  }
+  return records;
+};
+
 const getNcmBatchCodReceivables = async (batchId, ncmPartyId, client) => {
   const batchItems = await client.ncmSettlementBatchItem.findMany({
     where: { batchId },
@@ -247,12 +304,24 @@ export const validateNcmSettlementSelection = async ({
 } = {}, client = prisma) => {
   const ids = normalizeIds(settlementIds);
   const period = getNcmSettlementPeriod(startDate, endDate);
-  const { settlementIds: regularIds, exchangeIds, stockTransferShipmentIds } = splitSettlementIds(ids);
+  const {
+    settlementIds: regularIds,
+    exchangeIds,
+    stockTransferShipmentIds,
+    returnRefundDocumentIds,
+  } = splitSettlementIds(ids);
   if (stockTransferShipmentIds.length) {
     throw fail(
       "Stock-transfer carrier freight is a logistics payable, not a customer COD remittance. Reconcile it in stock-transfer freight settlement.",
       409,
       "STOCK_TRANSFER_FREIGHT_NOT_COD",
+    );
+  }
+  if (returnRefundDocumentIds.length) {
+    throw fail(
+      "NCM return refund credits can only be offset against an actual COD remittance, not requested as a carrier transfer.",
+      409,
+      "NCM_RETURN_OFFSET_NOT_COD_REQUEST",
     );
   }
   const [settlements, exchangeRecords] = await Promise.all([
@@ -370,7 +439,7 @@ export const listNcmSettlementCandidates = async ({
     orderBy: [{ deliveredAt: "desc" }, { id: "desc" }],
   });
   const deliveryIds = deliveries.map(({ id }) => id);
-  const [settlements, exchangeRequests, returnRecordsByOrderId, stockShipments] = await Promise.all([
+  const [settlements, exchangeRequests, returnRecordsByOrderId, stockShipments, returnRefundDocuments] = await Promise.all([
     client.deliveryFinancialSettlement.findMany({
     where: {
       deliveryOrderId: { in: deliveryIds },
@@ -427,6 +496,17 @@ export const listNcmSettlementCandidates = async ({
           },
           orderBy: [{ deliveredAt: "desc" }, { id: "desc" }],
         })
+      : [],
+    typeof client.accountingDocument?.findMany === "function"
+      ? client.accountingDocument.findMany({
+        where: {
+          side: "RECEIVABLE",
+          documentType: "CREDIT_NOTE",
+          sourceType: "NCM_RETURN_REFUND",
+          status: { in: ["OPEN", "PARTIALLY_PAID"] },
+        },
+        orderBy: [{ issueDate: "asc" }, { id: "asc" }],
+      })
       : [],
   ]);
   const settlementsByDeliveryId = new Map(settlements.map((settlement) => [settlement.deliveryOrderId, settlement]));
@@ -534,6 +614,33 @@ export const listNcmSettlementCandidates = async ({
           : exchange.ncmPaymentStatus,
       priceDifference: quantizeNprAmount(accountingDecimal(String(exchange.priceDifference || 0))).toFixed(2),
       exchangeCharge: quantizeNprAmount(accountingDecimal(String(exchange.customerExchangeCharge || 0))).toFixed(2),
+    });
+  }
+  const returnRefundRecords = returnRefundDocuments.length && typeof client.customerReturn?.findMany === "function"
+    ? await getNcmReturnRefundRecords(
+      returnRefundDocuments.map(({ id }) => id),
+      client,
+    )
+    : [];
+  for (const { document, returnRecord, offsetAmount } of returnRefundRecords) {
+    const amount = offsetAmount.toFixed(2);
+    candidates.push({
+      id: `${RETURN_REFUND_CANDIDATE_PREFIX}${document.id}`,
+      candidateType: "NCM_RETURN_REFUND_OFFSET",
+      deliveryOrderId: null,
+      orderId: returnRecord.orderId,
+      returnRequestId: returnRecord.id,
+      ncmOrderId: returnRecord.ncmReturnPickupOrderId,
+      deliveredAt: returnRecord.completedAt || document.issueDate,
+      settlementState: "REFUND_CREDIT_OPEN",
+      ncmTicketId: null,
+      codAmount: "0.00",
+      carrierFee: "0.00",
+      returnRefundOffset: amount,
+      calculatedNetDeposit: `-${amount}`,
+      eligible: true,
+      ncmPaymentStatus: "REFUND_CONFIRMED",
+      customerName: returnRecord.customerName,
     });
   }
   candidates.sort((left, right) =>
@@ -963,7 +1070,29 @@ export const correctNcmSettlementBatch = async ({
 
     const settlementItems = batch.items.filter(({ settlementId }) => settlementId);
     const exchangeItems = batch.items.filter(({ exchangeRequestId }) => exchangeRequestId);
+    const returnRefundItems = batch.items.filter(({ returnRefundOffsetAmount }) =>
+      returnRefundOffsetAmount != null && new Prisma.Decimal(String(returnRefundOffsetAmount)).greaterThan(0)
+    );
     const settlementIds = settlementItems.map(({ settlementId }) => settlementId);
+    const validReturnRefundItems = returnRefundItems.every(({ accountingDocument, returnRefundOffsetAmount }) =>
+      accountingDocument &&
+      accountingDocument.documentType === "CREDIT_NOTE" &&
+      accountingDocument.side === "RECEIVABLE" &&
+      accountingDocument.sourceType === "NCM_RETURN_REFUND" &&
+      accountingDocument.idempotencyKey === `NCM_RETURN_REFUND:${accountingDocument.sourceId}` &&
+      new Prisma.Decimal(String(returnRefundOffsetAmount)).lessThanOrEqualTo(accountingDocument.originalAmount)
+    );
+    const confirmedReturns = returnRefundItems.length
+      ? await tx.customerReturn.findMany({
+        where: {
+          id: { in: returnRefundItems.map(({ accountingDocument }) => accountingDocument?.sourceId).filter(Boolean) },
+          refundPayer: "NCM",
+          refundStatus: "COMPLETED",
+          lifecycleStatus: "REFUNDED",
+        },
+        select: { id: true },
+      })
+      : [];
     const existing = await tx.settlementReversion.findFirst({
       where: {
         reversionType: "NCM_COD",
@@ -991,7 +1120,9 @@ export const correctNcmSettlementBatch = async ({
          document.sourceId !== `EXCHANGE-${request.id}` ||
          !new Prisma.Decimal(String(document.originalAmount)).equals(item.codAmount) ||
          !new Prisma.Decimal(String(item.codAmount || 0)).greaterThan(0);
-      })
+      }) ||
+      !validReturnRefundItems ||
+      confirmedReturns.length !== returnRefundItems.length
     ) {
       throw fail("The original NCM delivery states are missing or changed; reconcile the batch before correcting it.", 409, "NCM_BATCH_SOURCE_STATE_MISMATCH");
     }
@@ -1490,7 +1621,11 @@ export const confirmNcmSettlementBatch = async ({
   now = new Date(),
 } = {}) => {
   const ids = normalizeIds(settlementIds);
-  const { settlementIds: regularIds, exchangeIds } = splitSettlementIds(ids);
+  const {
+    settlementIds: regularIds,
+    exchangeIds,
+    returnRefundDocumentIds,
+  } = splitSettlementIds(ids);
   if (typeof financialAccountId !== "string" || !financialAccountId.trim()) {
     throw fail("Select an active NPR treasury account.", 400, "TREASURY_ACCOUNT_REQUIRED");
   }
@@ -1598,7 +1733,7 @@ export const confirmNcmSettlementBatch = async ({
         throw fail("Select an active NPR cash, bank, or wallet account mapped to a debit-balance asset.", 409, "INVALID_TREASURY_ACCOUNT");
       }
 
-      const [settlements, exchangeRecords] = await Promise.all([
+      const [settlements, exchangeRecords, returnRefundRecords] = await Promise.all([
         regularIds.length
           ? tx.deliveryFinancialSettlement.findMany({
             where: { id: { in: regularIds } },
@@ -1606,6 +1741,7 @@ export const confirmNcmSettlementBatch = async ({
           })
           : [],
         getNcmExchangeCodRecords(exchangeIds, selectionPeriod, tx, { strict: true }),
+        getNcmReturnRefundRecords(returnRefundDocumentIds, tx, { strict: true }),
       ]);
       if (settlements.length !== regularIds.length) {
         throw fail("One or more selected NCM settlements no longer exist. Refresh and retry.", 409, "SETTLEMENTS_CHANGED");
@@ -1633,9 +1769,22 @@ export const confirmNcmSettlementBatch = async ({
       for (const { codAmount } of exchangeRecords) {
         totalCod = addDecimals(totalCod, codAmount);
       }
-      const expectedNet = quantizeNprAmount(subtractDecimals(totalCod, totalFee));
+      if (returnRefundRecords.length && !settlements.length && !exchangeRecords.length) {
+        throw fail("Select at least one NCM COD waybill together with return refund credits.", 409, "NCM_RETURN_OFFSET_REQUIRES_COD");
+      }
+      const totalReturnRefundOffset = quantizeNprAmount(returnRefundRecords.reduce(
+        (sum, { offsetAmount }) => addDecimals(sum, offsetAmount),
+        accountingDecimal("0"),
+      ));
+      const expectedNet = quantizeNprAmount(
+        subtractDecimals(subtractDecimals(totalCod, totalFee), totalReturnRefundOffset),
+      );
       if (!expectedNet.greaterThan(0)) {
-        throw fail("Net remittance must be positive. Reconcile carrier charges separately before closing these settlements.", 409, "NON_POSITIVE_NET_REMITTANCE");
+        throw fail(
+          "The selected COD waybills cannot cover carrier fees and return refund offsets with a positive deposit. Select fewer refund credits or include more open NCM COD waybills.",
+          409,
+          "NON_POSITIVE_NET_REMITTANCE",
+        );
       }
       const actualDeposit = requestedActualDeposit;
       if (expectedDeposit && !expectedDeposit.equals(actualDeposit)) {
@@ -1725,6 +1874,7 @@ export const confirmNcmSettlementBatch = async ({
         settlementId: batchHash,
         codCollected: totalCod.toFixed(2),
         deliveryFeeActual: totalFee.toFixed(2),
+        returnRefundOffset: totalReturnRefundOffset.toFixed(2),
         actualNetDeposit: actualDeposit.toFixed(2),
         cashAccountCode: account.accountingAccount.accountCode,
         destinationAccountName: account.accountName,
@@ -1734,20 +1884,51 @@ export const confirmNcmSettlementBatch = async ({
       if (!journal?.id) throw fail("NCM remittance journal could not be posted.", 500, "NCM_ACCOUNTING_FAILED");
 
       const receivableAllocationAmount = varianceAmount.isNegative()
-        ? addDecimals(totalCod, varianceAmount)
-        : totalCod;
+        ? subtractDecimals(addDecimals(totalCod, varianceAmount), totalReturnRefundOffset)
+        : subtractDecimals(totalCod, totalReturnRefundOffset);
       const receivableAllocation = await documentAllocator({
         partyId: ncmParty.id,
         side: "RECEIVABLE",
         amount: receivableAllocationAmount,
         journalEntryId: journal.id,
+        allocationType: "CASH",
         targetDocumentIds: receivableDocuments.map(({ id }) => id),
         sourceTypes: ["NCM_COD_SALE"],
         idempotencyKey: `${batchKey}:COD`,
-        notes: `NCM remittance batch ${batchHash}`,
+        notes: `NCM remittance cash and carrier-fee allocation for batch ${batchHash}`,
       }, { client: tx });
       if (accountingDecimal(String(receivableAllocation.unallocatedAmount)).greaterThan(0)) {
         throw fail("NCM remittance could not be fully allocated to delivered COD invoices.", 409, "NCM_COD_ALLOCATION_INCOMPLETE");
+      }
+      if (totalReturnRefundOffset.greaterThan(0)) {
+        const saleOffsetAllocation = await documentAllocator({
+          partyId: ncmParty.id,
+          side: "RECEIVABLE",
+          amount: totalReturnRefundOffset,
+          journalEntryId: journal.id,
+          allocationType: "OFFSET",
+          targetDocumentIds: receivableDocuments.map(({ id }) => id),
+          sourceTypes: ["NCM_COD_SALE"],
+          idempotencyKey: `${batchKey}:RETURN_OFFSET_SALES`,
+          notes: `Apply NCM customer return refund credits against COD invoices in batch ${batchHash}`,
+        }, { client: tx });
+        if (accountingDecimal(String(saleOffsetAllocation.unallocatedAmount)).greaterThan(0)) {
+          throw fail("NCM return refund credits could not be matched to the selected COD invoices.", 409, "NCM_RETURN_OFFSET_ALLOCATION_INCOMPLETE");
+        }
+        const returnCreditAllocation = await documentAllocator({
+          partyId: ncmParty.id,
+          side: "RECEIVABLE",
+          amount: totalReturnRefundOffset,
+          journalEntryId: journal.id,
+          allocationType: "OFFSET",
+          targetDocumentIds: returnRefundRecords.map(({ document }) => document.id),
+          sourceTypes: ["NCM_RETURN_REFUND"],
+          idempotencyKey: `${batchKey}:RETURN_OFFSET_CREDITS`,
+          notes: `Apply NCM return refund credits in remittance batch ${batchHash}`,
+        }, { client: tx });
+        if (accountingDecimal(String(returnCreditAllocation.unallocatedAmount)).greaterThan(0)) {
+          throw fail("NCM return refund credits could not be fully allocated to this remittance.", 409, "NCM_RETURN_CREDIT_ALLOCATION_INCOMPLETE");
+        }
       }
       if (carrierFeeDocument) {
         const feeAllocation = await documentAllocator({
@@ -1822,6 +2003,7 @@ export const confirmNcmSettlementBatch = async ({
           ncmTicketId,
           totalCod: totalCod.toFixed(2),
           totalCarrierFee: totalFee.toFixed(2),
+          totalReturnRefundOffset: totalReturnRefundOffset.toFixed(2),
           expectedNetDeposit: expectedNet.toFixed(2),
           actualNetDeposit: actualDeposit.toFixed(2),
           varianceAmount: varianceAmount.toFixed(2),
@@ -1846,6 +2028,10 @@ export const confirmNcmSettlementBatch = async ({
                 accountingDocumentId: document.id,
                 codAmount: codAmount.toFixed(2),
               })),
+              ...returnRefundRecords.map(({ document, offsetAmount }) => ({
+                accountingDocumentId: document.id,
+                returnRefundOffsetAmount: offsetAmount.toFixed(2),
+              })),
             ],
           },
         },
@@ -1862,7 +2048,8 @@ export const confirmNcmSettlementBatch = async ({
         varianceAmount: varianceAmount.toFixed(2),
         totalCod: totalCod.toFixed(2),
         totalFee: totalFee.toFixed(2),
-        settledCount: settlements.length + exchangeRecords.length,
+        totalReturnRefundOffset: totalReturnRefundOffset.toFixed(2),
+        settledCount: settlements.length + exchangeRecords.length + returnRefundRecords.length,
       };
     });
   } catch (error) {

@@ -354,6 +354,7 @@ export const adminReconcileCustomerReturnNcmStatus = async (req, res) => {
     const result = await reconcileCustomerReturnNcmStatus({
       returnId: req.params.id,
       adminId: req.adminId,
+      refreshNcmCharges: true,
     });
     return res.json({
       success: true,

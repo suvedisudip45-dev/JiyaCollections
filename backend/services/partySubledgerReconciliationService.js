@@ -7,7 +7,12 @@ import {
 } from "./accountingDecimal.js";
 
 const PARTY_CONTROL_ACCOUNTS = [
-  { side: "RECEIVABLE", sourceTypes: ["NCM_COD_SALE"], accountCode: "1170", label: "NCM COD receivable" },
+  {
+    side: "RECEIVABLE",
+    sourceTypes: ["NCM_COD_SALE", "NCM_RETURN_REFUND", "NCM_RETURN_REFUND_SHORTFALL"],
+    accountCode: "1170",
+    label: "NCM COD receivable and return refunds",
+  },
   {
     side: "RECEIVABLE",
     sourceTypes: ["DISTRIBUTOR_COD_SALE", "DISTRIBUTOR_HUB_SALE", "DISTRIBUTOR_HUB_SALE_RETURN"],
@@ -16,6 +21,12 @@ const PARTY_CONTROL_ACCOUNTS = [
   },
   { side: "RECEIVABLE", sourceTypes: ["DISTRIBUTOR_DAMAGE_LOSS_CLAIM"], accountCode: "1195", label: "Distributor damage/loss receivable" },
   { side: "PAYABLE", sourceTypes: ["NCM_CARRIER_FEE"], accountCode: "2180", label: "NCM carrier payable" },
+  {
+    side: "PAYABLE",
+    sourceTypes: ["NCM_REMITTANCE_VARIANCE", "NCM_RETURN_REFUND_VARIANCE"],
+    accountCode: "2185",
+    label: "NCM remittance variance and return refund payable",
+  },
   {
     side: "PAYABLE",
     sourceTypes: ["DISTRIBUTOR_DELIVERY_EARNING", "DISTRIBUTOR_DAMAGE_LOSS_CLAIM"],

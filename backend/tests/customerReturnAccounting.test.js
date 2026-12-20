@@ -5,6 +5,10 @@ import {
   buildCustomerReturnAccountingLines,
   resolveCustomerReturnTreasuryGlAccountId,
 } from "../services/accountingPostingEngine.js";
+import {
+  postAdminCustomerRefundAccounting,
+  reconcileNcmReturnRefundSubledgerFromJournal,
+} from "../services/customerRefundAccountingService.js";
 
 const baseReturn = {
   returnId: "return-123456",
@@ -140,6 +144,110 @@ test("NCM return refund variances use pickup COD and post to receivable or suspe
       lines.reduce((total, line) => total + Number(line.credit || 0), 0),
     );
   }
+});
+
+test("NCM-funded return accounting creates offset and variance subledger documents", async () => {
+  const documents = [];
+  const result = await postAdminCustomerRefundAccounting({
+    client: {},
+    returnRecord: {
+      id: "return-ncm-offset",
+      refundPayer: "NCM",
+      approvedRefundAmount: "500.00",
+      ncmReturnPickupCodCharge: "480.00",
+      customerName: "Customer",
+    },
+    partyResolver: async () => ({ id: "ncm-party" }),
+    documentCreator: async (document) => {
+      documents.push(document);
+      return { id: `document-${documents.length}` };
+    },
+    postAccounting: async (record) => {
+      assert.equal(record.refundMethod, "NCM");
+      return { id: "return-journal" };
+    },
+  });
+
+  assert.equal(result.journalEntry.id, "return-journal");
+  assert.deepEqual(documents.map(({ documentType, sourceType, side, amount }) => ({
+    documentType,
+    sourceType,
+    side,
+    amount,
+  })), [
+    { documentType: "CREDIT_NOTE", sourceType: "NCM_RETURN_REFUND", side: "RECEIVABLE", amount: "480.00" },
+    { documentType: "BILL", sourceType: "NCM_RETURN_REFUND_VARIANCE", side: "PAYABLE", amount: "20.00" },
+  ]);
+});
+
+test("NCM pickup COD above the refund does not inflate the remittance offset", async () => {
+  const documents = [];
+  await postAdminCustomerRefundAccounting({
+    client: {},
+    returnRecord: {
+      id: "return-ncm-shortfall",
+      refundPayer: "NCM",
+      approvedRefundAmount: "500.00",
+      ncmReturnPickupCodCharge: "530.00",
+    },
+    partyResolver: async () => ({ id: "ncm-party" }),
+    documentCreator: async (document) => {
+      documents.push(document);
+      return { id: `document-${documents.length}` };
+    },
+    postAccounting: async () => ({ id: "return-journal" }),
+  });
+
+  assert.deepEqual(documents.map(({ documentType, sourceType, amount }) => ({
+    documentType,
+    sourceType,
+    amount,
+  })), [
+    { documentType: "CREDIT_NOTE", sourceType: "NCM_RETURN_REFUND", amount: "500.00" },
+  ]);
+});
+
+test("legacy NCM return subledger backfill derives offsets from the posted return journal", async () => {
+  const documents = [];
+  const reconciled = await reconcileNcmReturnRefundSubledgerFromJournal({
+    client: {
+      journalEntry: {
+        findUnique: async () => ({
+          id: "return-journal",
+          sourceType: "SALES_RETURN",
+          sourceId: "legacy-ncm-return",
+          status: "POSTED",
+        }),
+      },
+      journalLine: {
+        findMany: async ({ where }) => {
+          assert.deepEqual(where.account.accountCode.in, ["1170", "2185"]);
+          return [
+            { account: { accountCode: "1170" }, debit: "20.00", credit: "140.00" },
+            { account: { accountCode: "2185" }, debit: "0.00", credit: "15.00" },
+          ];
+        },
+      },
+    },
+    returnRecord: {
+      id: "legacy-ncm-return",
+      refundPayer: "NCM",
+      refundStatus: "COMPLETED",
+      accountingJournalEntryId: "return-journal",
+      approvedRefundAmount: "140.00",
+    },
+    partyResolver: async () => ({ id: "ncm-party" }),
+    documentCreator: async (document) => {
+      documents.push(document);
+      return { id: `document-${documents.length}` };
+    },
+  });
+
+  assert.equal(reconciled, true);
+  assert.deepEqual(documents.map(({ sourceType, amount }) => ({ sourceType, amount })), [
+    { sourceType: "NCM_RETURN_REFUND", amount: "120.00" },
+    { sourceType: "NCM_RETURN_REFUND_VARIANCE", amount: "15.00" },
+  ]);
 });
 
 test("customer return resolves the selected treasury record to its linked GL account", async () => {

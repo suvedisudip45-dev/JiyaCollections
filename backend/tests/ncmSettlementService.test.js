@@ -19,6 +19,8 @@ const makeHarness = ({
   settlements,
   exchangeRequests = [],
   exchangeDocuments = [],
+  returnRefundDocuments = [],
+  returnRecords = [],
   existingCash = null,
   failClaim = false,
   priorBatchStatus = null,
@@ -41,7 +43,9 @@ const makeHarness = ({
       idempotencyKey: `NCM_COD_SALE:${settlement.id}`,
       })),
       ...structuredClone(exchangeDocuments),
+      ...structuredClone(returnRefundDocuments),
     ],
+    returnRecords: structuredClone(returnRecords),
     cash: existingCash,
     priorBatchStatus,
     cashCreates: [],
@@ -142,6 +146,16 @@ const makeHarness = ({
         selected.forEach((row) => Object.assign(row, data));
         return { count: selected.length };
       },
+    },
+    customerReturn: {
+      findMany: async ({ where }) => state.returnRecords.filter((record) =>
+        where.id.in.includes(record.id) &&
+        record.deliveryRoute === where.deliveryRoute &&
+        record.refundPayer === where.refundPayer &&
+        record.refundStatus === where.refundStatus &&
+        record.lifecycleStatus === where.lifecycleStatus &&
+        record.ncmReturnPickupOrderId != null
+      ),
     },
     orderExchangeRequest: {
       findMany: async ({ where }) => state.exchangeRequests.filter((exchange) =>
@@ -519,6 +533,82 @@ test("NCM settlement candidates include delivered exchange COD receivables by re
   assert.equal(result.candidates[0].calculatedNetDeposit, "200.00");
 });
 
+test("NCM settlement candidates include only completed pickup-confirmed return refund credits", async () => {
+  const refundDocuments = [
+    {
+      id: "refund-credit-1",
+      sourceId: "return-completed",
+      sourceType: "NCM_RETURN_REFUND",
+      side: "RECEIVABLE",
+      documentType: "CREDIT_NOTE",
+      status: "OPEN",
+      idempotencyKey: "NCM_RETURN_REFUND:return-completed",
+      originalAmount: "125.00",
+      allocatedAmount: "25.00",
+      remainingAmount: "100.00",
+      issueDate: new Date("2026-10-02T10:00:00Z"),
+    },
+    {
+      id: "refund-credit-2",
+      sourceId: "return-pending",
+      sourceType: "NCM_RETURN_REFUND",
+      side: "RECEIVABLE",
+      documentType: "CREDIT_NOTE",
+      status: "OPEN",
+      idempotencyKey: "NCM_RETURN_REFUND:return-pending",
+      originalAmount: "80.00",
+      allocatedAmount: "0.00",
+      remainingAmount: "80.00",
+      issueDate: new Date("2026-10-02T10:00:00Z"),
+    },
+  ];
+  const returns = [
+    {
+      id: "return-completed",
+      orderId: "order-1",
+      customerName: "Customer One",
+      refundPayer: "NCM",
+      refundStatus: "COMPLETED",
+      lifecycleStatus: "REFUNDED",
+      ncmReturnPickupOrderId: 456,
+      completedAt: new Date("2026-10-03T10:00:00Z"),
+    },
+    {
+      id: "return-pending",
+      orderId: "order-2",
+      customerName: "Customer Two",
+      refundPayer: "NCM",
+      refundStatus: "PENDING",
+      lifecycleStatus: "RECEIVED_AT_WAREHOUSE",
+      ncmReturnPickupOrderId: 457,
+      completedAt: null,
+    },
+  ];
+  const result = await listNcmSettlementCandidates({
+    startDate: "2026-10-01",
+    endDate: "2026-10-04",
+  }, {
+    deliveryOrder: { findMany: async () => [] },
+    deliveryFinancialSettlement: { findMany: async () => [] },
+    orderExchangeRequest: { findMany: async () => [] },
+    accountingDocument: { findMany: async () => refundDocuments },
+    customerReturn: {
+      findMany: async ({ where }) => returns.filter((record) =>
+        record.refundPayer === where.refundPayer &&
+        record.refundStatus === where.refundStatus &&
+        record.lifecycleStatus === where.lifecycleStatus &&
+        record.ncmReturnPickupOrderId != null
+      ),
+    },
+  });
+
+  assert.equal(result.candidates.length, 1);
+  assert.equal(result.candidates[0].candidateType, "NCM_RETURN_REFUND_OFFSET");
+  assert.equal(result.candidates[0].returnRequestId, "return-completed");
+  assert.equal(result.candidates[0].returnRefundOffset, "100.00");
+  assert.equal(result.candidates[0].ncmOrderId, 456);
+});
+
 test("NCM exchange COD candidates require a current completed payment status", async () => {
   const now = Date.now();
   const requests = [
@@ -740,6 +830,74 @@ test("NCM settlement confirmation supports a bulk batch of delivery and exchange
   assert.equal(result.totalCod, "1200.00");
   assert.equal(harness.state.batchCreates[0].items.create.length, 2);
   assert.equal(harness.state.settlements[0].settlementState, "SETTLED");
+});
+
+test("NCM remittance applies confirmed return refund credits against COD exactly once", async () => {
+  const harness = makeHarness({
+    settlements: [sampleSettlements()[0]],
+    returnRefundDocuments: [{
+      id: "return-credit-1",
+      partyId: "ncm-party",
+      side: "RECEIVABLE",
+      documentType: "CREDIT_NOTE",
+      sourceType: "NCM_RETURN_REFUND",
+      sourceId: "return-1",
+      originalAmount: "200.00",
+      allocatedAmount: "0.00",
+      remainingAmount: "200.00",
+      status: "OPEN",
+      idempotencyKey: "NCM_RETURN_REFUND:return-1",
+    }],
+    returnRecords: [{
+      id: "return-1",
+      orderId: "order-1",
+      customerName: "Customer",
+      deliveryRoute: "NCM",
+      refundPayer: "NCM",
+      refundStatus: "COMPLETED",
+      lifecycleStatus: "REFUNDED",
+      ncmReturnPickupOrderId: 45678,
+      completedAt: new Date("2026-10-10T00:00:00Z"),
+    }],
+  });
+  const allocations = [];
+  let postedSettlement;
+  const result = await confirmWithEvidence({
+    settlementIds: ["set-1", "ncm-return-refund:return-credit-1"],
+    financialAccountId: "treasury-1",
+    actualNetDeposit: "710.00",
+    reference: "NCM-RETURN-OFFSET",
+    notes: "COD remittance net of NCM-paid return refund.",
+    client: harness.client,
+    settlementPoster: async (settlement) => {
+      postedSettlement = settlement;
+      return { id: "offset-journal" };
+    },
+    carrierFeeAccrualPoster: async () => ({ id: "fee-journal" }),
+    documentAllocator: async (input) => {
+      allocations.push(input);
+      return { unallocatedAmount: "0.00" };
+    },
+  });
+
+  assert.equal(result.expectedNetDeposit, "710.00");
+  assert.equal(result.totalReturnRefundOffset, "200.00");
+  assert.equal(postedSettlement.returnRefundOffset, "200.00");
+  assert.equal(harness.state.batchCreates[0].totalReturnRefundOffset, "200.00");
+  assert.deepEqual(harness.state.batchCreates[0].items.create.at(-1), {
+    accountingDocumentId: "return-credit-1",
+    returnRefundOffsetAmount: "200.00",
+  });
+  assert.deepEqual(allocations.map(({ allocationType, amount, sourceTypes }) => ({
+    allocationType,
+    amount: String(amount),
+    sourceTypes,
+  })), [
+    { allocationType: "CASH", amount: "800", sourceTypes: ["NCM_COD_SALE"] },
+    { allocationType: "OFFSET", amount: "200", sourceTypes: ["NCM_COD_SALE"] },
+    { allocationType: "OFFSET", amount: "200", sourceTypes: ["NCM_RETURN_REFUND"] },
+    { allocationType: undefined, amount: "90", sourceTypes: ["NCM_CARRIER_FEE"] },
+  ]);
 });
 
 test("NCM batch refuses to substitute the expected remittance for an actual deposit", async () => {

@@ -176,13 +176,18 @@ The additive migration `20261030170000_ncm_delivery_discounts` must be applied
 and Prisma Client regenerated before deploying the discount fields or Admin
 pricing action.
 
-Admin bulk remittances store a Kathmandu-local date period, expected and actual
-net deposit, signed variance and explanation, selected delivery links, and
-journal/cash references in `NcmSettlementBatch`. A delivery settlement can be
-included in a later batch after its prior batch is corrected; `NcmSettlementBatchItem`
-retains each batch link and the delivery's prior state. Apply
-`20261107100000_ncm_bulk_settlement_batches` and regenerate Prisma Client before
-using this workflow.
+Admin bulk remittances store a Kathmandu-local date period, gross COD, exact
+carrier fees, NCM-paid return-refund offsets, expected and actual net deposit,
+signed variance and explanation, selected delivery/exchange/refund-credit
+links, and journal/cash references in `NcmSettlementBatch`. Each
+`NcmSettlementBatchItem` retains its delivery/exchange or return-refund
+accounting document and prior delivery state; return credits are allocated
+against the selected COD invoices and credit notes in the same journal-backed
+batch. Unused return credits remain open for a later remittance, and correcting
+a batch reverses its allocations so the credit can be used again. Apply
+`20261107100000_ncm_bulk_settlement_batches` and
+`20261221100000_ncm_return_refund_settlement_offsets` and regenerate Prisma
+Client before using the offset fields.
 
 The original signed batch variance remains unchanged. Append-only
 `NcmSettlementVarianceResolution` rows record each partial/full shortfall
@@ -733,7 +738,7 @@ ID. SKU-only scans and existing stock retain their prior quantity behavior.
 
 ### Returns / exchange state
 
-- `CustomerReturn.lifecycleStatus`: starts at `PENDING_ADMIN_REVIEW`; for NCM returns, Admin approval is followed by manually creating a refund pair in NCM, setting both COD amounts to zero, and registering the pickup/drop-off IDs. Both labels and status histories are read from NCM; the drop-off waybill drives distributor receipt, while the pickup waybill records customer handoff. Accepted inspection posts approved sales/VAT reversal and an Admin-funded `CUSTOMER_REFUND` payable; Admin must settle that payable to the customer before closing the return. NCM freight is a separate merchant payable; the original delivery COD/remittance remains on the original sale.
+- `CustomerReturn.lifecycleStatus`: starts at `PENDING_ADMIN_REVIEW`; refund payer is selected per return. For an NCM route, the pickup and drop-off waybill IDs and COD amounts are recorded separately. Admin-funded refunds create a customer payable; NCM-funded refunds require successful pickup status and create an NCM receivable credit note (`NCM_RETURN_REFUND`) that can be offset against a later COD remittance. The batch stores the offset separately from gross COD and carrier fees and allocates both sides of the credit once. Exact NCM carrier fees are payable only when verified from NCM order details; unavailable fees remain unresolved and no rate estimate is accrued. The original delivery COD/remittance remains on the original sale.
 - Distributor self-delivery return inspection posts a one-time inventory/cost adjustment: restockable cost debits 1140 and credits 5100; damaged cost debits 5500 and credits 5100. Missing or invalid original item cost blocks inspection rather than silently accepting uncosted returned inventory. `CustomerReturn.refundPayer` locks the single funding side (`ADMIN` or `DISTRIBUTOR`) when inspection is submitted. The return's `inventoryAccountingJournalEntryId` records this cost journal independently of `accountingJournalEntryId`, which records the selected refund/sales/VAT accounting.
 - Distributor self-delivery COD is a distributor receivable (GL control 1190) until an evidenced remittance is Admin-verified, journaled to company treasury, and allocated to open distributor receivable documents. For a self-delivery return, Admin-funded refunds create a `CUSTOMER_REFUND` payable to the customer and the matching sales/VAT journal; only that payable can be settled to the customer. Distributor-funded refunds create no customer payable. The distributor sees the current approved amount; an amount change must be requested and Admin-approved before the distributor pays. After Admin verifies exact-amount payment evidence, the system posts the sales/VAT reversal against distributor payable control 2190 and creates a distributor-side payable document for later settlement. The two lanes are exclusive and never post both obligations. Gross distributor balances remain intact until an Admin explicitly approves a netting transaction; the balanced journal debits 2190 and credits 1190, with allocations against both open subledgers in one serializable transaction. Pending remittances reserve COD receivables and are excluded from the available offset.
 - New manufacturer production payable documents are created at accepted production receipt and payout allocations track production and legacy delivery-recognized bill balances. Legacy delivery-recognized costs continue to create payable documents on delivery. For those legacy paths, a customer-return supplier credit is created only when the corresponding delivery bill exists. Accepted-production payable is not reversed by a customer return; a supplier return/credit is a separate evidence-backed workflow. Historical manufacturer payable journals remain a legacy reconciliation balance. Distributor settlement requests without matched earning documents do not create an AP from the request amount and are marked reconciliation-required. Payout eligibility requires an active NPR Treasury account mapped to the type-specific GL cash/bank/wallet account.

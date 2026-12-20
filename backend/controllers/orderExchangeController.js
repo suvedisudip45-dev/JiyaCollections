@@ -220,7 +220,7 @@ export const adminCreateNcmExchangeWaybills = async (req, res) => {
 
 export const adminReconcileExchange = async (req, res) => {
   try {
-    const result = await reconcileCustomerExchange(req.params.id);
+    const result = await reconcileCustomerExchange(req.params.id, { refreshNcmCharges: true });
     return res.json({ success: true, ...result });
   } catch (error) {
     return sendError(res, error);

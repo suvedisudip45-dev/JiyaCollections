@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
-import { buildNcmCustomerPickupInstruction, createExchangeOrder, createNcmVendorReference, createOrderComment, createOrderOnce, extractNcmCharge, extractNcmDeliveryCharge, getNcmErrorMessage, getNcmResponseRejection, getOrder, getOrderStatus, getShippingRate, normalizeNcmInstruction } from "./ncmClient.js";
+import { buildNcmCustomerPickupInstruction, createExchangeOrder, createNcmVendorReference, createOrderComment, createOrderOnce, extractNcmDeliveryCharge, getNcmErrorMessage, getNcmResponseRejection, getOrder, getOrderStatus, getShippingRate, normalizeNcmInstruction } from "./ncmClient.js";
 import { syncProductStock } from "./stockSyncService.js";
 import { postAdminCustomerRefundAccounting } from "./customerRefundAccountingService.js";
 import { calculateCustomerReturnRefundPolicy } from "./customerReturnWorkflowService.js";
@@ -382,16 +382,14 @@ const addEvent = (tx, {
   },
 });
 
-const persistCreatedNcmExchangeWaybill = async ({ requestId, attemptId, leg, ncmOrderId, charge }) =>
+const persistCreatedNcmExchangeWaybill = async ({ requestId, attemptId, leg, ncmOrderId }) =>
   prisma.$transaction(async (tx) => {
     const isReturn = leg === "RETURN";
     const idField = isReturn ? "ncmReturnOrderId" : "ncmReplacementOrderId";
-    const chargeField = isReturn ? "ncmReturnCharge" : "ncmReplacementCharge";
     const claimed = await tx.orderExchangeRequest.updateMany({
       where: { id: requestId, status: "SUBMITTING", [idField]: null },
       data: {
         [idField]: ncmOrderId,
-        ...(charge == null ? {} : { [chargeField]: charge }),
       },
     });
     if (claimed.count !== 1) {
@@ -407,7 +405,7 @@ const persistCreatedNcmExchangeWaybill = async ({ requestId, attemptId, leg, ncm
       eventType: isReturn ? "NCM_EXCHANGE_RETURN_WAYBILL_CREATED" : "NCM_EXCHANGE_REPLACEMENT_WAYBILL_CREATED",
       fromStatus: "SUBMITTING",
       toStatus: "SUBMITTING",
-      metadata: { leg, ncmOrderId, charge: charge ?? null },
+      metadata: { leg, ncmOrderId },
       idempotencyKey: `${attemptId}:${leg}:CREATED`,
     });
     return updated;
@@ -1943,12 +1941,11 @@ export const submitApprovedExchange = async (
         });
       }
 
-      const createStandardOrder = async (leg, payload, rateResponse, existingOrderId, existingCharge) => {
+      const createStandardOrder = async (leg, payload, existingOrderId) => {
         if (existingOrderId) {
           return {
             ncmOrderId: existingOrderId,
             response: { data: { orderid: existingOrderId }, httpStatus: null },
-            charge: existingCharge ?? null,
             attemptHistory: [],
             createdByThisCall: false,
           };
@@ -1971,18 +1968,15 @@ export const submitApprovedExchange = async (
             response: orderResponse.data,
           });
         }
-        const charge = extractNcmDeliveryCharge(orderResponse.data) ?? extractNcmCharge(rateResponse);
         await persistCreatedNcmExchangeWaybill({
           requestId,
           attemptId: submission.attempt.id,
           leg,
           ncmOrderId: createdOrderId,
-          charge,
         });
         return {
           ncmOrderId: createdOrderId,
           response: orderResponse,
-          charge,
           attemptHistory: orderResponse.attemptHistory || [],
           createdByThisCall: true,
         };
@@ -1991,17 +1985,13 @@ export const submitApprovedExchange = async (
       const returnResult = await createStandardOrder(
         "RETURN",
         returnPayload,
-        returnRateResponse,
-        returnOrderId,
-        submission.request.ncmReturnCharge,
+        returnOrderId
       );
       returnOrderId = returnResult.ncmOrderId;
       const replacementResult = await createStandardOrder(
         "REPLACEMENT",
         replacementPayload,
-        replacementRateResponse,
-        replacementOrderId,
-        submission.request.ncmReplacementCharge,
+        replacementOrderId
       );
       replacementOrderId = replacementResult.ncmOrderId;
       response = {
@@ -2020,12 +2010,7 @@ export const submitApprovedExchange = async (
         response,
         returnOrderId,
         replacementOrderId,
-        returnCharge: returnResult.charge,
-        replacementCharge: replacementResult.charge,
         replacementOrderPayload: replacementResult.createdByThisCall ? replacementPayload : null,
-        totalCharge: returnResult.charge !== null && replacementResult.charge !== null
-          ? Number((returnResult.charge + replacementResult.charge).toFixed(2))
-          : null,
         auditResponse: {
           standardReturnOrder: returnResult.response.data,
           standardReplacementOrder: replacementResult.response.data,
@@ -2070,8 +2055,8 @@ export const submitApprovedExchange = async (
     );
     const returnDetail = returnDetailResult.status === "fulfilled" ? returnDetailResult.value.data : null;
     const replacementDetail = replacementDetailResult.status === "fulfilled" ? replacementDetailResult.value.data : null;
-    const returnCharge = extractNcmDeliveryCharge(returnDetail) ?? createdExchange.returnCharge ?? null;
-    const replacementCharge = extractNcmDeliveryCharge(replacementDetail) ?? createdExchange.replacementCharge ?? null;
+    const returnCharge = extractNcmDeliveryCharge(returnDetail);
+    const replacementCharge = extractNcmDeliveryCharge(replacementDetail);
     const totalCharge = (
       returnCharge !== null && replacementCharge !== null
         ? Number((returnCharge + replacementCharge).toFixed(2))
@@ -2182,7 +2167,7 @@ export const submitApprovedExchange = async (
           ncmReturnCharge: verifiedReturnCharge,
           ncmReplacementCharge: verifiedReplacementCharge,
           ncmTotalCharge: verifiedTotalCharge,
-          ncmChargeSource: verifiedTotalCharge !== null ? "NCM_ORDER_DETAIL" : null,
+          ncmChargeSource: verifiedTotalCharge !== null ? "NCM_ORDER_DETAIL" : "NCM_ORDER_DETAIL_UNAVAILABLE",
           ncmChargePayer: "MERCHANT",
           ncmSubmissionError: verificationStatus === "VERIFIED"
             ? null
@@ -2234,10 +2219,10 @@ export const submitApprovedExchange = async (
             ncmReplacementOrderId: createdExchange.replacementOrderId,
             returnPickupStatus: "AWAITING_PICKUP",
             replacementStatus: "CREATED",
-            ncmReturnCharge: createdExchange.returnCharge,
-            ncmReplacementCharge: createdExchange.replacementCharge,
-            ncmTotalCharge: createdExchange.totalCharge,
-            ncmChargeSource: null,
+            ncmReturnCharge: null,
+            ncmReplacementCharge: null,
+            ncmTotalCharge: null,
+            ncmChargeSource: "NCM_ORDER_DETAIL_UNAVAILABLE",
             ncmChargePayer: "MERCHANT",
             ncmSubmissionError: errorMessage,
           },
@@ -2691,7 +2676,7 @@ export const registerNcmExchangeWaybills = async ({
           ncmReturnCharge: returnCharge,
           ncmReplacementCharge: replacementCharge,
           ncmTotalCharge: totalCharge,
-          ncmChargeSource: totalCharge !== null ? "NCM_ORDER_DETAIL" : null,
+          ncmChargeSource: totalCharge !== null ? "NCM_ORDER_DETAIL" : "NCM_ORDER_DETAIL_UNAVAILABLE",
           ncmChargePayer: "MERCHANT",
           ncmSubmissionError: null,
         },
@@ -4285,7 +4270,10 @@ export const confirmExchangeOriginalItemDelivered = async ({
   }, { isolationLevel: "Serializable" });
 };
 
-export const reconcileCustomerExchange = async (requestId) => {
+export const reconcileCustomerExchange = async (
+  requestId,
+  { refreshNcmCharges = false, fetchOrder = getOrder } = {},
+) => {
   const request = await prisma.orderExchangeRequest.findUnique({ where: { id: requestId } });
   if (!request || !request.ncmReturnOrderId || !request.ncmReplacementOrderId) {
     throw fail("NCM exchange order IDs are not available for reconciliation.", "EXCHANGE_NCM_IDS_MISSING", 409);
@@ -4349,6 +4337,55 @@ export const reconcileCustomerExchange = async (requestId) => {
     }
   }
 
+  let chargeRefresh = null;
+  if (refreshNcmCharges && request.ncmChargeSource !== "NCM_ORDER_DETAIL") {
+    const details = await Promise.allSettled([
+      fetchOrder(request.ncmReturnOrderId),
+      fetchOrder(request.ncmReplacementOrderId),
+    ]);
+    const exactCharges = details.map((result) => (
+      result.status === "fulfilled" ? extractNcmDeliveryCharge(result.value.data) : null
+    ));
+    const hasExactCharges = exactCharges.every((charge) => charge !== null);
+    chargeRefresh = {
+      source: hasExactCharges ? "NCM_ORDER_DETAIL" : "NCM_ORDER_DETAIL_UNAVAILABLE",
+      charges: hasExactCharges
+        ? exactCharges.map((charge) => Number(charge.toFixed(2)))
+        : null,
+    };
+    await prisma.$transaction(async (tx) => {
+      const latest = await tx.orderExchangeRequest.findUnique({ where: { id: requestId } });
+      if (!latest) throw fail("NCM exchange request not found.", "EXCHANGE_NOT_FOUND", 404);
+      const updated = await tx.orderExchangeRequest.update({
+        where: { id: requestId },
+        data: chargeRefresh.charges
+          ? {
+            ncmReturnCharge: chargeRefresh.charges[0],
+            ncmReplacementCharge: chargeRefresh.charges[1],
+            ncmTotalCharge: Number(chargeRefresh.charges.reduce((total, charge) => total + charge, 0).toFixed(2)),
+            ncmChargeSource: chargeRefresh.source,
+          }
+          : {
+            ncmReturnCharge: null,
+            ncmReplacementCharge: null,
+            ncmTotalCharge: null,
+            ncmChargeSource: chargeRefresh.source,
+          },
+      });
+      if (chargeRefresh.source === "NCM_ORDER_DETAIL" && latest.status === "COMPLETED") {
+        const payable = await createReturnExchangeSettlementPayable(tx, updated, "EXCHANGE");
+        if (payable) {
+          await postReturnExchangeSettlementAccounting({
+            operation: "EXCHANGE",
+            requestId: updated.id,
+            payable,
+            client: tx,
+          });
+        }
+      }
+    }, { isolationLevel: "Serializable" });
+  }
+
   const partial = skippedStatusCount > 0 || totalStatusCount === 0;
   return {
     request: await prisma.orderExchangeRequest.findUnique({
@@ -4358,6 +4395,12 @@ export const reconcileCustomerExchange = async (requestId) => {
     latestNcmStatuses,
     processedStatusCount,
     skippedStatusCount,
+    ncmChargeRefreshStatus: chargeRefresh?.source || null,
+    ncmChargeRefreshMessage: chargeRefresh
+      ? chargeRefresh.source === "NCM_ORDER_DETAIL"
+        ? "Exact NCM exchange charges were verified."
+        : "Exact NCM exchange charges are still unavailable; no estimated carrier fee was accrued."
+      : null,
     partial,
     message: totalStatusCount === 0
       ? "NCM returned no status-history entries; no exchange state was changed."

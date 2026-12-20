@@ -140,7 +140,10 @@ export const allocatePaymentToDocuments = async ({
     const isExplicitCreditNoteOffset = normalizedAllocationType === "OFFSET" &&
       Array.isArray(targetDocumentIds) &&
       targetDocumentIds.includes(doc.id) &&
-      sourceTypes.includes("DISTRIBUTOR_SERVICE_EARNING_REVERSAL");
+      (
+        sourceTypes.includes("DISTRIBUTOR_SERVICE_EARNING_REVERSAL") ||
+        sourceTypes.includes("NCM_RETURN_REFUND")
+      );
     if (doc.documentType === "CREDIT_NOTE" && !isExplicitCreditNoteOffset) continue;
     if (remainingToAllocate.lessThanOrEqualTo(0)) break;
 
