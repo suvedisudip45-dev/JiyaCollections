@@ -41,6 +41,7 @@ const makeLink = ({
       name: "Test campaign",
       status: "ACTIVE",
       isOwnStore: true,
+      minOrderValue: 1200,
       cardExpiresAt,
       endsAt: null,
     },
@@ -68,6 +69,7 @@ test("customer card list retains an expired card with an independently valid cla
   assert.deepEqual(cards.map((card) => card.id), ["valid", "expired-claimed"]);
   assert.equal(cards[1].benefits[0].rewardExpiresAt.toISOString(), future.toISOString());
   assert.equal(cards[1].isCardExpired, true);
+  assert.equal(cards[0].campaign.minOrderValue, 1200);
 });
 
 test("claimed reward expiry is independent of legacy benefit and card expiration", async () => {

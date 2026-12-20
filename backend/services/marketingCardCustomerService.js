@@ -268,6 +268,7 @@ const safeCard = (linkOrWrapper) => {
       name: card.campaign.name,
       isOwnStore: Boolean(card.campaign.isOwnStore),
       status: card.campaign.status,
+      minOrderValue: card.campaign.minOrderValue || 0,
       targetScopeType: card.campaign.targetScopeType,
       targetProvince: card.campaign.targetProvince,
       targetDistrict: card.campaign.targetDistrict,

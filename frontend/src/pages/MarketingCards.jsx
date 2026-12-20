@@ -3,7 +3,6 @@ import axios from "axios";
 import { toast } from "react-toastify";
 import {
   CreditCard,
-  Gift,
   RefreshCw,
   Camera,
   CameraOff,
@@ -18,6 +17,7 @@ import { ShopContext } from "../context/ShopContext";
 import { useContext } from "react";
 import DigitalScratchCard from "../components/DigitalScratchCard";
 import SponsorAdModal from "../components/SponsorAdModal";
+import MarketingRewardVoucher from "../components/MarketingRewardVoucher";
 import {
   formatMarketingCardExpiry,
   formatMarketingCardTimeLeft,
@@ -630,27 +630,15 @@ const MarketingCards = () => {
                       const isRewardExpired = benefit.rewardExpiresAt &&
                         new Date(benefit.rewardExpiresAt).getTime() < now;
                       return (
-                        <div key={benefit.id} className="rounded-xl border border-amber-200 bg-amber-50/50 p-4 space-y-2">
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex items-center gap-2">
-                              <Gift size={16} className="text-amber-600 flex-shrink-0" />
-                              <span className="text-sm font-black text-slate-900">{benefit.name}</span>
-                            </div>
-                            <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-800 whitespace-nowrap">
-                              {benefit.benefitType === "DISCOUNT" ? `${benefit.value}% OFF${benefit.maxDiscountAmount ? ` (up to Rs ${benefit.maxDiscountAmount})` : ""}` : `Rs ${benefit.value}`}
-                            </span>
-                          </div>
-
-                          {benefit.description && (
-                            <p className="text-xs text-slate-600">{benefit.description}</p>
-                          )}
-                          <p className="text-[11px] font-semibold text-slate-600">
-                            Eligible product tier: {benefit.productTier === "ALL" || !benefit.productTier
-                              ? "All tiers"
-                              : `${benefit.productTier} tier`}
-                          </p>
-
-                          <div className="pt-2 border-t border-amber-100 space-y-1.5">
+                        <div key={benefit.id} className="space-y-2">
+                          <MarketingRewardVoucher
+                            reward={{
+                              benefit,
+                              campaign: card.campaign,
+                              rewardExpiresAt: benefit.rewardExpiresAt,
+                            }}
+                          />
+                          <div className="rounded-lg border border-amber-100 bg-amber-50/60 p-2.5 space-y-1.5">
                             {isSuspended ? (
                               <p className="text-[11px] font-bold uppercase text-rose-700 flex items-center gap-1">
                                 <AlertTriangle size={13} /> Reward suspended while the return request is reviewed.
@@ -689,10 +677,7 @@ const MarketingCards = () => {
                             )}
                             {benefit.claimedAt && (
                               <p className="text-[11px] font-semibold text-slate-600">
-                                Claimed {formatMarketingCardExpiry(benefit.claimedAt)} ·{" "}
-                                {benefit.rewardExpiresAt
-                                  ? `expires ${formatMarketingCardExpiry(benefit.rewardExpiresAt)}`
-                                  : "no reward expiry"}
+                                Claimed {formatMarketingCardExpiry(benefit.claimedAt)}
                               </p>
                             )}
                           </div>

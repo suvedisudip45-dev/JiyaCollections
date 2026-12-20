@@ -618,6 +618,8 @@ This portal is clearly structured around the backend `marketing-cards` router an
 9. Customer tracking follows the actual fulfillment route: NCM orders show carrier tracking, while distributor self-delivery uses the assigned distributor's status and dispatch/on-the-way/delivery timestamps. A completed self-delivery COD order is shown as delivered and collected.
 10. Auth tokens are stored in `localStorage` and refreshed through the auth interceptor.
 
+Customer marketing-card rewards use compact voucher tiles on the card page and at checkout. Tiles show discount/gift value, offer and terms, eligible product tier, campaign minimum/location conditions, and the reward's own expiry (or validity period). Checkout lays eligible discount vouchers out in a responsive selection grid, shows ineligible claimed discounts with the reason they cannot be used for this order, and displays claimed gift vouchers separately from discount choices.
+
 ### Admin flow
 
 1. Admin logs in and receives a token.

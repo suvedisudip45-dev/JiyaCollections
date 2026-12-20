@@ -12,8 +12,8 @@ import axios from "axios";
 import { toast } from "react-toastify";
 import NepalMapModal from "../components/NepalMapModal";
 import { getDistrictsForProvince, getBranchesForLocation, useLocationLookups } from "../utils/locationLookups";
-import { formatMarketingCardExpiry } from "../utils/marketingCardExpiry";
 import { calculateMarketingCardDiscount } from "../utils/marketingCardDiscount";
+import MarketingRewardVoucher from "../components/MarketingRewardVoucher";
 
 const isValidNepalMobileNumber = (value = "") => {
   const digits = String(value || "").replace(/\D/g, "");
@@ -276,20 +276,33 @@ const PlaceOrder = () => {
   const [selectedCardRewardId, setSelectedCardRewardId] = useState("");
   const [rewardChoice, setRewardChoice] = useState("NONE");
 
-  const checkoutCardRewards = claimedCardRewards.filter((reward) => {
-    const productTier = String(reward.benefit?.productTier || "ALL").toUpperCase();
-    const campaign = reward.campaign || {};
-    const minimumOrderValue = Number(campaign.minOrderValue || 0);
-    const scope = String(campaign.targetScopeType || "").toUpperCase();
-    const locationMatches = scope === "NATIONWIDE" ||
-      (scope === "PROVINCE" && normalizeCampaignLocationName(campaign.targetProvince) === normalizeCampaignLocationName(formData.province)) ||
-      (scope === "DISTRICT" && normalizeCampaignLocationName(campaign.targetDistrict) === normalizeCampaignLocationName(formData.district));
-    return ["DISCOUNT", "VOUCHER"].includes(reward.benefit?.benefitType) &&
-      rewardTierEligibility.hasTier[productTier] === true &&
-      Number.isFinite(minimumOrderValue) &&
-      orderSubtotal >= minimumOrderValue &&
-      locationMatches;
-  });
+  const checkoutCardRewardStatuses = claimedCardRewards
+    .filter((reward) => ["DISCOUNT", "VOUCHER"].includes(reward.benefit?.benefitType))
+    .map((reward) => {
+      const productTier = String(reward.benefit?.productTier || "ALL").toUpperCase();
+      const campaign = reward.campaign || {};
+      const minimumOrderValue = Number(campaign.minOrderValue || 0);
+      const scope = String(campaign.targetScopeType || "").toUpperCase();
+      const locationMatches = scope === "NATIONWIDE" ||
+        (scope === "PROVINCE" && normalizeCampaignLocationName(campaign.targetProvince) === normalizeCampaignLocationName(formData.province)) ||
+        (scope === "DISTRICT" && normalizeCampaignLocationName(campaign.targetDistrict) === normalizeCampaignLocationName(formData.district));
+      const reasons = [];
+      if (rewardTierEligibility.hasTier[productTier] !== true) reasons.push("Add a product in the eligible tier");
+      if (!Number.isFinite(minimumOrderValue)) reasons.push("Order minimum is unavailable");
+      else if (orderSubtotal < minimumOrderValue) reasons.push(`Minimum order Rs ${minimumOrderValue.toLocaleString()}`);
+      if (!locationMatches) reasons.push("Delivery area not eligible");
+      return {
+        reward,
+        eligible: reasons.length === 0,
+        reason: reasons.join(" · "),
+      };
+    });
+  const checkoutCardRewards = checkoutCardRewardStatuses
+    .filter(({ eligible }) => eligible)
+    .map(({ reward }) => reward);
+  const unavailableCheckoutCardRewards = checkoutCardRewardStatuses
+    .filter(({ eligible }) => !eligible);
+  const checkoutGiftRewards = claimedCardRewards.filter((reward) => reward.benefit?.benefitType === "GIFT");
   const selectedCardReward = checkoutCardRewards.find((reward) => reward.cardId === selectedCardRewardId) || checkoutCardRewards[0] || null;
   const loyaltyRewardProductTier = String(loyaltyData?.activeReward?.productTier || "ALL").toUpperCase();
   const loyaltyRewardSubtotal = rewardTierEligibility.subtotals[loyaltyRewardProductTier] || 0;
@@ -1227,12 +1240,40 @@ const PlaceOrder = () => {
                 </div>
               </section>
 
-              {claimedCardRewards.some((reward) => ["DISCOUNT", "VOUCHER"].includes(reward.benefit?.benefitType)) &&
-                checkoutCardRewards.length === 0 && (
-                  <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
-                    Your claimed card discount or voucher does not match this order's product tier, minimum amount, or delivery area.
-                  </p>
-                )}
+              {checkoutGiftRewards.length > 0 && (
+                <section className="mb-4 rounded-2xl border border-sky-200 bg-white p-3 shadow-sm sm:p-4">
+                  <div className="mb-2">
+                    <h3 className="text-sm font-bold text-gray-900">Your gift vouchers</h3>
+                    <p className="mt-0.5 text-[11px] text-gray-500">
+                      Claimed gifts are handled with your order. Gift fulfillment depends on available stock.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
+                    {checkoutGiftRewards.map((reward) => (
+                      <MarketingRewardVoucher key={reward.cardId} reward={reward} />
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {unavailableCheckoutCardRewards.length > 0 && (
+                <section className="mb-4 rounded-2xl border border-amber-200 bg-amber-50/60 p-3 sm:p-4">
+                  <div className="mb-2">
+                    <h3 className="text-sm font-bold text-gray-900">Other claimed vouchers</h3>
+                    <p className="mt-0.5 text-[11px] text-gray-600">These rewards do not currently match this order.</p>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
+                    {unavailableCheckoutCardRewards.map(({ reward, reason }) => (
+                      <MarketingRewardVoucher
+                        key={reward.cardId}
+                        reward={reward}
+                        disabled
+                        disabledReason={reason}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
 
               {(checkoutCardRewards.length > 0 || loyaltyRewardAvailable) && (
                 <section className="mb-4 rounded-2xl border border-orange-200 bg-white p-4 shadow-sm">
@@ -1242,62 +1283,22 @@ const PlaceOrder = () => {
                   </div>
                   <div className="space-y-2">
                     {checkoutCardRewards.length > 0 && (
-                      <label className={`block rounded-xl border p-3 cursor-pointer transition-colors ${rewardChoice === "CARD" ? "border-orange-500 bg-orange-50" : "border-gray-200 hover:border-orange-300"}`}>
-                        <span className="flex items-start gap-2.5">
-                          <input
-                            type="radio"
-                            name="checkoutReward"
-                            value="CARD"
-                            checked={rewardChoice === "CARD"}
-                            onChange={() => setRewardChoice("CARD")}
-                            className="mt-0.5 accent-orange-600"
-                          />
-                          <span className="min-w-0 flex-1">
-                            <span className="block text-xs font-bold text-gray-900">Marketing Card Reward</span>
-                            <span className="mt-0.5 block text-[11px] text-gray-600">
-                              {selectedCardReward?.benefit?.name || "Select a claimed reward"} · {
-                                selectedCardReward?.benefit?.benefitType === "VOUCHER"
-                                  ? `Rs ${selectedCardReward.benefit.value} off`
-                                  : `${selectedCardReward?.benefit?.value}% off`
-                              }{selectedCardReward?.benefit?.benefitType === "DISCOUNT" && selectedCardReward.benefit.maxDiscountAmount
-                                ? ` (up to Rs ${selectedCardReward.benefit.maxDiscountAmount})`
-                                : ""} · {selectedCardReward?.benefit?.productTier === "ALL" || !selectedCardReward?.benefit?.productTier
-                                  ? "All tiers"
-                                  : `${selectedCardReward.benefit.productTier} tier`}
-                            </span>
-                          </span>
-                          {rewardChoice === "CARD" && <span className="text-xs font-bold text-orange-700">Selected</span>}
-                        </span>
-                        {selectedCardReward?.rewardExpiresAt && (
-                          <span className="ml-6 mt-1 block text-[11px] text-rose-700">
-                            Use by {formatMarketingCardExpiry(new Date(selectedCardReward.rewardExpiresAt))}
-                          </span>
-                        )}
-                        {checkoutCardRewards.length > 1 && (
-                          <select
-                            value={selectedCardReward?.cardId || ""}
-                            onChange={(event) => {
-                              setSelectedCardRewardId(event.target.value);
-                              setRewardChoice("CARD");
-                            }}
-                            onClick={(event) => event.stopPropagation()}
-                            className="ml-6 mt-2 w-[calc(100%-1.5rem)] rounded-lg border border-gray-300 bg-white px-2.5 py-2 text-xs"
-                            aria-label="Choose a marketing card reward"
-                          >
-                            {checkoutCardRewards.map((reward) => (
-                              <option key={reward.cardId} value={reward.cardId}>
-                                {reward.benefit.name} — {
-                                  reward.benefit.benefitType === "VOUCHER"
-                                    ? `Rs ${reward.benefit.value} off`
-                                    : `${reward.benefit.value}% off${reward.benefit.maxDiscountAmount ? ` (up to Rs ${reward.benefit.maxDiscountAmount})` : ""}`
-                                } · {reward.benefit.productTier === "ALL" || !reward.benefit.productTier
-                                  ? "All tiers"
-                                  : `${reward.benefit.productTier} tier`}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                      </label>
+                      <div>
+                        <h4 className="mb-2 text-xs font-bold text-gray-800">Choose a claimed discount voucher</h4>
+                        <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3" role="group" aria-label="Choose a marketing card discount voucher">
+                          {checkoutCardRewards.map((reward) => (
+                            <MarketingRewardVoucher
+                              key={reward.cardId}
+                              reward={reward}
+                              selected={rewardChoice === "CARD" && selectedCardReward?.cardId === reward.cardId}
+                              onSelect={() => {
+                                setSelectedCardRewardId(reward.cardId);
+                                setRewardChoice("CARD");
+                              }}
+                            />
+                          ))}
+                        </div>
+                      </div>
                     )}
                     {loyaltyRewardAvailable && (
                       <label className={`flex items-start gap-2.5 rounded-xl border p-3 cursor-pointer transition-colors ${rewardChoice === "LOYALTY" ? "border-amber-500 bg-amber-50" : "border-gray-200 hover:border-amber-300"}`}>
