@@ -95,8 +95,8 @@ marketingCardRouter.post("/distributor/cards/:cardId/receive", authenticate, aut
 marketingCardRouter.post("/distributor/orders/:orderId/attach", authenticate, authorize("marketing_card:distributor_manage"), requirePlatformFeature("marketingCardsEnabled"), setDistributorContext, distributorAttachCardToOrder);
 
 // ── Customer routes ──────────────────────────────────────────
-marketingCardRouter.get("/customer/cards", authenticate, authorize("marketing_card:customer_manage"), requirePlatformFeature("marketingCardsEnabled"), customerListCards);
-marketingCardRouter.get("/customer/rewards", authenticate, authorize("marketing_card:customer_manage"), requirePlatformFeature("marketingCardsEnabled"), customerListRewards);
+marketingCardRouter.get("/customer/cards", authenticate, authorize("marketing_card:customer_manage"), customerListCards);
+marketingCardRouter.get("/customer/rewards", authenticate, authorize("marketing_card:customer_manage"), customerListRewards);
 marketingCardRouter.post("/customer/claim-reward", authenticate, authorize("marketing_card:customer_manage"), requirePlatformFeature("marketingCardsEnabled"), marketingCardRateLimit("redeem"), customerClaimReward);
 marketingCardRouter.post("/customer/cards/verify-code", authenticate, authorize("marketing_card:customer_manage"), requirePlatformFeature("marketingCardsEnabled"), marketingCardRateLimit("link"), customerVerifyCode);
 marketingCardRouter.post("/customer/cards/verify-qr", authenticate, authorize("marketing_card:customer_manage"), requirePlatformFeature("marketingCardsEnabled"), marketingCardRateLimit("scan"), customerVerifyQr);

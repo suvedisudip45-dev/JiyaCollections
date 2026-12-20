@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { prisma } from "../config/db.js";
 import { createPendingGiftEntitlement } from "./giftService.js";
 import { TOO_MANY_REQUESTS_MESSAGE } from "../utils/rateLimitMessage.js";
+import { getRewardExpiresAt } from "../utils/marketingRewardExpiry.js";
 
 const hashToken = (token) => crypto.createHash("sha256").update(String(token)).digest("hex");
 
@@ -89,16 +90,8 @@ const cardExpiryIsValid = (campaign, now = new Date()) => {
 
 const benefitIsValid = (benefit, now = new Date()) => (
   benefit.status === "ACTIVE" &&
-  (!benefit.startsAt || benefit.startsAt <= now) &&
-  (!benefit.expiresAt || benefit.expiresAt >= now)
+  (!benefit.startsAt || benefit.startsAt <= now)
 );
-
-const earliestExpiry = (...dates) => {
-  const validDates = dates.filter(Boolean).map((date) => new Date(date)).filter((date) => Number.isFinite(date.getTime()));
-  return validDates.length
-    ? new Date(Math.min(...validDates.map((date) => date.getTime())))
-    : null;
-};
 
 export const isCustomerCardRewardRevealed = (link, events = []) => (
   link.status === "ACTIVE" || events.some((event) => (
@@ -233,9 +226,10 @@ const safeCard = (linkOrWrapper) => {
           productTier: benefit.productTier || "ALL",
           terms: benefit.terms,
           startsAt: benefit.startsAt,
-          expiresAt: benefit.expiresAt,
+          rewardValidityDays: benefit.rewardValidityDays,
           status: benefit.redemptions?.[0]?.status || benefit.status,
           claimedAt: benefit.redemptions?.[0]?.claimedAt || null,
+          rewardExpiresAt: benefit.redemptions?.[0]?.rewardExpiresAt || null,
           redeemedAt: benefit.redemptions?.[0]?.redeemedAt || null,
         },
       ]
@@ -312,13 +306,10 @@ export const listCustomerCards = async (customerId, client = prisma) => {
     orderBy: { linkedAt: "desc" },
     include: cardIncludeForCustomer(customerId),
   });
-  const now = new Date();
   return links
     .filter(({ status, card }) => (
       status !== "CANCELLED" &&
-      card?.physicalStatus !== "CANCELLED" &&
-      cardExpiryIsValid(card?.campaign, now) &&
-      (!card?.benefit?.expiresAt || new Date(card.benefit.expiresAt) >= now)
+      card?.physicalStatus !== "CANCELLED"
     ))
     .map(safeCard);
 };
@@ -344,6 +335,37 @@ export const claimCustomerReward = async ({ customerId, cardId, client = prisma 
   assertCardOrderEligibility(card, customerId, {
     deliveryMessage: "This reward is only available after the related order has been delivered.",
   });
+  if (!card.hasBenefit || !card.benefit) {
+    const error = new Error("This card has no currently claimable reward.");
+    error.code = "MARKETING_CARD_REWARD_INVALID";
+    throw error;
+  }
+  const link = card.customerLinks[0];
+  const existing = await tx.marketingBenefitRedemption.findUnique({
+    where: { cardId_benefitId: { cardId: card.id, benefitId: card.benefit?.id } },
+  });
+  if (existing?.status === "REDEEMED") {
+    const error = new Error("This reward has already been redeemed.");
+    error.code = "MARKETING_CARD_REWARD_REDEEMED";
+    throw error;
+  }
+  if (existing?.status === "CLAIMED") {
+    return {
+      cardId: card.id,
+      benefitId: card.benefit.id,
+      benefitType: card.benefit.benefitType,
+      status: "CLAIMED",
+      claimedAt: existing.claimedAt,
+      rewardExpiresAt: existing.rewardExpiresAt,
+      alreadyClaimed: true,
+    };
+  }
+  if (existing) {
+    const error = new Error("This reward is no longer available.");
+    error.code = "MARKETING_CARD_REWARD_INVALID";
+    throw error;
+  }
+
   if (!card.hasBenefit || !card.benefit || !benefitIsValid(card.benefit) || !cardExpiryIsValid(card.campaign)) {
     const error = new Error("This card has no currently claimable reward.");
     error.code = "MARKETING_CARD_REWARD_INVALID";
@@ -365,32 +387,8 @@ export const claimCustomerReward = async ({ customerId, cardId, client = prisma 
     throw error;
   }
 
-  const link = card.customerLinks[0];
-  const existing = await tx.marketingBenefitRedemption.findUnique({
-    where: { cardId_benefitId: { cardId: card.id, benefitId: card.benefit.id } },
-  });
-  if (existing?.status === "REDEEMED") {
-    const error = new Error("This reward has already been redeemed.");
-    error.code = "MARKETING_CARD_REWARD_REDEEMED";
-    throw error;
-  }
-  if (existing?.status === "CLAIMED") {
-    return {
-      cardId: card.id,
-      benefitId: card.benefit.id,
-      benefitType: card.benefit.benefitType,
-      status: "CLAIMED",
-      claimedAt: existing.claimedAt,
-      alreadyClaimed: true,
-    };
-  }
-  if (existing) {
-    const error = new Error("This reward is no longer available.");
-    error.code = "MARKETING_CARD_REWARD_INVALID";
-    throw error;
-  }
-
   const claimedAt = new Date();
+  const rewardExpiresAt = getRewardExpiresAt(claimedAt, card.benefit.rewardValidityDays);
   const redemption = await tx.marketingBenefitRedemption.create({
     data: {
       cardId: card.id,
@@ -398,6 +396,7 @@ export const claimCustomerReward = async ({ customerId, cardId, client = prisma 
       customerId,
       status: "CLAIMED",
       claimedAt,
+      rewardExpiresAt,
       redeemedAt: null,
     },
   });
@@ -433,15 +432,18 @@ export const claimCustomerReward = async ({ customerId, cardId, client = prisma 
     benefitType: card.benefit.benefitType,
     status: "CLAIMED",
     claimedAt,
+    rewardExpiresAt,
     alreadyClaimed: false,
   };
 }, { isolationLevel: "Serializable" });
 
 export const listClaimedCustomerRewards = async (customerId, client = prisma) => {
+  const now = new Date();
   const redemptions = await client.marketingBenefitRedemption.findMany({
     where: {
       customerId,
       status: "CLAIMED",
+      OR: [{ rewardExpiresAt: null }, { rewardExpiresAt: { gte: now } }],
       card: {
         physicalStatus: { not: "CANCELLED" },
         campaign: { isOwnStore: true },
@@ -460,10 +462,8 @@ export const listClaimedCustomerRewards = async (customerId, client = prisma) =>
       },
     },
   });
-  const now = new Date();
   return redemptions
-    .filter(({ benefit, card }) => benefitIsValid(benefit, now) && cardExpiryIsValid(card.campaign, now))
-    .map(({ id, benefit, card, claimedAt }) => ({
+    .map(({ id, benefit, card, claimedAt, rewardExpiresAt }) => ({
       id,
       cardId: card.id,
       cardCode: card.cardCode,
@@ -479,10 +479,10 @@ export const listClaimedCustomerRewards = async (customerId, client = prisma) =>
         productTier: benefit.productTier || "ALL",
         description: benefit.description,
         terms: benefit.terms,
-        expiresAt: benefit.expiresAt,
+        rewardValidityDays: benefit.rewardValidityDays,
       },
       claimedAt,
-      expiresAt: earliestExpiry(benefit.expiresAt, card.campaign.cardExpiresAt),
+      rewardExpiresAt,
     }));
 };
 
@@ -880,7 +880,7 @@ export const revealCustomerQr = async ({ customerId, cardId }) => prisma.$transa
           maxDiscountAmount: card.benefit.maxDiscountAmount,
           productTier: card.benefit.productTier || "ALL",
           terms: card.benefit.terms,
-          expiresAt: card.benefit.expiresAt,
+          rewardValidityDays: card.benefit.rewardValidityDays,
         }
       : null,
     message: hasBenefit

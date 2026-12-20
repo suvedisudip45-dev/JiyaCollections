@@ -9,6 +9,7 @@ const campaignBenefits = [{
   value: 15,
   productTier: "S",
   percentage: 10,
+  rewardValidityDays: 14,
 }];
 
 test("Own Store campaign rewards can be updated before cards are generated", async () => {
@@ -51,8 +52,10 @@ test("Own Store campaign rewards can be updated before cards are generated", asy
   });
 
   assert.equal(updated.benefits[0].productTier, "S");
+  assert.equal(updated.benefits[0].rewardValidityDays, 14);
   assert.deepEqual(writes.find(([type]) => type === "delete")[1], { where: { campaignId: "campaign-1" } });
   assert.equal(writes.find(([type]) => type === "create")[1].data[0].productTier, "S");
+  assert.equal(writes.find(([type]) => type === "create")[1].data[0].rewardValidityDays, 14);
 });
 
 test("Own Store campaign rewards are locked after cards or batches are generated", async () => {
@@ -98,6 +101,23 @@ test("campaign reward updates reject unknown product tiers", async () => {
     }),
     /Reward product tier must be All, S, A, or B/,
   );
+});
+
+test("campaign reward validity must be positive whole days when set", async () => {
+  const client = {
+    $transaction: async () => assert.fail("Invalid reward validity must be rejected before campaign lookup."),
+  };
+
+  for (const rewardValidityDays of [0, -1, 1.5, 2_147_483_648]) {
+    await assert.rejects(
+      updateOwnStoreCampaignBenefits({
+        client,
+        campaignId: "campaign-1",
+        benefits: [{ ...campaignBenefits[0], rewardValidityDays }],
+      }),
+      /Reward validity must be a positive whole number of days/,
+    );
+  }
 });
 
 test("claimed Own Store rewards expose their product tier to checkout", async () => {

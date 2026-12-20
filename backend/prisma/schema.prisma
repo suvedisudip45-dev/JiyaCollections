@@ -4647,7 +4647,8 @@ model MarketingBenefit {
   productTier       String                       @default("ALL") @db.VarChar(3)
   terms             String?                      @db.Text
   startsAt          DateTime?
-  expiresAt         DateTime?
+  legacyExpiresAt    DateTime?                    @map("expiresAt")
+  rewardValidityDays Int?
   status            String                       @default("ACTIVE")
   campaign          MarketingCampaign            @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   cards             MarketingCard[]
@@ -4663,6 +4664,7 @@ model MarketingBenefitRedemption {
   customerId            String
   status                String                 @default("REDEEMED") // CLAIMED | REDEEMED | SUSPENDED | CANCELLED
   claimedAt             DateTime?
+  rewardExpiresAt       DateTime?
   redeemedAt            DateTime?              @default(now())
   suspendedFromStatus   String?                @db.VarChar(24)
   suspendedAt           DateTime?
@@ -4675,6 +4677,7 @@ model MarketingBenefitRedemption {
 
   @@unique([cardId, benefitId])
   @@index([customerId, status])
+  @@index([customerId, status, rewardExpiresAt], map: "MBR_customer_status_expiry_idx")
   @@index([benefitId, redeemedAt])
 }
 

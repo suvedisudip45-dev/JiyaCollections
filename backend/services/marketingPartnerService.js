@@ -175,7 +175,7 @@ export const getPartnerCampaigns = async ({ partnerId, status, page, limit, sear
       _count: {
         select: { cards: true, batches: true, benefits: true },
       },
-      benefits: { select: { id: true, name: true, benefitType: true, value: true, percentage: true, status: true, expiresAt: true } },
+      benefits: { select: { id: true, name: true, benefitType: true, value: true, percentage: true, status: true, rewardValidityDays: true } },
     },
   };
 
@@ -373,7 +373,7 @@ export const validatePartnerQr = async ({ partnerId, cardCode }) => {
   const card = await prisma.marketingCard.findFirst({
     where: { cardCode: normalizedCode, partnerId },
     include: {
-      campaign: { select: { id: true, name: true, targetScopeType: true, targetProvince: true, targetDistrict: true, endsAt: true } },
+      campaign: { select: { id: true, name: true, targetScopeType: true, targetProvince: true, targetDistrict: true, endsAt: true, cardExpiresAt: true } },
       benefit: true,
       customerLinks: {
         where: { status: { not: "CANCELLED" } },
@@ -438,7 +438,10 @@ export const validatePartnerQr = async ({ partnerId, cardCode }) => {
     }));
   }
 
-  const expiryDate = card.benefit?.expiresAt || card.campaign?.endsAt || null;
+  const rewardRedemption = redemptions.find((redemption) => (
+    redemption.status === "CLAIMED" || redemption.status === "REDEEMED" ||
+    (redemption.status === "SUSPENDED" && ["CLAIMED", "REDEEMED"].includes(redemption.suspendedFromStatus))
+  )) || null;
 
   const benefits = hasBenefit && card.benefit
     ? [
@@ -449,7 +452,9 @@ export const validatePartnerQr = async ({ partnerId, cardCode }) => {
           benefitType: card.benefit.benefitType,
           value: card.benefit.value,
           terms: card.benefit.terms,
-          expiresAt: expiryDate,
+          rewardValidityDays: card.benefit.rewardValidityDays,
+          claimedAt: rewardRedemption?.claimedAt || null,
+          rewardExpiresAt: rewardRedemption?.rewardExpiresAt || null,
           status: isSuspended ? "SUSPENDED" : isExchangeLocked ? "LOCKED_FOR_EXCHANGE" : isRedeemed ? "REDEEMED" : isRejected ? "REJECTED" : card.benefit.status,
           redeemedAt: redemptions.find((r) => (
             r.status === "REDEEMED" || (r.status === "SUSPENDED" && r.suspendedFromStatus === "REDEEMED")
@@ -470,7 +475,8 @@ export const validatePartnerQr = async ({ partnerId, cardCode }) => {
     isActivated,
     activatedAt: customerLink?.activatedAt || null,
     linkedAt: customerLink?.linkedAt || null,
-    expiresAt: expiryDate,
+    campaignEndsAt: card.campaign?.endsAt || null,
+    cardExpiresAt: card.campaign?.cardExpiresAt || null,
     hasBenefit,
     isRedeemed,
     isSuspended,
@@ -512,6 +518,8 @@ export const validatePartnerQr = async ({ partnerId, cardCode }) => {
       targetScopeType: card.campaign.targetScopeType,
       targetProvince: card.campaign.targetProvince,
       targetDistrict: card.campaign.targetDistrict,
+      endsAt: card.campaign.endsAt,
+      cardExpiresAt: card.campaign.cardExpiresAt,
     },
     benefits,
   };

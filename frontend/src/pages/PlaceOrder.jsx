@@ -354,9 +354,7 @@ const PlaceOrder = () => {
       if (loyRes.data.success && loyRes.data.loyalty) {
         setLoyaltyData(loyRes.data.loyalty);
       }
-      const rewardsRes = platformFeatures?.marketingCardsEnabled
-        ? await axios.get(`${backendUrl}/api/marketing-cards/customer/rewards`, { headers: { token } })
-        : { data: { success: false } };
+      const rewardsRes = await axios.get(`${backendUrl}/api/marketing-cards/customer/rewards`, { headers: { token } });
       if (rewardsRes.data.success) {
         const rewards = rewardsRes.data.rewards || [];
         setClaimedCardRewards(rewards);
@@ -1250,9 +1248,9 @@ const PlaceOrder = () => {
                           </span>
                           {rewardChoice === "CARD" && <span className="text-xs font-bold text-orange-700">Selected</span>}
                         </span>
-                        {selectedCardReward?.expiresAt && (
+                        {selectedCardReward?.rewardExpiresAt && (
                           <span className="ml-6 mt-1 block text-[11px] text-rose-700">
-                            Use by {formatMarketingCardExpiry(new Date(selectedCardReward.expiresAt))}
+                            Use by {formatMarketingCardExpiry(new Date(selectedCardReward.rewardExpiresAt))}
                           </span>
                         )}
                         {checkoutCardRewards.length > 1 && (

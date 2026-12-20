@@ -225,8 +225,10 @@ const Navbar = () => {
                 ) : (
                   <Link to="/login" className="px-4 py-2.5 font-semibold text-[var(--ink)] transition-colors hover:bg-[var(--stone)]">Login / Register</Link>
                 )}
-                {platformFeatures?.marketingCardsEnabled && (
-                  <Link to="/marketing-cards" className="px-4 py-2.5 transition-colors hover:bg-[var(--stone)] hover:text-[var(--ink)]">Card Scan</Link>
+                {(platformFeatures?.marketingCardsEnabled || token) && (
+                  <Link to="/marketing-cards" className="px-4 py-2.5 transition-colors hover:bg-[var(--stone)] hover:text-[var(--ink)]">
+                    {platformFeatures?.marketingCardsEnabled ? "Card Scan" : "My Rewards"}
+                  </Link>
                 )}
                 <Link to="/about#journal" className="px-4 py-2.5 transition-colors hover:bg-[var(--stone)] hover:text-[var(--ink)]">The Journal</Link>
                 <Link to="/about#about-us" className="px-4 py-2.5 transition-colors hover:bg-[var(--stone)] hover:text-[var(--ink)]">About Us</Link>
@@ -279,8 +281,10 @@ const Navbar = () => {
             ) : (
               <Link onClick={() => setMobileAccountMenuOpen(false)} to="/login" className="block px-4 py-3 font-semibold text-[var(--ink)] hover:bg-[var(--stone)]">Login / Register</Link>
             )}
-            {platformFeatures?.marketingCardsEnabled && (
-              <Link onClick={() => setMobileAccountMenuOpen(false)} to="/marketing-cards" className="block px-4 py-3 hover:bg-[var(--stone)] hover:text-[var(--ink)]">Card Scan</Link>
+            {(platformFeatures?.marketingCardsEnabled || token) && (
+              <Link onClick={() => setMobileAccountMenuOpen(false)} to="/marketing-cards" className="block px-4 py-3 hover:bg-[var(--stone)] hover:text-[var(--ink)]">
+                {platformFeatures?.marketingCardsEnabled ? "Card Scan" : "My Rewards"}
+              </Link>
             )}
             <Link onClick={() => setMobileAccountMenuOpen(false)} to="/about#journal" className="block px-4 py-3 hover:bg-[var(--stone)] hover:text-[var(--ink)]">The Journal</Link>
             <Link onClick={() => setMobileAccountMenuOpen(false)} to="/about#about-us" className="block px-4 py-3 hover:bg-[var(--stone)] hover:text-[var(--ink)]">About Us</Link>

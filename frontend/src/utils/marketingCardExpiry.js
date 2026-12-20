@@ -9,7 +9,7 @@ export const getMarketingCardExpiry = (...values) => {
     : null;
 };
 
-export const formatMarketingCardExpiry = (date) => date.toLocaleString();
+export const formatMarketingCardExpiry = (date) => new Date(date).toLocaleString();
 
 export const formatMarketingCardTimeLeft = (date, now = Date.now()) => {
   const remainingMinutes = Math.ceil((date.getTime() - now) / 60_000);

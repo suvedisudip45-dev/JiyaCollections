@@ -8,6 +8,7 @@ import {
 } from "../utils/nepalLocationData.js";
 import { getLocationLookupData } from "./locationLookupService.js";
 import { compareDecimals } from "./accountingDecimal.js";
+import { normalizeRewardValidityDays } from "../utils/marketingRewardExpiry.js";
 import {
   decimalFromStoredFloat,
   pricingSnapshotAmounts,
@@ -323,7 +324,7 @@ export const createCampaign = async ({
       productTier: ownStore ? normalizedProductTier.tier : "ALL",
       terms: benefit.terms || null,
       startsAt: benefit.startsAt ? new Date(benefit.startsAt) : null,
-      expiresAt: benefit.expiresAt ? new Date(benefit.expiresAt) : null,
+      rewardValidityDays: normalizeRewardValidityDays(benefit.rewardValidityDays),
     };
   });
   if (campaignBenefits.some((benefit) => !Number.isFinite(benefit.value) || benefit.value < 0)) throw new Error("Benefit value must be a non-negative number.");
@@ -393,7 +394,7 @@ export const updateOwnStoreCampaignBenefits = async ({ campaignId, benefits, cli
         productTier: normalizedProductTier.tier,
         terms: benefit.terms || null,
         startsAt: benefit.startsAt ? new Date(benefit.startsAt) : null,
-        expiresAt: benefit.expiresAt ? new Date(benefit.expiresAt) : null,
+        rewardValidityDays: normalizeRewardValidityDays(benefit.rewardValidityDays),
       };
     });
   if (!campaignBenefits.length) throw new Error("At least one named campaign reward is required.");
@@ -753,7 +754,7 @@ export const getAdminCardStats = async () => {
             assignedQuantity: true,
             productTier: true,
             terms: true,
-            expiresAt: true,
+            rewardValidityDays: true,
           },
         },
       },

@@ -430,12 +430,34 @@ const QrValidatorPage = () => {
                         <span className="text-[var(--mp-ink)]">{new Date(result.activatedAt).toLocaleString()}</span>
                       </div>
                     )}
-                    {result.expiresAt && (
+                    {result.campaignEndsAt && (
                       <div className="flex justify-between">
-                        <span className="text-[var(--mp-muted)]">Offer Expiry:</span>
+                        <span className="text-[var(--mp-muted)]">Campaign Ends:</span>
                         <span className="font-bold text-rose-700 flex items-center gap-1">
-                          <Clock size={12} /> {new Date(result.expiresAt).toLocaleDateString()}
+                          <Clock size={12} /> {new Date(result.campaignEndsAt).toLocaleDateString()}
                         </span>
+                      </div>
+                    )}
+                    {result.cardExpiresAt && (
+                      <div className="flex justify-between">
+                        <span className="text-[var(--mp-muted)]">Card Expires:</span>
+                        <span className="font-bold text-rose-700 flex items-center gap-1">
+                          <Clock size={12} /> {new Date(result.cardExpiresAt).toLocaleDateString()}
+                        </span>
+                      </div>
+                    )}
+                    {result.benefits?.[0]?.rewardExpiresAt && (
+                      <div className="flex justify-between">
+                        <span className="text-[var(--mp-muted)]">Reward Expires:</span>
+                        <span className="font-bold text-rose-700 flex items-center gap-1">
+                          <Clock size={12} /> {new Date(result.benefits[0].rewardExpiresAt).toLocaleDateString()}
+                        </span>
+                      </div>
+                    )}
+                    {result.benefits?.[0]?.rewardValidityDays && (
+                      <div className="flex justify-between">
+                        <span className="text-[var(--mp-muted)]">Reward validity after claim:</span>
+                        <span className="text-[var(--mp-ink)]">{result.benefits[0].rewardValidityDays} days</span>
                       </div>
                     )}
                   </div>

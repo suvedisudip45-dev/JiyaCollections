@@ -92,15 +92,21 @@ const getOrderAssignment = (client, orderId) => client.orderAssignment.findUniqu
   select: { distributorId: true },
 });
 
-const giftEntitlementSourceFilter = (sourceTypes) => {
+const giftEntitlementSourceFilter = (sourceTypes, { requireUnexpiredCardReward = false, now = new Date() } = {}) => {
   if (!sourceTypes.includes("CARD")) return {};
+  const cardRedemption = {
+    status: "CLAIMED",
+    ...(requireUnexpiredCardReward
+      ? { OR: [{ rewardExpiresAt: null }, { rewardExpiresAt: { gte: now } }] }
+      : {}),
+  };
   if (!sourceTypes.includes("LOYALTY")) {
-    return { marketingBenefitRedemption: { is: { status: "CLAIMED" } } };
+    return { marketingBenefitRedemption: { is: cardRedemption } };
   }
   return {
     OR: [
       { sourceType: "LOYALTY" },
-      { sourceType: "CARD", marketingBenefitRedemption: { is: { status: "CLAIMED" } } },
+      { sourceType: "CARD", marketingBenefitRedemption: { is: cardRedemption } },
     ],
   };
 };
@@ -542,7 +548,7 @@ export const bindGiftRewardsToCheckout = async ({
     sourceType: { in: ["CARD", "LOYALTY"] },
     status: "PENDING",
     checkoutGroupId: null,
-    ...giftEntitlementSourceFilter(["CARD", "LOYALTY"]),
+    ...giftEntitlementSourceFilter(["CARD", "LOYALTY"], { requireUnexpiredCardReward: true }),
   };
   let pending = preferredEntitlementId
     ? await client.giftRewardEntitlement.findFirst({
