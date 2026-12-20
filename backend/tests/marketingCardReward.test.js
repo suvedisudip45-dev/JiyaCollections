@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { calculateMarketingCardDiscount } from "../services/marketingCardReward.js";
+import { isMarketingBenefitClaimable } from "../utils/marketingRewardExpiry.js";
 
 test("percentage card discounts apply to the eligible item subtotal", () => {
   assert.equal(calculateMarketingCardDiscount("DISCOUNT", 20, 1000), 200);
@@ -33,4 +34,20 @@ test("invalid reward values, percentages, and subtotals are rejected", () => {
   assert.equal(calculateMarketingCardDiscount("DISCOUNT", 10, 1000, Number.NaN), null);
   assert.equal(calculateMarketingCardDiscount("DISCOUNT", 10, -1), null);
   assert.equal(calculateMarketingCardDiscount("GIFT", 500, 1000), null);
+});
+
+test("legacy benefit expiry blocks new claims while null expiry remains allowed", () => {
+  const now = new Date("2026-12-20T12:00:00.000Z");
+  assert.equal(isMarketingBenefitClaimable({
+    status: "ACTIVE",
+    legacyExpiresAt: new Date("2026-12-20T12:00:00.001Z"),
+  }, now), true);
+  assert.equal(isMarketingBenefitClaimable({
+    status: "ACTIVE",
+    legacyExpiresAt: new Date("2026-12-20T11:59:59.999Z"),
+  }, now), false);
+  assert.equal(isMarketingBenefitClaimable({
+    status: "ACTIVE",
+    legacyExpiresAt: null,
+  }, now), true);
 });

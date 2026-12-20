@@ -79,6 +79,7 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
     : "0";
   const hasVariance = compareDecimalStrings(variance, "0") !== 0;
   const hasExchangeCod = selected.some((row) => row.candidateType === "EXCHANGE_COD");
+  const hasReturnRefundOffset = selected.some((row) => row.candidateType === "NCM_RETURN_REFUND_OFFSET");
   const requestAlreadySent = selected.some((row) => row.candidateType !== "EXCHANGE_COD" && (row.ncmTicketId != null || row.settlementState === "REQUESTED"));
   const bankNameValid = BANK_TEXT_PATTERN.test(bankDetails.bankName.trim()) && bankDetails.bankName.trim().length <= 191;
   const bankAccountNameValid = BANK_TEXT_PATTERN.test(bankDetails.bankAccountName.trim()) && bankDetails.bankAccountName.trim().length <= 191;
@@ -163,6 +164,7 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
 
   const submitRequest = async () => {
     if (!selected.length) return toast.error("Select at least one NCM waybill.");
+    if (hasReturnRefundOffset) return toast.error("NCM return refund credits can only be applied when recording an actual COD remittance.");
     if (hasExchangeCod) return toast.error("NCM exchange COD is reconciled against the confirmed bank remittance, not a standard transfer request.");
     if (requestAlreadySent) return toast.error("Some selected orders already have an NCM settlement ticket.");
     if (!bankNameValid) return toast.error("Enter a bank name using text only.");
@@ -356,7 +358,7 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
             <label className="text-xs font-semibold text-slate-600">Delivered from<input type="date" value={startDate} onChange={(event) => setStartDate(event.target.value)} className="mt-1 block rounded-md border border-slate-300 bg-white px-2 py-2 text-sm" /></label>
             <label className="text-xs font-semibold text-slate-600">Through<input type="date" value={endDate} onChange={(event) => setEndDate(event.target.value)} className="mt-1 block rounded-md border border-slate-300 bg-white px-2 py-2 text-sm" /></label>
             <button type="button" onClick={() => loadCandidates(1, true)} disabled={loading || !startDate || !endDate} className="rounded-md bg-slate-800 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">{loading ? "Loading…" : "Load deliveries"}</button>
-            <div className="ml-auto text-sm text-slate-600">Selected waybills <strong>{selected.length}</strong> / {MAX_SELECTED_SETTLEMENTS} · Expected net <strong>NPR {money(totals.net)}</strong></div>
+            <div className="ml-auto text-sm text-slate-600">Selected settlement items <strong>{selected.length}</strong> / {MAX_SELECTED_SETTLEMENTS} · Expected net <strong>NPR {money(totals.net)}</strong></div>
           </div>
 
           <div className="overflow-x-auto rounded-lg border border-slate-200">
@@ -374,13 +376,20 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {loading && <tr><td colSpan="7" className="px-3 py-8 text-center text-slate-500">Loading eligible NCM deliveries…</td></tr>}
-                {!loading && candidates.length === 0 && <tr><td colSpan="7" className="px-3 py-8 text-center text-slate-500">No unsettled delivered NCM orders or exchanges in this period.</td></tr>}
+                {!loading && candidates.length === 0 && <tr><td colSpan="7" className="px-3 py-8 text-center text-slate-500">No unsettled NCM COD orders, exchange COD, or confirmed return refunds are available.</td></tr>}
                 {!loading && candidates.map((row) => (
                   <tr key={row.id} className={selectedRows.has(row.id) ? "bg-indigo-50/60" : ""}>
-                    <td className="px-3 py-3"><input type="checkbox" checked={selectedRows.has(row.id)} disabled={row.candidateType === "STOCK_TRANSFER_FREIGHT" || row.eligible === false} onChange={() => toggleRow(row)} aria-label={`Select order ${row.orderId}`} /></td>
+                    <td className="px-3 py-3"><input type="checkbox" checked={selectedRows.has(row.id)} disabled={row.candidateType === "STOCK_TRANSFER_FREIGHT" || row.eligible === false} onChange={() => toggleRow(row)} aria-label={`Select settlement item for order ${row.orderId}`} /></td>
                     <td className="whitespace-nowrap px-3 py-3 text-xs">{formatDeliveredAt(row.deliveredAt)}</td>
                     <td className="px-3 py-3 font-mono text-xs">
                       <span>Order #{row.orderId}</span>
+                      {row.candidateType === "NCM_RETURN_REFUND_OFFSET" && (
+                        <>
+                          <span className="ml-1 rounded bg-amber-100 px-1 py-0.5 font-sans text-[10px] text-amber-800">Return refund offset</span>
+                          <span className="mt-1 block text-slate-500">Return request #{row.returnRequestId} · NCM pickup waybill #{row.ncmOrderId}</span>
+                          <span className="block text-slate-500">NCM-paid refund credit available: NPR {money(row.returnRefundOffset)}</span>
+                        </>
+                      )}
                       {row.candidateType === "EXCHANGE_COD" && (
                         <>
                           <span className="ml-1 rounded bg-indigo-100 px-1 py-0.5 font-sans text-[10px] text-indigo-800">Exchange COD</span>
@@ -409,11 +418,13 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
                         </>
                       )}
                     </td>
-                    <td className="px-3 py-3 text-right tabular-nums">NPR {money(row.codAmount)}</td>
-                    <td className="px-3 py-3 text-right tabular-nums">NPR {money(row.carrierFee)}</td>
+                    <td className="px-3 py-3 text-right tabular-nums">{row.candidateType === "NCM_RETURN_REFUND_OFFSET" ? "—" : `NPR ${money(row.codAmount)}`}</td>
+                    <td className="px-3 py-3 text-right tabular-nums">{row.candidateType === "NCM_RETURN_REFUND_OFFSET" ? "—" : `NPR ${money(row.carrierFee)}`}</td>
                     <td className="px-3 py-3 text-right font-medium tabular-nums">NPR {money(row.calculatedNetDeposit)}</td>
                     <td className="px-3 py-3 text-xs">
-                      {row.eligible === false
+                      {row.candidateType === "NCM_RETURN_REFUND_OFFSET"
+                        ? "Carrier-confirmed refund credit · available for remittance offset"
+                        : row.eligible === false
                         ? "Not eligible · delivery reconciliation required"
                         : row.candidateType === "EXCHANGE_COD"
                           ? "COD receivable"
@@ -428,7 +439,7 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
               </tbody>
             </table>
             <div className="flex items-center justify-between border-t border-slate-100 px-3 py-2 text-xs text-slate-500">
-              <span>{pagination?.total || 0} NCM COD waybills · select up to {MAX_SELECTED_SETTLEMENTS} per batch</span>
+              <span>{pagination?.total || 0} NCM settlement items · select up to {MAX_SELECTED_SETTLEMENTS} per batch</span>
               <div className="flex items-center gap-2">
                 <button type="button" onClick={() => loadCandidates(Math.max(1, (pagination?.page || 1) - 1))} disabled={loading || !pagination || pagination.page <= 1} className="rounded border px-2 py-1 disabled:opacity-40">Previous</button>
                 <span>Page {pagination?.page || 1} of {pagination?.pages || 1}</span>
@@ -457,10 +468,11 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
                 {!bankAccountNumberValid && <span className="mt-1 block font-normal text-rose-600">{bankDetails.bankAccountNumber.trim() ? "Use digits only." : "Required."}</span>}
               </label>
               <div className="flex items-end sm:col-span-3">
-                <button type="button" onClick={submitRequest} disabled={submitting || !selected.length || hasExchangeCod || requestAlreadySent || !bankDetailsValid} className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{submitting ? "Requesting…" : `Request NCM settlement for ${selected.length} selected`}</button>
+                <button type="button" onClick={submitRequest} disabled={submitting || !selected.length || hasExchangeCod || hasReturnRefundOffset || requestAlreadySent || !bankDetailsValid} className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{submitting ? "Requesting…" : `Request NCM settlement for ${selected.length} selected`}</button>
               </div>
               {requestAlreadySent && <p className="text-xs text-amber-700 sm:col-span-3">A selected delivery already has an NCM settlement request; record its received settlement instead.</p>}
               {hasExchangeCod && <p className="text-xs text-amber-700 sm:col-span-3">Exchange COD is already due from NCM after replacement delivery. Select “Record received settlement” to match the bank deposit.</p>}
+              {hasReturnRefundOffset && <p className="text-xs text-amber-700 sm:col-span-3">NCM return refund credits are deducted from a confirmed COD remittance; select “Record received settlement” to apply them.</p>}
             </div>
           ) : (
             <div className="space-y-3">
@@ -522,7 +534,7 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
             {batches.length === 0 ? <p className="text-xs text-slate-500">No remittance batches have been recorded.</p> : (
               <div className="overflow-x-auto">
                 <table className="min-w-[850px] w-full text-left text-xs">
-                  <thead className="text-slate-500"><tr><th className="py-2">Settled</th><th>COD items</th><th className="text-right">Expected</th><th className="text-right">Received</th><th className="text-right">Difference</th><th>Status</th></tr></thead>
+                  <thead className="text-slate-500"><tr><th className="py-2">Settled</th><th>Items</th><th className="text-right">Return offsets</th><th className="text-right">Expected</th><th className="text-right">Received</th><th className="text-right">Difference</th><th>Status</th></tr></thead>
                   <tbody className="divide-y divide-slate-100">
                     {batches.map((batch) => {
                       const remaining = String(batch.remainingVarianceAmount ?? absoluteAmount(batch.varianceAmount));
@@ -532,6 +544,7 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
                           <tr key={batch.id}>
                             <td className="py-2">{formatDeliveredAt(batch.settledAt)}</td>
                             <td>{batch._count?.items || 0}</td>
+                            <td className="text-right">NPR {money(batch.totalReturnRefundOffset || "0")}</td>
                             <td className="text-right">NPR {money(batch.expectedNetDeposit)}</td>
                             <td className="text-right">NPR {money(batch.actualNetDeposit)}</td>
                             <td className="text-right">NPR {money(batch.varianceAmount)}</td>

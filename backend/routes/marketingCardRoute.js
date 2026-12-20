@@ -95,8 +95,8 @@ marketingCardRouter.post("/distributor/cards/:cardId/receive", authenticate, aut
 marketingCardRouter.post("/distributor/orders/:orderId/attach", authenticate, authorize("marketing_card:distributor_manage"), requirePlatformFeature("marketingCardsEnabled"), setDistributorContext, distributorAttachCardToOrder);
 
 // ── Customer routes ──────────────────────────────────────────
-marketingCardRouter.get("/customer/cards", authenticate, authorize("marketing_card:customer_manage"), requirePlatformFeature("marketingCardsEnabled"), customerListCards);
-marketingCardRouter.get("/customer/rewards", authenticate, authorize("marketing_card:customer_manage"), requirePlatformFeature("marketingCardsEnabled"), customerListRewards);
+marketingCardRouter.get("/customer/cards", authenticate, authorize("marketing_card:customer_manage"), customerListCards);
+marketingCardRouter.get("/customer/rewards", authenticate, authorize("marketing_card:customer_manage"), customerListRewards);
 marketingCardRouter.post("/customer/claim-reward", authenticate, authorize("marketing_card:customer_manage"), requirePlatformFeature("marketingCardsEnabled"), marketingCardRateLimit("redeem"), customerClaimReward);
 marketingCardRouter.post("/customer/cards/verify-code", authenticate, authorize("marketing_card:customer_manage"), requirePlatformFeature("marketingCardsEnabled"), marketingCardRateLimit("link"), customerVerifyCode);
 marketingCardRouter.post("/customer/cards/verify-qr", authenticate, authorize("marketing_card:customer_manage"), requirePlatformFeature("marketingCardsEnabled"), marketingCardRateLimit("scan"), customerVerifyQr);
@@ -119,8 +119,8 @@ marketingCardRouter.get("/partner/cards/:id", authenticate, authorize("partner:c
 marketingCardRouter.get("/partner/metrics", authenticate, authorize("partner:card_manage"), setMarketingPartnerContext, getMetrics);
 marketingCardRouter.get("/partner/analytics", authenticate, authorize("partner:card_manage"), setMarketingPartnerContext, partnerCardAnalytics);
 marketingCardRouter.get("/partner/redemptions", authenticate, authorize("partner:card_manage"), setMarketingPartnerContext, listRedemptions);
-marketingCardRouter.post("/partner/qr/validate", authenticate, authorize("partner:card_manage"), setMarketingPartnerContext, marketingCardRateLimit("scan"), validateQr);
-marketingCardRouter.post("/partner/redemptions/redeem", authenticate, authorize("partner:card_manage"), setMarketingPartnerContext, marketingCardRateLimit("redeem"), redeemBenefit);
-marketingCardRouter.post("/partner/redemptions/reject", authenticate, authorize("partner:card_manage"), setMarketingPartnerContext, marketingCardRateLimit("redeem"), rejectCard);
+marketingCardRouter.post("/partner/qr/validate", authenticate, authorize("partner:card_manage"), requirePlatformFeature("marketingCardsEnabled"), setMarketingPartnerContext, marketingCardRateLimit("scan"), validateQr);
+marketingCardRouter.post("/partner/redemptions/redeem", authenticate, authorize("partner:card_manage"), requirePlatformFeature("marketingCardsEnabled"), setMarketingPartnerContext, marketingCardRateLimit("redeem"), redeemBenefit);
+marketingCardRouter.post("/partner/redemptions/reject", authenticate, authorize("partner:card_manage"), requirePlatformFeature("marketingCardsEnabled"), setMarketingPartnerContext, marketingCardRateLimit("redeem"), rejectCard);
 
 export default marketingCardRouter;

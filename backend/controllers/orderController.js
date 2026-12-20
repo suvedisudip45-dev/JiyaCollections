@@ -555,9 +555,6 @@ const placeOrder = async (req, res) => {
     if (rewardChoice && !["CARD", "LOYALTY", "NONE"].includes(rewardChoice)) {
       return res.status(400).json({ success: false, message: "Select either a card reward, a loyalty reward, or no reward." });
     }
-    if (rewardChoice === "CARD" && !platformFeatures.marketingCardsEnabled) {
-      return res.status(403).json({ success: false, code: "FEATURE_DISABLED", message: "Marketing card rewards are currently unavailable." });
-    }
     if (rewardChoice === "LOYALTY" && !platformFeatures.loyaltyEnabled) {
       return res.status(403).json({ success: false, code: "FEATURE_DISABLED", message: "Loyalty rewards are currently unavailable." });
     }
@@ -910,11 +907,8 @@ const placeOrder = async (req, res) => {
         !campaign?.isOwnStore ||
         redemption.card.physicalStatus === "CANCELLED" ||
         !redemption.card.customerLinks.length ||
-        benefit?.status !== "ACTIVE" ||
         !["DISCOUNT", "VOUCHER"].includes(benefit.benefitType) ||
-        (benefit.startsAt && benefit.startsAt > now) ||
-        (benefit.expiresAt && benefit.expiresAt < now) ||
-        (campaign.cardExpiresAt && campaign.cardExpiresAt < now) ||
+        (redemption.rewardExpiresAt && redemption.rewardExpiresAt < now) ||
         compareDecimals(itemsTotal, decimalFromStoredFloat(campaign.minOrderValue || 0, "Campaign minimum order value")) < 0 ||
         !campaignMatchesOrder(campaign, { address })
       ) {

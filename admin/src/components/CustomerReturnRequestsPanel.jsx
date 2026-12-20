@@ -110,9 +110,15 @@ const CustomerReturnRequestsPanel = ({ token }) => {
         const latestStatus = path === "reconcile-ncm"
           ? ` Latest NCM status: ${response.data.latestNcmStatus || "No status reported"}.`
           : "";
-        toast.warning(`${response.data.message || "NCM history was only partially reconciled. Review skipped entries."}${latestStatus}`);
+        const chargeMessage = response.data.ncmChargeRefreshMessage ? ` ${response.data.ncmChargeRefreshMessage}` : "";
+        toast.warning(`${response.data.message || "NCM history was only partially reconciled. Review skipped entries."}${latestStatus}${chargeMessage}`);
       } else if (path === "reconcile-ncm") {
-        toast.success(`Latest NCM status: ${response.data.latestNcmStatus || "No status reported"}`);
+        const chargeMessage = response.data.ncmChargeRefreshMessage ? ` ${response.data.ncmChargeRefreshMessage}` : "";
+        if (response.data.ncmChargeRefreshStatus === "NCM_ORDER_DETAIL_UNAVAILABLE") {
+          toast.warning(`Latest NCM status: ${response.data.latestNcmStatus || "No status reported"}.${chargeMessage}`);
+        } else {
+          toast.success(`Latest NCM status: ${response.data.latestNcmStatus || "No status reported"}.${chargeMessage}`);
+        }
       } else if (record?.lifecycleStatus === "NCM_REJECTED") {
         toast.error(record.ncmSubmissionError || "NCM rejected the return request");
       } else if (record?.lifecycleStatus === "NCM_SUBMISSION_UNKNOWN") {
@@ -330,7 +336,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                 {isNcmRefund && pickupCod != null && <p><span className="text-slate-400">Refund vs pickup COD</span><br /><span className="font-semibold text-slate-800">{money(refundAmount - Math.abs(pickupCod))}</span></p>}
                 <p><span className="text-slate-400">NCM pickup status</span><br /><span className="font-semibold text-slate-800">{readable(record.returnPickupStatus || "AWAITING_PICKUP")}</span></p>
                 <p><span className="text-slate-400">Distributor receipt</span><br /><span className="font-mono text-slate-800">{record.distributorReceivedAt ? new Date(record.distributorReceivedAt).toLocaleString() : "Awaiting receipt"}</span></p>
-                <p><span className="text-slate-400">NCM return freight</span><br /><span className="font-semibold text-slate-800">{record.ncmDeliveryCharge == null ? "Carrier quote not recorded; configured estimate applies" : `${money(record.ncmDeliveryCharge)} · carrier`} · merchant payable</span></p>
+                <p><span className="text-slate-400">NCM return freight</span><br /><span className="font-semibold text-slate-800">{record.ncmChargeSource === "NCM_ORDER_DETAIL" ? `${money(record.ncmDeliveryCharge)} · exact NCM charge` : "Exact NCM charge unresolved · no estimate accrued"}</span><br /><span className="text-slate-500">Merchant payable when exact charge is verified</span></p>
               </>}
             </div>
             {isNcmRoute && (
@@ -347,7 +353,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                   <p><span className="text-blue-700">Pickup waybill COD</span><br /><span className="font-semibold">{pickupCod == null ? "Not recorded" : money(pickupCod)}</span></p>
                   <p><span className="text-blue-700">Drop-off waybill COD</span><br /><span className="font-semibold">{dropoffCod == null ? "Not recorded" : money(dropoffCod)}</span></p>
                   {isNcmRefund && pickupCod != null && <p><span className="text-blue-700">Refund amount less pickup COD</span><br /><span className="font-semibold">{money(refundAmount - Math.abs(pickupCod))}</span></p>}
-                  <p><span className="text-blue-700">Carrier charge</span><br /><span className="font-semibold">{record.ncmDeliveryCharge == null ? "Not supplied" : money(record.ncmDeliveryCharge)}</span></p>
+                  <p><span className="text-blue-700">Carrier charge</span><br /><span className="font-semibold">{record.ncmChargeSource === "NCM_ORDER_DETAIL" ? money(record.ncmDeliveryCharge) : "Exact charge unresolved · not accrued"}</span></p>
                   <p><span className="text-blue-700">Charge source</span><br /><span className="font-semibold">{readable(record.ncmChargeSource || "Not recorded")}</span></p>
                   <p><span className="text-blue-700">Charge payer</span><br /><span className="font-semibold">{readable(record.ncmChargePayer || "MERCHANT")}</span></p>
                   <p><span className="text-blue-700">Submission attempted</span><br /><span className="font-semibold">{formatDate(record.ncmSubmissionAttemptedAt)}</span></p>

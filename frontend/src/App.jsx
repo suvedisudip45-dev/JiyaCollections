@@ -94,7 +94,7 @@ const App = () => {
         <Route path="/product/:productId" element={<Product />} />
         <Route path="/cart" element={<Cart />} />
         <Route path="/login" element={<Login />} />
-        <Route path="/marketing-cards" element={<FeatureRoute enabled={platformFeatures?.marketingCardsEnabled}><MarketingCards /></FeatureRoute>} />
+        <Route path="/marketing-cards" element={<MarketingCards />} />
         <Route element={<CustomerOnly />}>
           <Route path="place-order" element={<PlaceOrder />} />
           <Route path="orders" element={<Orders />} />

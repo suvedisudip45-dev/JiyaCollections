@@ -116,10 +116,12 @@ const ExchangeRequestsPanel = ({ token }) => {
         const latestStatusMessage = latestStatuses
           ? `Latest NCM statuses · Return: ${latestStatuses.return || "none"} · Replacement: ${latestStatuses.replacement || "none"}`
           : "";
+        const chargeMessage = response.data.ncmChargeRefreshMessage ? ` ${response.data.ncmChargeRefreshMessage}` : "";
         if (response.data.partial) {
-          toast.warning(`${response.data.message || "NCM exchange history was only partially reconciled. Review skipped entries."}${path === "reconcile" ? ` ${latestStatusMessage}` : ""}`);
+          toast.warning(`${response.data.message || "NCM exchange history was only partially reconciled. Review skipped entries."}${path === "reconcile" ? ` ${latestStatusMessage}` : ""}${chargeMessage}`);
         } else if (path === "reconcile" && latestStatuses) {
-          toast.success(latestStatusMessage);
+          if (response.data.ncmChargeRefreshStatus === "NCM_ORDER_DETAIL_UNAVAILABLE") toast.warning(`${latestStatusMessage}.${chargeMessage}`);
+          else toast.success(`${latestStatusMessage}.${chargeMessage}`);
         } else if (request?.status === "NCM_REJECTED") toast.error(request.ncmSubmissionError || "NCM rejected the exchange request");
         else if (request?.status === "NCM_SUBMISSION_UNKNOWN") toast.warning("NCM outcome is unknown. Reconcile with the carrier before retrying.");
         else if (request?.status === "NCM_MANUAL_REQUIRED") toast.warning("This older exchange needs another NCM booking attempt or verified manual waybills.");
@@ -663,7 +665,9 @@ const ExchangeRequestsPanel = ({ token }) => {
             {isNcmRoute && (request.ncmSubmissionError || request.ncmAttempts?.length > 0) && (
               <div className="rounded-md border border-rose-200 bg-rose-50 p-3 text-[11px] text-rose-900 space-y-1">
                 {request.ncmSubmissionError && <p><strong>Latest NCM response:</strong> {request.ncmSubmissionError}</p>}
-                <p><strong>Recorded NCM charge:</strong> Return {request.ncmReturnCharge == null ? "not supplied" : formatMoney(request.ncmReturnCharge)} · Replacement {request.ncmReplacementCharge == null ? "not supplied" : formatMoney(request.ncmReplacementCharge)} · Total {request.ncmTotalCharge == null ? "not supplied" : formatMoney(request.ncmTotalCharge)}</p>
+                <p><strong>Recorded NCM charge:</strong> {request.ncmChargeSource === "NCM_ORDER_DETAIL"
+                  ? `Return ${formatMoney(request.ncmReturnCharge)} · Replacement ${formatMoney(request.ncmReplacementCharge)} · Total ${formatMoney(request.ncmTotalCharge)}`
+                  : "Exact charge unresolved · no estimate accrued"}</p>
                 {request.ncmAttempts?.length > 0 && (
                   <details>
                     <summary className="cursor-pointer font-bold">NCM attempts ({request.ncmAttempts.length})</summary>

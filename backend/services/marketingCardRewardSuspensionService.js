@@ -33,6 +33,7 @@ const findRedemption = (client, cardId, benefitId) => client.marketingBenefitRed
     id: true,
     status: true,
     claimedAt: true,
+    rewardExpiresAt: true,
     redeemedAt: true,
     suspendedFromStatus: true,
     suspendedAt: true,
@@ -96,6 +97,7 @@ const toSnapshot = (card, redemption) => {
     suspendedForReturnId: redemption?.suspendedForReturnId || null,
     redemptionId: redemption?.id || null,
     claimedAt: toIsoString(redemption?.claimedAt),
+    rewardExpiresAt: toIsoString(redemption?.rewardExpiresAt),
     redeemedAt: toIsoString(redemption?.redeemedAt),
   };
 };
@@ -183,6 +185,7 @@ export const suspendMarketingCardRewardForReturn = async ({
         id: true,
         status: true,
         claimedAt: true,
+        rewardExpiresAt: true,
         redeemedAt: true,
         suspendedFromStatus: true,
         suspendedAt: true,

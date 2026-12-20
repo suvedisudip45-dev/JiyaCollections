@@ -410,6 +410,17 @@ export const processDistributorExchange = async ({
           },
         });
       } else {
+        settlementRecord = await tx.orderExchangeRequest.update({
+          where: { id: request.id },
+          data: {
+            ncmReturnCharge: null,
+            ncmReplacementCharge: null,
+            ncmTotalCharge: null,
+            ncmChargeSource: "NCM_ORDER_DETAIL_UNAVAILABLE",
+            ncmPaymentStatus: replacementPaymentStatus,
+            ncmPaymentStatusSyncedAt: paymentStatusSyncedAt,
+          },
+        });
         settlementRecord = {
           ...settlementRecord,
           ncmChargeSource: "NCM_ORDER_DETAIL_UNAVAILABLE",

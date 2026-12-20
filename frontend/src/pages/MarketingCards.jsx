@@ -3,7 +3,6 @@ import axios from "axios";
 import { toast } from "react-toastify";
 import {
   CreditCard,
-  Gift,
   RefreshCw,
   Camera,
   CameraOff,
@@ -18,10 +17,10 @@ import { ShopContext } from "../context/ShopContext";
 import { useContext } from "react";
 import DigitalScratchCard from "../components/DigitalScratchCard";
 import SponsorAdModal from "../components/SponsorAdModal";
+import MarketingRewardVoucher from "../components/MarketingRewardVoucher";
 import {
   formatMarketingCardExpiry,
   formatMarketingCardTimeLeft,
-  getMarketingCardExpiry,
 } from "../utils/marketingCardExpiry";
 
 const notifyRequestError = (error, fallback) => {
@@ -30,17 +29,19 @@ const notifyRequestError = (error, fallback) => {
 };
 
 const MarketingCards = () => {
-  const { backendUrl, token, navigate } = useContext(ShopContext);
+  const { backendUrl, token, navigate, platformFeatures } = useContext(ShopContext);
+  const marketingCardsEnabled = platformFeatures?.marketingCardsEnabled !== false;
   const [cards, setCards] = useState([]);
   const [loading, setLoading] = useState(Boolean(token));
   const [working, setWorking] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const visibleCards = cards.filter((card) => {
-    const expiry = getMarketingCardExpiry(
-      card.cardExpiresAt,
-      ...(card.benefits || []).map((benefit) => benefit.expiresAt)
-    );
-    return !expiry || expiry.getTime() >= now;
+    const cardExpired = card.cardExpiresAt && new Date(card.cardExpiresAt).getTime() < now;
+    const hasUnexpiredClaimedReward = (card.benefits || []).some((benefit) => (
+      ["CLAIMED", "SUSPENDED"].includes(benefit.status) &&
+      (!benefit.rewardExpiresAt || new Date(benefit.rewardExpiresAt).getTime() >= now)
+    ));
+    return !cardExpired || hasUnexpiredClaimedReward;
   });
 
   // Verification step state
@@ -287,10 +288,14 @@ const MarketingCards = () => {
           <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[var(--muted)]">
             {token ? "Customer card benefits" : "For card holders"}
           </p>
-          <h1 className="mt-2 text-3xl font-black tracking-tight text-[var(--ink)]">Card Scan</h1>
+          <h1 className="mt-2 text-3xl font-black tracking-tight text-[var(--ink)]">
+            {marketingCardsEnabled ? "Card Scan" : "My Rewards & Cards"}
+          </h1>
           <p className="mt-2 max-w-xl text-sm text-[var(--muted)]">
-            {token
+            {token && marketingCardsEnabled
               ? "Scan public or organization-assigned Own Store cards, or claim distributor-issued Own Store and partner cards attached to your delivered orders."
+              : token
+                ? "Review your existing cards and claimed rewards. New card scans and claims are paused."
               : "Sign in to scan the QR code on your card, reveal available offers, and claim eligible rewards."}
           </p>
         </div>
@@ -306,6 +311,7 @@ const MarketingCards = () => {
       </div>
 
       {/* Main Verification & Activation Flow */}
+      {marketingCardsEnabled ? (
       <div className="mt-8 rounded-2xl border border-[var(--line)] bg-[var(--paper)] p-6 sm:p-8 shadow-sm">
         {/* Step Indicator */}
         <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-[var(--line)] pb-4">
@@ -332,7 +338,6 @@ const MarketingCards = () => {
               Scratch &amp; Reveal
             </span>
           </div>
-
           {step > 1 && (
             <button
               type="button"
@@ -517,6 +522,11 @@ const MarketingCards = () => {
           </div>
         )}
       </div>
+      ) : (
+        <div className="mt-8 rounded-2xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-900">
+          New marketing card scans and claims are paused. Rewards already claimed remain available until their own reward expiry.
+        </div>
+      )}
 
       {/* Sponsor Ad Interstitial Modal */}
       {sponsorAdOpen && scannedOfferResult?.ad && (
@@ -554,10 +564,7 @@ const MarketingCards = () => {
         ) : (
           <div className="grid gap-5 md:grid-cols-2">
             {visibleCards.map((card) => {
-              const expiry = getMarketingCardExpiry(
-                card.cardExpiresAt,
-                ...(card.benefits || []).map((benefit) => benefit.expiresAt)
-              );
+              const isCardExpired = card.cardExpiresAt && new Date(card.cardExpiresAt).getTime() < now;
               return (
               <article key={card.id} className="rounded-2xl border border-[var(--line)] bg-white p-5 shadow-sm space-y-4">
                 <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
@@ -568,16 +575,25 @@ const MarketingCards = () => {
                     <h3 className="font-mono text-base font-black text-[var(--ink)]">{card.cardCode}</h3>
                     <p className="text-xs text-slate-500">{card.campaign.name}</p>
                   </div>
-                  <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-800">
-                    {card.status}
+                  <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                    isCardExpired
+                      ? "border-slate-200 bg-slate-100 text-slate-700"
+                      : "border-emerald-200 bg-emerald-50 text-emerald-800"
+                  }`}>
+                    {isCardExpired ? "CARD EXPIRED" : card.status}
                   </span>
                 </div>
 
-                {expiry && (
+                {card.campaign.endsAt && (
+                  <p className="text-[11px] text-slate-600">
+                    Campaign {new Date(card.campaign.endsAt).getTime() < now ? "ended" : "ends"} {formatMarketingCardExpiry(card.campaign.endsAt)}.
+                  </p>
+                )}
+                {card.cardExpiresAt && (
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
                     <Clock size={14} className="flex-shrink-0" />
-                    <span>Valid until {formatMarketingCardExpiry(expiry)}</span>
-                    <span className="font-bold">{formatMarketingCardTimeLeft(expiry, now)}</span>
+                    <span>Card {isCardExpired ? "expired" : "expires"} {formatMarketingCardExpiry(card.cardExpiresAt)}</span>
+                    {!isCardExpired && <span className="font-bold">{formatMarketingCardTimeLeft(card.cardExpiresAt, now)}</span>}
                   </div>
                 )}
 
@@ -601,7 +617,9 @@ const MarketingCards = () => {
                   </div>
                 ) : !card.hasBenefit || card.benefits.length === 0 ? (
                   <div className="flex items-center gap-3 rounded-xl bg-slate-50 p-3.5 border border-slate-100">
-                    <p className="text-xs font-bold text-slate-800">No reward</p>
+                    <p className="text-xs font-bold text-slate-800">
+                      {card.isRejected ? "This card was rejected by the marketing partner and cannot be used." : "No reward"}
+                    </p>
                   </div>
                 ) : (
                   <div className="space-y-3">
@@ -609,28 +627,18 @@ const MarketingCards = () => {
                       const isRedeemed = benefit.status === "REDEEMED";
                       const isClaimed = benefit.status === "CLAIMED";
                       const isSuspended = benefit.status === "SUSPENDED";
+                      const isRewardExpired = benefit.rewardExpiresAt &&
+                        new Date(benefit.rewardExpiresAt).getTime() < now;
                       return (
-                        <div key={benefit.id} className="rounded-xl border border-amber-200 bg-amber-50/50 p-4 space-y-2">
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex items-center gap-2">
-                              <Gift size={16} className="text-amber-600 flex-shrink-0" />
-                              <span className="text-sm font-black text-slate-900">{benefit.name}</span>
-                            </div>
-                            <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-800 whitespace-nowrap">
-                              {benefit.benefitType === "DISCOUNT" ? `${benefit.value}% OFF${benefit.maxDiscountAmount ? ` (up to Rs ${benefit.maxDiscountAmount})` : ""}` : `Rs ${benefit.value}`}
-                            </span>
-                          </div>
-
-                          {benefit.description && (
-                            <p className="text-xs text-slate-600">{benefit.description}</p>
-                          )}
-                          <p className="text-[11px] font-semibold text-slate-600">
-                            Eligible product tier: {benefit.productTier === "ALL" || !benefit.productTier
-                              ? "All tiers"
-                              : `${benefit.productTier} tier`}
-                          </p>
-
-                          <div className="pt-2 border-t border-amber-100 space-y-1.5">
+                        <div key={benefit.id} className="space-y-2">
+                          <MarketingRewardVoucher
+                            reward={{
+                              benefit,
+                              campaign: card.campaign,
+                              rewardExpiresAt: benefit.rewardExpiresAt,
+                            }}
+                          />
+                          <div className="rounded-lg border border-amber-100 bg-amber-50/60 p-2.5 space-y-1.5">
                             {isSuspended ? (
                               <p className="text-[11px] font-bold uppercase text-rose-700 flex items-center gap-1">
                                 <AlertTriangle size={13} /> Reward suspended while the return request is reviewed.
@@ -642,16 +650,18 @@ const MarketingCards = () => {
                             ) : card.campaign.isOwnStore ? (
                               <div className="space-y-2">
                                 {isClaimed && (
-                                  <p className="text-[11px] text-slate-600">Available at checkout.</p>
+                                  <p className={`text-[11px] ${isRewardExpired ? "font-bold text-rose-700" : "text-slate-600"}`}>
+                                    {isRewardExpired ? "Reward expired." : "Available at checkout."}
+                                  </p>
                                 )}
-                                {!isClaimed && (
+                                {!isClaimed && !isSuspended && !isRedeemed && (
                                   <button
                                     type="button"
-                                    disabled={working}
+                                    disabled={working || isCardExpired || !marketingCardsEnabled}
                                     onClick={() => handleClaimReward(card.id)}
                                     className="w-full rounded-lg bg-[#d85b3f] px-3 py-2 text-xs font-bold text-white hover:bg-[#bd4c34] disabled:opacity-50"
                                   >
-                                    {working ? "Claiming..." : "Apply / Claim Reward"}
+                                    {working ? "Claiming..." : isCardExpired ? "Card expired" : `Claim reward${benefit.rewardValidityDays ? ` · expires in ${benefit.rewardValidityDays} days` : ""}`}
                                   </button>
                                 )}
                               </div>
@@ -664,6 +674,11 @@ const MarketingCards = () => {
                                   Take this physical card to <strong>{card.partner.name}</strong>&apos;s store. Present the card to the cashier to scan and redeem your offer.
                                 </p>
                               </div>
+                            )}
+                            {benefit.claimedAt && (
+                              <p className="text-[11px] font-semibold text-slate-600">
+                                Claimed {formatMarketingCardExpiry(benefit.claimedAt)}
+                              </p>
                             )}
                           </div>
                         </div>

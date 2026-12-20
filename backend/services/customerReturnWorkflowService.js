@@ -16,7 +16,10 @@ import {
   extractNcmDeliveryCharge,
 } from "./ncmClient.js";
 import { syncProductStock } from "./stockSyncService.js";
-import { postAdminCustomerRefundAccounting } from "./customerRefundAccountingService.js";
+import {
+  postAdminCustomerRefundAccounting,
+  reconcileNcmReturnRefundSubledgerFromJournal,
+} from "./customerRefundAccountingService.js";
 import { isSuccessfulNcmCustomerReturnPickupStatus } from "./ncmCustomerReturnRefundStatus.js";
 import { applyCollaborationReturnAdjustments } from "./collaborationSalesService.js";
 import { recordSystemAudit } from "./auditService.js";
@@ -2177,10 +2180,13 @@ export const inspectCustomerReturn = async ({ returnId, adminId, actorContext, r
           },
         });
       } else {
-        settlementRecord = {
-          ...settlementRecord,
-          ncmChargeSource: "NCM_ORDER_DETAIL_UNAVAILABLE",
-        };
+        settlementRecord = await tx.customerReturn.update({
+          where: { id: updated.id },
+          data: {
+            ncmDeliveryCharge: null,
+            ncmChargeSource: "NCM_ORDER_DETAIL_UNAVAILABLE",
+          },
+        });
       }
     }
     const logisticsPayable = await createReturnExchangeSettlementPayable(tx, settlementRecord, "RETURN");
@@ -2470,7 +2476,12 @@ export const applyCustomerReturnNcmStatus = async ({
   return true;
 };
 
-export const reconcileCustomerReturnNcmStatus = async ({ returnId, adminId = null }) => {
+export const reconcileCustomerReturnNcmStatus = async ({
+  returnId,
+  adminId = null,
+  refreshNcmCharges = false,
+  fetchOrder = getOrder,
+} = {}) => {
   const current = await prisma.customerReturn.findUnique({ where: { id: returnId } });
   if (!current) throw fail("Return request not found.", "RETURN_NOT_FOUND", 404);
   if (current.deliveryRoute !== "NCM") {
@@ -2506,6 +2517,22 @@ export const reconcileCustomerReturnNcmStatus = async ({ returnId, adminId = nul
       response: await getOrderLabel(waybill.ncmOrderId),
     })),
   );
+  let chargeRefresh = null;
+  if (refreshNcmCharges && current.ncmChargeSource !== "NCM_ORDER_DETAIL") {
+    const detailResults = await Promise.allSettled(
+      waybills.map((waybill) => fetchOrder(waybill.ncmOrderId)),
+    );
+    const exactCharges = detailResults.map((result) => (
+      result.status === "fulfilled" ? extractNcmDeliveryCharge(result.value.data) : null
+    ));
+    const hasExactCharges = exactCharges.length > 0 && exactCharges.every((charge) => charge !== null);
+    chargeRefresh = {
+      source: hasExactCharges ? "NCM_ORDER_DETAIL" : "NCM_ORDER_DETAIL_UNAVAILABLE",
+      amount: hasExactCharges
+        ? Number(exactCharges.reduce((total, charge) => total + charge, 0).toFixed(2))
+        : null,
+    };
+  }
   const codByLeg = {};
   for (const labelResult of labelResponses) {
     if (labelResult.status !== "fulfilled") continue;
@@ -2528,8 +2555,33 @@ export const reconcileCustomerReturnNcmStatus = async ({ returnId, adminId = nul
     if (latest.ncmReturnDropoffCodCharge == null && codByLeg.RETURN) {
       codPatch.ncmReturnDropoffCodCharge = codByLeg.RETURN;
     }
-    if (Object.keys(codPatch).length) {
-      await tx.customerReturn.update({ where: { id: returnId }, data: codPatch });
+    const updateData = {
+      ...codPatch,
+      ...(chargeRefresh ? {
+        ncmChargeSource: chargeRefresh.source,
+        ncmDeliveryCharge: chargeRefresh.amount,
+      } : {}),
+    };
+    let updatedReturn = latest;
+    if (Object.keys(updateData).length) {
+      updatedReturn = await tx.customerReturn.update({
+        where: { id: returnId },
+        data: updateData,
+      });
+    }
+    if (
+      chargeRefresh?.source === "NCM_ORDER_DETAIL" &&
+      updatedReturn.inspectedAt
+    ) {
+      const payable = await createReturnExchangeSettlementPayable(tx, updatedReturn, "RETURN");
+      if (payable) {
+        await postReturnExchangeSettlementAccounting({
+          operation: "RETURN",
+          requestId: updatedReturn.id,
+          payable,
+          client: tx,
+        });
+      }
     }
     if (latest.refundPayer !== "NCM") {
       const refundAmount = new Prisma.Decimal(String(latest.approvedRefundAmount ?? latest.totalRefundAmount ?? 0))
@@ -2605,12 +2657,32 @@ export const reconcileCustomerReturnNcmStatus = async ({ returnId, adminId = nul
     if (applied) processedStatusCount += 1;
   }
 
+  const shouldBackfillNcmRefundSubledger = current?.refundPayer === "NCM" &&
+    current.refundStatus === "COMPLETED" &&
+    Boolean(current.accountingJournalEntryId);
+  const ncmRefundSubledgerReconciled = shouldBackfillNcmRefundSubledger
+    ? await prisma.$transaction(async (tx) => {
+      const latest = await tx.customerReturn.findUnique({ where: { id: returnId } });
+      return reconcileNcmReturnRefundSubledgerFromJournal({
+        client: tx,
+        returnRecord: latest,
+      });
+    }, { isolationLevel: "Serializable" })
+    : false;
+
   const skippedStatusCount = statusHistory.length - processedStatusCount;
   return {
     returnRecord: await prisma.customerReturn.findUnique({ where: { id: returnId } }),
     latestNcmStatus: validStatusHistory.at(-1)?.status || validStatusHistory.at(-1)?.event || null,
     processedStatusCount,
     skippedStatusCount,
+    ncmRefundSubledgerReconciled,
+    ncmChargeRefreshStatus: chargeRefresh?.source || null,
+    ncmChargeRefreshMessage: chargeRefresh
+      ? chargeRefresh.source === "NCM_ORDER_DETAIL"
+        ? "Exact NCM return charges were verified."
+        : "Exact NCM return charges are still unavailable; no estimated carrier fee was accrued."
+      : null,
     partial: skippedStatusCount > 0,
     message: skippedStatusCount > 0
       ? `Reconciled ${processedStatusCount} of ${statusHistory.length} NCM status entries; ${skippedStatusCount} were missing usable status/timestamp data or were no longer applicable.`

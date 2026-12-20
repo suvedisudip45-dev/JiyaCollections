@@ -1378,7 +1378,7 @@ test("Admin NCM return reconciliation replays reverse-waybill statuses even if l
   let returnPickupStatus = initialReturn.returnPickupStatus;
   let distributorReceivedAt = initialReturn.distributorReceivedAt;
   const returnEvents = [];
-  let fetchedUrl = "";
+  const fetchedUrls = [];
   const originalFetch = global.fetch;
   const originalToken = process.env.NCM_API_TOKEN;
   const originalBaseUrl = process.env.NCM_API_BASE_URL;
@@ -1399,12 +1399,18 @@ test("Admin NCM return reconciliation replays reverse-waybill statuses even if l
   process.env.NCM_API_TOKEN = "test-ncm-token";
   process.env.NCM_API_BASE_URL = "https://ncm.test";
   global.fetch = async (url) => {
-    fetchedUrl = String(url);
+    fetchedUrls.push(String(url));
     return new Response(JSON.stringify(statusHistory), { status: 200, headers: { "Content-Type": "application/json" } });
   };
   const tx = {
     stockTransfer: { findUnique: async () => null },
     customerReturn: {
+      findUnique: async () => ({
+        ...initialReturn,
+        lifecycleStatus,
+        returnPickupStatus,
+        distributorReceivedAt,
+      }),
       update: async ({ data }) => {
         lifecycleStatus = data.lifecycleStatus;
         returnPickupStatus = data.returnPickupStatus;
@@ -1442,7 +1448,7 @@ test("Admin NCM return reconciliation replays reverse-waybill statuses even if l
       adminId: "admin-return-reconciler",
     });
 
-    assert.match(fetchedUrl, /\/api\/v1\/order\/status\?id=12356$/);
+    assert.ok(fetchedUrls.some((url) => /\/api\/v1\/order\/status\?id=12356$/.test(url)));
     assert.equal(result.returnRecord.lifecycleStatus, "RECEIVED_AT_WAREHOUSE");
     assert.equal(result.returnRecord.returnPickupStatus, "DELIVERED_TO_DISTRIBUTOR");
     assert.equal(result.returnRecord.distributorReceivedAt.toISOString(), "2026-10-16T10:50:00.000Z");

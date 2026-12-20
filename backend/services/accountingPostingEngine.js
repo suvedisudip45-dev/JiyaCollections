@@ -4950,6 +4950,7 @@ export const postNcmRemittanceAccounting = async ({
   settlementId,
   codCollected,
   deliveryFeeActual = 0,
+  returnRefundOffset = 0,
   actualNetDeposit = null,
   isCash = false,
   cashAccountCode,
@@ -4959,12 +4960,22 @@ export const postNcmRemittanceAccounting = async ({
 }, { client = prisma } = {}) => {
   const codDecimal = new Prisma.Decimal(codCollected || 0);
   const feeDecimal = new Prisma.Decimal(deliveryFeeActual || 0);
-  const expectedNetDecimal = codDecimal.minus(feeDecimal);
+  const returnRefundOffsetDecimal = new Prisma.Decimal(returnRefundOffset || 0);
+  const receivableClearedDecimal = codDecimal.minus(returnRefundOffsetDecimal);
+  const expectedNetDecimal = receivableClearedDecimal.minus(feeDecimal);
   const actualNetDecimal = actualNetDeposit === null || actualNetDeposit === undefined
     ? expectedNetDecimal
     : new Prisma.Decimal(String(actualNetDeposit));
 
-  if (!codDecimal.isFinite() || codDecimal.lte(0) || !feeDecimal.isFinite() || feeDecimal.isNegative()) {
+  if (
+    !codDecimal.isFinite() ||
+    codDecimal.lte(0) ||
+    !feeDecimal.isFinite() ||
+    feeDecimal.isNegative() ||
+    !returnRefundOffsetDecimal.isFinite() ||
+    returnRefundOffsetDecimal.isNegative() ||
+    returnRefundOffsetDecimal.greaterThan(codDecimal)
+  ) {
     throw new Error("COD collected amount must be greater than zero for remittance posting.");
   }
   if (expectedNetDecimal.isNegative()) {
@@ -5013,13 +5024,15 @@ export const postNcmRemittanceAccounting = async ({
     });
   }
 
-  lines.push({
-    mappingKey: "NCM_COD_RECEIVABLE",
-    debit: 0,
-    credit: codDecimal,
-    description: `NCM COD collection settled`,
-    ...(ncmPartyId ? { accountingPartyId: ncmPartyId } : {}),
-  });
+  if (receivableClearedDecimal.greaterThan(0)) {
+    lines.push({
+      mappingKey: "NCM_COD_RECEIVABLE",
+      debit: 0,
+      credit: receivableClearedDecimal,
+      description: `NCM COD collection settled after return-refund offsets`,
+      ...(ncmPartyId ? { accountingPartyId: ncmPartyId } : {}),
+    });
+  }
 
   return await postJournalEntry({
     transactionDate: new Date(),

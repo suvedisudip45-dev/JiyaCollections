@@ -4647,7 +4647,8 @@ model MarketingBenefit {
   productTier       String                       @default("ALL") @db.VarChar(3)
   terms             String?                      @db.Text
   startsAt          DateTime?
-  expiresAt         DateTime?
+  legacyExpiresAt    DateTime?                    @map("expiresAt")
+  rewardValidityDays Int?
   status            String                       @default("ACTIVE")
   campaign          MarketingCampaign            @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   cards             MarketingCard[]
@@ -4663,6 +4664,7 @@ model MarketingBenefitRedemption {
   customerId            String
   status                String                 @default("REDEEMED") // CLAIMED | REDEEMED | SUSPENDED | CANCELLED
   claimedAt             DateTime?
+  rewardExpiresAt       DateTime?
   redeemedAt            DateTime?              @default(now())
   suspendedFromStatus   String?                @db.VarChar(24)
   suspendedAt           DateTime?
@@ -4675,6 +4677,7 @@ model MarketingBenefitRedemption {
 
   @@unique([cardId, benefitId])
   @@index([customerId, status])
+  @@index([customerId, status, rewardExpiresAt], map: "MBR_customer_status_expiry_idx")
   @@index([benefitId, redeemedAt])
 }
 
@@ -5427,49 +5430,51 @@ model DeliveryFinancialSettlement {
 }
 
 model NcmSettlementBatch {
-  id                  String                            @id @default(uuid())
-  idempotencyKey      String                            @unique @db.VarChar(191)
-  periodStart         DateTime?
-  periodEnd           DateTime?
-  status              String                            @default("SETTLED") @db.VarChar(32) // SETTLED | VARIANCE_OPEN | VARIANCE_PARTIALLY_RESOLVED | VARIANCE_RESOLVED | REVERSED
-  ncmTicketId         Int?
-  totalCod            Decimal                           @db.Decimal(20, 2)
-  totalCarrierFee     Decimal                           @db.Decimal(20, 2)
-  expectedNetDeposit  Decimal                           @db.Decimal(20, 2)
-  actualNetDeposit    Decimal                           @db.Decimal(20, 2)
-  varianceAmount      Decimal                           @default(0) @db.Decimal(20, 2) // Actual less expected; non-zero remains in suspense.
-  varianceType        String?                           @db.VarChar(40)
-  varianceReason      String?                           @db.Text
-  reference           String?                           @db.VarChar(191)
-  evidenceUrl         String?                           @db.Text
-  notes               String?                           @db.Text
-  financialAccountId  String                            @db.VarChar(191)
-  journalEntryId      String                            @db.VarChar(191)
-  cashTransactionId   String                            @db.VarChar(191)
-  createdBy           String?                           @db.VarChar(191)
-  settledAt           DateTime                          @default(now())
-  createdAt           DateTime                          @default(now())
-  updatedAt           DateTime                          @updatedAt
-  items               NcmSettlementBatchItem[]
-  varianceResolutions NcmSettlementVarianceResolution[]
+  id                      String                            @id @default(uuid())
+  idempotencyKey          String                            @unique @db.VarChar(191)
+  periodStart             DateTime?
+  periodEnd               DateTime?
+  status                  String                            @default("SETTLED") @db.VarChar(32) // SETTLED | VARIANCE_OPEN | VARIANCE_PARTIALLY_RESOLVED | VARIANCE_RESOLVED | REVERSED
+  ncmTicketId             Int?
+  totalCod                Decimal                           @db.Decimal(20, 2)
+  totalCarrierFee         Decimal                           @db.Decimal(20, 2)
+  totalReturnRefundOffset Decimal                           @default(0) @db.Decimal(20, 2)
+  expectedNetDeposit      Decimal                           @db.Decimal(20, 2)
+  actualNetDeposit        Decimal                           @db.Decimal(20, 2)
+  varianceAmount          Decimal                           @default(0) @db.Decimal(20, 2) // Actual less expected; non-zero remains in suspense.
+  varianceType            String?                           @db.VarChar(40)
+  varianceReason          String?                           @db.Text
+  reference               String?                           @db.VarChar(191)
+  evidenceUrl             String?                           @db.Text
+  notes                   String?                           @db.Text
+  financialAccountId      String                            @db.VarChar(191)
+  journalEntryId          String                            @db.VarChar(191)
+  cashTransactionId       String                            @db.VarChar(191)
+  createdBy               String?                           @db.VarChar(191)
+  settledAt               DateTime                          @default(now())
+  createdAt               DateTime                          @default(now())
+  updatedAt               DateTime                          @updatedAt
+  items                   NcmSettlementBatchItem[]
+  varianceResolutions     NcmSettlementVarianceResolution[]
 
   @@index([status, settledAt])
   @@index([ncmTicketId])
 }
 
 model NcmSettlementBatchItem {
-  id                   String                       @id @default(uuid())
-  batchId              String
-  settlementId         String?
-  exchangeRequestId    String?
-  accountingDocumentId String?
-  codAmount            Decimal?                     @db.Decimal(20, 2)
-  priorSettlementState String?                      @db.VarChar(24)
-  batch                NcmSettlementBatch           @relation(fields: [batchId], references: [id], onDelete: Restrict)
-  settlement           DeliveryFinancialSettlement? @relation(fields: [settlementId], references: [id], onDelete: Restrict)
-  exchangeRequest      OrderExchangeRequest?        @relation(fields: [exchangeRequestId], references: [id], onDelete: Restrict)
-  accountingDocument   AccountingDocument?          @relation(fields: [accountingDocumentId], references: [id], onDelete: Restrict)
-  createdAt            DateTime                     @default(now())
+  id                       String                       @id @default(uuid())
+  batchId                  String
+  settlementId             String?
+  exchangeRequestId        String?
+  accountingDocumentId     String?
+  codAmount                Decimal?                     @db.Decimal(20, 2)
+  returnRefundOffsetAmount Decimal?                     @db.Decimal(20, 2)
+  priorSettlementState     String?                      @db.VarChar(24)
+  batch                    NcmSettlementBatch           @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  settlement               DeliveryFinancialSettlement? @relation(fields: [settlementId], references: [id], onDelete: Restrict)
+  exchangeRequest          OrderExchangeRequest?        @relation(fields: [exchangeRequestId], references: [id], onDelete: Restrict)
+  accountingDocument       AccountingDocument?          @relation(fields: [accountingDocumentId], references: [id], onDelete: Restrict)
+  createdAt                DateTime                     @default(now())
 
   @@unique([batchId, settlementId])
   @@unique([batchId, exchangeRequestId], map: "NcmBatchItem_batch_exchange_key")

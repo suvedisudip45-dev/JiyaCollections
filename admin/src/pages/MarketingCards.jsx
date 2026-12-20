@@ -68,7 +68,7 @@ const createDefaultOffer = (overrides = {}) => ({
   quantity: 20,
   productTier: "ALL",
   terms: "",
-  expiresAt: "",
+  rewardValidityDays: "",
   ...overrides,
 });
 
@@ -446,7 +446,7 @@ const MarketingCards = ({ token }) => {
         quantity: Number(benefit.quantity || 0),
         productTier: benefit.productTier || "ALL",
         terms: benefit.terms || "",
-        expiresAt: dateInput(benefit.expiresAt),
+        rewardValidityDays: benefit.rewardValidityDays ?? "",
       })),
     });
     setSetupStep(1);
@@ -1512,11 +1512,12 @@ const MarketingCards = ({ token }) => {
                               <input className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" placeholder="e.g. Valid on all winter jackets" value={offer.description} onChange={(e) => updateOffer(index, "description", e.target.value)} />
                             </div>
                             <div className="sm:col-span-6">
-                              <label className="text-[11px] font-bold uppercase text-slate-500">Terms &amp; Expiration</label>
+                              <label className="text-[11px] font-bold uppercase text-slate-500">Terms &amp; Reward Expiry</label>
                               <div className="mt-1 grid grid-cols-2 gap-2">
                                 <input className="rounded-lg border border-slate-200 px-3 py-2 text-xs" placeholder="Terms" value={offer.terms} onChange={(e) => updateOffer(index, "terms", e.target.value)} />
-                                <input type="date" className="rounded-lg border border-slate-200 px-3 py-2 text-xs" value={offer.expiresAt} onChange={(e) => updateOffer(index, "expiresAt", e.target.value)} />
+                                <input type="number" min="1" max="2147483647" step="1" className="rounded-lg border border-slate-200 px-3 py-2 text-xs" placeholder="Days from claim (optional)" aria-label="Reward validity in days from claim" value={offer.rewardValidityDays} onChange={(e) => updateOffer(index, "rewardValidityDays", e.target.value)} />
                               </div>
+                              <p className="mt-1 text-[10px] text-slate-500">Reward expiry starts when each customer claims it. Leave blank for no expiry.</p>
                             </div>
                           </div>
                         </div>
@@ -1682,6 +1683,7 @@ const MarketingCards = ({ token }) => {
                       if (campaign.targetScopeType === "PROVINCE" && !campaign.targetProvince) return toast.error("Please select a target province.");
                       if (campaign.targetScopeType === "DISTRICT" && !campaign.targetDistrict) return toast.error("Please select a target district.");
                       if (campaign.offers.length === 0 || campaign.offers.some((o) => !o.name.trim())) return toast.error("Please name all offers.");
+                      if (campaign.offers.some((offer) => offer.rewardValidityDays !== "" && (!Number.isInteger(Number(offer.rewardValidityDays)) || Number(offer.rewardValidityDays) < 1 || Number(offer.rewardValidityDays) > 2147483647))) return toast.error("Reward validity must be a positive whole number of days, or blank for no expiry.");
                       if (campaign.isOwnStore && campaign.offers.some((offer) => offer.benefitType === "DISCOUNT" && offer.maxDiscountAmount !== null && offer.maxDiscountAmount !== undefined && (!Number.isFinite(Number(offer.maxDiscountAmount)) || Number(offer.maxDiscountAmount) <= 0))) return toast.error("Maximum discount must be greater than zero.");
                       if (campaign.adMediaType !== "NONE" && !campaign.adMediaUrl) return toast.error("Please upload the selected promo media.");
                       if (totalPct > 100) return toast.error("Total percentage cannot exceed 100%.");
@@ -1704,7 +1706,7 @@ const MarketingCards = ({ token }) => {
                         quantity: o.allocationMode === "QUANTITY" ? Number(o.quantity || 0) : 0,
                         ...(campaign.isOwnStore ? { productTier: o.productTier || "ALL" } : {}),
                         terms: o.terms || null,
-                        expiresAt: o.expiresAt || null,
+                        rewardValidityDays: o.rewardValidityDays === "" ? null : Number(o.rewardValidityDays),
                       }));
                       if (campaign.isOwnStore && campaign.offers.some((offer) => !["ALL", "S", "A", "B"].includes(String(offer.productTier || "ALL").toUpperCase()))) return toast.error("Choose a valid product tier for each Own Store reward.");
                       if (editingCampaignId) {

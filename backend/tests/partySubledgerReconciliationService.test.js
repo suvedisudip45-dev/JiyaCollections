@@ -16,11 +16,12 @@ test("party subledger checks compare open source documents with their mapped GL 
       { accountCode: "1190", currentBalance: "75.00" },
       { accountCode: "1195", currentBalance: "75.00" },
       { accountCode: "2180", currentBalance: "130.00" },
+      { accountCode: "2185", currentBalance: "0.00" },
       { accountCode: "2190", currentBalance: "290.00" },
     ],
   });
 
-  assert.equal(rows.length, 5);
+  assert.equal(rows.length, 6);
   assert.equal(rows.find((row) => row.controlAccountCode === "1170").balanceMatches, true);
   assert.equal(rows.find((row) => row.controlAccountCode === "1170").isReconciled, false);
   assert.equal(rows.find((row) => row.controlAccountCode === "1190").variance, "75");
@@ -102,4 +103,41 @@ test("party control comparisons preserve amounts beyond JavaScript safe integer 
   assert.equal(ncmReceivable.variance, "0");
   assert.equal(ncmReceivable.balanceMatches, true);
   assert.equal(ncmReceivable.isReconciled, false);
+});
+
+test("NCM return refund credits and COD variances reconcile to receivable and payable controls", () => {
+  const rows = buildPartySubledgerReconciliation({
+    documentGroups: [
+      {
+        side: "RECEIVABLE",
+        sourceType: "NCM_COD_SALE",
+        documentType: "INVOICE",
+        _sum: { remainingAmount: "1000.00" },
+        _count: { _all: 1 },
+      },
+      {
+        side: "RECEIVABLE",
+        sourceType: "NCM_RETURN_REFUND",
+        documentType: "CREDIT_NOTE",
+        _sum: { remainingAmount: "200.00" },
+        _count: { _all: 1 },
+      },
+      {
+        side: "PAYABLE",
+        sourceType: "NCM_RETURN_REFUND_VARIANCE",
+        documentType: "BILL",
+        _sum: { remainingAmount: "20.00" },
+        _count: { _all: 1 },
+      },
+    ],
+    accounts: [
+      { accountCode: "1170", currentBalance: "800.00" },
+      { accountCode: "2185", currentBalance: "20.00" },
+    ],
+  });
+
+  assert.equal(rows.find((row) => row.controlAccountCode === "1170").subledgerTotal, "800");
+  assert.equal(rows.find((row) => row.controlAccountCode === "1170").balanceMatches, true);
+  assert.equal(rows.find((row) => row.controlAccountCode === "2185").subledgerTotal, "20");
+  assert.equal(rows.find((row) => row.controlAccountCode === "2185").balanceMatches, true);
 });

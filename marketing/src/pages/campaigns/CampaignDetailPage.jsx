@@ -220,9 +220,11 @@ const CampaignDetailPage = () => {
                     <span className="font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md">
                       {b.value > 0 ? `${b.value}% OFF` : b.benefitType}
                     </span>
-                    {b.expiresAt && (
-                      <span>Expires {new Date(b.expiresAt).toLocaleDateString()}</span>
-                    )}
+                    <span>
+                      {b.rewardValidityDays
+                        ? `Reward expires ${b.rewardValidityDays} days after claim`
+                        : "Reward has no expiry"}
+                    </span>
                   </div>
                 </div>
               ))}
