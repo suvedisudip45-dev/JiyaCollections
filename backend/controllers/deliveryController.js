@@ -824,13 +824,6 @@ export const adminConfirmSettlement = async (req, res) => {
     ncmTicketId,
   } = req.body || {};
   const ids = settlementIds || (settlementId ? [settlementId] : []);
-  if (!Array.isArray(ids) || ids.length !== 1) {
-    return res.status(400).json({
-      success: false,
-      code: "ONE_WAYBILL_PER_SETTLEMENT",
-      message: "Confirm one NCM waybill at a time.",
-    });
-  }
   try {
     const result = await requestAccountingActionApproval({
       actionType: "NCM_SETTLEMENT_CONFIRM",

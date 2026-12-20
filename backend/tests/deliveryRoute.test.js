@@ -28,7 +28,7 @@ test("NCM settlement evidence upload uses secure image validation", () => {
   assert.equal(route.stack.some(({ handle }) => handle.name === "adminUploadNcmSettlementEvidence"), true);
 });
 
-test("NCM settlement confirmation rejects more than one waybill", async () => {
+test("NCM bulk settlement confirmation passes multiple waybills to approval validation", async () => {
   const response = {
     statusCode: null,
     body: null,
@@ -43,9 +43,16 @@ test("NCM settlement confirmation rejects more than one waybill", async () => {
   };
 
   await adminConfirmSettlement({
-    body: { settlementIds: ["waybill-1", "waybill-2"] },
+    body: {
+      settlementIds: ["waybill-1", "waybill-2"],
+      actualNetDeposit: "100.00",
+      notes: "Bulk settlement test",
+    },
+    headers: { "idempotency-key": "bulk-settlement-test" },
+    auth: { accountId: "admin-1", role: "ADMIN" },
   }, response);
 
   assert.equal(response.statusCode, 400);
-  assert.equal(response.body.code, "ONE_WAYBILL_PER_SETTLEMENT");
+  assert.equal(response.body.code, "ACCOUNTING_APPROVAL_ERROR");
+  assert.match(response.body.message, /Treasury account ID/);
 });

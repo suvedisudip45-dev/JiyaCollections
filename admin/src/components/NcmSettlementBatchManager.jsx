@@ -13,6 +13,7 @@ import {
 } from "../utils/decimalDisplay";
 
 const PAGE_SIZE = 25;
+const MAX_SELECTED_SETTLEMENTS = 100;
 const BANK_TEXT_PATTERN = /^[\p{L}\p{M}][\p{L}\p{M}\s.'’&()-]*$/u;
 const BANK_ACCOUNT_NUMBER_PATTERN = /^\d+$/;
 const AMOUNT_PATTERN = /^\d{1,18}(?:\.\d{1,2})?$/;
@@ -147,13 +148,21 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
       toast.info("Stock-transfer freight is reconciled through stock-transfer freight settlement, not customer COD remittance.");
       return;
     }
-    setSelectedRows((current) => {
-      return current.has(row.id) ? new Map() : new Map([[row.id, row]]);
-    });
+    if (selectedRows.has(row.id)) {
+      const next = new Map(selectedRows);
+      next.delete(row.id);
+      setSelectedRows(next);
+      return;
+    }
+    if (selectedRows.size >= MAX_SELECTED_SETTLEMENTS) {
+      toast.info(`Select no more than ${MAX_SELECTED_SETTLEMENTS} waybills per batch.`);
+      return;
+    }
+    setSelectedRows(new Map([...selectedRows, [row.id, row]]));
   };
 
   const submitRequest = async () => {
-    if (selected.length !== 1) return toast.error("Select one NCM waybill.");
+    if (!selected.length) return toast.error("Select at least one NCM waybill.");
     if (hasExchangeCod) return toast.error("NCM exchange COD is reconciled against the confirmed bank remittance, not a standard transfer request.");
     if (requestAlreadySent) return toast.error("Some selected orders already have an NCM settlement ticket.");
     if (!bankNameValid) return toast.error("Enter a bank name using text only.");
@@ -179,7 +188,7 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
   };
 
   const submitConfirmation = async () => {
-    if (selected.length !== 1) return toast.error("Select one NCM waybill.");
+    if (!selected.length) return toast.error("Select at least one NCM waybill.");
     if (!financialAccountId) return toast.error("Select the treasury account that received the NCM transfer.");
     if (!AMOUNT_PATTERN.test(actualDeposit)) return toast.error("Enter the actual NCM deposit to the nearest paisa.");
     if (!reference.trim()) return toast.error("Enter the bank reference for the NCM remittance.");
@@ -336,8 +345,8 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
       <div className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
         <header className="flex items-start justify-between border-b border-slate-200 px-5 py-4">
           <div>
-            <h2 id="ncm-settlement-title" className="text-lg font-semibold text-slate-900">NCM COD settlement by waybill</h2>
-            <p className="mt-1 text-sm text-slate-500">A delivered waybill marks its COD as received by NCM. Settle each waybill separately; recording company cash still requires the actual bank receipt and evidence.</p>
+            <h2 id="ncm-settlement-title" className="text-lg font-semibold text-slate-900">Bulk NCM COD settlement</h2>
+            <p className="mt-1 text-sm text-slate-500">A delivered waybill marks its COD as received by NCM. Select eligible waybills included in the same bank remittance; recording company cash still requires the actual bank receipt and evidence.</p>
           </div>
           <button type="button" onClick={onClose} className="rounded-md p-1 text-slate-500 hover:bg-slate-100" aria-label="Close"><X className="h-5 w-5" /></button>
         </header>
@@ -347,7 +356,7 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
             <label className="text-xs font-semibold text-slate-600">Delivered from<input type="date" value={startDate} onChange={(event) => setStartDate(event.target.value)} className="mt-1 block rounded-md border border-slate-300 bg-white px-2 py-2 text-sm" /></label>
             <label className="text-xs font-semibold text-slate-600">Through<input type="date" value={endDate} onChange={(event) => setEndDate(event.target.value)} className="mt-1 block rounded-md border border-slate-300 bg-white px-2 py-2 text-sm" /></label>
             <button type="button" onClick={() => loadCandidates(1, true)} disabled={loading || !startDate || !endDate} className="rounded-md bg-slate-800 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">{loading ? "Loading…" : "Load deliveries"}</button>
-            <div className="ml-auto text-sm text-slate-600">Selected waybills <strong>{selected.length}</strong> / 1 · Expected net <strong>NPR {money(totals.net)}</strong></div>
+            <div className="ml-auto text-sm text-slate-600">Selected waybills <strong>{selected.length}</strong> / {MAX_SELECTED_SETTLEMENTS} · Expected net <strong>NPR {money(totals.net)}</strong></div>
           </div>
 
           <div className="overflow-x-auto rounded-lg border border-slate-200">
@@ -419,7 +428,7 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
               </tbody>
             </table>
             <div className="flex items-center justify-between border-t border-slate-100 px-3 py-2 text-xs text-slate-500">
-              <span>{pagination?.total || 0} NCM COD waybills · settle one waybill at a time</span>
+              <span>{pagination?.total || 0} NCM COD waybills · select up to {MAX_SELECTED_SETTLEMENTS} per batch</span>
               <div className="flex items-center gap-2">
                 <button type="button" onClick={() => loadCandidates(Math.max(1, (pagination?.page || 1) - 1))} disabled={loading || !pagination || pagination.page <= 1} className="rounded border px-2 py-1 disabled:opacity-40">Previous</button>
                 <span>Page {pagination?.page || 1} of {pagination?.pages || 1}</span>
@@ -490,7 +499,7 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
               </div>
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-md bg-emerald-50 px-3 py-2 text-sm">
                 <div>Calculated net: <strong>NPR {money(totals.net)}</strong> · Actual: <strong>NPR {money(actualDeposit)}</strong> · Difference: <strong className={compareDecimalStrings(variance, "0") < 0 ? "text-rose-700" : "text-emerald-700"}>{compareDecimalStrings(variance, "0") < 0 ? "−" : "+"} NPR {money(absoluteAmount(variance))}</strong></div>
-                <button type="button" onClick={submitConfirmation} disabled={submitting || uploadingEvidence || !selected.length || !financialAccountId || !actualDeposit || !reference.trim() || !evidenceUrl} className="rounded-md bg-emerald-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{submitting ? "Recording…" : `Record one batch for ${selected.length} deliveries`}</button>
+                <button type="button" onClick={submitConfirmation} disabled={submitting || uploadingEvidence || !selected.length || !financialAccountId || !actualDeposit || !reference.trim() || !evidenceUrl} className="rounded-md bg-emerald-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{submitting ? "Recording…" : `Record one batch for ${selected.length} waybills`}</button>
               </div>
               {selected.length > 0 && (
                 <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-xs">
