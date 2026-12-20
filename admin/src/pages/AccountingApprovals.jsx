@@ -10,6 +10,46 @@ const formatDate = (value) => {
   return Number.isNaN(date.getTime()) ? "Unknown date" : date.toLocaleString();
 };
 
+const isHttpUrl = (value) => {
+  if (typeof value !== "string") return false;
+  try {
+    return ["http:", "https:"].includes(new URL(value).protocol);
+  } catch {
+    return false;
+  }
+};
+
+const humanizeFieldPath = (path) => path
+  .replace(/\[(\d+)\]/g, " $1")
+  .replace(/\./g, " / ")
+  .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+  .replace(/[_-]+/g, " ")
+  .replace(/\b\w/g, (letter) => letter.toUpperCase());
+
+const getEvidenceEntries = (payload) => {
+  const entries = [];
+  const visit = (value, path = "") => {
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => visit(item, `${path}[${index + 1}]`));
+      return;
+    }
+    if (value && typeof value === "object") {
+      Object.entries(value).forEach(([key, item]) => visit(item, path ? `${path}.${key}` : key));
+      return;
+    }
+    if (/evidence/i.test(path) && value !== null && value !== undefined && String(value).trim()) {
+      const evidenceValue = String(value).trim();
+      entries.push({
+        label: humanizeFieldPath(path),
+        value: evidenceValue,
+        url: isHttpUrl(evidenceValue) ? evidenceValue : null,
+      });
+    }
+  };
+  visit(payload);
+  return entries;
+};
+
 const createRequestKey = () =>
   globalThis.crypto?.randomUUID?.() || `obligation-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
@@ -212,6 +252,7 @@ const AccountingApprovals = ({ token }) => {
   const previewRemaining = previewNewTotal !== null && previewAllocatedCents !== null
     ? previewNewTotal - previewAllocatedCents
     : null;
+  const selectedEvidence = selected ? getEvidenceEntries(selected.payload) : [];
 
   return (
     <section className="space-y-5 p-4 sm:p-6">
@@ -374,11 +415,44 @@ const AccountingApprovals = ({ token }) => {
 
       {selected && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4">
-          <form onSubmit={submitReview} className="w-full max-w-lg space-y-4 rounded-xl bg-white p-5 shadow-2xl">
+          <form onSubmit={submitReview} className="max-h-[90vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-xl bg-white p-5 shadow-2xl">
             <div>
               <h2 className="font-bold text-slate-900">Review {selected.actionType.replaceAll("_", " ").toLowerCase()}</h2>
               <p className="mt-1 text-xs text-slate-500">The initiating Admin cannot review this request.</p>
             </div>
+            <section className="space-y-2 rounded-lg border border-indigo-200 bg-indigo-50/60 p-3">
+              <h3 className="text-sm font-semibold text-slate-900">Supporting evidence</h3>
+              {selectedEvidence.length ? (
+                <ul className="space-y-2 text-sm">
+                  {selectedEvidence.map((entry, index) => (
+                    <li key={`${entry.label}-${index}`} className="rounded-md bg-white p-2">
+                      <p className="text-xs font-semibold text-slate-600">{entry.label}</p>
+                      {entry.url ? (
+                        <a
+                          href={entry.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="mt-1 block break-all font-medium text-indigo-700 underline"
+                        >
+                          Open evidence in new tab
+                        </a>
+                      ) : (
+                        <p className="mt-1 break-all font-mono text-xs text-slate-800">{entry.value}</p>
+                      )}
+                      {entry.url && <p className="mt-1 break-all font-mono text-[11px] text-slate-500">{entry.value}</p>}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-xs text-slate-600">No evidence URL or reference was included in this request.</p>
+              )}
+            </section>
+            <details open className="rounded-lg border border-slate-200 p-3">
+              <summary className="cursor-pointer text-sm font-semibold text-slate-700">Full request details</summary>
+              <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md bg-slate-50 p-3 text-xs text-slate-700">
+                {JSON.stringify(selected.payload, null, 2)}
+              </pre>
+            </details>
             <label className="block text-sm font-semibold text-slate-700">Decision
               <select value={decision} onChange={(event) => setDecision(event.target.value)} className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal">
                 <option value="APPROVE">Approve and execute</option>
