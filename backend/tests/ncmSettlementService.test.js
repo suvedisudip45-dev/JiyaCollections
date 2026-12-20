@@ -333,6 +333,105 @@ test("NCM settlement candidates are date-filtered and paginated for manual selec
   assert.deepEqual(result.pagination, { page: 2, limit: 1, total: 2, pages: 2 });
 });
 
+test("delivered NCM COD remains eligible when carrier payment sync is stale or pending", async () => {
+  const result = await listNcmSettlementCandidates({
+    startDate: "2026-10-01",
+    endDate: "2026-10-02",
+  }, {
+    deliveryOrder: {
+      findMany: async () => [
+        {
+          id: "delivery-stale-payment",
+          orderId: "order-stale-payment",
+          ncmOrderId: 108,
+          ncmPaymentStatus: "COMPLETED",
+          ncmReconciliationRequired: false,
+          lastSyncedAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+          deliveredAt: new Date("2026-10-02T10:00:00Z"),
+        },
+        {
+          id: "delivery-pending-payment",
+          orderId: "order-pending-payment",
+          ncmOrderId: 109,
+          ncmPaymentStatus: "COD TRANSFER PENDING",
+          ncmReconciliationRequired: false,
+          lastSyncedAt: new Date(),
+          deliveredAt: new Date("2026-10-02T09:00:00Z"),
+        },
+      ],
+    },
+    deliveryFinancialSettlement: {
+      findMany: async () => [
+        {
+          id: "settlement-stale-payment",
+          deliveryOrderId: "delivery-stale-payment",
+          settlementState: "COD_RECEIVED",
+          codExpected: 3550,
+          codCollected: 3550,
+          deliveryFeeActual: 199,
+        },
+        {
+          id: "settlement-pending-payment",
+          deliveryOrderId: "delivery-pending-payment",
+          settlementState: "COD_RECEIVED",
+          codExpected: 3550,
+          codCollected: 3550,
+          deliveryFeeActual: 149,
+        },
+      ],
+    },
+    orderExchangeRequest: { findMany: async () => [] },
+    accountingDocument: { findMany: async () => [] },
+    customerReturn: { findMany: async () => [] },
+  });
+
+  assert.equal(result.candidates.length, 2);
+  assert.ok(result.candidates.every((candidate) => candidate.eligible));
+  assert.ok(result.candidates.every((candidate) => candidate.candidateType === "DELIVERY_COD"));
+  assert.ok(result.candidates.every((candidate) => candidate.settlementState === "COD_RECEIVED"));
+  assert.equal(result.candidates.find(({ id }) => id === "settlement-stale-payment").ncmPaymentStatus, "PAYMENT_STATUS_SYNC_STALE");
+  assert.equal(result.candidates.find(({ id }) => id === "settlement-pending-payment").ncmPaymentStatus, "COD TRANSFER PENDING");
+});
+
+test("NCM settlement selection allows delivered COD without current carrier payment status", async () => {
+  let deliveryFilter;
+  const selection = await validateNcmSettlementSelection({
+    settlementIds: ["settlement-delivered"],
+    startDate: "2026-10-01",
+    endDate: "2026-10-02",
+  }, {
+    deliveryFinancialSettlement: {
+      findMany: async () => [{
+        id: "settlement-delivered",
+        deliveryOrderId: "delivery-delivered",
+        settlementState: "COD_RECEIVED",
+      }],
+    },
+    deliveryOrder: {
+      findMany: async ({ where }) => {
+        deliveryFilter = where;
+        return [{ id: "delivery-delivered" }];
+      },
+    },
+  });
+
+  assert.deepEqual(selection.settlementIds, ["settlement-delivered"]);
+  assert.equal(deliveryFilter.state, "DELIVERED");
+  assert.equal(deliveryFilter.ncmReconciliationRequired, false);
+  assert.equal(deliveryFilter.ncmPaymentStatus, undefined);
+});
+
+test("NCM settlement selection requires one waybill per settlement", async () => {
+  await assert.rejects(
+    validateNcmSettlementSelection({
+      settlementIds: ["settlement-one", "settlement-two"],
+      startDate: "2026-10-01",
+      endDate: "2026-10-02",
+    }, {}),
+    { code: "ONE_WAYBILL_PER_SETTLEMENT" },
+  );
+});
+
 test("NCM settlement candidates include stock-transfer freight as a logistics payable, not COD", async () => {
   const result = await listNcmSettlementCandidates({
     startDate: "2026-10-01",
@@ -505,12 +604,12 @@ test("NCM batch history bounds resolution details but derives remaining variance
   assert.equal(result.batches[0].varianceResolutions[0].id, "latest-resolution");
 });
 
-test("NCM batch posts a net receipt once and atomically claims and links every order", async () => {
+test("NCM settlement posts a net receipt once for one waybill", async () => {
   const harness = makeHarness({ settlements: sampleSettlements() });
   const result = await confirmWithEvidence({
-    settlementIds: ["set-2", "set-1"],
+    settlementIds: ["set-1"],
     financialAccountId: "treasury-1",
-    actualNetDeposit: "1365.00",
+    actualNetDeposit: "910.00",
     reference: "BANK-REF-01",
     notes: "Statement 10/27",
     client: harness.client,
@@ -523,30 +622,29 @@ test("NCM batch posts a net receipt once and atomically claims and links every o
     now: new Date("2026-10-27T04:00:00.000Z"),
   });
 
-  assert.equal(result.netDeposit, "1365.00");
-  assert.equal(result.totalCod, "1500.00");
-  assert.equal(result.totalFee, "135.00");
-  assert.equal(result.settledCount, 2);
+  assert.equal(result.netDeposit, "910.00");
+  assert.equal(result.totalCod, "1000.00");
+  assert.equal(result.totalFee, "90.00");
+  assert.equal(result.settledCount, 1);
   assert.equal(harness.state.cashCreates.length, 1);
-  assert.equal(harness.state.cashCreates[0].amount, "1365.00");
-  assert.equal(harness.state.balanceIncrements[0], "1365.00");
+  assert.equal(harness.state.cashCreates[0].amount, "910.00");
+  assert.equal(harness.state.balanceIncrements[0], "910.00");
   assert.deepEqual(harness.state.settlements.map((row) => [row.settlementState, row.journalEntryId]), [
     ["SETTLED", "journal-1"],
-    ["SETTLED", "journal-1"],
+    ["PENDING", null],
   ]);
   assert.equal(harness.state.journals[0].cashAccountCode, "1120");
-  assert.equal(Number(harness.state.documents.find((document) => document.side === "PAYABLE").originalAmount), 135);
-  assert.equal(harness.state.documents.filter((document) => document.status === "PAID").length, 3);
-  assert.equal(harness.state.batchCreates[0].items.create.length, 2);
+  assert.equal(Number(harness.state.documents.find((document) => document.side === "PAYABLE").originalAmount), 90);
+  assert.equal(harness.state.documents.filter((document) => document.status === "PAID").length, 2);
+  assert.equal(harness.state.batchCreates[0].items.create.length, 1);
   assert.deepEqual(harness.state.batchCreates[0].items.create.map(({ priorSettlementState }) => priorSettlementState), [
     "REQUESTED",
-    "PENDING",
   ]);
   assert.equal(harness.state.batchCreates[0].status, "SETTLED");
   assert.equal(harness.state.options.isolationLevel, "Serializable");
 });
 
-test("NCM batch matches exchange COD directly with regular delivery remittances", async () => {
+test("NCM settlement confirmation rejects combining separate delivery and exchange waybills", async () => {
   const exchangeDate = new Date("2026-10-02T10:00:00Z");
   const harness = makeHarness({
     settlements: [{
@@ -580,8 +678,7 @@ test("NCM batch matches exchange COD directly with regular delivery remittances"
       idempotencyKey: "NCM_COD_SALE:EXCHANGE-exchange-1",
     }],
   });
-  const allocated = [];
-  const result = await confirmWithEvidence({
+  await assert.rejects(() => confirmWithEvidence({
     settlementIds: ["set-1", "exchange-cod:exchange-1"],
     financialAccountId: "treasury-1",
     actualNetDeposit: "1100.00",
@@ -592,22 +689,13 @@ test("NCM batch matches exchange COD directly with regular delivery remittances"
     client: harness.client,
     settlementPoster: async () => ({ id: "mixed-journal" }),
     carrierFeeAccrualPoster: async () => ({ id: "mixed-fee-journal" }),
-    documentAllocator: async (input) => {
-      allocated.push(input);
-      return { unallocatedAmount: "0.00", allocations: [{ documentId: input.targetDocumentIds[0] }] };
+    documentAllocator: async () => {
+      throw new Error("Document allocation must not run for multiple waybills.");
     },
-  });
-
-  assert.equal(result.totalCod, "1200.00");
-  assert.equal(result.totalFee, "100.00");
-  assert.equal(result.expectedNetDeposit, "1100.00");
-  assert.equal(result.settledCount, 2);
-  assert.deepEqual(harness.state.batchCreates[0].items.create, [
-    { settlementId: "set-1", priorSettlementState: "REQUESTED" },
-    { exchangeRequestId: "exchange-1", accountingDocumentId: "exchange-doc-1", codAmount: "200.00" },
-  ]);
-  assert.deepEqual(allocated[0].targetDocumentIds, ["ncm-cod-doc-1", "exchange-doc-1"]);
-  assert.equal(harness.state.settlements[0].settlementState, "SETTLED");
+  }), (error) => error.code === "ONE_WAYBILL_PER_SETTLEMENT");
+  assert.equal(harness.state.cashCreates.length, 0);
+  assert.equal(harness.state.batchCreates.length, 0);
+  assert.equal(harness.state.settlements[0].settlementState, "REQUESTED");
 });
 
 test("NCM batch refuses to substitute the expected remittance for an actual deposit", async () => {
@@ -679,12 +767,12 @@ test("NCM remittance aggregation preserves fractional NPR amounts as decimal str
   assert.equal(harness.state.batchCreates[0].totalCod, "100.35");
 });
 
-test("NCM batch execution supports the approval service transaction client", async () => {
+test("NCM settlement execution supports the approval service transaction client", async () => {
   const harness = makeHarness({ settlements: sampleSettlements() });
   const result = await confirmWithEvidence({
-    settlementIds: ["set-1", "set-2"],
+    settlementIds: ["set-1"],
     financialAccountId: "treasury-1",
-    actualNetDeposit: "1365.00",
+    actualNetDeposit: "910.00",
     reference: "NCM-OUTER-TX",
     notes: "Approved NCM remittance.",
     client: harness.transactionClient,
@@ -732,12 +820,12 @@ test("NCM discount reduces the carrier fee deduction without changing COD collec
   assert.equal(result.netDeposit, "1375.80");
 });
 
-test("NCM batch idempotency returns prior receipt and does not post cash twice", async () => {
+test("NCM waybill settlement idempotency returns prior receipt and does not post cash twice", async () => {
   const firstHarness = makeHarness({ settlements: sampleSettlements() });
   const options = {
-    settlementIds: ["set-1", "set-2"],
+    settlementIds: ["set-1"],
     financialAccountId: "treasury-1",
-    actualNetDeposit: "1365.00",
+    actualNetDeposit: "910.00",
     reference: "BANK-REF-IDEMPOTENCY",
     client: firstHarness.client,
     settlementPoster: async () => ({ id: "journal-1" }),
@@ -750,12 +838,12 @@ test("NCM batch idempotency returns prior receipt and does not post cash twice",
   assert.equal(firstHarness.state.cashCreates.length, 1);
   await assert.rejects(() => confirmWithEvidence({
     ...options,
-    actualNetDeposit: "1364.99",
+    actualNetDeposit: "909.99",
   }), (error) => error.code === "NCM_SETTLEMENT_ALREADY_PROCESSED");
 });
 
-test("NCM settlements can be batched again after the prior batch was corrected", async () => {
-  const ids = ["set-1", "set-2"];
+test("NCM waybill settlement can be recorded again after its prior batch was corrected", async () => {
+  const ids = ["set-1"];
   const originalKey = `NCM_COD_BATCH:${crypto.createHash("sha256").update(ids.join("|")).digest("hex")}`;
   const harness = makeHarness({
     settlements: sampleSettlements(),
@@ -765,13 +853,13 @@ test("NCM settlements can be batched again after the prior batch was corrected",
       idempotencyKey: originalKey,
       referenceId: originalKey,
       toAccountId: "treasury-1",
-      amount: "1365.00",
+      amount: "910.00",
     },
   });
   const result = await confirmWithEvidence({
     settlementIds: ids,
     financialAccountId: "treasury-1",
-    actualNetDeposit: "1365.00",
+    actualNetDeposit: "910.00",
     reference: "BANK-REF-RETRY",
     client: harness.client,
     settlementPoster: async () => ({ id: "journal-retry" }),
@@ -990,12 +1078,12 @@ test("NCM variance resolution rejects actions that do not match the batch varian
   }), (error) => error.code === "VARIANCE_ACTION_MISMATCH");
 });
 
-test("NCM short payment is posted as an open receivable variance for the selected batch", async () => {
+test("NCM waybill short payment is posted as an open receivable variance", async () => {
   const harness = makeHarness({ settlements: sampleSettlements() });
   const result = await confirmWithEvidence({
-    settlementIds: ["set-1", "set-2"],
+    settlementIds: ["set-1"],
     financialAccountId: "treasury-1",
-    actualNetDeposit: "1300.00",
+    actualNetDeposit: "890.00",
     reference: "BANK-REF-SHORT",
     varianceType: "PENALTY_OR_FINE",
     varianceReason: "NCM deducted a documented late pickup penalty.",
@@ -1007,28 +1095,28 @@ test("NCM short payment is posted as an open receivable variance for the selecte
     carrierFeeAccrualPoster: async () => ({ id: "fee-journal" }),
   });
 
-  assert.equal(result.expectedNetDeposit, "1365.00");
-  assert.equal(result.netDeposit, "1300.00");
-  assert.equal(result.varianceAmount, "-65.00");
-  assert.equal(harness.state.cashCreates[0].amount, "1300.00");
+  assert.equal(result.expectedNetDeposit, "910.00");
+  assert.equal(result.netDeposit, "890.00");
+  assert.equal(result.varianceAmount, "-20.00");
+  assert.equal(harness.state.cashCreates[0].amount, "890.00");
   assert.equal(
     harness.state.allocations
-      .filter((allocation) => ["ncm-cod-doc-1", "ncm-cod-doc-2"].includes(allocation.documentId))
+      .filter((allocation) => allocation.documentId === "ncm-cod-doc-1")
       .reduce((total, allocation) => total + Number(allocation.amount), 0),
-    1435,
+    980,
   );
-  assert.equal(harness.state.documents.reduce((total, document) => total + Number(document.remainingAmount), 0), 65);
+  assert.equal(Number(harness.state.documents.find((document) => document.id === "ncm-cod-doc-1").remainingAmount), 20);
   assert.equal(harness.state.batchCreates[0].status, "VARIANCE_OPEN");
-  assert.equal(harness.state.batchCreates[0].varianceAmount, "-65.00");
+  assert.equal(harness.state.batchCreates[0].varianceAmount, "-20.00");
   assert.equal(harness.state.batchCreates[0].varianceReason, "NCM deducted a documented late pickup penalty.");
 });
 
-test("NCM overpayment is held as an open payable suspense document", async () => {
+test("NCM waybill overpayment is held as an open payable suspense document", async () => {
   const harness = makeHarness({ settlements: sampleSettlements() });
   const result = await confirmWithEvidence({
-    settlementIds: ["set-1", "set-2"],
+    settlementIds: ["set-1"],
     financialAccountId: "treasury-1",
-    actualNetDeposit: "1400.00",
+    actualNetDeposit: "950.00",
     reference: "BANK-REF-OVER",
     varianceType: "OTHER",
     varianceReason: "NCM transferred an extra amount pending statement clarification.",
@@ -1037,10 +1125,10 @@ test("NCM overpayment is held as an open payable suspense document", async () =>
     carrierFeeAccrualPoster: async () => ({ id: "fee-journal" }),
   });
 
-  assert.equal(result.varianceAmount, "35.00");
+  assert.equal(result.varianceAmount, "40.00");
   const varianceDocument = harness.state.documents.find((document) => document.sourceType === "NCM_REMITTANCE_VARIANCE");
   assert.equal(varianceDocument.side, "PAYABLE");
-  assert.equal(Number(varianceDocument.originalAmount), 35);
+  assert.equal(Number(varianceDocument.originalAmount), 40);
   assert.equal(harness.state.batchCreates[0].status, "VARIANCE_OPEN");
 });
 

@@ -103,7 +103,7 @@ const getSelectedNcmSettlementRecords = async (ids, period, client) => {
       id: { in: settlements.map(({ deliveryOrderId }) => deliveryOrderId) },
       state: "DELIVERED",
       ncmOrderId: { not: null },
-      ncmPaymentStatus: "COMPLETED",
+      ncmReconciliationRequired: false,
       deliveredAt: { gte: period.start, lt: period.endExclusive },
     },
     select: { id: true },
@@ -246,6 +246,9 @@ export const validateNcmSettlementSelection = async ({
   endDate,
 } = {}, client = prisma) => {
   const ids = normalizeIds(settlementIds);
+  if (ids.length !== 1) {
+    throw fail("Settle one NCM waybill at a time.", 400, "ONE_WAYBILL_PER_SETTLEMENT");
+  }
   const period = getNcmSettlementPeriod(startDate, endDate);
   const { settlementIds: regularIds, exchangeIds, stockTransferShipmentIds } = splitSettlementIds(ids);
   if (stockTransferShipmentIds.length) {
@@ -438,12 +441,10 @@ export const listNcmSettlementCandidates = async ({
     const fee = quantizeNprAmount(getSettlementFee(settlement));
     const paymentStatus = String(delivery.ncmPaymentStatus || "").toUpperCase();
     const syncIsCurrent = isCurrentNcmPaymentStatus(delivery.lastSyncedAt);
-    const paymentEligible = delivery.ncmReconciliationRequired !== true &&
-      paymentStatus === "COMPLETED" &&
-      syncIsCurrent;
+    const deliveryEligible = delivery.ncmReconciliationRequired !== true;
     return [{
       id: settlement.id,
-      candidateType: paymentEligible ? "DELIVERY_COD" : "DELIVERY_COD_PENDING_PAYMENT",
+      candidateType: deliveryEligible ? "DELIVERY_COD" : "DELIVERY_COD_PENDING_PAYMENT",
       deliveryOrderId: delivery.id,
       orderId: delivery.orderId,
       returnRequestId: returnRecord?.id || null,
@@ -455,7 +456,7 @@ export const listNcmSettlementCandidates = async ({
       codAmount: cod.toFixed(2),
       carrierFee: fee.toFixed(2),
       calculatedNetDeposit: quantizeNprAmount(subtractDecimals(cod, fee)).toFixed(2),
-      eligible: paymentEligible,
+      eligible: deliveryEligible,
       ncmPaymentStatus: delivery.ncmReconciliationRequired === true
         ? "RECONCILIATION_REQUIRED"
         : !syncIsCurrent
@@ -1492,6 +1493,9 @@ export const confirmNcmSettlementBatch = async ({
   now = new Date(),
 } = {}) => {
   const ids = normalizeIds(settlementIds);
+  if (ids.length !== 1) {
+    throw fail("Settle one NCM waybill at a time.", 400, "ONE_WAYBILL_PER_SETTLEMENT");
+  }
   const { settlementIds: regularIds, exchangeIds } = splitSettlementIds(ids);
   if (typeof financialAccountId !== "string" || !financialAccountId.trim()) {
     throw fail("Select an active NPR treasury account.", 400, "TREASURY_ACCOUNT_REQUIRED");

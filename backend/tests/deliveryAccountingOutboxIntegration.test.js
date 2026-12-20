@@ -212,7 +212,7 @@ test("NCM delivery commits delivered state and accounting outbox event in one tr
     distributorId: "dist-1",
     state: "IN_TRANSIT",
     ncmOrderId: 12345,
-    codAmount: 0,
+    codAmount: 248.6,
     customerDeliveryCharge: 0,
     ncmDeliveryCharge: 0,
     order: { paymentMethod: "COD", payment: false, address: { country: "Nepal" } },
@@ -234,6 +234,8 @@ test("NCM delivery commits delivered state and accounting outbox event in one tr
   let stagedDeliveryState = null;
   let stagedAccountingEvent = null;
   let orderUpdateData = null;
+  let settlementCreate = null;
+  const settlementUpdates = [];
   const stockTransferEarnings = [];
   const tx = {
     deliveryEvent: { create: async () => ({ id: "delivery-event-1" }) },
@@ -261,6 +263,16 @@ test("NCM delivery commits delivered state and accounting outbox event in one tr
         distributor: { id: "dist-1", name: "Distributor One" },
       }),
       updateMany: async () => ({ count: 1 }),
+    },
+    deliveryFinancialSettlement: {
+      upsert: async ({ create }) => {
+        settlementCreate = create;
+        return { id: "settlement-ncm-1", ...create };
+      },
+      updateMany: async ({ where, data }) => {
+        settlementUpdates.push({ where, data });
+        return { count: 1 };
+      },
     },
     collaborationSale: { updateMany: async () => ({ count: 0 }) },
     manufacturerInventoryCostAllocation: { findMany: async () => [] },
@@ -310,6 +322,13 @@ test("NCM delivery commits delivered state and accounting outbox event in one tr
     assert.equal(committedAccountingEvent.payload.order.deliveryCharge, "22.6");
     assert.equal(orderUpdateData.status, "Delivered");
     assert.equal(orderUpdateData.payment, true);
+    assert.equal(settlementCreate.codExpected, 248.6);
+    assert.equal(settlementCreate.codCollected, 248.6);
+    assert.equal(settlementCreate.settlementState, "COD_RECEIVED");
+    assert.deepEqual(settlementUpdates.map(({ data }) => data), [
+      { codCollected: 248.6, settlementState: "COD_RECEIVED" },
+      { codCollected: 248.6 },
+    ]);
     assert.equal(committedAccountingEvent.payload.order.payment, true);
     assert.equal(stockTransferEarnings.length, 1);
     assert.equal(stockTransferEarnings[0].fulfillmentChannel, "NCM");

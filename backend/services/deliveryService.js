@@ -1478,11 +1478,12 @@ export const applyNcmStatus = async ({
             deliveryOrderId: delivery.id,
             ncmOrderId: delivery.ncmOrderId,
             codExpected: delivery.codAmount,
+            codCollected: delivery.codAmount,
             deliveryFeeExpected: Number(delivery.customerDeliveryCharge || 0),
             deliveryFeeActual: ncmPricing?.actualCharge
               ?? Number(delivery.ncmDeliveryCharge ?? delivery.customerDeliveryCharge ?? 0),
             deliveryFeeDiscount: ncmPricing?.discountAmount ?? Number(delivery.ncmDeliveryDiscount || 0),
-            settlementState: "PENDING",
+            settlementState: "COD_RECEIVED",
           },
           update: {
             codExpected: delivery.codAmount,
@@ -1492,6 +1493,24 @@ export const applyNcmStatus = async ({
               deliveryFeeDiscount: ncmPricing.discountAmount,
             } : {}),
           },
+        });
+        await tx.deliveryFinancialSettlement.updateMany({
+          where: {
+            deliveryOrderId: delivery.id,
+            settlementState: "PENDING",
+          },
+          data: {
+            codCollected: delivery.codAmount,
+            settlementState: "COD_RECEIVED",
+          },
+        });
+        await tx.deliveryFinancialSettlement.updateMany({
+          where: {
+            deliveryOrderId: delivery.id,
+            settlementState: { in: ["COD_RECEIVED", "REQUESTED"] },
+            codCollected: 0,
+          },
+          data: { codCollected: delivery.codAmount },
         });
       }
 
