@@ -421,15 +421,26 @@ test("NCM settlement selection allows delivered COD without current carrier paym
   assert.equal(deliveryFilter.ncmPaymentStatus, undefined);
 });
 
-test("NCM settlement selection requires one waybill per settlement", async () => {
-  await assert.rejects(
-    validateNcmSettlementSelection({
-      settlementIds: ["settlement-one", "settlement-two"],
-      startDate: "2026-10-01",
-      endDate: "2026-10-02",
-    }, {}),
-    { code: "ONE_WAYBILL_PER_SETTLEMENT" },
-  );
+test("NCM settlement selection allows multiple delivered COD waybills", async () => {
+  const selection = await validateNcmSettlementSelection({
+    settlementIds: ["settlement-one", "settlement-two"],
+    startDate: "2026-10-01",
+    endDate: "2026-10-02",
+  }, {
+    deliveryFinancialSettlement: {
+      findMany: async ({ where }) => where.id.in.map((id) => ({
+        id,
+        deliveryOrderId: `delivery-${id}`,
+        settlementState: "COD_RECEIVED",
+      })),
+    },
+    deliveryOrder: {
+      findMany: async ({ where }) => where.id.in.map((id) => ({ id })),
+    },
+  });
+
+  assert.deepEqual(selection.settlementIds, ["settlement-one", "settlement-two"]);
+  assert.equal(selection.settlements.length, 2);
 });
 
 test("NCM settlement candidates include stock-transfer freight as a logistics payable, not COD", async () => {
@@ -644,7 +655,41 @@ test("NCM settlement posts a net receipt once for one waybill", async () => {
   assert.equal(harness.state.options.isolationLevel, "Serializable");
 });
 
-test("NCM settlement confirmation rejects combining separate delivery and exchange waybills", async () => {
+test("NCM settlement posts one remittance batch for multiple delivery waybills", async () => {
+  const harness = makeHarness({ settlements: sampleSettlements() });
+  const result = await confirmWithEvidence({
+    settlementIds: ["set-1", "set-2"],
+    financialAccountId: "treasury-1",
+    actualNetDeposit: "1365.00",
+    reference: "BANK-REF-BULK",
+    notes: "Combined NCM bank remittance",
+    client: harness.client,
+    settlementPoster: async (settlement, { client }) => {
+      assert.ok(client);
+      harness.state.journals.push(settlement);
+      return { id: "bulk-journal" };
+    },
+    carrierFeeAccrualPoster: async () => ({ id: "bulk-fee-journal" }),
+    documentAllocator: async () => ({ unallocatedAmount: "0.00" }),
+    now: new Date("2026-10-27T04:00:00.000Z"),
+  });
+
+  assert.equal(result.netDeposit, "1365.00");
+  assert.equal(result.totalCod, "1500.00");
+  assert.equal(result.totalFee, "135.00");
+  assert.equal(result.settledCount, 2);
+  assert.deepEqual(harness.state.settlements.map(({ settlementState, journalEntryId }) => [
+    settlementState,
+    journalEntryId,
+  ]), [
+    ["SETTLED", "bulk-journal"],
+    ["SETTLED", "bulk-journal"],
+  ]);
+  assert.equal(harness.state.batchCreates[0].items.create.length, 2);
+  assert.equal(harness.state.cashCreates.length, 1);
+});
+
+test("NCM settlement confirmation supports a bulk batch of delivery and exchange COD waybills", async () => {
   const exchangeDate = new Date("2026-10-02T10:00:00Z");
   const harness = makeHarness({
     settlements: [{
@@ -678,7 +723,7 @@ test("NCM settlement confirmation rejects combining separate delivery and exchan
       idempotencyKey: "NCM_COD_SALE:EXCHANGE-exchange-1",
     }],
   });
-  await assert.rejects(() => confirmWithEvidence({
+  const result = await confirmWithEvidence({
     settlementIds: ["set-1", "exchange-cod:exchange-1"],
     financialAccountId: "treasury-1",
     actualNetDeposit: "1100.00",
@@ -689,13 +734,12 @@ test("NCM settlement confirmation rejects combining separate delivery and exchan
     client: harness.client,
     settlementPoster: async () => ({ id: "mixed-journal" }),
     carrierFeeAccrualPoster: async () => ({ id: "mixed-fee-journal" }),
-    documentAllocator: async () => {
-      throw new Error("Document allocation must not run for multiple waybills.");
-    },
-  }), (error) => error.code === "ONE_WAYBILL_PER_SETTLEMENT");
-  assert.equal(harness.state.cashCreates.length, 0);
-  assert.equal(harness.state.batchCreates.length, 0);
-  assert.equal(harness.state.settlements[0].settlementState, "REQUESTED");
+    documentAllocator: async () => ({ unallocatedAmount: "0.00" }),
+  });
+  assert.equal(result.settledCount, 2);
+  assert.equal(result.totalCod, "1200.00");
+  assert.equal(harness.state.batchCreates[0].items.create.length, 2);
+  assert.equal(harness.state.settlements[0].settlementState, "SETTLED");
 });
 
 test("NCM batch refuses to substitute the expected remittance for an actual deposit", async () => {

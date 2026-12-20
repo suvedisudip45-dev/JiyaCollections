@@ -246,9 +246,6 @@ export const validateNcmSettlementSelection = async ({
   endDate,
 } = {}, client = prisma) => {
   const ids = normalizeIds(settlementIds);
-  if (ids.length !== 1) {
-    throw fail("Settle one NCM waybill at a time.", 400, "ONE_WAYBILL_PER_SETTLEMENT");
-  }
   const period = getNcmSettlementPeriod(startDate, endDate);
   const { settlementIds: regularIds, exchangeIds, stockTransferShipmentIds } = splitSettlementIds(ids);
   if (stockTransferShipmentIds.length) {
@@ -1493,9 +1490,6 @@ export const confirmNcmSettlementBatch = async ({
   now = new Date(),
 } = {}) => {
   const ids = normalizeIds(settlementIds);
-  if (ids.length !== 1) {
-    throw fail("Settle one NCM waybill at a time.", 400, "ONE_WAYBILL_PER_SETTLEMENT");
-  }
   const { settlementIds: regularIds, exchangeIds } = splitSettlementIds(ids);
   if (typeof financialAccountId !== "string" || !financialAccountId.trim()) {
     throw fail("Select an active NPR treasury account.", 400, "TREASURY_ACCOUNT_REQUIRED");
