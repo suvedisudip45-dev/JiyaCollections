@@ -232,6 +232,45 @@ test("Admin account creation rejects roles scoped to another portal for the prim
   assert.equal(accountCreates, 0);
 });
 
+test("Admin user management cannot assign the built-in Administrator role", async (t) => {
+  const previousOwnerEmail = process.env.ADMIN_EMAIL;
+  process.env.ADMIN_EMAIL = "owner@example.com";
+  t.after(() => {
+    if (previousOwnerEmail === undefined) delete process.env.ADMIN_EMAIL;
+    else process.env.ADMIN_EMAIL = previousOwnerEmail;
+  });
+
+  let accountCreates = 0;
+  const adminRole = { id: "full-admin-role", code: "ADMIN", permissions: [] };
+  const tx = {
+    role: { findMany: async () => [adminRole] },
+    authAccount: { create: async () => { accountCreates += 1; } },
+  };
+  const client = {
+    authAccount: {
+      findUnique: async () => ({ id: "owner", email: "owner@example.com", role: "ADMIN" }),
+    },
+    $transaction: async (callback) => callback(tx),
+  };
+
+  await assert.rejects(
+    createAdminUser({
+      actorAccountId: "owner",
+      input: {
+        displayName: "New Admin",
+        firstName: "New",
+        lastName: "Admin",
+        email: "new-admin@example.com",
+        contactNumber: "9846000000",
+        password: "Initial@123",
+        roleIds: [adminRole.id],
+      },
+    }, { client }),
+    (error) => error.statusCode === 403 && error.code === "SYSTEM_ROLE_PROTECTED",
+  );
+  assert.equal(accountCreates, 0);
+});
+
 test("only the configured primary Admin can create or modify Admin accounts", async (t) => {
   const previousOwnerEmail = process.env.ADMIN_EMAIL;
   process.env.ADMIN_EMAIL = "owner@example.com";

@@ -259,6 +259,13 @@ const getGrantableAdminRoles = async (client, roleIds, actorAccountId) => {
   if (roles.length !== ids.length) {
     throw createServiceError("One or more selected roles are invalid or inactive.", 400, "INVALID_ROLE");
   }
+  if (roles.some(({ code }) => code === "ADMIN")) {
+    throw createServiceError(
+      "The built-in Administrator role is reserved for the configured primary Admin.",
+      403,
+      "SYSTEM_ROLE_PROTECTED",
+    );
+  }
   const actorPermissions = await resolveAccountPermissions(actorAccountId, {
     client,
     principalRole: "ADMIN",
