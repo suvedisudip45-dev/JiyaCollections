@@ -1657,10 +1657,16 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
         });
       } catch (error) {
         if (error && typeof error === "object") {
+          const generatedInvoiceFields = Prisma.dmmf?.datamodel?.models
+            ?.find((model) => model.name === "SalesInvoice")
+            ?.fields.map((field) => field.name) || [];
           error.accountingDiagnostic = {
             operation: "salesInvoice.upsert",
             model: "SalesInvoice",
             createFields: Object.keys(salesInvoiceCreate),
+            unknownCreateFields: Object.keys(salesInvoiceCreate)
+              .filter((field) => !generatedInvoiceFields.includes(field)),
+            generatedModelFields: generatedInvoiceFields,
             relationConnects: {
               order: Boolean(salesInvoiceCreate.order?.connect?.id),
               fulfillmentAttempt: Boolean(salesInvoiceCreate.fulfillmentAttempt?.connect?.id),
