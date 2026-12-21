@@ -61,6 +61,9 @@ const DirectOrders = () => {
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [receiptModalOpen, setReceiptModalOpen] = useState(false);
   const [activeReceiptOrder, setActiveReceiptOrder] = useState(null);
+  const [deliveryBillOrder, setDeliveryBillOrder] = useState(null);
+  const [deliveryBillMedium, setDeliveryBillMedium] = useState("");
+  const [deliveryPaperBillNumber, setDeliveryPaperBillNumber] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   // Direct Order Form State
@@ -345,21 +348,51 @@ const DirectOrders = () => {
     }
   };
 
-  const handleUpdateOrderStatus = async (orderId, newStatus) => {
+  const handleUpdateOrderStatus = async (orderId, newStatus, additionalFields = {}) => {
     try {
       const res = await axios.patch(
         `${backendUrl}/api/distributor/orders/direct/status`,
-        { orderId, status: newStatus },
+        { orderId, status: newStatus, ...additionalFields },
         { headers: { token } }
       );
       if (res.data.success) {
         toast.success(`Order marked as ${newStatus}!`);
         fetchDirectOrders();
+        return true;
       } else {
         toast.error(res.data.message || "Failed to update order status");
       }
     } catch (err) {
       toast.error(err.response?.data?.message || "Error updating order status");
+    }
+    return false;
+  };
+
+  const handleConfirmSelfDelivery = async () => {
+    if (!deliveryBillOrder || !deliveryBillMedium) {
+      toast.error("Choose a physical bill, electronic e-bill, or no statutory bill.");
+      return;
+    }
+    if (deliveryBillMedium === "PHYSICAL" && !deliveryPaperBillNumber.trim()) {
+      toast.error("Enter the physical bill number from the distributor's active bill range.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const updated = await handleUpdateOrderStatus(deliveryBillOrder.id, "Delivered", {
+        billMedium: deliveryBillMedium,
+        ...(deliveryBillMedium === "PHYSICAL"
+          ? { paperBillNumber: deliveryPaperBillNumber.trim() }
+          : {}),
+      });
+      if (updated) {
+        setDeliveryBillOrder(null);
+        setDeliveryBillMedium("");
+        setDeliveryPaperBillNumber("");
+      }
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -642,7 +675,11 @@ const DirectOrders = () => {
                         </span>
                         {!isWalkIn && o.status !== "Delivered" && (
                           <button
-                            onClick={() => handleUpdateOrderStatus(o.id, "Delivered")}
+                            onClick={() => {
+                              setDeliveryBillOrder(o);
+                              setDeliveryBillMedium("");
+                              setDeliveryPaperBillNumber("");
+                            }}
                             className="block mx-auto mt-1 text-[10px] font-bold text-emerald-600 hover:text-emerald-800 cursor-pointer underline"
                           >
                             Mark Self-Delivered
@@ -1014,6 +1051,92 @@ const DirectOrders = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {deliveryBillOrder && (
+        <div className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Confirm self-delivery</h2>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Record the customer&apos;s bill choice before delivery accounting is posted.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeliveryBillOrder(null)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer p-1"
+                aria-label="Close bill choice"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Customer bill choice
+              </label>
+              <select
+                value={deliveryBillMedium}
+                onChange={(event) => setDeliveryBillMedium(event.target.value)}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-emerald-500"
+              >
+                <option value="">Select a bill choice</option>
+                <option value="PHYSICAL">Physical bill</option>
+                <option value="ELECTRONIC">Electronic e-bill</option>
+                <option value="NONE">No statutory bill</option>
+              </select>
+            </div>
+
+            {deliveryBillMedium === "PHYSICAL" && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Physical bill number
+                </label>
+                <input
+                  type="text"
+                  maxLength={191}
+                  required
+                  value={deliveryPaperBillNumber}
+                  onChange={(event) => setDeliveryPaperBillNumber(event.target.value)}
+                  placeholder="Number from your active bill range"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+            )}
+
+            {deliveryBillMedium === "ELECTRONIC" && (
+              <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">
+                The e-bill will be recorded as pending IRD acknowledgement; this does not confirm that IRD has issued it.
+              </p>
+            )}
+            {deliveryBillMedium === "NONE" && (
+              <p className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                The sale will still be accounted for; no statutory customer bill will be recorded.
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeliveryBillOrder(null)}
+                disabled={submitting}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmSelfDelivery}
+                disabled={submitting || !deliveryBillMedium}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
+              >
+                {submitting ? "Processing..." : "Save choice & mark delivered"}
+              </button>
+            </div>
           </div>
         </div>
       )}

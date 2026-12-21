@@ -1366,7 +1366,7 @@ creation, and distributor-owned assignment are transactional. No
 | `GET /api/distributor/inventory/:inventorySkuId/details` | Distributor | `distributor:inventory_read` | Read an owned SKU's current quantities and paginated ledger movement history. |
 | `GET /api/distributor/orders/direct` | Distributor | `distributor:direct_order_read` | List the active hub's direct orders. |
 | `POST /api/distributor/orders/direct` | Distributor | `distributor:direct_order_create` | Create a direct order, snapshot FIFO inventory cost allocations, and deduct the active hub's unreserved ledger stock transactionally. |
-| `PATCH /api/distributor/orders/direct/status` | Distributor | `distributor:direct_order_status_update` | Update an order owned by the active distributor; delivered sales post allocated COGS and payment confirmations clear customer receivables. |
+| `PATCH /api/distributor/orders/direct/status` | Distributor | `distributor:direct_order_status_update` | Update an order owned by the active distributor; before a direct-order delivery is posted, the endpoint records a required customer bill choice (`billMedium`: `PHYSICAL`, `ELECTRONIC`, or `NONE`; physical bills also require `paperBillNumber`) on the assignment in the same transaction. Electronic e-bills are recorded as pending IRD acknowledgement, not as issued. Delivered sales then post allocated COGS and payment confirmations clear customer receivables. |
 
 ### Marketing cards
 
