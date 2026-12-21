@@ -599,6 +599,9 @@ creates the required parent/expense/liability account rows and the
 `DISTRIBUTOR_PAYABLE` mappings without replacing existing accounts or
 administrator-configured mappings; it does not replace the full chart-of-
 accounts seed.
+The `20261221140000_distributor_hub_sale_receivable_mapping` migration adds the
+`DISTRIBUTOR_HUB_SALE_RECEIVABLE` mapping to account 1190 when it is missing,
+so direct hub-sale accounting does not depend on rerunning the seed.
 Monthly close checklist definitions are stored as versioned
 `AccountingPeriodCloseChecklistTemplate` rows. Each close submission snapshots
 its template version and completed items into `AccountingPeriodCloseEvent`, so

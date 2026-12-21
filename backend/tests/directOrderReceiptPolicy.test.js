@@ -9,6 +9,7 @@ import {
   updateDistributorDirectOrderStatus,
 } from "../controllers/distributorDirectOrderController.js";
 import { adminCreateOrder } from "../controllers/orderController.js";
+import { prisma } from "../config/db.js";
 
 const invoke = async (handler, req) => {
   const result = { statusCode: 200, body: null };
@@ -71,6 +72,43 @@ test("distributor direct-order status rejects payment mutation before database a
   assertReceiptRequired(await invoke(updateDistributorDirectOrderStatus, {
     body: { orderId: "order-1", status: "Delivered", payment: true },
   }));
+});
+
+test("distributor direct-order delivery requires bill choice before changing order status", async () => {
+  const originalTransaction = prisma.$transaction;
+  let orderUpdated = false;
+  prisma.$transaction = async (callback) => callback({
+    order: {
+      findFirst: async () => ({
+        id: "order-1",
+        status: "Dispatched",
+        directOrderType: "PHONE_ORDER",
+      }),
+      update: async () => {
+        orderUpdated = true;
+      },
+    },
+    orderAssignment: {
+      findFirst: async () => ({
+        id: "assignment-1",
+        billMedium: "NOT_SELECTED",
+        paperBillStatus: "NOT_SELECTED",
+      }),
+    },
+  });
+
+  try {
+    const result = await invoke(updateDistributorDirectOrderStatus, {
+      distributorId: "distributor-1",
+      body: { orderId: "order-1", status: "Delivered" },
+    });
+
+    assert.equal(result.statusCode, 400);
+    assert.equal(result.body.code, "BILL_MEDIUM_REQUIRED");
+    assert.equal(orderUpdated, false);
+  } finally {
+    prisma.$transaction = originalTransaction;
+  }
 });
 
 test("Admin direct-order creation rejects a paid declaration before database access", async () => {

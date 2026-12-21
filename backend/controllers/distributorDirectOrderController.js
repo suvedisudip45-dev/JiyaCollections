@@ -92,7 +92,7 @@ const parseJSON = (value, fallback = {}) => {
 const errorResponse = (req, res, error, action, phase = null) => {
   console.error(`${action} error:`, error);
   const phaseErrorDetails = action === "createDistributorDirectOrder" &&
-    phase === "accrue_counter_sale_earning"
+    ["post_accounting", "accrue_counter_sale_earning"].includes(phase)
     ? {
         exceptionClass: error instanceof Error ? error.constructor.name : typeof error,
         exceptionMessage: String(error instanceof Error ? error.message : error).slice(0, 500),
@@ -702,7 +702,7 @@ export const createAdminDistributorHubSale = async (req, res) => {
 
 export const updateDistributorDirectOrderStatus = async (req, res) => {
   try {
-    const { orderId, status, payment } = req.body || {};
+    const { orderId, status, payment, billMedium, paperBillNumber } = req.body || {};
     const receiptDeclarationError = directOrderReceiptRequiredError(payment);
     if (receiptDeclarationError) {
       return res.status(receiptDeclarationError.statusCode).json({
@@ -728,6 +728,32 @@ export const updateDistributorDirectOrderStatus = async (req, res) => {
         where: { id: orderId, distributorId: req.distributorId, orderType: "DIRECT_DISTRIBUTOR" },
       });
       if (!order) throw Object.assign(new Error("Order not found or unauthorized."), { statusCode: 404 });
+      if (normalizedStatus === "Delivered" && order.status !== "Delivered") {
+        const assignment = await tx.orderAssignment.findFirst({
+          where: { orderId: order.id, distributorId: req.distributorId },
+        });
+        if (!assignment) {
+          throw Object.assign(new Error("The direct order has no distributor assignment."), {
+            statusCode: 409,
+            code: "DIRECT_ORDER_ASSIGNMENT_REQUIRED",
+          });
+        }
+        const billChoiceNotRecorded =
+          String(assignment.paperBillStatus || "NOT_SELECTED").toUpperCase() === "NOT_SELECTED";
+        if (billChoiceNotRecorded) {
+          const paperBillChoice = await prepareDistributorDirectSalePaperBillChoice({
+            client: tx,
+            distributorId: req.distributorId,
+            billMedium,
+            billNumber: paperBillNumber,
+            issuedBy: req.auth?.accountId,
+          });
+          await tx.orderAssignment.update({
+            where: { id: assignment.id },
+            data: paperBillChoice,
+          });
+        }
+      }
       const updateData = {};
       if (normalizedStatus) {
         updateData.status = normalizedStatus;
