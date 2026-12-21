@@ -1437,7 +1437,11 @@ export const attachRandomCardToOrder = async ({
   if (!order.marketingCardRequired) throw new Error("This order does not require a marketing card.");
 
   const currentLink = order.marketingCardOrder;
-  const currentCardIsValid = Boolean(currentLink && isMarketingCardAttachable(currentLink.card));
+  const currentCardIsValid = Boolean(
+    currentLink &&
+    currentLink.card?.physicalStatus === "ATTACHED" &&
+    isMarketingCardAttachable(currentLink.card)
+  );
   if (currentCardIsValid && !refreshExisting) return currentLink;
   if (isMarketingCardChangeLocked(order, assignment)) {
     const error = new Error("Marketing cards cannot be changed after delivery handoff has started.");
@@ -1582,26 +1586,30 @@ export const attachRandomCardToOrder = async ({
       : currentLink.card?.campaign?.cardExpiresAt && now > new Date(currentLink.card.campaign.cardExpiresAt)
         ? "CARD_EXPIRED_BEFORE_ORDER_PLACEMENT"
         : "CAMPAIGN_NO_LONGER_ACTIVE";
-    const released = await tx.marketingCard.updateMany({
-      where: { id: currentLink.cardId, physicalStatus: "ATTACHED" },
-      data: {
-        physicalStatus: releaseToAvailable ? "AVAILABLE" : "CANCELLED",
-        reservedAt: null,
-        attachedAt: null,
-      },
-    });
-    if (released.count !== 1) throw new Error("The currently attached card changed during replacement. Please retry.");
+    if (currentLink.card?.physicalStatus === "ATTACHED") {
+      const released = await tx.marketingCard.updateMany({
+        where: { id: currentLink.cardId, physicalStatus: "ATTACHED" },
+        data: {
+          physicalStatus: releaseToAvailable ? "AVAILABLE" : "CANCELLED",
+          reservedAt: null,
+          attachedAt: null,
+        },
+      });
+      if (released.count !== 1) throw new Error("The currently attached card changed during replacement. Please retry.");
+    }
     await tx.marketingCardOrder.delete({ where: { id: currentLink.id } });
-    await addEvent(tx, {
-      cardId: currentLink.cardId,
-      eventType: releaseToAvailable ? "CARD_RELEASED_FOR_ORDER_REFRESH" : "CARD_RELEASED_AFTER_CAMPAIGN_INVALIDATION",
-      actorId: manufacturerId || distributorId,
-      actorRole: manufacturerId ? "MANUFACTURER" : "DISTRIBUTOR",
-      fromStatus: "ATTACHED",
-      toStatus: releaseToAvailable ? "AVAILABLE" : "CANCELLED",
-      referenceId: orderId,
-      metadata: releaseToAvailable ? { reason: "DISTRIBUTOR_REFRESH" } : { reason: invalidationReason },
-    });
+    if (currentLink.card?.physicalStatus === "ATTACHED") {
+      await addEvent(tx, {
+        cardId: currentLink.cardId,
+        eventType: releaseToAvailable ? "CARD_RELEASED_FOR_ORDER_REFRESH" : "CARD_RELEASED_AFTER_CAMPAIGN_INVALIDATION",
+        actorId: manufacturerId || distributorId,
+        actorRole: manufacturerId ? "MANUFACTURER" : "DISTRIBUTOR",
+        fromStatus: "ATTACHED",
+        toStatus: releaseToAvailable ? "AVAILABLE" : "CANCELLED",
+        referenceId: orderId,
+        metadata: releaseToAvailable ? { reason: "DISTRIBUTOR_REFRESH" } : { reason: invalidationReason },
+      });
+    }
   }
 
   const link = await tx.marketingCardOrder.create({
@@ -1623,6 +1631,12 @@ export const attachRandomCardToOrder = async ({
 }, { isolationLevel: "Serializable" });
 
 export const ensureOrderCardAttached = async ({ tx = prisma, orderId, manufacturerId, distributorId }) => {
+  if (tx === prisma) {
+    return prisma.$transaction(
+      (client) => ensureOrderCardAttached({ tx: client, orderId, manufacturerId, distributorId }),
+      { isolationLevel: "Serializable" },
+    );
+  }
   const order = await tx.order.findUnique({
     where: { id: orderId },
     include: { marketingCardOrder: { include: { card: { include: { campaign: true } } } } },
@@ -1636,17 +1650,79 @@ export const ensureOrderCardAttached = async ({ tx = prisma, orderId, manufactur
   }
   const features = await getPlatformFeatures(tx);
   if (!features.marketingCardsEnabled) return null;
-  if (order.marketingCardRequired && !order.marketingCardOrder) {
+  if (!order.marketingCardRequired) return order.marketingCardOrder;
+
+  let cardLink = order.marketingCardOrder;
+  if (
+    cardLink &&
+    cardLink.card?.physicalStatus === "ATTACHED" &&
+    isMarketingCardAttachable(cardLink.card)
+  ) return cardLink;
+
+  if (distributorId) {
+    const availableCards = await tx.marketingCard.findMany({
+      where: {
+        assignedDistributorId: distributorId,
+        physicalStatus: "AVAILABLE",
+        events: {
+          none: {
+            referenceId: orderId,
+            eventType: "CARD_RELEASED_FOR_ORDER_REFRESH",
+          },
+        },
+      },
+      include: { campaign: true },
+    });
+    const hasAttachableCard = availableCards.some((card) => isMarketingCardAttachable(card));
+    if (cardLink && cardLink.card?.physicalStatus !== "ATTACHED") {
+      await tx.marketingCardOrder.delete({ where: { id: cardLink.id } });
+      cardLink = null;
+    }
+    if (!hasAttachableCard) {
+      if (cardLink?.card?.physicalStatus === "ATTACHED") {
+        const invalidationReason = cardLink.card.campaign?.status === "ACTIVE" &&
+          cardLink.card.campaign.endsAt && new Date() > new Date(cardLink.card.campaign.endsAt)
+          ? "CAMPAIGN_ENDED_BEFORE_ORDER_PLACEMENT"
+          : cardLink.card.campaign?.cardExpiresAt && new Date() > new Date(cardLink.card.campaign.cardExpiresAt)
+            ? "CARD_EXPIRED_BEFORE_ORDER_PLACEMENT"
+            : "CAMPAIGN_NO_LONGER_ACTIVE";
+        const released = await tx.marketingCard.updateMany({
+          where: { id: cardLink.cardId, physicalStatus: "ATTACHED" },
+          data: { physicalStatus: "CANCELLED", reservedAt: null, attachedAt: null },
+        });
+        if (released.count !== 1) {
+          throw new Error("The invalid marketing card changed during fulfillment. Refresh and try again.");
+        }
+        await addEvent(tx, {
+          cardId: cardLink.cardId,
+          eventType: "CARD_RELEASED_AFTER_CAMPAIGN_INVALIDATION",
+          actorId: distributorId,
+          actorRole: "DISTRIBUTOR",
+          fromStatus: "ATTACHED",
+          toStatus: "CANCELLED",
+          referenceId: orderId,
+          metadata: { reason: invalidationReason },
+        });
+      }
+      if (cardLink) await tx.marketingCardOrder.delete({ where: { id: cardLink.id } });
+      if (order.marketingCardRequired) {
+        await tx.order.updateMany({
+          where: { id: orderId, marketingCardRequired: true },
+          data: { marketingCardRequired: false },
+        });
+      }
+      return null;
+    }
+  }
+
+  if (!cardLink) {
     const error = new Error("A marketing card must be attached before delivery handoff.");
     error.code = "MARKETING_CARD_REQUIRED";
     throw error;
   }
-  if (order.marketingCardRequired && !isMarketingCardAttachable(order.marketingCardOrder.card)) {
-    const error = new Error("The attached marketing card's campaign has ended or the card has expired. Attach a replacement from an active campaign before continuing.");
-    error.code = "MARKETING_CARD_REATTACH_REQUIRED";
-    throw error;
-  }
-  return order.marketingCardOrder;
+  const error = new Error("The attached marketing card's campaign has ended or the card has expired. Attach a replacement from an active campaign before continuing.");
+  error.code = "MARKETING_CARD_REATTACH_REQUIRED";
+  throw error;
 };
 
 export const getLocationMappingsService = async () => {

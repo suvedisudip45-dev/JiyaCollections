@@ -72,6 +72,7 @@ const OrderDetail = () => {
   const [selfDeliveryReturnReason, setSelfDeliveryReturnReason] = useState("");
   const [storyLetter, setStoryLetter] = useState(null);
   const [marketingCard, setMarketingCard] = useState(null);
+  const [hasAvailableMarketingCard, setHasAvailableMarketingCard] = useState(null);
   const [marketingCardLoading, setMarketingCardLoading] = useState(false);
   const [checklistModalOpen, setChecklistModalOpen] = useState(false);
   const [giftOptions, setGiftOptions] = useState(null);
@@ -228,17 +229,31 @@ const OrderDetail = () => {
   const fetchMarketingCardStatus = useCallback(async () => {
     if (!token || !assignment?.order?.id || !marketingCardsEnabled) {
       setMarketingCard(null);
+      setHasAvailableMarketingCard(false);
       return;
     }
     if (!isDistributor) {
       setMarketingCard(null);
+      setHasAvailableMarketingCard(false);
       return;
     }
     try {
       const res = await axios.get(`${backendUrl}/api/marketing-cards/distributor/cards?status=all`, { headers: { token } });
-      const linked = (res.data.cards || []).find((card) => card.orderLink?.orderId === assignment.order.id);
-      if (!linked || isCampaignCardAttachable(linked)) {
+      const cards = res.data.cards || [];
+      const linked = cards.find((card) => card.orderLink?.orderId === assignment.order.id);
+      const available = cards.some((card) =>
+        card.physicalStatus === "AVAILABLE" && isCampaignCardAttachable(card)
+      );
+      setHasAvailableMarketingCard(available);
+      if (!linked || (
+        linked.physicalStatus === "ATTACHED" && isCampaignCardAttachable(linked)
+      )) {
         setMarketingCard(linked || null);
+        return;
+      }
+
+      if (!available) {
+        setMarketingCard(null);
         return;
       }
 
@@ -253,10 +268,16 @@ const OrderDetail = () => {
         toast.info("The previous campaign card is no longer valid. A card from an active campaign was attached.");
       } catch (error) {
         setMarketingCard(null);
-        toast.warning(error.response?.data?.message || error.message || "The previous campaign card expired. Attach a replacement card before continuing.");
+        if (error.response?.data?.code === "MARKETING_CARD_NOT_ELIGIBLE") {
+          setHasAvailableMarketingCard(false);
+          toast.info("No active marketing card is available at this hub. This order can proceed without one.");
+        } else {
+          toast.warning(error.response?.data?.message || error.message || "Unable to attach a replacement marketing card.");
+        }
       }
     } catch (error) {
       setMarketingCard(null);
+      setHasAvailableMarketingCard(null);
     }
   }, [assignment?.order?.id, backendUrl, isDistributor, marketingCardsEnabled, token]);
 
@@ -309,11 +330,19 @@ const OrderDetail = () => {
       toast.warning("Please verify that the Handwritten Thank-You Letter is enclosed as requested for this tier.");
       return false;
     }
-    if (marketingCardsEnabled && checklist.marketingCard && !checklist.marketingCardId.trim()) {
+    if (
+      marketingCardsEnabled &&
+      checklist.marketingCard &&
+      (!isDistributor || hasAvailableMarketingCard || marketingCard) &&
+      !checklist.marketingCardId.trim()
+    ) {
       toast.warning("Please enter the Marketing Partner Card ID.");
       return false;
     }
-    if (marketingCardsEnabled && assignment?.order?.marketingCardRequired !== false && !marketingCard) {
+    const cardRequiredForThisOrder = marketingCardsEnabled &&
+      assignment?.order?.marketingCardRequired !== false &&
+      (!isDistributor || hasAvailableMarketingCard || Boolean(marketingCard));
+    if (cardRequiredForThisOrder && !marketingCard) {
       toast.warning("Attach a received marketing card before packing this order.");
       return false;
     }
@@ -857,7 +886,7 @@ const OrderDetail = () => {
             This order is in the delivery queue or has been handed to the delivery partner. Its fulfillment details are read-only.
           </div>
         )}
-        {marketingCardsEnabled && order?.marketingCardRequired !== false && (
+        {marketingCardsEnabled && order?.marketingCardRequired !== false && (!isDistributor || hasAvailableMarketingCard || marketingCard) && (
           <div className={`rounded-2xl border px-4 py-4 ${marketingCard ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`}>
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -870,6 +899,12 @@ const OrderDetail = () => {
             </div>
           </div>
         )}
+        {marketingCardsEnabled && isDistributor && order?.marketingCardRequired !== false &&
+          hasAvailableMarketingCard === false && !marketingCard && (
+            <div className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700">
+              No active marketing cards are available at this hub. This order can proceed without a card.
+            </div>
+          )}
         {lettersEnabled && isDistributor && workflowStatus === "quality_check" && (
           <button type="button" onClick={handlePrintPersonalizedLetter} disabled={actionLoading} className="w-full rounded-2xl border border-violet-200 bg-violet-50 px-4 py-4 text-left transition hover:border-violet-300 hover:bg-violet-100 disabled:opacity-50">
             <span className="flex items-center gap-2 text-sm font-black text-violet-900"><Printer className="h-4 w-4" /> Print compulsory customer letter</span>
@@ -1881,6 +1916,7 @@ const OrderDetail = () => {
         giftOptionsError={giftOptionsError}
         onRetryGiftOptions={fetchGiftOptions}
         marketingCard={marketingCard}
+        hasAvailableMarketingCard={hasAvailableMarketingCard}
         marketingCardLoading={marketingCardLoading}
         onAttachMarketingCard={handleAttachMarketingCard}
         currency={currency}

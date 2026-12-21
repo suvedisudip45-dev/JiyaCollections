@@ -21,7 +21,7 @@ const DISTRIBUTOR_REQUIRED_CHECKS = [
   ["packagingMaterialsVerified", "Packaging materials and seal verified"],
 ];
 
-const FulfillmentChecklistModal = ({ isOpen, assignment, checklist, benefits = {}, giftOptions, giftOptionsLoading = false, giftOptionsError = "", onRetryGiftOptions, marketingCard, marketingCardLoading = false, onAttachMarketingCard, allowMarketingCardRefresh = true, currency = "Rs ", onClose, onConfirm, busy = false, isDistributor = false, platformFeatures = { lettersEnabled: true, marketingCardsEnabled: true, loyaltyEnabled: true } }) => {
+const FulfillmentChecklistModal = ({ isOpen, assignment, checklist, benefits = {}, giftOptions, giftOptionsLoading = false, giftOptionsError = "", onRetryGiftOptions, marketingCard, hasAvailableMarketingCard = null, marketingCardLoading = false, onAttachMarketingCard, allowMarketingCardRefresh = true, currency = "Rs ", onClose, onConfirm, busy = false, isDistributor = false, platformFeatures = { lettersEnabled: true, marketingCardsEnabled: true, loyaltyEnabled: true } }) => {
   const [draft, setDraft] = useState(checklist);
   const [error, setError] = useState("");
   const [billMedium, setBillMedium] = useState("");
@@ -30,7 +30,8 @@ const FulfillmentChecklistModal = ({ isOpen, assignment, checklist, benefits = {
     .filter(([key]) => platformFeatures.lettersEnabled || key !== "customerLetterIncluded");
   const marketingCardRequired = isDistributor &&
     platformFeatures.marketingCardsEnabled &&
-    assignment?.order?.marketingCardRequired !== false;
+    assignment?.order?.marketingCardRequired !== false &&
+    (hasAvailableMarketingCard || Boolean(marketingCard));
   const attachedCardCode = marketingCard?.card?.cardCode || marketingCard?.cardCode || "";
   const isMarketingCardAttached = Boolean(marketingCard && attachedCardCode);
   const paperBillSelectionFinalized = Boolean(
@@ -108,7 +109,12 @@ const FulfillmentChecklistModal = ({ isOpen, assignment, checklist, benefits = {
       setError("Enter the physical bill number attached to the parcel.");
       return;
     }
-    if (platformFeatures.marketingCardsEnabled && draft.marketingCard && !String(draft.marketingCardId || "").trim()) {
+    if (
+      platformFeatures.marketingCardsEnabled &&
+      draft.marketingCard &&
+      (!isDistributor || marketingCardRequired) &&
+      !String(draft.marketingCardId || "").trim()
+    ) {
       setError("Enter the marketing partner card ID or uncheck the card item.");
       return;
     }
@@ -259,6 +265,13 @@ const FulfillmentChecklistModal = ({ isOpen, assignment, checklist, benefits = {
                 )}
               </div>
             )}
+            {isDistributor && platformFeatures.marketingCardsEnabled &&
+              assignment?.order?.marketingCardRequired !== false &&
+              hasAvailableMarketingCard === false && !marketingCard && (
+                <p className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-700">
+                  No active marketing card is available at this hub. Continue without a card.
+                </p>
+              )}
           </div>
 
           {(giftOptionsLoading || giftOptionsError || hasGiftOpportunity || giftOptions?.groupGiftAssigned || hasCustomPerk || (platformFeatures.lettersEnabled && benefits.handwrittenCard) || hasAssignedGift) && (

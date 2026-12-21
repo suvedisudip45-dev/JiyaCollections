@@ -29,6 +29,7 @@ const createHarness = (t, replacementCards = [], {
   const releasedCards = [];
   const events = [];
   const cardStatuses = new Map(replacementCards.map((card) => [card.id, "AVAILABLE"]));
+  cardStatuses.set("expired-card", "ATTACHED");
   const order = {
     id: "order-1",
     amount: 1000,
@@ -46,6 +47,8 @@ const createHarness = (t, replacementCards = [], {
     orderId: order.id,
     card: {
       id: "expired-card",
+      physicalStatus: "ATTACHED",
+      assignedDistributorId: "distributor-1",
       campaignId: "expired-campaign",
       campaign: {
         status: "ACTIVE",
@@ -91,6 +94,10 @@ const createHarness = (t, replacementCards = [], {
     },
     order: {
       findUnique: async () => ({ ...order, deliveryOrder, marketingCardOrder: orderLink }),
+      updateMany: async ({ data }) => {
+        Object.assign(order, data);
+        return { count: 1 };
+      },
     },
     orderAssignment: {
       findUnique: async () => assignment,
@@ -124,10 +131,13 @@ const createHarness = (t, replacementCards = [], {
         }));
       },
     },
+    platformFeatureConfig: {
+      findUnique: async () => ({ marketingCardsEnabled: true }),
+    },
   };
 
   stubMethod(t, prisma, "$transaction", async (callback) => callback(tx));
-  return { events, releasedCards, getOrderLink: () => orderLink };
+  return { events, releasedCards, getOrderLink: () => orderLink, getOrder: () => order, tx };
 };
 
 test("campaign cards cannot be attached when inactive or outside their campaign/card dates", () => {
@@ -269,6 +279,7 @@ test("refresh attaches the next serial card and returns the previous card to ava
     orderId: "order-1",
     card: {
       id: "card-001",
+      physicalStatus: "ATTACHED",
       cardCode: "AAMA-NATW-OWN-0001B00001",
       campaignId: campaign.id,
       serialNumber: 1,
@@ -320,7 +331,7 @@ test("repeated refreshes do not recycle a lower-serial card already released fro
     id: "current-link",
     cardId: "card-000",
     orderId: "order-1",
-    card: { id: "card-000", campaignId: campaign.id, serialNumber: 0, campaign },
+    card: { id: "card-000", physicalStatus: "ATTACHED", campaignId: campaign.id, serialNumber: 0, campaign },
   };
   const cards = [1, 2, 3].map((serialNumber) => ({
     id: `card-00${serialNumber}`,
@@ -362,7 +373,7 @@ test("refresh switches to another product-matched campaign when one is available
     id: "current-link",
     cardId: "card-current",
     orderId: "order-1",
-    card: { id: "card-current", campaignId: "campaign-a", campaign: { ...campaign, id: "campaign-a" } },
+    card: { id: "card-current", physicalStatus: "ATTACHED", campaignId: "campaign-a", campaign: { ...campaign, id: "campaign-a" } },
   };
   const cardA = {
     id: "card-a-next",
@@ -402,7 +413,7 @@ test("marketing card refresh is rejected after delivery handoff starts", async (
     id: "current-link",
     cardId: "card-current",
     orderId: "order-1",
-    card: { id: "card-current", campaignId: campaign.id, campaign },
+    card: { id: "card-current", physicalStatus: "ATTACHED", campaignId: campaign.id, campaign },
   };
   createHarness(t, [], {
     currentLink,
@@ -419,30 +430,80 @@ test("marketing card refresh is rejected after delivery handoff starts", async (
   );
 });
 
-test("fulfillment handoff rejects an attached card from an ended campaign", async () => {
-  const tx = {
-    order: {
-      findUnique: async () => ({
-        id: "order-1",
-        marketingCardRequired: true,
-        marketingCardOrder: {
-          card: {
-            campaign: {
-              status: "ACTIVE",
-              endsAt: new Date(Date.now() - 60_000),
-              cardExpiresAt: new Date(Date.now() + 86_400_000),
-            },
-          },
-        },
-      }),
-    },
-    platformFeatureConfig: {
-      findUnique: async () => ({ marketingCardsEnabled: true }),
+test("distributor can proceed without a card when no active card is available", async (t) => {
+  const harness = createHarness(t, [], { currentLink: null });
+
+  const result = await ensureOrderCardAttached({
+    tx: harness.tx,
+    orderId: "order-1",
+    distributorId: "distributor-1",
+  });
+
+  assert.equal(result, null);
+  assert.equal(harness.getOrder().marketingCardRequired, false);
+});
+
+test("fulfillment clears an expired attached card and proceeds when the distributor has no replacement", async (t) => {
+  const harness = createHarness(t, []);
+
+  const result = await ensureOrderCardAttached({
+    tx: harness.tx,
+    orderId: "order-1",
+    distributorId: "distributor-1",
+  });
+
+  assert.equal(result, null);
+  assert.equal(harness.getOrder().marketingCardRequired, false);
+  assert.equal(harness.getOrderLink(), null);
+  assert.ok(harness.releasedCards.some(({ id, data }) =>
+    id === "expired-card" && data.physicalStatus === "CANCELLED"
+  ));
+});
+
+test("fulfillment still requires attaching an available distributor card", async (t) => {
+  const activeCard = {
+    id: "active-card",
+    campaignId: "active-campaign",
+    serialNumber: 1,
+    campaign: {
+      id: "active-campaign",
+      status: "ACTIVE",
+      endsAt: new Date(Date.now() + 86_400_000),
+      cardExpiresAt: new Date(Date.now() + 172_800_000),
     },
   };
+  const harness = createHarness(t, [activeCard], { currentLink: null });
 
   await assert.rejects(
-    ensureOrderCardAttached({ tx, orderId: "order-1", distributorId: "distributor-1" }),
+    ensureOrderCardAttached({
+      tx: harness.tx,
+      orderId: "order-1",
+      distributorId: "distributor-1",
+    }),
+    (error) => error.code === "MARKETING_CARD_REQUIRED"
+  );
+});
+
+test("fulfillment requires replacing an expired attached card when replacement stock exists", async (t) => {
+  const activeCard = {
+    id: "active-card",
+    campaignId: "active-campaign",
+    serialNumber: 1,
+    campaign: {
+      id: "active-campaign",
+      status: "ACTIVE",
+      endsAt: new Date(Date.now() + 86_400_000),
+      cardExpiresAt: new Date(Date.now() + 172_800_000),
+    },
+  };
+  const harness = createHarness(t, [activeCard]);
+
+  await assert.rejects(
+    ensureOrderCardAttached({
+      tx: harness.tx,
+      orderId: "order-1",
+      distributorId: "distributor-1",
+    }),
     (error) => error.code === "MARKETING_CARD_REATTACH_REQUIRED"
   );
 });

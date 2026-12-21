@@ -1387,6 +1387,7 @@ eligible campaign pool is used. Cards within a campaign are attached in ascendin
 serial order. Distributors may refresh an attachment before delivery handoff; the prior valid card returns
 to available inventory for other orders, but the same order cannot cycle back to
 a card previously released by refresh. Card changes are locked once handoff begins.
+When marketing cards are enabled, an available active card must be attached to a distributor order before packing or delivery handoff. If the hub has no active, unexpired available card, the order may proceed without a card; an expired card already linked to the order is cancelled and unlinked.
 
 Admin API prefix: `/api/marketing-cards/admin/*`; key operations include
 `GET/POST /partners`, `PATCH /partners/:partnerId/approve`,
