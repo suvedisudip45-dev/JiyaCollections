@@ -93,11 +93,11 @@ const errorResponse = (req, res, error, action, phase = null, context = {}) => {
   const exception = error instanceof Error ? error : new Error(String(error));
   const validationDetail = exception.name === "PrismaClientValidationError"
     ? exception.message.match(
-      /(?:Unknown argument|Invalid value for argument|Argument `[^`]+` (?:is missing|of type)|Expected .+ provided|Unknown field)[\s\S]*$/i,
-    )?.[0]
-    : null;
+      /(?:Unknown argument\b|Unknown field\b|Invalid value for argument\b|Argument\s+`?[^`\r\n]+?`?\s+(?:is missing|of type|is required)|Expected\b[^\r\n]*\bprovided\b)[^\r\n]*/i,
+    )?.[0]?.slice(0, 400) || ""
+    : "";
   const exceptionMessage = validationDetail
-    ? validationDetail.slice(0, 1200)
+    ? validationDetail
     : exception.name === "PrismaClientValidationError"
       ? "Prisma rejected the query input; validation detail omitted to avoid logging echoed order data."
       : exception.message.slice(0, 500);
@@ -117,6 +117,43 @@ const errorResponse = (req, res, error, action, phase = null, context = {}) => {
     ["cancelled", "Cancelled"],
   ]);
   const requestedOrderId = String(context.orderId || req.body?.orderId || "").trim();
+  const rawAccountingDiagnostic = error?.accountingDiagnostic;
+  const accountingDiagnostic = rawAccountingDiagnostic && typeof rawAccountingDiagnostic === "object"
+    ? {
+      operation: typeof rawAccountingDiagnostic.operation === "string"
+        ? rawAccountingDiagnostic.operation.slice(0, 100)
+        : null,
+      model: typeof rawAccountingDiagnostic.model === "string"
+        ? rawAccountingDiagnostic.model.slice(0, 80)
+        : null,
+      createFields: Array.isArray(rawAccountingDiagnostic.createFields)
+        ? rawAccountingDiagnostic.createFields
+          .filter((field) => typeof field === "string")
+          .slice(0, 40)
+        : [],
+      relationConnects: rawAccountingDiagnostic.relationConnects &&
+        typeof rawAccountingDiagnostic.relationConnects === "object"
+        ? {
+          order: rawAccountingDiagnostic.relationConnects.order === true,
+          fulfillmentAttempt: rawAccountingDiagnostic.relationConnects.fulfillmentAttempt === true,
+        }
+        : null,
+      idempotencyKeyKind: ["ORDER", "FULFILLMENT_ATTEMPT"].includes(
+        rawAccountingDiagnostic.idempotencyKeyKind,
+      )
+        ? rawAccountingDiagnostic.idempotencyKeyKind
+        : null,
+      documentType: typeof rawAccountingDiagnostic.documentType === "string"
+        ? rawAccountingDiagnostic.documentType.slice(0, 60)
+        : null,
+      billMedium: allowedBillMedia.has(String(rawAccountingDiagnostic.billMedium || "").toUpperCase())
+        ? String(rawAccountingDiagnostic.billMedium).toUpperCase()
+        : null,
+      clientVersion: typeof rawAccountingDiagnostic.clientVersion === "string"
+        ? rawAccountingDiagnostic.clientVersion.slice(0, 40)
+        : null,
+    }
+    : null;
   logger.error(`${action} failed`, {
     correlationId: req.correlationId || null,
     distributorId: req.distributorId || null,
@@ -133,6 +170,7 @@ const errorResponse = (req, res, error, action, phase = null, context = {}) => {
     exceptionClass: exception.name,
     exceptionMessage,
     exceptionStack,
+    accountingDiagnostic,
   });
   const statusCode = error?.statusCode || exception.statusCode;
   return res.status(statusCode || 500).json({

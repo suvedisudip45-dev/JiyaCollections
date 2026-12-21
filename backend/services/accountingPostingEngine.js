@@ -1601,57 +1601,78 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
       const attemptDocumentSuffix = fulfillmentAttempt
         ? `-A${fulfillmentAttempt.attemptNumber}`
         : "";
-      const salesInvoice = await tx.salesInvoice.upsert({
-        where: { idempotencyKey: invoiceIdempotencyKey },
-        create: {
-          order: { connect: { id: order.id } },
-          idempotencyKey: invoiceIdempotencyKey,
-          ...(fulfillmentAttempt
-            ? { fulfillmentAttempt: { connect: { id: fulfillmentAttempt.id } } }
-            : {}),
-          documentNumber: `SYS-${order.orderReference || order.id}${attemptDocumentSuffix}`,
-          documentType: expectedDocumentType,
-          issueChannel: internalOnly || effectiveBillMedium === "NONE"
-            ? "INTERNAL"
-            : effectiveBillMedium === "ELECTRONIC"
-              ? "ONLINE"
-              : "PAPER",
-          status: internalOnly
-            ? "INTERNAL_ONLY"
-            : paperBillTypeMismatch
-              ? "PAPER_BILL_TYPE_MISMATCH"
-              : effectiveBillMedium === "PHYSICAL" && paperBillIssued
-                ? "PAPER_ISSUED"
-                : effectiveBillMedium === "ELECTRONIC"
-                  ? "ELECTRONIC_PENDING"
-                  : effectiveBillMedium === "NONE" || effectiveBillMedium === "LEGACY_NO_PHYSICAL"
-                  ? "NO_PHYSICAL_COPY"
-                  : "PENDING_PAPER_DETAILS",
-          billMedium: effectiveBillMedium,
-          invoiceNumber: paperBillIssued ? paperBillAssignment.paperBillNumber : null,
-          issueDate: paperBillIssued ? paperBillAssignment.paperBillIssuedAt : null,
-          taxStatus: sellerTaxTreatment.taxStatus,
-          taxTreatment: sellerTaxTreatment.taxTreatment,
-          vatRate,
-          taxableAmount: productTaxable.plus(deliveryTaxable),
-          vatAmount: totalVat,
-          totalAmount: grossAmount,
-          taxPoint: transactionDate,
-          sellerSnapshot: {
-            legalName: sellerTaxTreatment.legalName,
-            panNumber: sellerTaxTreatment.panNumber,
-            vatNumber: sellerTaxTreatment.vatNumber,
-            address: sellerTaxTreatment.address,
-          },
-          buyerSnapshot: parseSnapshot(order.address),
-          lineSnapshots: parseItemsForAccounting(resolveOrderLineFinancialValues(order)),
-          issuedBy: paperBillIssued ? paperBillAssignment.paperBillIssuedBy : null,
-          providerStatus: effectiveBillMedium === "PHYSICAL" || effectiveBillMedium === "ELECTRONIC"
-            ? "NOT_CONFIGURED"
-            : "NOT_SUBMITTED",
+      const salesInvoiceCreate = {
+        order: { connect: { id: order.id } },
+        idempotencyKey: invoiceIdempotencyKey,
+        ...(fulfillmentAttempt
+          ? { fulfillmentAttempt: { connect: { id: fulfillmentAttempt.id } } }
+          : {}),
+        documentNumber: `SYS-${order.orderReference || order.id}${attemptDocumentSuffix}`,
+        documentType: expectedDocumentType,
+        issueChannel: internalOnly || effectiveBillMedium === "NONE"
+          ? "INTERNAL"
+          : effectiveBillMedium === "ELECTRONIC"
+            ? "ONLINE"
+            : "PAPER",
+        status: internalOnly
+          ? "INTERNAL_ONLY"
+          : paperBillTypeMismatch
+            ? "PAPER_BILL_TYPE_MISMATCH"
+            : effectiveBillMedium === "PHYSICAL" && paperBillIssued
+              ? "PAPER_ISSUED"
+              : effectiveBillMedium === "ELECTRONIC"
+                ? "ELECTRONIC_PENDING"
+                : effectiveBillMedium === "NONE" || effectiveBillMedium === "LEGACY_NO_PHYSICAL"
+                ? "NO_PHYSICAL_COPY"
+                : "PENDING_PAPER_DETAILS",
+        billMedium: effectiveBillMedium,
+        invoiceNumber: paperBillIssued ? paperBillAssignment.paperBillNumber : null,
+        issueDate: paperBillIssued ? paperBillAssignment.paperBillIssuedAt : null,
+        taxStatus: sellerTaxTreatment.taxStatus,
+        taxTreatment: sellerTaxTreatment.taxTreatment,
+        vatRate,
+        taxableAmount: productTaxable.plus(deliveryTaxable),
+        vatAmount: totalVat,
+        totalAmount: grossAmount,
+        taxPoint: transactionDate,
+        sellerSnapshot: {
+          legalName: sellerTaxTreatment.legalName,
+          panNumber: sellerTaxTreatment.panNumber,
+          vatNumber: sellerTaxTreatment.vatNumber,
+          address: sellerTaxTreatment.address,
         },
-        update: {},
-      });
+        buyerSnapshot: parseSnapshot(order.address),
+        lineSnapshots: parseItemsForAccounting(resolveOrderLineFinancialValues(order)),
+        issuedBy: paperBillIssued ? paperBillAssignment.paperBillIssuedBy : null,
+        providerStatus: effectiveBillMedium === "PHYSICAL" || effectiveBillMedium === "ELECTRONIC"
+          ? "NOT_CONFIGURED"
+          : "NOT_SUBMITTED",
+      };
+      let salesInvoice;
+      try {
+        salesInvoice = await tx.salesInvoice.upsert({
+          where: { idempotencyKey: invoiceIdempotencyKey },
+          create: salesInvoiceCreate,
+          update: {},
+        });
+      } catch (error) {
+        if (error && typeof error === "object") {
+          error.accountingDiagnostic = {
+            operation: "salesInvoice.upsert",
+            model: "SalesInvoice",
+            createFields: Object.keys(salesInvoiceCreate),
+            relationConnects: {
+              order: Boolean(salesInvoiceCreate.order?.connect?.id),
+              fulfillmentAttempt: Boolean(salesInvoiceCreate.fulfillmentAttempt?.connect?.id),
+            },
+            idempotencyKeyKind: fulfillmentAttempt ? "FULFILLMENT_ATTEMPT" : "ORDER",
+            documentType: expectedDocumentType,
+            billMedium: effectiveBillMedium,
+            clientVersion: Prisma.prismaVersion?.client || null,
+          };
+        }
+        throw error;
+      }
       if (
         ["VAT_TAX_INVOICE", "PAN_BILL"].includes(salesInvoice.documentType) &&
         ["PHYSICAL", "ELECTRONIC"].includes(salesInvoice.billMedium)

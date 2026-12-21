@@ -1603,6 +1603,53 @@ test("unpaid direct distributor hub sales recognize distributor receivable and c
   assert.equal(journal.totalDebit.toFixed(2), journal.totalCredit.toFixed(2));
 });
 
+test("delivered-sale invoice failures carry safe Prisma operation diagnostics", async () => {
+  const { client } = createComprehensiveHarness();
+  const validationError = new Error("Argument `order` is missing.");
+  validationError.name = "PrismaClientValidationError";
+  client.salesInvoice.upsert = async () => {
+    throw validationError;
+  };
+
+  await assert.rejects(
+    postDeliveredOrderAccounting({
+      id: "ord-distributor-direct-diagnostic",
+      userId: "user-direct-diagnostic",
+      distributorId: "dist-direct-diagnostic",
+      amount: 2260,
+      payment: false,
+      paymentMethod: "CASH",
+      orderType: "DIRECT_DISTRIBUTOR",
+      directOrderType: "HUB_VISIT",
+      items: [{
+        productId: "prod-direct-diagnostic",
+        quantity: 1,
+        legacyCostQuantity: 0,
+        productionCostAllocations: [{
+          quantity: 1,
+          costLayerId: "layer-direct-diagnostic",
+          manufacturerId: "mfg-001",
+          manufacturerPayableRecognizedAtProduction: true,
+          unitCogs: "500.00",
+          unitVatAmount: "0.00",
+          vatInvoiceVerified: false,
+          unitDeliveryCost: "0.00",
+        }],
+      }],
+    }, { client }),
+    (error) => {
+      assert.equal(error, validationError);
+      assert.equal(error.accountingDiagnostic.operation, "salesInvoice.upsert");
+      assert.equal(error.accountingDiagnostic.model, "SalesInvoice");
+      assert.equal(error.accountingDiagnostic.relationConnects.order, true);
+      assert.equal(error.accountingDiagnostic.relationConnects.fulfillmentAttempt, false);
+      assert.ok(error.accountingDiagnostic.createFields.includes("order"));
+      assert.ok(error.accountingDiagnostic.createFields.includes("buyerSnapshot"));
+      return true;
+    },
+  );
+});
+
 test("accepted hub-sale return credits distributor receivable and reverses sales VAT", async () => {
   const { client, state } = createComprehensiveHarness();
   client.order.findUnique = async () => ({
