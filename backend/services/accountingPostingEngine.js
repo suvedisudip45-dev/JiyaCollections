@@ -1604,9 +1604,11 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
       const salesInvoice = await tx.salesInvoice.upsert({
         where: { idempotencyKey: invoiceIdempotencyKey },
         create: {
-          orderId: order.id,
+          order: { connect: { id: order.id } },
           idempotencyKey: invoiceIdempotencyKey,
-          ...(fulfillmentAttempt ? { fulfillmentAttemptId: fulfillmentAttempt.id } : {}),
+          ...(fulfillmentAttempt
+            ? { fulfillmentAttempt: { connect: { id: fulfillmentAttempt.id } } }
+            : {}),
           documentNumber: `SYS-${order.orderReference || order.id}${attemptDocumentSuffix}`,
           documentType: expectedDocumentType,
           issueChannel: internalOnly || effectiveBillMedium === "NONE"
@@ -3217,7 +3219,7 @@ const recordSalesInvoiceExchangeDocuments = async ({
   const replacementInvoice = await client.salesInvoice.upsert({
     where: { idempotencyKey: `SALES_INVOICE_EXCHANGE:${exchangeRequest.id}` },
     create: {
-      orderId: order.id,
+      order: { connect: { id: order.id } },
       idempotencyKey: `SALES_INVOICE_EXCHANGE:${exchangeRequest.id}`,
       documentNumber: `SYS-${String(order.orderReference || order.id).slice(0, 35)}-EX-${documentHash}`,
       invoiceNumber: replacementNumber,
