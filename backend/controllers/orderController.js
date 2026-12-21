@@ -1650,6 +1650,7 @@ const userOrders = async (req, res) => {
             deliveryType: true,
             status: true,
             assignedAt: true,
+            packedAt: true,
             dispatchedAt: true,
             onTheWayAt: true,
             deliveredAt: true,
@@ -1683,6 +1684,13 @@ const userOrders = async (req, res) => {
         ...item,
         items: pricedOrderItems,
         assignedDistributorId: item.distributorId || assignment?.distributorId || null,
+        distributorAssignment: assignment?.distributorId
+          ? {
+            distributorId: assignment.distributorId,
+            status: assignment.status,
+            packedAt: assignment.packedAt,
+          }
+          : null,
         distributorDelivery: !assignment || String(assignment.deliveryType || "").toUpperCase() !== "SELF_DELIVERY"
           ? null
           : {
