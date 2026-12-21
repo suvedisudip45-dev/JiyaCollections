@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Prisma } from "@prisma/client";
 import { getRealtimeFinancialStatements } from "../controllers/accountingController.js";
 import { prisma } from "../config/db.js";
 
@@ -8,6 +9,55 @@ const replaceMethod = (t, target, key, implementation) => {
   target[key] = implementation;
   t.after(() => {
     target[key] = original;
+  });
+};
+
+const mockReportSnapshot = (t) => {
+  replaceMethod(t, prisma, "$transaction", async (callback, options) => {
+    assert.equal(options.isolationLevel, "RepeatableRead");
+    return callback(prisma);
+  });
+};
+
+const mockJournalLineQueries = (t, lines, onDetailQuery = () => {}) => {
+  const matchesDateFilter = (date, filter = {}) =>
+    (!filter.gte || date >= filter.gte) &&
+    (!filter.lte || date <= filter.lte) &&
+    (!filter.lt || date < filter.lt);
+
+  replaceMethod(t, prisma.journalLine, "findMany", async (args) => {
+    const journalFilter = args.where.journalEntry.is;
+    onDetailQuery(args, journalFilter.transactionDate);
+    return lines.filter((line) => matchesDateFilter(
+      line.journalEntry.transactionDate,
+      journalFilter.transactionDate,
+    ));
+  });
+  replaceMethod(t, prisma.journalLine, "groupBy", async (args) => {
+    const journalFilter = args.where.journalEntry.is;
+    const aggregates = new Map();
+    for (const line of lines) {
+      if (!matchesDateFilter(line.journalEntry.transactionDate, journalFilter.transactionDate)) continue;
+      if (
+        journalFilter.sourceType?.in &&
+        !journalFilter.sourceType.in.includes(line.journalEntry.sourceType)
+      ) continue;
+      if (
+        args.where.account?.is?.accountCode &&
+        line.account.accountCode !== args.where.account.is.accountCode
+      ) continue;
+      const current = aggregates.get(line.accountId) || {
+        debit: new Prisma.Decimal(0),
+        credit: new Prisma.Decimal(0),
+      };
+      current.debit = current.debit.plus(String(line.debit ?? 0));
+      current.credit = current.credit.plus(String(line.credit ?? 0));
+      aggregates.set(line.accountId, current);
+    }
+    return [...aggregates].map(([accountId, totals]) => ({
+      accountId,
+      _sum: totals,
+    }));
   });
 };
 
@@ -20,15 +70,10 @@ const runReport = async (t, query, lines = [], reportAccounts = null) => {
   let response;
   let statusCode = 200;
 
+  mockReportSnapshot(t);
   replaceMethod(t, prisma.account, "findMany", async () => accounts);
-  replaceMethod(t, prisma.journalLine, "findMany", async (args) => {
-    journalQuery = args;
-    const filter = args.where.journalEntry.transactionDate;
-    const boundary = filter.lt || filter.lte;
-    return lines.filter((line) => {
-      const date = line.journalEntry.transactionDate;
-      return filter.lt ? date < boundary : date <= boundary;
-    });
+  mockJournalLineQueries(t, lines, (args, transactionDate) => {
+    journalQuery = { ...args, where: { journalEntry: { transactionDate } } };
   });
   replaceMethod(t, prisma.nepaliCalendarYear, "findMany", async () => []);
   replaceMethod(t, prisma.accountingEvent, "groupBy", async () => []);
@@ -101,8 +146,9 @@ test("realtime balance sheet includes distributor COD receivables and distributo
     };
   });
 
+  mockReportSnapshot(t);
   replaceMethod(t, prisma.account, "findMany", async () => accounts);
-  replaceMethod(t, prisma.journalLine, "findMany", async () => lines);
+  mockJournalLineQueries(t, lines);
   replaceMethod(t, prisma.nepaliCalendarYear, "findMany", async () => []);
   replaceMethod(t, prisma.accountingEvent, "groupBy", async () => []);
   replaceMethod(t, prisma.accountingEvent, "findMany", async () => []);
@@ -155,8 +201,9 @@ test("realtime balance sheet includes NCM remittance variance suspense", async (
       journalEntry: { transactionDate, sourceType: "NCM_REMITTANCE" },
     },
   ];
+  mockReportSnapshot(t);
   replaceMethod(t, prisma.account, "findMany", async () => accounts);
-  replaceMethod(t, prisma.journalLine, "findMany", async () => lines);
+  mockJournalLineQueries(t, lines);
   replaceMethod(t, prisma.nepaliCalendarYear, "findMany", async () => []);
   replaceMethod(t, prisma.accountingEvent, "groupBy", async () => []);
   replaceMethod(t, prisma.accountingEvent, "findMany", async () => []);
@@ -275,6 +322,8 @@ test("realtime P&L includes collaboration revenue and both omitted expense accou
   const accounts = [
     { id: "collaboration-revenue", accountCode: "4300", accountType: "REVENUE", normalBalance: "CREDIT" },
     { id: "counter-sale-expense", accountCode: "6450", accountType: "EXPENSE", normalBalance: "DEBIT" },
+    { id: "distributor-commission", accountCode: "6460", accountType: "EXPENSE", normalBalance: "DEBIT" },
+    { id: "distributor-salary", accountCode: "6470", accountType: "EXPENSE", normalBalance: "DEBIT" },
     { id: "depreciation-expense", accountCode: "6600", accountType: "EXPENSE", normalBalance: "DEBIT" },
     { id: "asset-disposal-loss", accountCode: "6800", accountType: "EXPENSE", normalBalance: "DEBIT" },
   ];
@@ -282,6 +331,8 @@ test("realtime P&L includes collaboration revenue and both omitted expense accou
   const entries = [
     { accountCode: "4300", debit: "0", credit: "100.00" },
     { accountCode: "6450", debit: "25.00", credit: "0" },
+    { accountCode: "6460", debit: "10.00", credit: "0" },
+    { accountCode: "6470", debit: "5.00", credit: "0" },
     { accountCode: "6600", debit: "5.00", credit: "0" },
     { accountCode: "6800", debit: "15.00", credit: "0" },
   ];
@@ -296,8 +347,9 @@ test("realtime P&L includes collaboration revenue and both omitted expense accou
     };
   });
 
+  mockReportSnapshot(t);
   replaceMethod(t, prisma.account, "findMany", async () => accounts);
-  replaceMethod(t, prisma.journalLine, "findMany", async () => lines);
+  mockJournalLineQueries(t, lines);
   replaceMethod(t, prisma.nepaliCalendarYear, "findMany", async () => []);
   replaceMethod(t, prisma.accountingEvent, "groupBy", async () => []);
   replaceMethod(t, prisma.accountingEvent, "findMany", async () => []);
@@ -315,11 +367,52 @@ test("realtime P&L includes collaboration revenue and both omitted expense accou
   assert.equal(response.incomeStatement.revenue.collaborationFeeRevenue, "100");
   assert.equal(response.incomeStatement.revenue.netRevenue, "100");
   assert.equal(response.incomeStatement.operatingExpenses.distributorCounterSaleExpense, "25");
-  assert.equal(response.incomeStatement.operatingExpenses.totalOperatingExpenses, "25");
+  assert.equal(response.incomeStatement.operatingExpenses.distributorSalesCommission, "10");
+  assert.equal(response.incomeStatement.operatingExpenses.distributorSalaryExpense, "5");
+  assert.equal(response.incomeStatement.operatingExpenses.totalOperatingExpenses, "40");
   assert.equal(response.incomeStatement.nonOperating.depreciationExpense, "5");
   assert.equal(response.incomeStatement.nonOperating.fixedAssetDisposalLoss, "15");
-  assert.equal(response.incomeStatement.netProfitBeforeTax, "55");
-  assert.equal(response.balanceSheet.equity.currentFiscalYearNetProfit, "55");
+  assert.equal(response.incomeStatement.netProfitBeforeTax, "40");
+  assert.equal(response.balanceSheet.equity.currentFiscalYearNetProfit, "40");
+});
+
+test("realtime P&L includes unclassified valid accounts in profit and reports them explicitly", async (t) => {
+  const accounts = [
+    { id: "cash", accountCode: "1110", accountType: "ASSET", normalBalance: "DEBIT" },
+    { id: "custom-expense", accountCode: "6999", accountName: "Custom expense", accountType: "EXPENSE", normalBalance: "DEBIT" },
+    { id: "custom-revenue", accountCode: "8999", accountName: "Custom revenue", accountType: "REVENUE", normalBalance: "CREDIT" },
+  ];
+  const transactionDate = new Date("2026-10-30T12:00:00.000Z");
+  const entries = [
+    { accountCode: "1110", debit: "8.00", credit: "0" },
+    { accountCode: "6999", debit: "12.00", credit: "0" },
+    { accountCode: "8999", debit: "0", credit: "20.00" },
+  ];
+  const lines = entries.map((entry) => {
+    const account = accounts.find((item) => item.accountCode === entry.accountCode);
+    return {
+      accountId: account.id,
+      account,
+      debit: entry.debit,
+      credit: entry.credit,
+      journalEntry: { transactionDate, sourceType: "TEST_UNCLASSIFIED_P_AND_L" },
+    };
+  });
+  const { response } = await runReport(
+    t,
+    { startDate: "2026-10-30", endDate: "2026-10-30", calendar: "AD" },
+    lines,
+    accounts,
+  );
+
+  assert.equal(response.incomeStatement.netProfitBeforeTax, "8");
+  assert.equal(response.incomeStatement.unclassifiedProfitAndLoss.netImpact, "8");
+  assert.deepEqual(
+    response.incomeStatement.unclassifiedProfitAndLoss.accounts.map((account) => account.accountCode).sort(),
+    ["6999", "8999"],
+  );
+  assert.equal(response.balanceSheet.equity.currentFiscalYearNetProfit, "8");
+  assert.equal(response.balanceSheet.isBalanceSheetBalanced, true);
 });
 
 test("date-only report bounds use Kathmandu local days and exclude next-day midnight", async (t) => {

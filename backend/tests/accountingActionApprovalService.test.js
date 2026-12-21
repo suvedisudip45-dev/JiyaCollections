@@ -381,6 +381,51 @@ test("NCM remittance confirmation is queued with its selected settlements and de
   assert.equal(submitted.approvalRequest.payload.evidenceUrl, "https://example.com/ncm-bank-evidence.jpg");
 });
 
+test("NCM remittance approval requires the actual deposit and bank reference before queueing", async () => {
+  const { client, state } = createApprovalClient();
+  const payload = {
+    settlementIds: ["settlement-1"],
+    financialAccountId: "treasury-1",
+    expectedNetDeposit: "1250.00",
+    reference: "BANK-REF-2026-01",
+    evidenceUrl: "https://example.com/ncm-bank-evidence.jpg",
+    notes: "Carrier remittance for the selected COD orders.",
+    reason: "Reconcile the carrier deposit against the selected NCM COD orders.",
+  };
+
+  await assert.rejects(
+    requestAccountingActionApproval({
+      actionType: "NCM_SETTLEMENT_CONFIRM",
+      requestKey: "ncm-remittance-expected-only",
+      payload,
+      actor: { accountId: "ncm-maker", role: "ADMIN" },
+      client,
+    }),
+    (error) => error.code === "INVALID_NET_DEPOSIT",
+  );
+  await assert.rejects(
+    requestAccountingActionApproval({
+      actionType: "NCM_SETTLEMENT_CONFIRM",
+      requestKey: "ncm-remittance-no-bank-reference",
+      payload: { ...payload, actualNetDeposit: "1250.00", reference: "" },
+      actor: { accountId: "ncm-maker", role: "ADMIN" },
+      client,
+    }),
+    (error) => error.code === "NCM_BANK_REFERENCE_REQUIRED",
+  );
+  await assert.rejects(
+    requestAccountingActionApproval({
+      actionType: "NCM_SETTLEMENT_CONFIRM",
+      requestKey: "ncm-remittance-excess-precision",
+      payload: { ...payload, actualNetDeposit: "1250.001" },
+      actor: { accountId: "ncm-maker", role: "ADMIN" },
+      client,
+    }),
+    (error) => error.code === "INVALID_NET_DEPOSIT",
+  );
+  assert.equal(state.approval, null);
+});
+
 test("NCM remittance approval requires valid HTTPS bank evidence before queueing", async () => {
   const { client, state } = createApprovalClient();
   const payload = {

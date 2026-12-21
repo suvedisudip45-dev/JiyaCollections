@@ -61,6 +61,23 @@ test("Admin distributor hub-sale history includes customer, unit, return, exchan
       payment: true,
       date: saleDate,
       directOrderType: "HUB_VISIT",
+      salesInvoices: [{
+        id: "invoice-1",
+        documentNumber: "DOC-001",
+        invoiceNumber: "VAT-001",
+        documentType: "VAT_TAX_INVOICE",
+        issueChannel: "PAPER",
+        status: "PAPER_ISSUED",
+        taxStatus: "VAT_REGISTERED",
+        billMedium: "PHYSICAL",
+        vatRate: "13.00",
+        taxableAmount: "53.10",
+        vatAmount: "6.90",
+        totalAmount: "60.00",
+        issueDate: new Date("2026-12-01T10:00:00.000Z"),
+        providerStatus: "NOT_SUBMITTED",
+        adjustments: [],
+      }],
       distributorCashEvents: [{ id: "tender-1", eventType: "HUB_SALE_CUSTOMER_TENDER", amount: "60.00", status: "POSTED", occurredAt: new Date("2026-12-01T10:00:00.000Z") }],
       serializedUnitSales: [{
         id: "unit-sale-1",
@@ -79,6 +96,8 @@ test("Admin distributor hub-sale history includes customer, unit, return, exchan
     orderId: "sale-1",
     customerName: "Asha Rai",
     customerPhone: "9800000000",
+    vatRefunded: 6.90,
+    taxCreditNoteNumber: "CN-001",
     items: [{ productId: "product-1", name: "Shirt", size: "M", color: "Blue", quantity: 2, condition: "DAMAGED" }],
     inspectedAt: new Date("2026-12-02T10:00:00.000Z"),
     inventoryAction: "WRITTEN_OFF_DAMAGED",
@@ -133,9 +152,13 @@ test("Admin distributor hub-sale history includes customer, unit, return, exchan
   assert.equal(sale.date, String(saleDate));
   assert.equal(sale.customer.name, "Asha Rai");
   assert.equal(sale.customer.phone, "9800000000");
+  assert.equal(sale.salesInvoices[0].status, "PAPER_ISSUED");
+  assert.equal(sale.salesInvoices[0].invoiceNumber, "VAT-001");
   assert.equal(sale.serializedUnitSales[0].inventoryUnit.unitCode, "UNIT:product-1:unit-1");
   assert.equal(sale.returns[0].defectivePieceCount, 2);
   assert.equal(sale.returns[0].customer.email, "asha@example.test");
+  assert.equal(sale.returns[0].vatRefunded, 6.90);
+  assert.equal(sale.returns[0].taxCreditNoteNumber, "CN-001");
   assert.equal(sale.exchanges[0].defectivePieceCount, 1);
   assert.equal(sale.exchanges[0].replacementItems[0].name, "New Shirt");
 });

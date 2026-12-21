@@ -1947,7 +1947,7 @@ export const applyGiftDeliveryTransition = async (client, orderId, expectedManuf
       .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     if (!giftCost.greaterThan(0)) throw new Error("Gift inventory has no positive acquisition cost to recognize.");
     cogsJournalEntry = await postJournalEntry({
-      transactionDate: new Date(),
+      transactionDate: null,
       sourceType: "GIFT_CUSTOMER_HANDOFF_COGS",
       sourceId: orderId,
       idempotencyKey: `GIFT_CUSTOMER_HANDOFF_COGS:${orderId}`,
@@ -2178,7 +2178,7 @@ export const onOrderReturned = async (
     const giftCost = new Prisma.Decimal(String(distributorInventory.adminGiftPurchaseLine.unitCost))
       .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     cogsReversal = await postJournalEntry({
-      transactionDate: new Date(),
+      transactionDate: null,
       sourceType: "GIFT_RETURN_COGS_REVERSAL",
       sourceId: orderId,
       idempotencyKey: `GIFT_RETURN_COGS_REVERSAL:${orderId}`,

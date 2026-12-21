@@ -62,7 +62,10 @@ const cashEventHistory = (events) => (
       <div className="mt-2 space-y-1.5">
         {events.map((event) => (
           <div key={event.id} className="border-t border-slate-100 pt-1.5 text-[10px] text-slate-600">
-            <p className="font-semibold text-slate-800">{event.eventType?.replaceAll("_", " ")} · {amountText(event.amount)} · {event.status}</p>
+            <p className="font-semibold text-slate-800">
+              {event.eventType?.replaceAll("_", " ")} · {amountText(event.amount)} ·{" "}
+              {event.eventType === "HUB_SALE_CUSTOMER_TENDER" ? "DISTRIBUTOR_REPORTED" : event.status}
+            </p>
             <p>{event.paymentMethod || "Method not recorded"}{event.externalReference ? ` · Ref ${event.externalReference}` : ""} · {dateText(event.occurredAt)}</p>
             {event.expectedAmount != null && <p>Expected {amountText(event.expectedAmount)}</p>}
             {event.notes && <p>{event.notes}</p>}
@@ -72,6 +75,21 @@ const cashEventHistory = (events) => (
     </details>
   ) : null
 );
+const hubSaleTenderSummary = (events = []) => {
+  const tender = events?.find((event) => event.eventType === "HUB_SALE_CUSTOMER_TENDER");
+  return tender
+    ? `${amountText(tender.amount)} reported by distributor (${tender.paymentMethod || "method not recorded"})`
+    : "not recorded";
+};
+const billIssueLabel = (invoice) => {
+  const billType = invoice.documentType === "VAT_TAX_INVOICE" ? "VAT bill" : "PAN bill";
+  if (invoice.status === "PAPER_ISSUED") return `Physical ${billType} issued`;
+  if (invoice.status === "ELECTRONIC_ISSUED") return `Electronic ${billType} issued`;
+  if (invoice.status === "ELECTRONIC_PENDING") return `Electronic ${billType} pending IRD acknowledgement`;
+  if (invoice.status === "NO_PHYSICAL_COPY") return "No statutory bill selected";
+  if (invoice.status === "INTERNAL_ONLY") return "Internal record only";
+  return "Not issued";
+};
 const workflowHistory = (events, ncmStatusHistory = [], ncmAttempts = []) => {
   const hasHistory = events?.length || ncmStatusHistory?.length || ncmAttempts?.length;
   if (!hasHistory) return null;
@@ -1223,7 +1241,7 @@ export const DistributorHubSalesSection = ({ distributorId, token }) => (
           </div>
         </div>
 
-        <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
           <div>
             <p className="font-bold text-slate-800">Customer</p>
             <p className="mt-1 text-slate-700">{sale.customer?.name || "Name not recorded"}</p>
@@ -1233,9 +1251,29 @@ export const DistributorHubSalesSection = ({ distributorId, token }) => (
           </div>
           <div>
             <p className="font-bold text-slate-800">Sale and payment</p>
-            <p className="mt-1 text-slate-600">Payment method {sale.paymentMethod || "—"} · recorded paid {sale.payment ? "Yes" : "No"}</p>
+            <p className="mt-1 text-slate-600">Customer tender: {hubSaleTenderSummary(sale.distributorCashEvents)}</p>
+            <p className="text-slate-600">Company receipt posted: {sale.payment ? "Yes" : "No"}</p>
             {sale.loyaltyDiscount > 0 && <p className="text-slate-600">Loyalty discount {amountText(sale.loyaltyDiscount)}</p>}
             {sale.directNotes && <p className="mt-1 text-slate-600">Notes: {sale.directNotes}</p>}
+          </div>
+          <div>
+            <p className="font-bold text-slate-800">Tax bill</p>
+            {sale.salesInvoices?.[0] ? (
+              <>
+                <p className="mt-1 text-slate-600">{billIssueLabel(sale.salesInvoices[0])}</p>
+                <p className="text-slate-600">Medium {sale.salesInvoices[0].billMedium} · {sale.salesInvoices[0].documentType}</p>
+                <p className="text-slate-600">Bill no. {sale.salesInvoices[0].invoiceNumber || "not assigned"}</p>
+                <p className="text-slate-600">Taxable {amountText(sale.salesInvoices[0].taxableAmount)} · VAT {amountText(sale.salesInvoices[0].vatAmount)}</p>
+                {sale.salesInvoices[0].status === "ELECTRONIC_PENDING" && (
+                  <p className="text-amber-700">IRD status: {sale.salesInvoices[0].providerStatus || "not submitted"}</p>
+                )}
+                {(sale.salesInvoices[0].adjustments || []).map((adjustment) => (
+                  <p key={adjustment.id} className="mt-1 text-slate-600">
+                    Return VAT reversal {amountText(adjustment.vatAmount)} · credit note {adjustment.externalDocumentNumber || adjustment.internalReference || adjustment.status}
+                  </p>
+                ))}
+              </>
+            ) : <p className="mt-1 text-slate-600">Not issued — no invoice record.</p>}
           </div>
           <div>
             <p className="font-bold text-slate-800">Related activity</p>
@@ -1297,6 +1335,9 @@ export const DistributorHubSalesSection = ({ distributorId, token }) => (
               </ul>
               <p className="mt-2 text-[10px] text-slate-600">
                 Route {record.deliveryRoute || "—"} · refund {record.refundMethod || "—"} · inspection {record.inspectionResult || "pending"} · inventory {record.inventoryAction || "—"} · received {dateText(record.distributorReceivedAt || record.manufacturerReceivedAt)} · inspected {dateText(record.inspectedAt)}
+              </p>
+              <p className="mt-1 text-[10px] text-slate-600">
+                VAT reversed {amountText(record.vatRefunded)} · tax credit note {record.taxCreditNoteNumber || "not recorded"}
               </p>
               <p className="mt-1 text-[10px] text-slate-600">
                 NCM original / return waybill {record.originalNcmOrderId || "—"} / {record.ncmReturnOrderId || "—"} · freight {record.ncmDeliveryCharge == null ? "not recorded" : amountText(record.ncmDeliveryCharge)}
@@ -2031,7 +2072,9 @@ const DistributorCodRemittances = ({ distributorId, token }) => {
               <div key={batch.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-100 p-3">
                 <div>
                   <p className="text-xs font-bold text-slate-900">{amountText(batch.amount)} · {batch.reference || "No reference"}</p>
-                  <p className="mt-1 text-[10px] text-slate-500">{dateText(batch.receivedAt)} · {batch.status}</p>
+                  <p className="mt-1 text-[10px] text-slate-500">
+                    {dateText(batch.receivedAt)} · {batch.status} · {batch.settlementScope === "ONLINE_COD" ? "online COD only" : "all receivables"}
+                  </p>
                   {batch.evidenceUrl && <a className="mt-1 inline-block text-[10px] font-semibold text-blue-700 underline" href={batch.evidenceUrl} target="_blank" rel="noreferrer">View transfer evidence</a>}
                   {batch.reviewNotes && <p className="mt-1 text-[10px] text-rose-700">Admin note: {batch.reviewNotes}</p>}
                 </div>

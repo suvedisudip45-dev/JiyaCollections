@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import {
   ensureFiscalYearAndPeriod,
@@ -16,7 +17,6 @@ import {
   validateNcmDeliveryAccountingBackfill,
 } from "../services/accountingOutboxService.js";
 import { buildPartySubledgerReconciliation } from "../services/partySubledgerReconciliationService.js";
-import { isLegacyPerOrderDeliveryExpenseEntry } from "../services/accountingRecognitionPolicy.js";
 import { buildDirectCashFlowStatement } from "../services/accountingCashFlowService.js";
 import {
   BALANCE_REPORT_JOURNAL_STATUSES,
@@ -61,6 +61,26 @@ import {
   reviewAccountingActionApproval,
 } from "../services/accountingActionApprovalService.js";
 import { getOpenPartyObligations } from "../services/partyObligationAdjustmentService.js";
+
+const getProfitAndLossNetImpact = (account, balance) => {
+  if (account.accountType === "REVENUE") {
+    return account.normalBalance === "CREDIT" ? balance : subtractDecimals("0", balance);
+  }
+  if (account.accountType === "EXPENSE") {
+    return account.normalBalance === "DEBIT" ? subtractDecimals("0", balance) : balance;
+  }
+  return accountingDecimal("0");
+};
+
+const getGroupedAccountBalance = (account, totals, excludedTotals) => {
+  const total = totals.get(account.id);
+  const excluded = excludedTotals.get(account.id);
+  const debit = subtractDecimals(total?.debit ?? "0", excluded?.debit ?? "0");
+  const credit = subtractDecimals(total?.credit ?? "0", excluded?.credit ?? "0");
+  return account.normalBalance === "DEBIT"
+    ? subtractDecimals(debit, credit)
+    : subtractDecimals(credit, debit);
+};
 
 const getAccountingAdminActor = (req) => ({
   accountId: req.auth?.accountId || req.auth?.userId || null,
@@ -414,18 +434,40 @@ export const reviewAccountingActionApprovalController = async (req, res) => {
 // 3. GENERAL LEDGER REPORT / STATEMENT
 // ==========================================
 
+const parseGeneralLedgerPagination = (query) => {
+  const requested = query.page !== undefined || query.limit !== undefined;
+  if (!requested) return null;
+
+  const parseInteger = (value, fallback) => {
+    if (value === undefined) return fallback;
+    if (!/^[1-9]\d*$/.test(String(value))) return null;
+    const parsed = Number(value);
+    return Number.isSafeInteger(parsed) ? parsed : null;
+  };
+  const page = parseInteger(query.page, 1);
+  const limit = parseInteger(query.limit, 50);
+  if (!page || !limit || limit > 50 || !Number.isSafeInteger((page - 1) * limit)) {
+    return { error: "General Ledger page must be a positive safe integer and limit must be between 1 and 50." };
+  }
+  return { page, limit, skip: (page - 1) * limit };
+};
+
+const getLedgerMovement = (debit, credit, normalBalance) =>
+  normalBalance === "DEBIT"
+    ? subtractDecimals(debit ?? "0", credit ?? "0")
+    : subtractDecimals(credit ?? "0", debit ?? "0");
+
 export const getGeneralLedgerReport = async (req, res) => {
   try {
     const accountId = req.params.accountId || req.query.accountId;
     const { startDate, endDate } = req.query;
+    const pagination = parseGeneralLedgerPagination(req.query);
 
     if (!accountId) {
       return res.json({ success: false, message: "Please select an account for the General Ledger statement." });
     }
-
-    const account = await prisma.account.findUnique({ where: { id: accountId } });
-    if (!account) {
-      return res.json({ success: false, message: "Selected account not found." });
+    if (pagination?.error) {
+      return res.status(400).json({ success: false, code: "INVALID_LEDGER_PAGINATION", message: pagination.error });
     }
 
     const calendar = String(req.query.calendar || "AD").trim().toUpperCase();
@@ -438,76 +480,208 @@ export const getGeneralLedgerReport = async (req, res) => {
       : { lte: end };
 
     // 1. Calculate Opening Balance prior to startDate
-    const priorLines = await prisma.journalLine.findMany({
-      where: {
+    const ledgerAsOf = new Date();
+    const ledger = await prisma.$transaction(async (tx) => {
+      const reportAccount = await tx.account.findUnique({ where: { id: accountId } });
+      if (!reportAccount || !pagination) {
+        const [prior, period] = await Promise.all([
+          tx.journalLine.aggregate({
+            where: {
+              accountId,
+              journalEntry: {
+                status: { in: BALANCE_REPORT_JOURNAL_STATUSES },
+                transactionDate: { lt: start },
+              },
+            },
+            _sum: { debit: true, credit: true },
+          }),
+          tx.journalLine.findMany({
+            where: {
+              accountId,
+              journalEntry: {
+                status: { in: BALANCE_REPORT_JOURNAL_STATUSES },
+                transactionDate: { gte: start, ...endFilter },
+              },
+            },
+            include: {
+              journalEntry: {
+                select: {
+                  id: true,
+                  journalNumber: true,
+                  transactionDate: true,
+                  sourceType: true,
+                  referenceNumber: true,
+                  description: true,
+                },
+              },
+            },
+            orderBy: [
+              { journalEntry: { transactionDate: "asc" } },
+              { id: "asc" },
+            ],
+          }),
+        ]);
+        return {
+          account: reportAccount,
+          priorTotals: {
+            debit: prior._sum.debit ?? "0",
+            credit: prior._sum.credit ?? "0",
+          },
+          periodLines: period,
+        };
+      }
+
+      const priorWhere = {
         accountId,
         journalEntry: {
           status: { in: BALANCE_REPORT_JOURNAL_STATUSES },
           transactionDate: { lt: start },
         },
-      },
-      select: { debit: true, credit: true },
-    });
-
-    let openingBalance = accountingDecimal("0");
-    for (const l of priorLines) {
-      if (account.normalBalance === "DEBIT") {
-        openingBalance = addDecimals(
-          openingBalance,
-          subtractDecimals(l.debit ?? "0", l.credit ?? "0"),
-        );
-      } else {
-        openingBalance = addDecimals(
-          openingBalance,
-          subtractDecimals(l.credit ?? "0", l.debit ?? "0"),
-        );
-      }
-    }
-
-    // 2. Fetch Period Journal Lines
-    const periodLines = await prisma.journalLine.findMany({
-      where: {
+      };
+      const periodWhere = {
         accountId,
         journalEntry: {
           status: { in: BALANCE_REPORT_JOURNAL_STATUSES },
           transactionDate: { gte: start, ...endFilter },
         },
-      },
-      include: {
-        journalEntry: {
-          select: {
-            id: true,
-            journalNumber: true,
-            transactionDate: true,
-            sourceType: true,
-            referenceNumber: true,
-            description: true,
-          },
-        },
-      },
-      orderBy: {
-        journalEntry: {
-          transactionDate: "asc",
-        },
-      },
-    });
+      };
+      const [priorTotals, periodTotals, total] = await Promise.all([
+        tx.journalLine.aggregate({
+          where: priorWhere,
+          _sum: { debit: true, credit: true },
+        }),
+        tx.journalLine.aggregate({
+          where: periodWhere,
+          _sum: { debit: true, credit: true },
+        }),
+        tx.journalLine.count({ where: periodWhere }),
+      ]);
 
-    // 3. Calculate Running Balances
-    let runningBalance = openingBalance;
-    let totalPeriodDebit = accountingDecimal("0");
-    let totalPeriodCredit = accountingDecimal("0");
+      let priorPageTotals = { debit: "0", credit: "0" };
+      let pageLines = [];
+      if (pagination.skip < total) {
+        const ordered = [
+          { journalEntry: { transactionDate: "asc" } },
+          { id: "asc" },
+        ];
+        const [lines, boundaryRows] = await Promise.all([
+          tx.journalLine.findMany({
+            where: periodWhere,
+            include: {
+              journalEntry: {
+                select: {
+                  id: true,
+                  journalNumber: true,
+                  transactionDate: true,
+                  sourceType: true,
+                  referenceNumber: true,
+                  description: true,
+                },
+              },
+            },
+            orderBy: ordered,
+            skip: pagination.skip,
+            take: pagination.limit,
+          }),
+          pagination.skip > 0
+            ? tx.journalLine.findMany({
+                where: periodWhere,
+                select: { id: true, journalEntry: { select: { transactionDate: true } } },
+                orderBy: ordered,
+                skip: pagination.skip - 1,
+                take: 1,
+              })
+            : Promise.resolve([]),
+        ]);
+        pageLines = lines;
+
+        if (pagination.skip > 0) {
+          const boundary = boundaryRows[0];
+          if (!boundary?.id || !boundary.journalEntry?.transactionDate) {
+            throw new Error("Could not establish the General Ledger page opening balance.");
+          }
+          const beforePageWhere = {
+            accountId,
+            journalEntry: {
+              is: {
+                status: { in: BALANCE_REPORT_JOURNAL_STATUSES },
+                transactionDate: { gte: start, ...endFilter },
+              },
+            },
+            OR: [
+              { journalEntry: { is: { transactionDate: { lt: boundary.journalEntry.transactionDate } } } },
+              {
+                journalEntry: { is: { transactionDate: boundary.journalEntry.transactionDate } },
+                id: { lt: boundary.id },
+              },
+            ],
+          };
+          const prefixTotals = await tx.journalLine.aggregate({
+            where: beforePageWhere,
+            _sum: { debit: true, credit: true },
+          });
+          priorPageTotals = {
+            debit: prefixTotals._sum.debit ?? "0",
+            credit: prefixTotals._sum.credit ?? "0",
+          };
+        }
+      } else {
+        priorPageTotals = {
+          debit: periodTotals._sum.debit ?? "0",
+          credit: periodTotals._sum.credit ?? "0",
+        };
+      }
+
+      return {
+        account: reportAccount,
+        priorTotals: {
+          debit: priorTotals._sum.debit ?? "0",
+          credit: priorTotals._sum.credit ?? "0",
+        },
+        periodTotals: {
+          debit: periodTotals._sum.debit ?? "0",
+          credit: periodTotals._sum.credit ?? "0",
+        },
+        priorPageTotals,
+        periodLines: pageLines,
+        total,
+      };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    const { account, periodLines } = ledger;
+    if (!account) {
+      return res.json({ success: false, message: "Selected account not found." });
+    }
+
+    const openingBalance = getLedgerMovement(
+      ledger.priorTotals.debit,
+      ledger.priorTotals.credit,
+      account.normalBalance,
+    );
+
+    const totalPeriodDebit = pagination
+      ? accountingDecimal(ledger.periodTotals.debit)
+      : accountingDecimal("0");
+    const totalPeriodCredit = pagination
+      ? accountingDecimal(ledger.periodTotals.credit)
+      : accountingDecimal("0");
+    let runningBalance = pagination
+      ? addDecimals(
+          openingBalance,
+          getLedgerMovement(ledger.priorPageTotals.debit, ledger.priorPageTotals.credit, account.normalBalance),
+        )
+      : openingBalance;
+    let computedPeriodDebit = accountingDecimal("0");
+    let computedPeriodCredit = accountingDecimal("0");
 
     const statementLines = periodLines.map((l) => {
       const debit = accountingDecimal(l.debit ?? "0");
       const credit = accountingDecimal(l.credit ?? "0");
-      totalPeriodDebit = addDecimals(totalPeriodDebit, debit);
-      totalPeriodCredit = addDecimals(totalPeriodCredit, credit);
-
-      if (account.normalBalance === "DEBIT") {
-        runningBalance = addDecimals(runningBalance, subtractDecimals(debit, credit));
-      } else {
-        runningBalance = addDecimals(runningBalance, subtractDecimals(credit, debit));
+      if (!pagination) {
+        computedPeriodDebit = addDecimals(computedPeriodDebit, debit);
+        computedPeriodCredit = addDecimals(computedPeriodCredit, credit);
       }
+
+      runningBalance = addDecimals(runningBalance, getLedgerMovement(debit, credit, account.normalBalance));
 
       return {
         id: l.id,
@@ -525,21 +699,38 @@ export const getGeneralLedgerReport = async (req, res) => {
       };
     });
 
-    const closingBalance = runningBalance;
+    const periodDebit = pagination ? totalPeriodDebit : computedPeriodDebit;
+    const periodCredit = pagination ? totalPeriodCredit : computedPeriodCredit;
+    const closingBalance = addDecimals(
+      openingBalance,
+      getLedgerMovement(periodDebit, periodCredit, account.normalBalance),
+    );
+    const paginationMetadata = pagination
+      ? {
+          page: pagination.page,
+          limit: pagination.limit,
+          total: ledger.total,
+          totalPages: Math.ceil(ledger.total / pagination.limit),
+          hasNextPage: pagination.page < Math.ceil(ledger.total / pagination.limit),
+          hasPreviousPage: pagination.page > 1 && ledger.total > 0,
+        }
+      : undefined;
 
     res.json({
       success: true,
       account,
       dateRange: { start, end },
+      ledgerAsOf,
       reportBasis: buildPostedLedgerReportBasis({ start, end }),
       metrics: {
         openingBalance: openingBalance.toString(),
-        totalPeriodDebit: totalPeriodDebit.toString(),
-        totalPeriodCredit: totalPeriodCredit.toString(),
+        totalPeriodDebit: periodDebit.toString(),
+        totalPeriodCredit: periodCredit.toString(),
         closingBalance: closingBalance.toString(),
-        linesCount: statementLines.length,
+        linesCount: pagination ? ledger.total : statementLines.length,
       },
       statementLines,
+      ...(paginationMetadata ? { pagination: paginationMetadata } : {}),
       accountingPostingStatus: await getDeliveryAccountingOutboxStatus(),
     });
   } catch (error) {
@@ -566,9 +757,39 @@ export const getTrialBalanceReport = async (req, res) => {
       ? { lt: new Date(end.getTime() + 1) }
       : { lte: end };
 
-    const accounts = await prisma.account.findMany({
-      orderBy: { accountCode: "asc" },
-    });
+    const ledgerAsOf = new Date();
+    const { accounts, priorTotals, periodTotals } = await prisma.$transaction(async (tx) => {
+      const [reportAccounts, prior, period] = await Promise.all([
+        tx.account.findMany({ orderBy: { accountCode: "asc" } }),
+        tx.journalLine.groupBy({
+          by: ["accountId"],
+          where: {
+            journalEntry: {
+              is: {
+                status: { in: BALANCE_REPORT_JOURNAL_STATUSES },
+                transactionDate: { lt: start },
+              },
+            },
+          },
+          _sum: { debit: true, credit: true },
+        }),
+        tx.journalLine.groupBy({
+          by: ["accountId"],
+          where: {
+            journalEntry: {
+              is: {
+                status: { in: BALANCE_REPORT_JOURNAL_STATUSES },
+                transactionDate: { gte: start, ...endFilter },
+              },
+            },
+          },
+          _sum: { debit: true, credit: true },
+        }),
+      ]);
+      return { accounts: reportAccounts, priorTotals: prior, periodTotals: period };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    const priorTotalsByAccountId = new Map(priorTotals.map((row) => [row.accountId, row._sum]));
+    const periodTotalsByAccountId = new Map(periodTotals.map((row) => [row.accountId, row._sum]));
 
     let totalOpeningDebit = accountingDecimal("0");
     let totalOpeningCredit = accountingDecimal("0");
@@ -581,23 +802,9 @@ export const getTrialBalanceReport = async (req, res) => {
 
     for (const acc of accounts) {
       // Prior transactions for opening balance
-      const priorLines = await prisma.journalLine.findMany({
-        where: {
-          accountId: acc.id,
-          journalEntry: {
-            status: { in: BALANCE_REPORT_JOURNAL_STATUSES },
-            transactionDate: { lt: start },
-          },
-        },
-        select: { debit: true, credit: true },
-      });
-
-      let priorDr = accountingDecimal("0");
-      let priorCr = accountingDecimal("0");
-      for (const l of priorLines) {
-        priorDr = addDecimals(priorDr, l.debit ?? "0");
-        priorCr = addDecimals(priorCr, l.credit ?? "0");
-      }
+      const priorTotal = priorTotalsByAccountId.get(acc.id);
+      const priorDr = accountingDecimal(priorTotal?.debit ?? "0");
+      const priorCr = accountingDecimal(priorTotal?.credit ?? "0");
 
       let openingDr = accountingDecimal("0");
       let openingCr = accountingDecimal("0");
@@ -612,23 +819,9 @@ export const getTrialBalanceReport = async (req, res) => {
       }
 
       // Period transactions
-      const periodLines = await prisma.journalLine.findMany({
-        where: {
-          accountId: acc.id,
-          journalEntry: {
-            status: { in: BALANCE_REPORT_JOURNAL_STATUSES },
-            transactionDate: { gte: start, ...endFilter },
-          },
-        },
-        select: { debit: true, credit: true },
-      });
-
-      let periodDr = accountingDecimal("0");
-      let periodCr = accountingDecimal("0");
-      for (const l of periodLines) {
-        periodDr = addDecimals(periodDr, l.debit ?? "0");
-        periodCr = addDecimals(periodCr, l.credit ?? "0");
-      }
+      const periodTotal = periodTotalsByAccountId.get(acc.id);
+      const periodDr = accountingDecimal(periodTotal?.debit ?? "0");
+      const periodCr = accountingDecimal(periodTotal?.credit ?? "0");
 
       // Closing balance
       const totalAccDr = addDecimals(priorDr, periodDr);
@@ -680,6 +873,7 @@ export const getTrialBalanceReport = async (req, res) => {
     res.json({
       success: true,
       dateRange: { start, end },
+      ledgerAsOf,
       reportBasis: buildPostedLedgerReportBasis({ start, end }),
       totals: {
         totalOpeningDebit: totalOpeningDebit.toString(),
@@ -724,24 +918,83 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       ? { lt: endExclusive }
       : { lte: end };
 
-    const [allAccounts, journalLines] = await Promise.all([
-      prisma.account.findMany(),
-      prisma.journalLine.findMany({
-        where: {
-          journalEntry: {
-            status: { in: BALANCE_REPORT_JOURNAL_STATUSES },
-            transactionDate: transactionDateFilter,
-          },
-        },
-        include: {
-          journalEntry: { select: { id: true, transactionDate: true, sourceType: true } },
-          account: true,
-        },
-      }),
-    ]);
     const balanceSheetFiscalYearStart = (await getConfiguredNepaliFiscalPeriod(end)).fiscalYearStart;
+    const ledgerAsOf = new Date();
+    const {
+      allAccounts,
+      cumulativeTotals,
+      periodTotals,
+      fiscalYearTotals,
+      legacyCumulativeTotals,
+      legacyPeriodTotals,
+      legacyFiscalYearTotals,
+      cashFlowJournalLines,
+    } = await prisma.$transaction(async (tx) => {
+      const makeAccountTotalsQuery = (dateFilter, legacyOnly = false) => tx.journalLine.groupBy({
+        by: ["accountId"],
+        where: {
+          ...(legacyOnly ? {
+            account: { is: { accountCode: "6430" } },
+            journalEntry: {
+              is: {
+                status: { in: BALANCE_REPORT_JOURNAL_STATUSES },
+                transactionDate: dateFilter,
+                sourceType: { in: ["DELIVERY_SALE", "DELIVERY_RETURN"] },
+              },
+            },
+          } : {
+            journalEntry: {
+              is: {
+                status: { in: BALANCE_REPORT_JOURNAL_STATUSES },
+                transactionDate: dateFilter,
+              },
+            },
+          }),
+        },
+        _sum: { debit: true, credit: true },
+      });
+      const [accounts, cumulative, period, fiscalYear, legacyCumulative, legacyPeriod, legacyFiscalYear, cashLines] =
+        await Promise.all([
+          tx.account.findMany(),
+          makeAccountTotalsQuery(transactionDateFilter),
+          makeAccountTotalsQuery({ gte: start, ...transactionDateFilter }),
+          makeAccountTotalsQuery({ gte: balanceSheetFiscalYearStart, ...transactionDateFilter }),
+          makeAccountTotalsQuery(transactionDateFilter, true),
+          makeAccountTotalsQuery({ gte: start, ...transactionDateFilter }, true),
+          makeAccountTotalsQuery({ gte: balanceSheetFiscalYearStart, ...transactionDateFilter }, true),
+          tx.journalLine.findMany({
+            where: {
+              journalEntry: {
+                is: {
+                  status: { in: BALANCE_REPORT_JOURNAL_STATUSES },
+                  transactionDate: transactionDateFilter,
+                  lines: {
+                    some: {
+                      account: { is: { accountCode: { in: ["1110", "1120", "1180"] } } },
+                    },
+                  },
+                },
+              },
+            },
+            include: {
+              journalEntry: { select: { id: true, transactionDate: true, sourceType: true } },
+              account: true,
+            },
+          }),
+        ]);
+      return {
+        allAccounts: accounts,
+        cumulativeTotals: cumulative,
+        periodTotals: period,
+        fiscalYearTotals: fiscalYear,
+        legacyCumulativeTotals: legacyCumulative,
+        legacyPeriodTotals: legacyPeriod,
+        legacyFiscalYearTotals: legacyFiscalYear,
+        cashFlowJournalLines: cashLines,
+      };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     const cashFlowStatement = buildDirectCashFlowStatement({
-      journalLines,
+      journalLines: cashFlowJournalLines,
       startDate: start,
       endDate: end,
     });
@@ -751,42 +1004,29 @@ export const getRealtimeFinancialStatements = async (req, res) => {
     const accountCumulativeMap = {};
     const accountFiscalYearMap = {};
     const zero = () => accountingDecimal("0");
+    const periodTotalsByAccountId = new Map(periodTotals.map((row) => [row.accountId, row._sum]));
+    const cumulativeTotalsByAccountId = new Map(cumulativeTotals.map((row) => [row.accountId, row._sum]));
+    const fiscalYearTotalsByAccountId = new Map(fiscalYearTotals.map((row) => [row.accountId, row._sum]));
+    const legacyPeriodTotalsByAccountId = new Map(legacyPeriodTotals.map((row) => [row.accountId, row._sum]));
+    const legacyCumulativeTotalsByAccountId = new Map(legacyCumulativeTotals.map((row) => [row.accountId, row._sum]));
+    const legacyFiscalYearTotalsByAccountId = new Map(legacyFiscalYearTotals.map((row) => [row.accountId, row._sum]));
 
     allAccounts.forEach((a) => {
-      accountPeriodMap[a.id] = zero();
-      accountCumulativeMap[a.id] = zero();
-      accountFiscalYearMap[a.id] = zero();
-    });
-
-    journalLines.forEach((l) => {
-      if (isLegacyPerOrderDeliveryExpenseEntry({
-        accountCode: l.account.accountCode,
-        sourceType: l.journalEntry.sourceType,
-      })) return;
-      const isPeriod = new Date(l.journalEntry.transactionDate) >= start;
-      const dr = accountingDecimal(l.debit ?? "0");
-      const cr = accountingDecimal(l.credit ?? "0");
-      const normal = l.account.normalBalance;
-      const net = normal === "DEBIT"
-        ? subtractDecimals(dr, cr)
-        : subtractDecimals(cr, dr);
-
-      accountCumulativeMap[l.accountId] = addDecimals(
-        accountCumulativeMap[l.accountId] || zero(),
-        net,
+      accountPeriodMap[a.id] = getGroupedAccountBalance(
+        a,
+        periodTotalsByAccountId,
+        legacyPeriodTotalsByAccountId,
       );
-      if (isPeriod) {
-        accountPeriodMap[l.accountId] = addDecimals(
-          accountPeriodMap[l.accountId] || zero(),
-          net,
-        );
-      }
-      if (new Date(l.journalEntry.transactionDate) >= balanceSheetFiscalYearStart) {
-        accountFiscalYearMap[l.accountId] = addDecimals(
-          accountFiscalYearMap[l.accountId] || zero(),
-          net,
-        );
-      }
+      accountCumulativeMap[a.id] = getGroupedAccountBalance(
+        a,
+        cumulativeTotalsByAccountId,
+        legacyCumulativeTotalsByAccountId,
+      );
+      accountFiscalYearMap[a.id] = getGroupedAccountBalance(
+        a,
+        fiscalYearTotalsByAccountId,
+        legacyFiscalYearTotalsByAccountId,
+      );
     });
 
     // 1. PROFIT & LOSS BREAKDOWN
@@ -810,6 +1050,8 @@ export const getRealtimeFinancialStatements = async (req, res) => {
     let deliveryExpense = zero();
     let ncmTransferExpense = zero();
     let distributorCounterSaleExpense = zero();
+    let distributorSalesCommission = zero();
+    let distributorSalaryExpense = zero();
     let softwareTools = zero();
     let depreciationExpense = zero();
     let fixedAssetDisposalLoss = zero();
@@ -841,6 +1083,8 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       else if (code === "6430") deliveryExpense = addDecimals(deliveryExpense, periodBal);
       else if (code === "6440") ncmTransferExpense = addDecimals(ncmTransferExpense, periodBal);
       else if (code === "6450") distributorCounterSaleExpense = addDecimals(distributorCounterSaleExpense, periodBal);
+      else if (code === "6460") distributorSalesCommission = addDecimals(distributorSalesCommission, periodBal);
+      else if (code === "6470") distributorSalaryExpense = addDecimals(distributorSalaryExpense, periodBal);
       else if (code === "6500") softwareTools = addDecimals(softwareTools, periodBal);
       else if (code === "6600") depreciationExpense = addDecimals(depreciationExpense, periodBal);
       else if (code === "6700") miscExpenses = addDecimals(miscExpenses, periodBal);
@@ -849,6 +1093,37 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       else if (code === "7200") bankCharges = addDecimals(bankCharges, periodBal);
       else if (code === "8100") otherIncome = addDecimals(otherIncome, periodBal);
     });
+
+    const classifiedProfitAndLossCodes = new Set([
+      "4100", "4200", "4300", "4500", "4600",
+      "5100", "5200", "5300", "5400", "5500",
+      "6100", "6200", "6300", "6400", "6410", "6420", "6430", "6440", "6450",
+      "6460", "6470",
+      "6500", "6600", "6700", "6800", "7100", "7200", "8100",
+    ]);
+    let unclassifiedProfitAndLossNetImpact = zero();
+    const unclassifiedProfitAndLossAccounts = [];
+    for (const account of allAccounts) {
+      if (
+        !["REVENUE", "EXPENSE"].includes(account.accountType) ||
+        classifiedProfitAndLossCodes.has(account.accountCode)
+      ) continue;
+      const balance = accountPeriodMap[account.id] || zero();
+      const netImpact = getProfitAndLossNetImpact(account, balance);
+      unclassifiedProfitAndLossNetImpact = addDecimals(
+        unclassifiedProfitAndLossNetImpact,
+        netImpact,
+      );
+      if (!balance.isZero()) {
+        unclassifiedProfitAndLossAccounts.push({
+          accountCode: account.accountCode,
+          accountName: account.accountName,
+          accountType: account.accountType,
+          balance: balance.toString(),
+          netImpact: netImpact.toString(),
+        });
+      }
+    }
 
     const netRevenue = subtractDecimals(
       addDecimals(grossSales, shippingRevenue, collaborationFeeRevenue),
@@ -869,6 +1144,8 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       deliveryExpense,
       ncmTransferExpense,
       distributorCounterSaleExpense,
+      distributorSalesCommission,
+      distributorSalaryExpense,
       softwareTools,
       miscExpenses,
     );
@@ -885,6 +1162,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
         bankCharges,
       ),
       otherIncome,
+      unclassifiedProfitAndLossNetImpact,
     );
 
     let fiscalYearGrossSales = zero();
@@ -906,6 +1184,8 @@ export const getRealtimeFinancialStatements = async (req, res) => {
     let fiscalYearDeliveryExpense = zero();
     let fiscalYearNcmTransferExpense = zero();
     let fiscalYearDistributorCounterSaleExpense = zero();
+    let fiscalYearDistributorSalesCommission = zero();
+    let fiscalYearDistributorSalaryExpense = zero();
     let fiscalYearSoftwareTools = zero();
     let fiscalYearMiscExpenses = zero();
     let fiscalYearDepreciationExpense = zero();
@@ -936,6 +1216,8 @@ export const getRealtimeFinancialStatements = async (req, res) => {
         case "6430": fiscalYearDeliveryExpense = addDecimals(fiscalYearDeliveryExpense, balance); break;
         case "6440": fiscalYearNcmTransferExpense = addDecimals(fiscalYearNcmTransferExpense, balance); break;
         case "6450": fiscalYearDistributorCounterSaleExpense = addDecimals(fiscalYearDistributorCounterSaleExpense, balance); break;
+        case "6460": fiscalYearDistributorSalesCommission = addDecimals(fiscalYearDistributorSalesCommission, balance); break;
+        case "6470": fiscalYearDistributorSalaryExpense = addDecimals(fiscalYearDistributorSalaryExpense, balance); break;
         case "6500": fiscalYearSoftwareTools = addDecimals(fiscalYearSoftwareTools, balance); break;
         case "6600": fiscalYearDepreciationExpense = addDecimals(fiscalYearDepreciationExpense, balance); break;
         case "6700": fiscalYearMiscExpenses = addDecimals(fiscalYearMiscExpenses, balance); break;
@@ -946,6 +1228,17 @@ export const getRealtimeFinancialStatements = async (req, res) => {
         default: break;
       }
     });
+
+    const fiscalYearUnclassifiedNetImpact = allAccounts.reduce((total, account) => {
+      if (
+        !["REVENUE", "EXPENSE"].includes(account.accountType) ||
+        classifiedProfitAndLossCodes.has(account.accountCode)
+      ) return total;
+      return addDecimals(
+        total,
+        getProfitAndLossNetImpact(account, accountFiscalYearMap[account.id] || zero()),
+      );
+    }, zero());
 
     const fiscalYearNetRevenue = subtractDecimals(
       addDecimals(fiscalYearGrossSales, fiscalYearShippingRevenue, fiscalYearCollaborationFeeRevenue),
@@ -970,19 +1263,24 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       fiscalYearDeliveryExpense,
       fiscalYearNcmTransferExpense,
       fiscalYearDistributorCounterSaleExpense,
+      fiscalYearDistributorSalesCommission,
+      fiscalYearDistributorSalaryExpense,
       fiscalYearSoftwareTools,
       fiscalYearMiscExpenses,
     );
-    const currentFiscalYearNetProfit = subtractDecimals(
-      addDecimals(fiscalYearNetRevenue, fiscalYearOtherIncome),
-      addDecimals(
-        fiscalYearTotalCogs,
-        fiscalYearTotalOpex,
-        fiscalYearDepreciationExpense,
-        fiscalYearFixedAssetDisposalLoss,
-        fiscalYearLoanInterest,
-        fiscalYearBankCharges,
+    const currentFiscalYearNetProfit = addDecimals(
+      subtractDecimals(
+        addDecimals(fiscalYearNetRevenue, fiscalYearOtherIncome),
+        addDecimals(
+          fiscalYearTotalCogs,
+          fiscalYearTotalOpex,
+          fiscalYearDepreciationExpense,
+          fiscalYearFixedAssetDisposalLoss,
+          fiscalYearLoanInterest,
+          fiscalYearBankCharges,
+        ),
       ),
+      fiscalYearUnclassifiedNetImpact,
     );
     const unclosedProfitLoss = allAccounts.reduce((total, account) => {
       if (account.accountType !== "REVENUE" && account.accountType !== "EXPENSE") return total;
@@ -1135,6 +1433,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
     res.json({
       success: true,
       period: { start, end },
+      ledgerAsOf,
       reportBasis: buildPostedLedgerReportBasis({ start, end }),
       incomeStatement: serializeAccountingValue({
         revenue: {
@@ -1164,6 +1463,8 @@ export const getRealtimeFinancialStatements = async (req, res) => {
           deliveryExpense,
           ncmTransferExpense,
           distributorCounterSaleExpense,
+          distributorSalesCommission,
+          distributorSalaryExpense,
           softwareTools,
           miscExpenses,
           totalOperatingExpenses,
@@ -1175,6 +1476,10 @@ export const getRealtimeFinancialStatements = async (req, res) => {
           loanInterest,
           bankCharges,
           otherIncome,
+        },
+        unclassifiedProfitAndLoss: {
+          accounts: unclassifiedProfitAndLossAccounts,
+          netImpact: unclassifiedProfitAndLossNetImpact,
         },
         netProfitBeforeTax,
       }),

@@ -611,11 +611,17 @@ export const getDistributorFinancialStatement = async ({
       continue;
     }
 
-    const deliveryCharge = Number(rateCard.deliveryCharge || 0);
+    const effectiveAt = assignment.deliveredAt || assignment.assignedAt || new Date();
+    const legacyRateCard = await resolveActiveRateCard({
+      distributorId,
+      effectiveAt,
+      client,
+    });
+    const deliveryCharge = Number(legacyRateCard.deliveryCharge || 0);
     const bonus = 0;
-    const commission = (rateCard.commissionRate > 0 && rateCard.commissionRate <= 100)
-      ? (deliveryCharge * (rateCard.commissionRate / 100))
-      : Number(rateCard.commissionRate || 0);
+    const commission = (legacyRateCard.commissionRate > 0 && legacyRateCard.commissionRate <= 100)
+      ? (deliveryCharge * (legacyRateCard.commissionRate / 100))
+      : Number(legacyRateCard.commissionRate || 0);
     const netEarning = deliveryCharge + bonus + commission;
 
     grossDeliveryEarnings += deliveryCharge;
@@ -627,7 +633,7 @@ export const getDistributorFinancialStatement = async ({
       id: `tx-del-${assignment.id}`,
       type: "DELIVERY",
       referenceId: assignment.orderId,
-      date: assignment.deliveredAt || assignment.assignedAt,
+      date: effectiveAt,
       description: `Self-delivery completed for Order ${assignment.orderId.slice(0, 8)}`,
       grossAmount: Number(deliveryCharge.toFixed(2)),
       incentiveAmount: Number(bonus.toFixed(2)),
@@ -636,6 +642,7 @@ export const getDistributorFinancialStatement = async ({
       netAmount: Number(netEarning.toFixed(2)),
       orderAmount: order ? Number(order.amount) : 0,
       paymentMethod: order ? order.paymentMethod : "COD",
+      rateCardId: legacyRateCard.rateCardId || null,
       isRateSnapshotted: false,
       assignmentId: assignment.id,
     });

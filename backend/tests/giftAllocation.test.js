@@ -31,6 +31,39 @@ import {
 import { claimCustomerReward } from "../services/marketingCardCustomerService.js";
 import { withOrderPricingSnapshot } from "../services/checkoutPricingService.js";
 
+const createExistingGiftJournalClient = ({ sourceType, sourceId, lines }) => {
+  const accounts = [
+    { id: "gift-cogs-account", accountCode: "5100" },
+    { id: "gift-inventory-account", accountCode: "1140" },
+  ];
+  return {
+    account: {
+      findUnique: async ({ where }) => accounts.find((account) =>
+        account.id === where.id || account.accountCode === where.accountCode) || null,
+    },
+    accountingAccountMapping: {
+      findUnique: async ({ where }) => where.mappingKey === "INVENTORY"
+        ? { account: accounts.find((account) => account.accountCode === "1140") }
+        : null,
+    },
+    journalEntry: {
+      findUnique: async ({ where }) => ({
+        id: "existing-gift-journal",
+        idempotencyKey: where.idempotencyKey,
+        status: "POSTED",
+        sourceType,
+        sourceId,
+        transactionDate: new Date("2026-10-29T12:00:00.000Z"),
+        lines: lines.map((line) => ({
+          ...line,
+          accountingPartyId: null,
+          productId: null,
+        })),
+      }),
+    },
+  };
+};
+
 test("order value promotions require an exact configured gift value", () => {
   const order = { amount: 6500, rewardApplied: "{}" };
   const rules = [
@@ -915,7 +948,16 @@ test("expired reserved Admin gifts are flagged without blocking main-order deliv
 
 test("customer handoff posts idempotent COGS for purchased Admin gift lots", async () => {
   let cogsKey;
+  const journalClient = createExistingGiftJournalClient({
+    sourceType: "GIFT_CUSTOMER_HANDOFF_COGS",
+    sourceId: "order-costed",
+    lines: [
+      { accountId: "gift-cogs-account", debit: "125.34", credit: "0.00" },
+      { accountId: "gift-inventory-account", debit: "0.00", credit: "125.34" },
+    ],
+  });
   const client = {
+    ...journalClient,
     order: {
       findUnique: async () => ({
         id: "order-costed",
@@ -944,7 +986,7 @@ test("customer handoff posts idempotent COGS for purchased Admin gift lots", asy
     journalEntry: {
       findUnique: async ({ where }) => {
         cogsKey = where.idempotencyKey;
-        return { id: "journal-cogs-1", status: "POSTED" };
+        return journalClient.journalEntry.findUnique({ where });
       },
     },
     distributorGiftMovementLog: { create: async () => ({}) },
@@ -1467,7 +1509,16 @@ test("intact returned purchased gifts restore inventory and reverse handoff COGS
   const events = [];
   let cogsReversalKey;
   let orderReadCount = 0;
+  const journalClient = createExistingGiftJournalClient({
+    sourceType: "GIFT_RETURN_COGS_REVERSAL",
+    sourceId: "order-return",
+    lines: [
+      { accountId: "gift-inventory-account", debit: "25.75", credit: "0.00" },
+      { accountId: "gift-cogs-account", debit: "0.00", credit: "25.75" },
+    ],
+  });
   const tx = {
+    ...journalClient,
     order: {
       findUnique: async () => ({
         id: "order-return",
@@ -1491,7 +1542,7 @@ test("intact returned purchased gifts restore inventory and reverse handoff COGS
     journalEntry: {
       findUnique: async ({ where }) => {
         cogsReversalKey = where.idempotencyKey;
-        return { id: "journal-reversal-1", status: "POSTED" };
+        return journalClient.journalEntry.findUnique({ where });
       },
     },
     distributorGiftMovementLog: { create: async ({ data }) => { events.push(["movement", data]); return data; } },

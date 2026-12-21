@@ -6,6 +6,7 @@ import adminDistributorRateRouter, { adminDistributorFinanceRouter } from "../ro
 import adminDistributorDetailRouter from "../routes/adminDistributorDetailRoute.js";
 import {
   reviewAdminDistributorSettlementRequest,
+  submitDistributorCashRemittance,
   submitDistributorSettlementRequestEvidence,
 } from "../controllers/distributorFinanceController.js";
 
@@ -29,7 +30,11 @@ test("Distributor and Admin route routers are properly constructed", () => {
   assert.ok(!distRoutes.some((r) => r.path === "/finance/ask-settlement" && r.methods.includes("post")));
   assert.ok(distRoutes.some((r) => r.path === "/finance/settlement-requests/:requestId/evidence" && r.methods.includes("post")));
   assert.ok(distRoutes.some((r) => r.path === "/finance/settlement-requests/:requestId/acknowledge" && r.methods.includes("post")));
-  assert.ok(!distRoutes.some((r) => r.path === "/finance/remittances" && r.methods.includes("post")));
+  assert.ok(distRoutes.some((r) => r.path === "/finance/remittances" && r.methods.includes("post")));
+  const remittanceSubmissionRoute = distributorRouter.stack.find((layer) =>
+    layer.route?.path === "/finance/remittances" && layer.route.methods.post
+  )?.route;
+  assert.equal(remittanceSubmissionRoute?.stack.slice(-1)[0]?.handle, submitDistributorCashRemittance);
   assert.ok(distRoutes.some((r) => r.path === "/rates" && r.methods.includes("get")));
 
   const adminRateRoutes = adminDistributorRateRouter.stack

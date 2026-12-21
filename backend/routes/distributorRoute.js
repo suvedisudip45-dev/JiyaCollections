@@ -39,6 +39,7 @@ import {
 import {
   getDistributorStatement,
   getDistributorCashRemittances,
+  submitDistributorCashRemittance,
   submitDistributorSettlementRequestEvidence,
   acknowledgeDistributorSettlementRequest,
   listDistributorRates,
@@ -136,6 +137,14 @@ distributorRouter.get(
   authorize("distributor:profile_read"),
   setDistributorContext,
   getDistributorCashRemittances,
+);
+distributorRouter.post(
+  "/finance/remittances",
+  authenticate,
+  authorize("distributor:profile_read"),
+  setDistributorContext,
+  ...secureEvidenceUpload("evidence"),
+  submitDistributorCashRemittance,
 );
 distributorRouter.post(
   "/finance/settlement-requests/:requestId/evidence",

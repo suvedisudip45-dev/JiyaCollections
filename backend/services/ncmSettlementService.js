@@ -1852,6 +1852,7 @@ export const confirmNcmSettlementBatch = async ({
           feeAmount: totalFee.toFixed(2),
           ncmPartyId: ncmParty.id,
           createdBy,
+          transactionDate: settledAt,
         }, { client: tx });
         if (!feeJournal?.id) {
           throw fail("NCM carrier fee accrual journal could not be posted.", 500, "NCM_FEE_ACCOUNTING_FAILED");
@@ -1876,6 +1877,7 @@ export const confirmNcmSettlementBatch = async ({
         deliveryFeeActual: totalFee.toFixed(2),
         returnRefundOffset: totalReturnRefundOffset.toFixed(2),
         actualNetDeposit: actualDeposit.toFixed(2),
+        transactionDate: settledAt,
         cashAccountCode: account.accountingAccount.accountCode,
         destinationAccountName: account.accountName,
         createdBy,

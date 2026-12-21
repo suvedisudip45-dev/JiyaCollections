@@ -43,6 +43,38 @@ import {
 } from "../services/distributorHubSaleTenderService.js";
 import { prepareDistributorDirectSalePaperBillChoice } from "../services/paperBillService.js";
 
+const distributorSalesInvoiceSelect = {
+  id: true,
+  documentNumber: true,
+  invoiceNumber: true,
+  documentType: true,
+  issueChannel: true,
+  status: true,
+  taxStatus: true,
+  billMedium: true,
+  vatRate: true,
+  taxableAmount: true,
+  vatAmount: true,
+  totalAmount: true,
+  issueDate: true,
+  providerStatus: true,
+  externalProvider: true,
+  externalReference: true,
+  adjustments: {
+    orderBy: { occurredAt: "desc" },
+    select: {
+      id: true,
+      adjustmentType: true,
+      status: true,
+      amount: true,
+      vatAmount: true,
+      internalReference: true,
+      externalDocumentNumber: true,
+      occurredAt: true,
+    },
+  },
+};
+
 const parseJSON = (value, fallback = {}) => {
   if (!value) return fallback;
   if (typeof value === "object") return value;
@@ -153,6 +185,11 @@ export const getDistributorDirectOrders = async (req, res) => {
         skip: pagination.skip,
         take: pagination.limit,
         include: {
+          salesInvoices: {
+            orderBy: [{ taxPoint: "desc" }, { createdAt: "desc" }],
+            take: 1,
+            select: distributorSalesInvoiceSelect,
+          },
           distributorCashEvents: {
             where: { eventType: HUB_SALE_TENDER_EVENT_TYPE },
             orderBy: { occurredAt: "desc" },
@@ -603,7 +640,13 @@ export const createDistributorDirectOrder = async (req, res) => {
           dedupeKey: `DISTRIBUTOR_DIRECT_ORDER_PLACED:${created.id}`,
         });
       }
-      return { ...finalized, customerTender };
+      const salesInvoices = await tx.salesInvoice.findMany({
+        where: { orderId: created.id },
+        orderBy: [{ taxPoint: "desc" }, { createdAt: "desc" }],
+        take: 1,
+        select: distributorSalesInvoiceSelect,
+      });
+      return { ...finalized, customerTender, salesInvoices };
     }, { isolationLevel: "Serializable" });
 
     return res.status(201).json({

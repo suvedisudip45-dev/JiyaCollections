@@ -436,14 +436,19 @@ const normalizePayload = (actionType, input) => {
       throw fail("Select between 1 and 100 NCM settlements.", 400, "INVALID_SETTLEMENT_IDS");
     }
     const settlementIds = rawIds.map((id) => text(id, "NCM settlement ID", 191, { required: true }));
-    const actualNetDeposit = input.actualNetDeposit == null
-      ? null
-      : text(String(input.actualNetDeposit), "Actual net deposit", 64, { required: true });
+    const actualNetDeposit = text(String(input.actualNetDeposit ?? ""), "Actual net deposit", 64);
+    if (!actualNetDeposit || !/^\d{1,18}(?:\.\d{1,2})?$/.test(actualNetDeposit)) {
+      throw fail("Enter the actual NCM deposit to the nearest paisa.", 400, "INVALID_NET_DEPOSIT");
+    }
+    parseNprAmountString(actualNetDeposit, "Actual net deposit", { allowZero: false });
     const expectedNetDeposit = input.expectedNetDeposit == null
       ? null
       : text(String(input.expectedNetDeposit), "Expected net deposit", 64, { required: true });
-    if (actualNetDeposit === null && expectedNetDeposit === null) {
-      throw fail("An actual or expected NCM net deposit is required.", 400, "INVALID_NET_DEPOSIT");
+    if (expectedNetDeposit !== null) {
+      if (!/^\d{1,18}(?:\.\d{1,2})?$/.test(expectedNetDeposit)) {
+        throw fail("Expected net deposit must be a positive amount with at most two decimal places.", 400, "INVALID_NET_DEPOSIT");
+      }
+      parseNprAmountString(expectedNetDeposit, "Expected net deposit", { allowZero: false });
     }
     const ticketId = input.ncmTicketId == null || input.ncmTicketId === ""
       ? null
@@ -461,12 +466,16 @@ const normalizePayload = (actionType, input) => {
     if (parsedEvidenceUrl.protocol !== "https:" || parsedEvidenceUrl.username || parsedEvidenceUrl.password) {
       throw fail("Bank evidence must be a valid HTTPS URL.", 400, "NCM_BANK_EVIDENCE_INVALID");
     }
+    const reference = text(input.reference, "NCM bank reference", 191);
+    if (!reference) {
+      throw fail("A bank reference is required for NCM remittance confirmation.", 400, "NCM_BANK_REFERENCE_REQUIRED");
+    }
     return {
       settlementIds,
       financialAccountId: text(input.financialAccountId, "Treasury account ID", 191, { required: true }),
       actualNetDeposit,
       expectedNetDeposit,
-      reference: text(input.reference, "NCM bank reference", 191),
+      reference,
       evidenceUrl,
       notes: text(input.notes, "NCM settlement notes", 2000),
       reason: text(input.reason, "NCM settlement reason", 2000, { required: true, minLength: 3 }),

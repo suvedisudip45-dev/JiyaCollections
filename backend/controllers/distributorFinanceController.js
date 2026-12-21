@@ -25,6 +25,7 @@ import {
   reviewDistributorSettlementRequestToken,
   acknowledgeDistributorSettlementPayout,
   reviewDistributorRemittance,
+  submitDistributorRemittance,
   getDistributorCodEvidenceReport,
 } from "../services/distributorCashSettlementService.js";
 import { requestAccountingActionApproval } from "../services/accountingActionApprovalService.js";
@@ -188,6 +189,53 @@ export const submitDistributorSettlementRequestEvidence = async (req, res) => {
       success: false,
       message: error.message || "Failed to submit settlement transfer evidence.",
       code: error.code || "DISTRIBUTOR_SETTLEMENT_EVIDENCE_ERROR",
+    });
+  }
+};
+
+export const submitDistributorCashRemittance = async (req, res) => {
+  let uploadedEvidence;
+  try {
+    const distributorId = req.distributorId || req.auth?.distributorId;
+    if (!distributorId) {
+      return res.status(403).json({ success: false, message: "An approved distributor profile is required." });
+    }
+    uploadedEvidence = await uploadEvidenceImage(req.file, "aama_financial_evidence/distributor_online_cod_remittances");
+    const result = await submitDistributorRemittance({
+      distributorId,
+      amount: req.body?.amount,
+      reference: req.body?.transferReference,
+      evidenceUrl: uploadedEvidence.secure_url,
+      settlementScope: "ONLINE_COD",
+      idempotencyKey: req.body?.idempotencyKey || req.headers?.["idempotency-key"],
+      recordedByAccountId: req.auth?.accountId || req.auth?.userId || null,
+    });
+    if (result.isReplay && uploadedEvidence?.public_id) {
+      try {
+        await deleteEvidenceImage(uploadedEvidence.public_id);
+      } catch (cleanupError) {
+        console.error("Duplicate distributor COD evidence cleanup failed:", cleanupError);
+      }
+    }
+    return res.status(result.isReplay ? 200 : 201).json({
+      ...result,
+      message: result.isReplay
+        ? "This online COD remittance submission was already received."
+        : "Online COD remittance submitted for Admin verification.",
+    });
+  } catch (error) {
+    if (uploadedEvidence?.public_id) {
+      try {
+        await deleteEvidenceImage(uploadedEvidence.public_id);
+      } catch (cleanupError) {
+        console.error("Rejected distributor COD evidence cleanup failed:", cleanupError);
+      }
+    }
+    console.error("submitDistributorCashRemittance error:", error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message || "Failed to submit online COD remittance.",
+      code: error.code || "DISTRIBUTOR_REMITTANCE_SUBMISSION_ERROR",
     });
   }
 };

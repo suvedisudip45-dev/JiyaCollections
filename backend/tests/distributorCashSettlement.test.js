@@ -128,6 +128,7 @@ test("distributor remittance submission is scoped, idempotent, and cannot exceed
   });
   assert.equal(submitted.isReplay, false);
   assert.equal(harness.state.batches[0].status, "PENDING_REVIEW");
+  assert.equal(harness.state.batches[0].settlementScope, "ALL_RECEIVABLES");
   assert.equal(harness.state.events[0].status, "PENDING_VERIFICATION");
   assert.equal(harness.state.events[0].amount.toFixed(2), "300.00");
   assert.equal(harness.state.audits.length, 1);
@@ -136,7 +137,7 @@ test("distributor remittance submission is scoped, idempotent, and cannot exceed
     distributorId: "dist-1",
     amount: "300.00",
     reference: "BANK-REF-001",
-    evidenceUrl: "https://evidence.example/remittance-001",
+    evidenceUrl: "https://evidence.example/remittance-retry.png",
     idempotencyKey: "remit-request-001",
     recordedByAccountId: "account-dist-1",
     client: harness.client,
@@ -213,6 +214,37 @@ test("hub-sale remittance does not require customer collection evidence", async 
   });
   assert.equal(submitted.isReplay, false);
   assert.equal(harness.state.batches[0].status, "PENDING_REVIEW");
+});
+
+test("online COD remittance submission records an online-only scope", async () => {
+  const harness = createSubmitHarness("800.00", "800.00");
+  const submitted = await submitDistributorRemittance({
+    distributorId: "dist-1",
+    amount: "300.00",
+    reference: "ONLINE-COD-REF",
+    evidenceUrl: "https://evidence.example/online-cod-ref",
+    settlementScope: "ONLINE_COD",
+    idempotencyKey: "online-cod-remit-001",
+    recordedByAccountId: "account-dist-1",
+    client: harness.client,
+  });
+  assert.equal(submitted.isReplay, false);
+  assert.equal(harness.state.batches[0].settlementScope, "ONLINE_COD");
+});
+
+test("online COD remittance cannot use hub-sale receivables", async () => {
+  const harness = createSubmitHarness("700.00", "700.00", "hub-order-1", "DISTRIBUTOR_HUB_SALE");
+  await assert.rejects(() => submitDistributorRemittance({
+    distributorId: "dist-1",
+    amount: "250.00",
+    reference: "ONLINE-COD-001",
+    evidenceUrl: "https://evidence.example/online-cod-001",
+    settlementScope: "ONLINE_COD",
+    idempotencyKey: "online-cod-hub-reject",
+    recordedByAccountId: "account-dist-1",
+    client: harness.client,
+  }), (error) => error.code === "REMITTANCE_EXCEEDS_COLLECTED_FUNDS");
+  assert.equal(harness.state.batches.length, 0);
 });
 
 test("distributor cash position reports receivable and refund payable separately", async () => {
@@ -776,12 +808,13 @@ test("distributor remittance requires payment evidence over HTTPS", async () => 
     assert.equal(state.document.status, "PAID");
 });
 
-const createReviewHarness = () => {
+const createReviewHarness = ({ settlementScope = "ALL_RECEIVABLES", sourceType = "DISTRIBUTOR_COD_SALE" } = {}) => {
   const state = {
     batch: {
       id: "batch-1",
       distributorId: "dist-1",
       amount: new Prisma.Decimal("300.00"),
+      settlementScope,
       reference: "BANK-REF-001",
       status: "PENDING_REVIEW",
       idempotencyKey: "remit-request-001",
@@ -794,6 +827,7 @@ const createReviewHarness = () => {
       originalAmount: new Prisma.Decimal("500.00"),
       allocatedAmount: new Prisma.Decimal("0"),
       remainingAmount: new Prisma.Decimal("500.00"),
+      sourceType,
       status: "OPEN",
       dueDate: null,
       issueDate: new Date("2026-01-01T00:00:00.000Z"),
@@ -827,7 +861,11 @@ const createReviewHarness = () => {
     accountingParty: { upsert: async () => state.party },
     accountingDocument: {
       aggregate: async () => ({ _sum: { remainingAmount: state.document.remainingAmount } }),
-      findMany: async () => [state.document],
+      findMany: async ({ where }) => (
+        where.sourceType?.in && !where.sourceType.in.includes(state.document.sourceType)
+          ? []
+          : [state.document]
+      ),
       updateMany: async ({ where, data }) => {
         const doc = state.document;
         if (
@@ -948,6 +986,23 @@ test("admin remittance verification posts bank, distributor AR, allocations and 
     financialAccountId: "bank-account-1",
     reviewerAccountId: "admin-1",
     client: harness.client,
+  });
+
+  test("online COD remittance review cannot allocate a hub-sale receivable", async () => {
+    const harness = createReviewHarness({
+      settlementScope: "ONLINE_COD",
+      sourceType: "DISTRIBUTOR_HUB_SALE",
+    });
+    await assert.rejects(() => reviewDistributorRemittance({
+      distributorId: "dist-1",
+      batchId: "batch-1",
+      decision: "VERIFY",
+      financialAccountId: "bank-account-1",
+      reviewerAccountId: "admin-1",
+      client: harness.client,
+    }), (error) => error.code === "REMITTANCE_EXCEEDS_RECEIVABLE");
+    assert.equal(harness.state.batch.status, "PENDING_REVIEW");
+    assert.equal(harness.state.journalEntries.length, 0);
   });
   const { state } = harness;
   assert.equal(result.success, true);
