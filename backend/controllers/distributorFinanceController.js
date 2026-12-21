@@ -46,6 +46,39 @@ import {
   saveDistributorSalaryPlan,
 } from "../services/distributorSalaryService.js";
 
+const hideRemittanceEvidenceUrl = ({ evidenceUrl, ...remittance }) => ({
+  ...remittance,
+  hasEvidence: Boolean(evidenceUrl),
+});
+
+const hideRemittanceEvidenceUrls = (remittances) => remittances.map(hideRemittanceEvidenceUrl);
+
+const getCashRemittanceEvidenceUrl = async ({ distributorId, batchId }) => {
+  const batch = await prisma.distributorRemittanceBatch.findFirst({
+    where: { id: batchId, distributorId },
+    select: { evidenceUrl: true },
+  });
+  if (!batch?.evidenceUrl) {
+    throw Object.assign(new Error("Remittance evidence was not found."), {
+      statusCode: 404,
+      code: "DISTRIBUTOR_REMITTANCE_EVIDENCE_NOT_FOUND",
+    });
+  }
+
+  const url = batch.evidenceUrl.startsWith("private:")
+    ? getPrivateEvidenceDownloadUrl(batch.evidenceUrl.slice("private:".length), "photo")
+    : /^https:\/\//i.test(batch.evidenceUrl)
+      ? batch.evidenceUrl
+      : null;
+  if (!url) {
+    throw Object.assign(new Error("A secure remittance evidence link could not be generated."), {
+      statusCode: 502,
+      code: "DISTRIBUTOR_REMITTANCE_EVIDENCE_URL_ERROR",
+    });
+  }
+  return url;
+};
+
 /**
  * GET /api/distributor/finance/statement
  * Detailed financial dashboard showing payables/receivables, itemized transactions,
@@ -105,7 +138,16 @@ export const getDistributorCashRemittances = async (req, res) => {
       listDistributorBalanceSettlements({ distributorId, take: req.query.limit || 50 }),
       listDistributorSettlementRequestTokens({ distributorId, take: req.query.limit || 50 }),
     ]);
-    return res.status(200).json({ success: true, position, settlementPosition, codEvidence, remittances, offsets, settlements, settlementRequests });
+    return res.status(200).json({
+      success: true,
+      position,
+      settlementPosition,
+      codEvidence,
+      remittances: hideRemittanceEvidenceUrls(remittances),
+      offsets,
+      settlements,
+      settlementRequests,
+    });
   } catch (error) {
     console.error("getDistributorCashRemittances error:", error);
     return res.status(error.statusCode || 500).json({
@@ -132,7 +174,16 @@ export const getAdminDistributorCashRemittances = async (req, res) => {
       listDistributorBalanceSettlements({ distributorId, take: req.query.limit || 50 }),
       listDistributorSettlementRequestTokens({ distributorId, take: req.query.limit || 50 }),
     ]);
-    return res.status(200).json({ success: true, position, settlementPosition, codEvidence, remittances, offsets, settlements, settlementRequests });
+    return res.status(200).json({
+      success: true,
+      position,
+      settlementPosition,
+      codEvidence,
+      remittances: hideRemittanceEvidenceUrls(remittances),
+      offsets,
+      settlements,
+      settlementRequests,
+    });
   } catch (error) {
     console.error("getAdminDistributorCashRemittances error:", error);
     return res.status(error.statusCode || 500).json({
@@ -193,6 +244,41 @@ export const submitDistributorSettlementRequestEvidence = async (req, res) => {
   }
 };
 
+export const getDistributorCashRemittanceEvidence = async (req, res) => {
+  try {
+    const distributorId = req.distributorId || req.auth?.distributorId;
+    if (!distributorId) {
+      return res.status(403).json({ success: false, message: "An approved distributor profile is required." });
+    }
+    const url = await getCashRemittanceEvidenceUrl({ distributorId, batchId: req.params.batchId });
+    return res.status(200).json({ success: true, url });
+  } catch (error) {
+    console.error("getDistributorCashRemittanceEvidence error:", error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message || "Unable to retrieve remittance evidence.",
+      code: error.code || "DISTRIBUTOR_REMITTANCE_EVIDENCE_ERROR",
+    });
+  }
+};
+
+export const getAdminDistributorCashRemittanceEvidence = async (req, res) => {
+  try {
+    const url = await getCashRemittanceEvidenceUrl({
+      distributorId: req.params.id,
+      batchId: req.params.batchId,
+    });
+    return res.status(200).json({ success: true, url });
+  } catch (error) {
+    console.error("getAdminDistributorCashRemittanceEvidence error:", error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message || "Unable to retrieve remittance evidence.",
+      code: error.code || "DISTRIBUTOR_REMITTANCE_EVIDENCE_ERROR",
+    });
+  }
+};
+
 export const submitDistributorCashRemittance = async (req, res) => {
   let uploadedEvidence;
   try {
@@ -200,25 +286,32 @@ export const submitDistributorCashRemittance = async (req, res) => {
     if (!distributorId) {
       return res.status(403).json({ success: false, message: "An approved distributor profile is required." });
     }
-    uploadedEvidence = await uploadEvidenceImage(req.file, "aama_financial_evidence/distributor_online_cod_remittances");
+    uploadedEvidence = await uploadPrivateEvidenceImage(req.file, "aama_financial_evidence/distributor_online_cod_remittances");
+    if (!uploadedEvidence?.public_id) {
+      throw Object.assign(new Error("Private remittance evidence upload did not return an asset identifier."), {
+        statusCode: 502,
+        code: "DISTRIBUTOR_REMITTANCE_EVIDENCE_UPLOAD_FAILED",
+      });
+    }
     const result = await submitDistributorRemittance({
       distributorId,
       amount: req.body?.amount,
       reference: req.body?.transferReference,
-      evidenceUrl: uploadedEvidence.secure_url,
+      evidenceUrl: `private:${uploadedEvidence.public_id}`,
       settlementScope: "ONLINE_COD",
       idempotencyKey: req.body?.idempotencyKey || req.headers?.["idempotency-key"],
       recordedByAccountId: req.auth?.accountId || req.auth?.userId || null,
     });
     if (result.isReplay && uploadedEvidence?.public_id) {
       try {
-        await deleteEvidenceImage(uploadedEvidence.public_id);
+        await deletePrivateEvidenceImage(uploadedEvidence.public_id);
       } catch (cleanupError) {
         console.error("Duplicate distributor COD evidence cleanup failed:", cleanupError);
       }
     }
     return res.status(result.isReplay ? 200 : 201).json({
       ...result,
+      remittance: hideRemittanceEvidenceUrl(result.remittance),
       message: result.isReplay
         ? "This online COD remittance submission was already received."
         : "Online COD remittance submitted for Admin verification.",
@@ -226,7 +319,7 @@ export const submitDistributorCashRemittance = async (req, res) => {
   } catch (error) {
     if (uploadedEvidence?.public_id) {
       try {
-        await deleteEvidenceImage(uploadedEvidence.public_id);
+        await deletePrivateEvidenceImage(uploadedEvidence.public_id);
       } catch (cleanupError) {
         console.error("Rejected distributor COD evidence cleanup failed:", cleanupError);
       }

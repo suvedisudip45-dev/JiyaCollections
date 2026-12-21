@@ -40,6 +40,8 @@ const DistributorFinanceDashboard = () => {
   });
   const [submittingCodRemittance, setSubmittingCodRemittance] = useState(false);
   const codRemittanceEvidenceInput = useRef(null);
+  const [remittanceEvidenceUrlById, setRemittanceEvidenceUrlById] = useState({});
+  const [loadingRemittanceEvidenceId, setLoadingRemittanceEvidenceId] = useState(null);
 
   const loadStatement = useCallback(async () => {
     setLoading(true);
@@ -161,6 +163,21 @@ const DistributorFinanceDashboard = () => {
       toast.error(error.response?.data?.message || "Could not submit online COD remittance.");
     } finally {
       setSubmittingCodRemittance(false);
+    }
+  };
+
+  const loadRemittanceEvidence = async (remittanceId) => {
+    setLoadingRemittanceEvidenceId(remittanceId);
+    try {
+      const response = await axios.get(
+        `${backendUrl}/api/distributor/finance/remittances/${remittanceId}/evidence`,
+        { headers: { token } },
+      );
+      setRemittanceEvidenceUrlById((current) => ({ ...current, [remittanceId]: response.data.url }));
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Could not retrieve remittance evidence.");
+    } finally {
+      setLoadingRemittanceEvidenceId(null);
     }
   };
 
@@ -653,7 +670,26 @@ const DistributorFinanceDashboard = () => {
                   </p>
                   {remittance.reviewNotes && <p className="mt-1 text-[10px] text-rose-700">Admin note: {remittance.reviewNotes}</p>}
                 </div>
-                {remittance.evidenceUrl && <a href={remittance.evidenceUrl} target="_blank" rel="noreferrer" className="text-[10px] font-semibold text-blue-700 underline">View submitted evidence</a>}
+                {remittance.hasEvidence && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {remittanceEvidenceUrlById[remittance.id] && (
+                      <a href={remittanceEvidenceUrlById[remittance.id]} target="_blank" rel="noreferrer" className="text-[10px] font-semibold text-blue-700 underline">
+                        Open evidence
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      disabled={loadingRemittanceEvidenceId === remittance.id}
+                      onClick={() => loadRemittanceEvidence(remittance.id)}
+                      className="text-[10px] font-semibold text-blue-700 underline disabled:opacity-50"
+                    >
+                      {loadingRemittanceEvidenceId === remittance.id
+                        ? "Preparing link…"
+                        : remittanceEvidenceUrlById[remittance.id] ? "Refresh secure link" : "Get secure evidence link"}
+                    </button>
+                    <span className="text-[10px] text-slate-500">Link expires in 5 minutes.</span>
+                  </div>
+                )}
               </div>
             )) : <p className="p-4 text-center text-[11px] text-[#575757]">No distributor remittances submitted yet.</p>}
           </div>

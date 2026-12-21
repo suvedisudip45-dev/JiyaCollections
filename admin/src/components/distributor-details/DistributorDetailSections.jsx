@@ -1460,6 +1460,8 @@ const DistributorCodRemittances = ({ distributorId, token }) => {
   const [accounts, setAccounts] = useState([]);
   const [accountByBatch, setAccountByBatch] = useState({});
   const [actualReceivedAmountByRequest, setActualReceivedAmountByRequest] = useState({});
+  const [evidenceUrlByBatch, setEvidenceUrlByBatch] = useState({});
+  const [loadingEvidenceBatchId, setLoadingEvidenceBatchId] = useState(null);
   const [loading, setLoading] = useState(true);
   const [busyBatchId, setBusyBatchId] = useState(null);
   const [postingSettlement, setPostingSettlement] = useState(false);
@@ -1493,6 +1495,18 @@ const DistributorCodRemittances = ({ distributorId, token }) => {
   }, [endpoint, token]);
 
   useEffect(() => { load(); }, [load]);
+
+  const loadRemittanceEvidence = async (batchId) => {
+    setLoadingEvidenceBatchId(batchId);
+    try {
+      const response = await axios.get(`${endpoint}/${batchId}/evidence`, { headers: { token } });
+      setEvidenceUrlByBatch((current) => ({ ...current, [batchId]: response.data.url }));
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Could not retrieve remittance evidence.");
+    } finally {
+      setLoadingEvidenceBatchId(null);
+    }
+  };
 
   const review = async (batch, decision) => {
     const reviewNotes = decision === "REJECT"
@@ -2075,7 +2089,26 @@ const DistributorCodRemittances = ({ distributorId, token }) => {
                   <p className="mt-1 text-[10px] text-slate-500">
                     {dateText(batch.receivedAt)} · {batch.status} · {batch.settlementScope === "ONLINE_COD" ? "online COD only" : "all receivables"}
                   </p>
-                  {batch.evidenceUrl && <a className="mt-1 inline-block text-[10px] font-semibold text-blue-700 underline" href={batch.evidenceUrl} target="_blank" rel="noreferrer">View transfer evidence</a>}
+                  {batch.hasEvidence && (
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px]">
+                      {evidenceUrlByBatch[batch.id] && (
+                        <a className="font-semibold text-blue-700 underline" href={evidenceUrlByBatch[batch.id]} target="_blank" rel="noreferrer">
+                          Open evidence
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        disabled={loadingEvidenceBatchId === batch.id}
+                        onClick={() => loadRemittanceEvidence(batch.id)}
+                        className="font-semibold text-blue-700 underline disabled:opacity-50"
+                      >
+                        {loadingEvidenceBatchId === batch.id
+                          ? "Preparing link…"
+                          : evidenceUrlByBatch[batch.id] ? "Refresh secure link" : "Get secure evidence link"}
+                      </button>
+                      <span className="text-slate-500">Link expires in 5 minutes.</span>
+                    </div>
+                  )}
                   {batch.reviewNotes && <p className="mt-1 text-[10px] text-rose-700">Admin note: {batch.reviewNotes}</p>}
                 </div>
                 {batch.status === "PENDING_REVIEW" && (

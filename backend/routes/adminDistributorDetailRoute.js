@@ -30,6 +30,7 @@ import {
 } from "../controllers/distributorStockReturnController.js";
 import {
   getAdminDistributorCashRemittances,
+  getAdminDistributorCashRemittanceEvidence,
   reviewDistributorCashRemittance,
   approveDistributorRefundNetting,
   reviewAdminDistributorSettlementRequest,
@@ -182,6 +183,11 @@ adminDistributorDetailRouter.get(
   "/:id/finance/remittances",
   authorize("distributor:admin_finance_read"),
   getAdminDistributorCashRemittances,
+);
+adminDistributorDetailRouter.get(
+  "/:id/finance/remittances/:batchId/evidence",
+  authorize("distributor:admin_finance_read"),
+  getAdminDistributorCashRemittanceEvidence,
 );
 adminDistributorDetailRouter.post(
   "/:id/finance/remittances/:batchId/review",

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { v2 as cloudinary } from "cloudinary";
-import { uploadEvidenceImage } from "../utils/evidenceImageUpload.js";
+import { uploadEvidenceImage, uploadPrivateEvidenceImage } from "../utils/evidenceImageUpload.js";
 
 const stubUpload = (t, implementation) => {
   const original = cloudinary.uploader.upload;
@@ -37,6 +37,24 @@ test("evidence upload passes a bounded timeout and removes its temporary file", 
   assert.equal(result.secure_url, "https://example.test/evidence.png");
   assert.equal(uploadOptions.timeout, 60_000);
   assert.equal(uploadOptions.folder, "return-evidence");
+  await assert.rejects(fs.access(file.path), { code: "ENOENT" });
+});
+
+test("private evidence upload uses authenticated Cloudinary assets and removes its temporary file", async (t) => {
+  const file = await createEvidenceFile(t);
+  let uploadOptions;
+  stubUpload(t, async (_filePath, options) => {
+    uploadOptions = options;
+    return { public_id: "private-remittance/test" };
+  });
+
+  const result = await uploadPrivateEvidenceImage(file, "private-remittance");
+
+  assert.equal(result.public_id, "private-remittance/test");
+  assert.equal(uploadOptions.type, "authenticated");
+  assert.equal(uploadOptions.access_mode, "authenticated");
+  assert.equal(uploadOptions.timeout, 60_000);
+  assert.equal(uploadOptions.folder, "private-remittance");
   await assert.rejects(fs.access(file.path), { code: "ENOENT" });
 });
 
