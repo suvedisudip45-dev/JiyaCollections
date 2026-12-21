@@ -38,6 +38,9 @@ const formatDate = (value) => {
 const isHubSaleOrder = (order) =>
   order?.orderType === "DIRECT_DISTRIBUTOR" &&
   String(order?.directOrderType || "").toUpperCase() === "HUB_VISIT";
+const isHubSaleReturn = (request, orderRefs) =>
+  isHubSaleOrder(request?.order) ||
+  isHubSaleOrder(orderRefs.find((orderRef) => orderRef.orderId === request?.orderId)?.order);
 const getHubSaleReturnDeadline = (request) => {
   const order = request?.order;
   const days = Number(order?.hubSaleReturnWindowDaysSnapshot);
@@ -107,8 +110,9 @@ const inspectionItemsFromScanProgress = (progress) => progress.lines.flatMap((li
     condition,
   })));
 
-const DistributorSelfDelivery = () => {
+const DistributorSelfDelivery = ({ view = "deliveries" }) => {
   const { token, manufacturer: distributor } = useManufacturer();
+  const isExchangeDashboard = view === "exchanges";
   const [orders, setOrders] = useState([]);
   const [customerReturnRequests, setCustomerReturnRequests] = useState([]);
   const [exchangeRequests, setExchangeRequests] = useState([]);
@@ -224,6 +228,31 @@ const DistributorSelfDelivery = () => {
     if (!preserveBatchResults) setBatchResults([]);
     setLoading(true);
     try {
+      if (isExchangeDashboard) {
+        setOrders([]);
+        setPagination(null);
+        setSelectedIds(new Set());
+        setCustomerReturnRequests([]);
+        setExchangeRequests([]);
+        const [returnsResult, exchangesResult] = await Promise.allSettled([
+          axios.get(`${backendUrl}/api/returns/customer/manufacturer`, { headers: { token } }),
+          axios.get(`${backendUrl}/api/returns/exchange/distributor`, { headers: { token } }),
+        ]);
+        if (returnsResult.status === "fulfilled") {
+          setCustomerReturnRequests(returnsResult.value.data.returns || []);
+        } else {
+          setCustomerReturnRequests([]);
+          toast.error(returnsResult.reason?.response?.data?.message || "Could not load approved return requests.");
+        }
+        if (exchangesResult.status === "fulfilled") {
+          setExchangeRequests(exchangesResult.value.data.requests || []);
+        } else {
+          setExchangeRequests([]);
+          toast.error(exchangesResult.reason?.response?.data?.message || "Could not load approved exchange requests.");
+        }
+        return;
+      }
+
       const response = await axios.get(
         `${backendUrl}/api/distributor/orders/assigned`,
         {
@@ -238,24 +267,10 @@ const DistributorSelfDelivery = () => {
       setOrders(response.data.orders || []);
       setPagination(response.data.pagination || null);
       setSelectedIds(new Set());
-      const [returnsResult, exchangesResult, driversResult, manifestsResult] = await Promise.allSettled([
-        axios.get(`${backendUrl}/api/returns/customer/manufacturer`, { headers: { token } }),
-        axios.get(`${backendUrl}/api/returns/exchange/distributor`, { headers: { token } }),
+      const [driversResult, manifestsResult] = await Promise.allSettled([
         axios.get(`${backendUrl}/api/distributor/logistics/drivers`, { headers: { token } }),
         axios.get(`${backendUrl}/api/distributor/logistics/manifests`, { headers: { token } }),
       ]);
-      if (returnsResult.status === "fulfilled") {
-        setCustomerReturnRequests(returnsResult.value.data.returns || []);
-      } else {
-        setCustomerReturnRequests([]);
-        toast.error(returnsResult.reason?.response?.data?.message || "Could not load approved return requests.");
-      }
-      if (exchangesResult.status === "fulfilled") {
-        setExchangeRequests(exchangesResult.value.data.requests || []);
-      } else {
-        setExchangeRequests([]);
-        toast.error(exchangesResult.reason?.response?.data?.message || "Could not load approved exchange requests.");
-      }
       if (driversResult.status === "fulfilled") setRouteDrivers(driversResult.value.data.drivers || []);
       if (manifestsResult.status === "fulfilled") setRouteManifests(manifestsResult.value.data.manifests || []);
     } catch (error) {
@@ -263,7 +278,7 @@ const DistributorSelfDelivery = () => {
     } finally {
       setLoading(false);
     }
-  }, [token, statusFilter, page]);
+  }, [isExchangeDashboard, token, statusFilter, page]);
 
   useEffect(() => {
     loadOrders();
@@ -840,23 +855,29 @@ const DistributorSelfDelivery = () => {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#dedbd3] pb-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-[#171717]">Self-Delivery Management</h1>
+          <h1 className="text-xl sm:text-2xl font-bold text-[#171717]">
+            {isExchangeDashboard ? "Customer Returns & Exchanges" : "Self-Delivery Management"}
+          </h1>
           <p className="text-xs text-[#575757] mt-1">
-            Dispatch, track, and complete local customer deliveries fulfilled by {distributor?.name || "Hub"}.
+            {isExchangeDashboard
+              ? "Review and process admin-approved customer returns and exchanges routed to your hub."
+              : `Dispatch, track, and complete local customer deliveries fulfilled by ${distributor?.name || "Hub"}.`}
           </p>
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-[#575757]" />
-            <input
-              type="text"
-              placeholder="Search order or customer..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-8 pr-3 py-1.5 text-xs bg-[#ffffff] border border-[#dedbd3] rounded-xl focus:outline-none focus:border-[#171717] w-48 sm:w-64"
-            />
-          </div>
+          {!isExchangeDashboard && (
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-[#575757]" />
+              <input
+                type="text"
+                placeholder="Search order or customer..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="pl-8 pr-3 py-1.5 text-xs bg-[#ffffff] border border-[#dedbd3] rounded-xl focus:outline-none focus:border-[#171717] w-48 sm:w-64"
+              />
+            </div>
+          )}
 
           <button
             onClick={loadOrders}
@@ -867,13 +888,15 @@ const DistributorSelfDelivery = () => {
         </div>
       </div>
 
-      <DistributorDamageClaimsPanel
-        token={token}
-        returnRequests={customerReturnRequests}
-        exchangeRequests={exchangeRequests}
-      />
+      {isExchangeDashboard && (
+        <DistributorDamageClaimsPanel
+          token={token}
+          returnRequests={customerReturnRequests}
+          exchangeRequests={exchangeRequests}
+        />
+      )}
 
-      {(customerReturnRequests.length > 0 || exchangeRequests.length > 0) && (
+      {isExchangeDashboard && (customerReturnRequests.length > 0 || exchangeRequests.length > 0) && (
         <section className="rounded-2xl border border-[#dedbd3] bg-[#ffffff] p-4 sm:p-5 space-y-4">
           <div className="flex items-center justify-between gap-3">
             <div>
@@ -1073,12 +1096,12 @@ const DistributorSelfDelivery = () => {
                     {request.refundPayer === "DISTRIBUTOR" ? (
                       <>
                         <p className="text-[11px] font-semibold text-[#171717]">
-                          Admin-approved amount to return: {currency}{Number(request.approvedRefundAmount || 0).toFixed(2)} · {orders.some((orderRef) => orderRef.orderId === request.orderId && isHubSaleOrder(orderRef.order))
+                          Admin-approved amount to return: {currency}{Number(request.approvedRefundAmount || 0).toFixed(2)} · {isHubSaleReturn(request, orders)
                             ? "For a hub sale, refund the customer directly. The company reduces the distributor receivable and reverses the sale earnings; no separate reimbursement is posted."
                             : "Distributor pays the customer; reimbursement is posted to distributor settlement after Admin verifies evidence."}
                         </p>
                         <div className="mt-2 flex flex-wrap gap-2">
-                          {!orders.some((orderRef) => orderRef.orderId === request.orderId && isHubSaleOrder(orderRef.order)) && (
+                          {!isHubSaleReturn(request, orders) && (
                             <button type="button" onClick={() => openRefundAdjustment(request)} className="rounded-lg border border-amber-300 bg-white px-3 py-2 text-[10px] font-bold text-amber-900">
                               Request amount adjustment
                             </button>
@@ -1519,6 +1542,19 @@ const DistributorSelfDelivery = () => {
         </section>
       )}
 
+      {isExchangeDashboard && loading && (
+        <div className="rounded-2xl border border-[#dedbd3] bg-white p-8 text-center text-xs text-[#575757]">
+          Loading customer returns and exchanges...
+        </div>
+      )}
+      {isExchangeDashboard && !loading && customerReturnRequests.length === 0 && exchangeRequests.length === 0 && (
+        <div className="rounded-2xl border border-[#dedbd3] bg-white p-8 text-center text-xs text-[#575757]">
+          No customer returns or exchange requests are currently routed to this hub.
+        </div>
+      )}
+
+      {!isExchangeDashboard && (
+        <>
       {/* Filter Chips */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1">
         {[
@@ -1823,13 +1859,15 @@ const DistributorSelfDelivery = () => {
           </div>
         </div>
       )}
+        </>
+      )}
 
       {/* Customer Return QA Modal */}
-      {slipOrders.length > 0 && (
+      {!isExchangeDashboard && slipOrders.length > 0 && (
         <DistributorCourierSlip orders={slipOrders} onClose={() => setSlipOrders([])} />
       )}
 
-      {deliveryOtpOrder && (
+      {!isExchangeDashboard && deliveryOtpOrder && (
         <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 p-3 sm:items-center sm:p-4">
           <form
             onSubmit={handleDeliveryConfirmationSubmit}
@@ -1960,7 +1998,7 @@ const DistributorSelfDelivery = () => {
         </div>
       )}
 
-      {exchangeToInspect && (
+      {isExchangeDashboard && exchangeToInspect && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <form onSubmit={submitExchangeInspection} className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl space-y-4">
             <div>
@@ -1998,7 +2036,7 @@ const DistributorSelfDelivery = () => {
         </div>
       )}
 
-      {exchangePaymentToSubmit && (
+      {isExchangeDashboard && exchangePaymentToSubmit && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <form onSubmit={submitExchangePaymentEvidence} className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl space-y-4">
             <div>
@@ -2045,7 +2083,7 @@ const DistributorSelfDelivery = () => {
         </div>
       )}
 
-      {returnOrder && (
+      {isExchangeDashboard && returnOrder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4">
           <div className="bg-[#ffffff] border border-[#dedbd3] rounded-2xl w-full max-w-lg shadow-xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between px-6 py-4 border-b border-[#dedbd3] bg-[#f8f7f4]">
