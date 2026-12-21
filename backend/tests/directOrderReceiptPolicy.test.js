@@ -112,6 +112,60 @@ test("distributor direct-order delivery requires bill choice before changing ord
   }
 });
 
+test("phone-order delivery stamps the assignment delivery time", async () => {
+  const originalTransaction = prisma.$transaction;
+  const originalLoggerError = logger.error;
+  let assignmentUpdate = null;
+  prisma.$transaction = async (callback) => callback({
+    order: {
+      findFirst: async () => ({
+        id: "order-phone-delivery-date",
+        userId: "GUEST_PHONE_ORDER",
+        status: "Dispatched",
+        fulfillmentStatus: "on_the_way",
+        directOrderType: "PHONE_ORDER",
+      }),
+      update: async ({ data }) => ({
+        id: "order-phone-delivery-date",
+        userId: "GUEST_PHONE_ORDER",
+        status: data.status,
+        fulfillmentStatus: data.fulfillmentStatus,
+        directOrderType: "PHONE_ORDER",
+        items: [],
+      }),
+    },
+    orderAssignment: {
+      findFirst: async () => ({
+        id: "assignment-phone-delivery-date",
+        paperBillStatus: "NO_PHYSICAL_COPY",
+      }),
+      updateMany: async ({ data }) => {
+        assignmentUpdate = data;
+        throw new Error("stop after verifying delivery timestamp");
+      },
+    },
+  });
+  logger.error = () => {};
+
+  try {
+    const result = await invoke(updateDistributorDirectOrderStatus, {
+      distributorId: "distributor-1",
+      body: {
+        orderId: "order-phone-delivery-date",
+        status: "Delivered",
+        billMedium: "NONE",
+      },
+    });
+
+    assert.equal(result.statusCode, 500);
+    assert.equal(assignmentUpdate.status, "delivered");
+    assert.ok(assignmentUpdate.deliveredAt instanceof Date);
+  } finally {
+    prisma.$transaction = originalTransaction;
+    logger.error = originalLoggerError;
+  }
+});
+
 test("hub-sale failures log phase and bounded order context", async () => {
   const originalFindMany = prisma.product.findMany;
   const originalLoggerError = logger.error;
