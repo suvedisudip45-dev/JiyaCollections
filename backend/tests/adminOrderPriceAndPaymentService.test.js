@@ -32,7 +32,7 @@ const makeOrder = (overrides = {}) => ({
     },
   },
   deliveryOrder: null,
-  adminPaymentReceipt: null,
+  adminPaymentReceipts: [],
   ...overrides,
 });
 
@@ -48,7 +48,7 @@ const makeTransaction = (order, calls = {}) => {
         return order;
       },
     },
-    orderAssignment: { findUnique: async () => null },
+    orderAssignment: { findUnique: async () => calls.assignment || null },
     ncmRequestAttempt: { findFirst: async () => null },
     orderPriceAdjustment: {
       findUnique: async () => null,
@@ -59,9 +59,20 @@ const makeTransaction = (order, calls = {}) => {
       },
     },
     orderAdminPaymentReceipt: {
-      findUnique: async () => null,
+      findUnique: async ({ where }) => (order.adminPaymentReceipts || [])
+        .find((receipt) => receipt.idempotencyKey === where.idempotencyKey) || null,
+      aggregate: async ({ where }) => ({
+        _sum: {
+          amount: (order.adminPaymentReceipts || [])
+            .filter((receipt) => receipt.orderId === where.orderId)
+            .reduce((total, receipt) => total + Number(receipt.amount), 0),
+        },
+      }),
+      findMany: async ({ where }) => (order.adminPaymentReceipts || [])
+        .filter((receipt) => receipt.orderId === where.orderId),
       create: async ({ data }) => {
-        createdReceipt = { id: "receipt-1", ...data };
+        createdReceipt = { id: `receipt-${(order.adminPaymentReceipts || []).length + 1}`, ...data };
+        order.adminPaymentReceipts = [...(order.adminPaymentReceipts || []), createdReceipt];
         calls.receipt = createdReceipt;
         return createdReceipt;
       },
@@ -69,6 +80,12 @@ const makeTransaction = (order, calls = {}) => {
     deliveryOrder: {
       updateMany: async (args) => {
         calls.deliveryUpdate = args;
+        return { count: 1 };
+      },
+    },
+    deliveryOtpChallenge: {
+      updateMany: async (args) => {
+        calls.otpInvalidation = args;
         return { count: 1 };
       },
     },
@@ -163,9 +180,9 @@ test("Admin bank/QR receipt records a full customer advance and clears COD witho
   assert.equal(order.status, "Order Placed");
 });
 
-test("Admin cannot record a QR payment after carrier handoff", async () => {
+test("Admin cannot record a QR payment after NCM out-for-delivery", async () => {
   const order = makeOrder({
-    deliveryOrder: { id: "delivery-1", state: "IN_TRANSIT", ncmOrderId: 77 },
+    deliveryOrder: { id: "delivery-1", state: "OUT_FOR_DELIVERY", ncmStatus: "Sent for Delivery", ncmOrderId: 77 },
   });
   const { client } = makeTransaction(order);
 
@@ -239,10 +256,142 @@ test("Admin COD receipt clears linked NCM COD before out-for-delivery and verifi
   });
 
   assert.deepEqual(calls.ncmWindowCheck, { ncmOrderId: 77 });
-  assert.deepEqual(calls.ncmUpdate, { ncmOrderId: 77, expectedCod: 0 });
+  assert.deepEqual(calls.ncmUpdate, { ncmOrderId: 77, expectedCod: "0" });
   assert.equal(result.ncmCodUpdated, true);
   assert.equal(calls.deliveryUpdate.where.ncmOrderId, 77);
   assert.equal(calls.deliveryUpdate.data.codAmount, 0);
+});
+
+test("Admin bank installment updates linked NCM COD to the verified outstanding amount", async () => {
+  const order = makeOrder({
+    deliveryOrder: {
+      id: "delivery-1",
+      state: "ARRIVED_AT_DESTINATION",
+      ncmStatus: "Arrived",
+      ncmOrderId: 77,
+    },
+  });
+  const calls = {};
+  const { client } = makeTransaction(order, calls);
+  await recordAdminOrderBankPayment({
+    orderId: order.id,
+    amount: "30.00",
+    tenderMethod: "QR_PAYMENT",
+    financialAccountId: "treasury-1",
+    evidenceReference: "QR-PARTIAL-NCM-001",
+    idempotencyKey: "bank-partial-ncm-request-1",
+    actorId: "admin-1",
+    client,
+    verifyNcmReceiptWindow: async ({ ncmOrderId }) => { calls.ncmWindowCheck = ncmOrderId; },
+    updateNcmCod: async (request) => { calls.ncmUpdate = request; },
+    ensureParty: async () => ({ id: "party-1" }),
+    postJournal: async () => ({ id: "journal-1" }),
+    writeAudit: async () => {},
+  });
+
+  assert.equal(calls.ncmWindowCheck, 77);
+  assert.deepEqual(calls.ncmUpdate, { ncmOrderId: 77, expectedCod: "70.00" });
+  assert.equal(calls.deliveryUpdate.data.codAmount, 70);
+});
+
+test("Admin bank installment recalculates self-delivery COD and invalidates a stale delivery OTP", async () => {
+  const order = makeOrder();
+  const calls = {
+    assignment: {
+      id: "assignment-1",
+      status: "on_the_way",
+      deliveryType: "SELF_DELIVERY",
+      dispatchedAt: new Date("2026-12-01T00:00:00Z"),
+    },
+  };
+  const { client } = makeTransaction(order, calls);
+  await recordAdminOrderBankPayment({
+    orderId: order.id,
+    amount: "30.00",
+    tenderMethod: "BANK_TRANSFER",
+    financialAccountId: "treasury-1",
+    evidenceReference: "BANK-SELF-PARTIAL-001",
+    idempotencyKey: "bank-self-partial-request-1",
+    actorId: "admin-1",
+    client,
+    ensureParty: async () => ({ id: "party-1" }),
+    postJournal: async () => ({ id: "journal-1" }),
+    writeAudit: async () => {},
+  });
+
+  assert.equal(order.payment, false);
+  assert.deepEqual(calls.otpInvalidation.where, { orderId: order.id, status: "PENDING" });
+  assert.deepEqual(calls.otpInvalidation.data, { status: "SUPERSEDED", activeOrderKey: null });
+});
+
+test("Admin records multiple bank/QR installments without marking partial payment paid", async () => {
+  const order = makeOrder({
+    deliveryOrder: { id: "delivery-1", state: "READY_TO_DELIVER", ncmOrderId: null },
+  });
+  const calls = {};
+  const { client } = makeTransaction(order, calls);
+  const options = {
+    orderId: order.id,
+    tenderMethod: "QR_PAYMENT",
+    financialAccountId: "treasury-1",
+    actorId: "admin-1",
+    client,
+    ensureParty: async () => ({ id: "party-1" }),
+    postJournal: async (entry) => {
+      calls.journal = entry;
+      return { id: `journal-${(order.adminPaymentReceipts || []).length + 1}` };
+    },
+    writeAudit: async () => {},
+  };
+
+  await recordAdminOrderBankPayment({
+    ...options,
+    amount: "30.00",
+    evidenceReference: "QR-PARTIAL-001",
+    idempotencyKey: "bank-partial-request-1",
+  });
+  assert.equal(order.payment, false);
+  assert.equal(order.paymentMethod, "COD");
+  assert.equal(calls.deliveryUpdate.data.codAmount, 70);
+  assert.equal(calls.receipt.amount.toString(), "30");
+  const replay = await recordAdminOrderBankPayment({
+    ...options,
+    amount: "30.00",
+    evidenceReference: "QR-PARTIAL-001",
+    idempotencyKey: "bank-partial-request-1",
+  });
+  assert.equal(replay.alreadyProcessed, true);
+  assert.equal(order.adminPaymentReceipts.length, 1);
+
+  await recordAdminOrderBankPayment({
+    ...options,
+    amount: "70.00",
+    evidenceReference: "QR-PARTIAL-002",
+    idempotencyKey: "bank-partial-request-2",
+  });
+  assert.equal(order.payment, true);
+  assert.equal(order.paymentMethod, "QR_PAYMENT");
+  assert.equal(calls.deliveryUpdate.data.codAmount, 0);
+  assert.equal(order.adminPaymentReceipts.length, 2);
+});
+
+test("Admin bank/QR installment rejects overpayment before recording a receipt", async () => {
+  const order = makeOrder();
+  const calls = {};
+  const { client } = makeTransaction(order, calls);
+
+  await assert.rejects(recordAdminOrderBankPayment({
+    orderId: order.id,
+    amount: "100.01",
+    tenderMethod: "BANK_TRANSFER",
+    financialAccountId: "treasury-1",
+    evidenceReference: "BANK-OVERPAY-001",
+    idempotencyKey: "bank-overpay-request-1",
+    actorId: "admin-1",
+    client,
+  }), { code: "ORDER_PAYMENT_EXCEEDS_BALANCE", statusCode: 409 });
+  assert.equal(calls.receipt, undefined);
+  assert.equal(calls.cashTransaction, undefined);
 });
 
 test("Admin cannot record COD after an NCM parcel is sent out for delivery", async () => {

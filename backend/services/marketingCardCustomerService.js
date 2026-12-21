@@ -300,10 +300,11 @@ const cardIncludeForCustomer = (customerId) => ({
               actorRole: "CUSTOMER",
               eventType: { in: ["CARD_REWARD_REVEALED", "CARD_QR_SCANNED_BY_CUSTOMER"] },
             },
-            { eventType: "CARD_REJECTED_BY_PARTNER" },
+            { eventType: { in: ["CARD_REJECTED_BY_PARTNER", "CARD_REJECTION_REVERSED"] } },
           ],
         },
-        select: { eventType: true, metadata: true },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { id: true, eventType: true, createdAt: true, referenceId: true, metadata: true },
       },
       partner: true,
       assignedPartner: true,
@@ -343,8 +344,9 @@ export const claimCustomerReward = async ({ customerId, cardId, client = prisma 
       assignedPartner: true,
       campaign: { include: { marketingPartner: true } },
       events: {
-        where: { eventType: "CARD_REJECTED_BY_PARTNER" },
-        select: { eventType: true },
+        where: { eventType: { in: ["CARD_REJECTED_BY_PARTNER", "CARD_REJECTION_REVERSED"] } },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { id: true, eventType: true, createdAt: true, referenceId: true },
       },
       benefitRedemptions: { where: { status: "REJECTED" }, select: { status: true } },
     },
@@ -372,6 +374,12 @@ export const claimCustomerReward = async ({ customerId, cardId, client = prisma 
     throw error;
   }
   if (existing?.status === "CLAIMED") {
+    if (existing.rewardExpiresAt && new Date(existing.rewardExpiresAt) < new Date()) {
+      throw Object.assign(new Error("This marketing card reward has expired."), {
+        code: "MARKETING_CARD_REWARD_EXPIRED",
+        statusCode: 409,
+      });
+    }
     return {
       cardId: card.id,
       benefitId: card.benefit.id,
@@ -459,6 +467,46 @@ export const claimCustomerReward = async ({ customerId, cardId, client = prisma 
   };
 }, { isolationLevel: "Serializable" });
 
+export const redeemClaimedMarketingReward = async ({
+  client,
+  redemptionId,
+  customerId,
+  now = new Date(),
+}) => {
+  const updated = await client.marketingBenefitRedemption.updateMany({
+    where: {
+      id: redemptionId,
+      customerId,
+      status: "CLAIMED",
+      OR: [{ rewardExpiresAt: null }, { rewardExpiresAt: { gte: now } }],
+    },
+    data: { status: "REDEEMED", redeemedAt: now },
+  });
+  if (updated.count === 1) return;
+
+  const current = await client.marketingBenefitRedemption.findUnique({
+    where: { id: redemptionId },
+    select: { customerId: true, status: true, rewardExpiresAt: true },
+  });
+  if (
+    current?.customerId === customerId &&
+    current.status === "CLAIMED" &&
+    current.rewardExpiresAt &&
+    new Date(current.rewardExpiresAt) < now
+  ) {
+    throw Object.assign(new Error("This marketing card reward has expired."), {
+      code: "MARKETING_CARD_REWARD_EXPIRED",
+      status: 409,
+      statusCode: 409,
+    });
+  }
+  throw Object.assign(new Error("This card reward has already been applied to another order."), {
+    code: "MARKETING_CARD_REWARD_REDEEMED",
+    status: 409,
+    statusCode: 409,
+  });
+};
+
 export const listClaimedCustomerRewards = async (customerId, client = prisma) => {
   const now = new Date();
   const redemptions = await client.marketingBenefitRedemption.findMany({
@@ -533,8 +581,9 @@ export const verifyCustomerCardCode = async ({ customerId, cardCode }) => {
       campaign: { include: { marketingPartner: true } },
       benefit: true,
       events: {
-        where: { eventType: "CARD_REJECTED_BY_PARTNER" },
-        select: { eventType: true },
+        where: { eventType: { in: ["CARD_REJECTED_BY_PARTNER", "CARD_REJECTION_REVERSED"] } },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { id: true, eventType: true, createdAt: true, referenceId: true },
       },
       benefitRedemptions: { where: { status: "REJECTED" }, select: { status: true } },
     },
@@ -623,8 +672,9 @@ export const verifyCustomerQr = async ({ customerId, cardCode, token }) => {
       assignedPartner: true,
       campaign: { include: { marketingPartner: true } },
       events: {
-        where: { eventType: "CARD_REJECTED_BY_PARTNER" },
-        select: { eventType: true },
+        where: { eventType: { in: ["CARD_REJECTED_BY_PARTNER", "CARD_REJECTION_REVERSED"] } },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { id: true, eventType: true, createdAt: true, referenceId: true },
       },
       benefitRedemptions: { where: { status: "REJECTED" }, select: { status: true } },
     },
@@ -688,8 +738,9 @@ export const verifyCustomerQr = async ({ customerId, cardCode, token }) => {
           assignedPartner: true,
           campaign: { include: { marketingPartner: true } },
           events: {
-            where: { eventType: "CARD_REJECTED_BY_PARTNER" },
-            select: { eventType: true },
+            where: { eventType: { in: ["CARD_REJECTED_BY_PARTNER", "CARD_REJECTION_REVERSED"] } },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            select: { id: true, eventType: true, createdAt: true, referenceId: true },
           },
           benefitRedemptions: { where: { status: "REJECTED" }, select: { status: true } },
         },
@@ -873,8 +924,9 @@ export const revealCustomerQr = async ({ customerId, cardId }) => prisma.$transa
       assignedPartner: true,
       campaign: { include: { marketingPartner: true } },
       events: {
-        where: { eventType: "CARD_REJECTED_BY_PARTNER" },
-        select: { eventType: true },
+        where: { eventType: { in: ["CARD_REJECTED_BY_PARTNER", "CARD_REJECTION_REVERSED"] } },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { id: true, eventType: true, createdAt: true, referenceId: true },
       },
       benefitRedemptions: { where: { status: "REJECTED" }, select: { status: true } },
     },
@@ -954,8 +1006,9 @@ export const activateCustomerCard = async ({ customerId, cardId }) => prisma.$tr
       benefit: true,
       campaign: { include: { marketingPartner: true } },
       events: {
-        where: { eventType: "CARD_REJECTED_BY_PARTNER" },
-        select: { eventType: true },
+        where: { eventType: { in: ["CARD_REJECTED_BY_PARTNER", "CARD_REJECTION_REVERSED"] } },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { id: true, eventType: true, createdAt: true, referenceId: true },
       },
       benefitRedemptions: { where: { status: "REJECTED" }, select: { status: true } },
     },

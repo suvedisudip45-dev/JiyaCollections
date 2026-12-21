@@ -64,6 +64,30 @@ hours; stale, missing, or future-dated sync records are not eligible. The
 refresh records the provider status and an exchange audit event without
 changing the exchange amount or posting accounting entries.
 
+## Driver-to-distributor COD cash handover
+
+`GET /api/driver/cash-collections` lists customer COD collections assigned to
+the authenticated driver; `POST /api/driver/cash-handovers` submits selected
+collections with the cash amount and a signed voucher/reference. The Distributor
+Finance dashboard reads `GET /api/distributor/finance/cash-reconciliation` and
+confirms via `POST /api/distributor/finance/cash-handovers/:handoverId/verify`.
+The Driver Deliveries page lists customer COD collections assigned to the
+authenticated driver and lets the driver submit selected collections. The dashboard
+shows expected, driver-reported, physically confirmed, and outstanding amounts;
+the distributor records the cash actually received, including any variance.
+Handovers are idempotent and audited. Distributor confirmation updates eligible
+collection verification and the associated COD order payment only when verified
+customer collections plus Admin-verified prepayments cover the order total. The
+driver collection amount is the remaining COD after any verified prepayments. A handover confirms custody
+between driver and distributor; it is not distributor-to-company remittance,
+Treasury receipt, or company settlement.
+
+The handover tables are covered by an additive Prisma migration. Apply and
+verify that migration on an isolated staging copy before enabling the flow in
+production; exercise exact, short, over, retry, and cross-distributor cases.
+Do not treat the page's summary as a persisted database reconciliation or as
+evidence that production migration state has been checked.
+
 Customer return submission suspends the reward on the order's marketing card;
 Admin sees whether a partner benefit was already provided. Rejecting the return
 restores the reward's prior state. Exchanges keep the original card and reward
@@ -80,8 +104,10 @@ paginated. The detail route loads Profile, Finance, Inventory, Stock transfers,
 Hub sales, Orders & delivery, Returns, Exchanges, and Login history as separate
 on-demand sections. Hub sales lists direct distributor sales and links each
 sale to customer contact/address, product lines and serialized unit codes,
-tender events, and related return/exchange records. Return and exchange details
-show inspected defective-piece counts, returned and replacement products,
+tender events, each invoice's bill issue status/medium/number/VAT amount, and
+related return/exchange records. Return details include VAT reversed and the
+linked tax credit-note reference/status. Return and exchange details show
+inspected defective-piece counts, returned and replacement products,
 refund/settlement information, and workflow/NCM history.
 The Inventory section also shows current defective pieces held in the
 distributor's active, platform-owned `DAMAGED` locations; pending inspection
@@ -91,7 +117,9 @@ The detail API is mounted at `/api/admin/distributors`. Profile, login history,
 inventory, hub sales, returns, exchanges, finance summary, paginated finance transactions,
 paginated settlement requests, and distributor remittance reviews have distinct
 endpoints and `distributor:admin_*` permissions; distributor-remittance
-verification also requires `finance:receivable_collect`. Every detail endpoint requires the
+verification also requires `finance:receivable_collect`. Online COD remittance
+submission is available to the authenticated distributor and remains pending
+until Admin verification. Every detail endpoint requires the
 `ADMIN` role. The distributor
 profile editor uses the audited `PUT /api/admin/distributor-applications/:id/profile`
 application-profile update flow,
@@ -149,12 +177,16 @@ scans verify that the exact unit was sold on the original order and show the
 authorized distributor the purchaser's contact details. Repeated scans of one
 unit are rejected. Stock already on hand before serialized tracking remains
 SKU-level and can continue using its existing SKU barcode.
-Walk-in sales require full cash, QR, or card payment at the counter, with a
-transaction reference for QR/card. The tender is recorded as a
-`HUB_SALE_CUSTOMER_TENDER` event and appears in a Kathmandu-local daily shop
-summary. It is customer-payment evidence held by the shop, not proof that the
-shop has remitted funds to the company; company receivables remain open until
-remittance is separately submitted and verified. Existing ledger-backed
+Walk-in sales require a full cash, QR, or card tender at the counter; a QR/card
+transaction reference may be recorded but is not required. The tender is
+recorded as a distributor-reported `HUB_SALE_CUSTOMER_TENDER` event and appears
+in a Kathmandu-local daily shop summary. No separate evidence of the customer's
+cash receipt is required by this policy. This event is not included in online
+COD reconciliation, which remains limited to verified `CUSTOMER_COLLECTION`
+events and evidence-backed settlement requests. The Distributor Direct Hub
+Orders page shows per-order bill issue status, number, VAT amount, and return
+credit-note adjustments. Electronic bills remain pending until an IRD provider
+acknowledgement is recorded. Existing ledger-backed
 returns restock good units in sellable hub inventory, where they can serve
 later online allocations or counter sales, and keep damaged units quarantined
 with discrepancy records. Online order pick/pack requires scans of the exact
@@ -294,14 +326,17 @@ obligation to zero cancels it rather than recording it as paid.
 
 For unpaid distributor self-delivery, when notifications and SMS are enabled,
 a customer OTP is required before the parcel can be marked delivered. The OTP
-is bound to the assigned order, distributor, and authoritative COD amount. For
-current checkout orders, the amount comes from the accepted pricing snapshot's
-final payable total, which already includes delivery; legacy orders without a
-valid snapshot use order amount plus delivery fee. If either notification
-setting is disabled, the distributor must explicitly confirm that the full COD
-amount was collected; the cash event is recorded as pending verification, not
-as OTP verified. Delivery and the distributor COD receivable are still
-recorded, but this does not mark the company as having received cash. In the
+is bound to the assigned order, distributor, and remaining COD amount after
+Admin-verified prepayments and prior verified customer collections. Current
+checkout totals use the accepted pricing snapshot's final payable total, which
+already includes delivery; legacy orders without a valid snapshot use order
+amount plus delivery fee. Partial-item attempts apply the deposit against
+delivered item value and prorated delivery charges without collecting more than
+the remaining order balance. If either notification setting is disabled, the
+distributor must explicitly confirm the outstanding COD amount; the cash
+event is recorded as pending verification, not as OTP verified. Delivery and
+the distributor COD receivable are still recorded, but this does not mark the
+company as having received cash. In the
 Distributor Finance dashboard, submit remittances against verified COD
 collections or open hub-sale receivables, with the transfer reference and proof.
 Admins
@@ -1078,7 +1113,8 @@ transfer flow:
    - `GET /api/distributor/finance/statement`: Itemized self-delivery, phone-delivery, stock-transfer, hub counter-sale, return, and exchange earnings, historical incentive amounts (if any), monthly target bonus progress/accruals, deductions, VAT, and balances. The dashboard uses the API's current VAT-rate metadata for labels and decimal-safe formatting for amounts. Stock-transfer compensation snapshots delivered unit counts and per-unit rates; historical NCM-only earnings display in the same category. A later merchandise return does not reverse a completed delivery earning. An accepted hub-sale return reverses the remaining counter-sale and stock-transfer earnings for that sale in full; payable credit notes offset open service-earning bills, and any unapplied credit remains in the subledger for future service-earning documents. The Rate Card return charge is an additional distributor earning, and a completed distributor exchange settlement is included in the distributor's net settlement. The separately configured company-paid return logistics settlement remains its own payable. New service charges and return reversals use immutable `DistributorServiceEarning` snapshots.
    - Self-delivery supports item-quantity selection for partial fulfillment. Every successful attempt records its delivered SKUs, attempt COD, freight allocation, cost snapshot, invoice, and commission separately; remaining units stay eligible for another attempt. Attempt COD OTPs are bound to the selected quantities and amount. The fixed delivery compensation is earned once per assignment, while stock-transfer compensation follows successfully delivered units.
    - Admin can review `GET /api/admin/distributors/:id/finance/earning-reconciliation` for a bounded, read-only report of missing completed-delivery earnings, missing attempt earnings/history, snapshot/component drift, payable-document mismatches, and invalid journals. It does not repair or rewrite posted accounting records. The `20261214130000_distributor_delivery_attempts` schema migration is required for attempt persistence; verify deployment state before use.
-   - Admin issues a partial or full net-settlement request from the distributor profile after reviewing the open receivable/payable position. Distributors cannot initiate a settlement or submit unsolicited remittance evidence.
+   - Distributors can submit evidence-backed remittances against verified online COD collections from the Finance dashboard. These batches are explicitly scoped to `ONLINE_COD`; they cannot allocate to in-store hub-sale receivables. New transfer evidence is stored as authenticated private Cloudinary media and retrieved through distributor/admin-scoped links; older evidence links retain their existing access settings and are not migrated automatically. Admin selects the Treasury account and independently verifies/rejects each submission before any journal, cash, or receivable update.
+   - Admin issues a partial or full net-settlement request from the distributor profile after reviewing the open receivable/payable position. These unified net-balance requests remain Admin-initiated and distinct from online COD remittance batches.
    - For `COMPANY_COLLECTS` requests, the distributor submits the bank/wallet reference and proof against the issued request; Admin verifies it and the settlement is then posted. For `COMPANY_PAYS`, Admin records the completed payout and proof; the distributor acknowledges receipt. A request is not an accounting settlement until the corresponding transfer is verified/recorded.
    - Before creating a new request, missing delivery earnings are accrued from completed self-delivery assignments using the rate card effective at delivery; missing return charges are accrued from completed returns. Older requests without accounting documents remain reconciliation-required: Admin can explicitly backfill only earnings supported by completed delivery/return records, then link the resulting documents. No payable is created from a requested amount alone.
    - Open, subledger-backed distributor settlement requests are displayed in Payables & Receivables and can be paid through the standard distributor payout lifecycle. A non-VAT request excludes VAT from the requested amount; any VAT portion on its source earning documents is not paid by that request.
@@ -1124,6 +1160,9 @@ Relevant endpoints:
 | `GET /api/distributor/rates` | Distributor | `distributor:profile_read` | View active negotiated rate card terms. |
 | `GET /api/distributor/finance/statement` | Distributor | `distributor:profile_read` | View itemized earnings, bonuses, deductions, and VAT breakdown (toggleable). |
 | `GET /api/distributor/finance/remittances` | Distributor | `distributor:profile_read` | View distributor remittances, unified gross/net subledger balances, open documents, and settlement history. |
+| `GET /api/distributor/finance/remittances/:batchId/evidence` | Distributor | `distributor:profile_read` | Retrieve a short-lived evidence link for the distributor's own remittance batch. |
+| `POST /api/distributor/finance/remittances` | Distributor | `distributor:profile_read` | Submit an amount, transfer reference, and evidence for verified online COD only; Admin verification is required before posting, and submissions cannot settle hub-sale receivables. |
+| `GET /api/admin/distributors/:id/finance/remittances/:batchId/evidence` | Admin | `distributor:admin_finance_read` | Retrieve a short-lived evidence link scoped to the distributor's remittance batch. |
 | `GET /api/admin/distributors/settlement-positions` | Admin | `finance:payables_read` | View paginated distributor-wise open receivable/payable/net balances and company-wide gross/per-distributor net totals. |
 | `GET /api/accounting/party-obligations` | Admin | `accounting:approval_read` | List open manufacturer/distributor accounting documents and their adjustment history; unsupported sources are read-only. |
 | `POST /api/accounting/party-obligations/:documentId/adjustment-approval` | Admin | `accounting:journal_create` | Submit a reasoned, evidence-backed change to an open NPR obligation for independent Admin approval; no financial mutation occurs at submission. |
@@ -1348,6 +1387,7 @@ eligible campaign pool is used. Cards within a campaign are attached in ascendin
 serial order. Distributors may refresh an attachment before delivery handoff; the prior valid card returns
 to available inventory for other orders, but the same order cannot cycle back to
 a card previously released by refresh. Card changes are locked once handoff begins.
+When marketing cards are enabled, an available active card must be attached to a distributor order before packing or delivery handoff. If the hub has no active, unexpired available card, the order may proceed without a card; an expired card already linked to the order is cancelled and unlinked.
 
 Admin API prefix: `/api/marketing-cards/admin/*`; key operations include
 `GET/POST /partners`, `PATCH /partners/:partnerId/approve`,

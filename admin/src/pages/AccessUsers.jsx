@@ -174,7 +174,9 @@ const AccessUsers = ({ token }) => {
       params: { limit: 100 },
       headers: { token },
     }).then((response) => {
-      if (current && response.data.success) setRoles((response.data.roles || []).filter((role) => role.isActive));
+      if (current && response.data.success) {
+        setRoles((response.data.roles || []).filter((role) => role.isActive && role.code !== "ADMIN"));
+      }
     }).catch((requestError) => {
       if (current) toast.error(errorMessage(requestError, "Could not load Admin roles."));
     });
@@ -201,7 +203,7 @@ const AccessUsers = ({ token }) => {
   };
 
   const openRoles = (user) => {
-    setSelectedRoleIds(user.roles?.map((role) => role.id) || []);
+    setSelectedRoleIds(user.roles?.filter((role) => role.code !== "ADMIN").map((role) => role.id) || []);
     setDialog({ type: "roles", user });
   };
 

@@ -430,10 +430,15 @@ test("admin return order lookup resolves public references and excludes previous
     userId: "customer-uuid",
     status: "Delivered",
     items: [
-      { productId: "product-1", name: "Tshirt", size: "M", color: "Black", quantity: 2, purchasedUnitPrice: 1270 },
-      { productId: "product-1", name: "Tshirt", size: "L", color: "Black", quantity: 1, purchasedUnitPrice: 1270 },
+      { productId: "product-1", name: "Tshirt", size: "M", color: "Black", quantity: 2, purchasedUnitPrice: 1270, returnExchangeWindowDays: 7 },
+      { productId: "product-1", name: "Tshirt", size: "L", color: "Black", quantity: 1, purchasedUnitPrice: 1270, returnExchangeWindowDays: 7 },
     ],
-    deliveryOrder: { state: "DELIVERED", deliveryType: "Door2Door", ncmOrderId: 456 },
+    deliveryOrder: {
+      state: "DELIVERED",
+      deliveryType: "Door2Door",
+      ncmOrderId: 456,
+      deliveredAt: new Date("2025-01-15T12:00:00.000Z"),
+    },
   };
   let orderQuery;
   const restore = replaceMethods([
@@ -461,6 +466,7 @@ test("admin return order lookup resolves public references and excludes previous
   assert.deepEqual(result.items.map(({ size, availableQuantity }) => ({ size, availableQuantity })), [
     { size: "L", availableQuantity: 1 },
   ]);
+  assert.equal(result.items[0].remainingNetLineTotal, 1270);
 });
 
 const createReturn = (overrides = {}) => ({

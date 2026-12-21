@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildPublicLoyaltySummary, calculateUserLoyalty } from '../controllers/loyaltyController.js';
+import {
+  assertLoyaltyRewardStillAvailable,
+  buildPublicLoyaltySummary,
+  calculateUserLoyalty,
+} from '../controllers/loyaltyController.js';
 import { prisma } from '../config/db.js';
 import { withOrderPricingSnapshot } from '../services/checkoutPricingService.js';
 
@@ -108,6 +112,7 @@ test('loyalty tier spend uses the accepted decimal order snapshot', async (t) =>
   const originalCount = prisma.customerLevel.count;
   const originalFindLevels = prisma.customerLevel.findMany;
   const originalFindOrders = prisma.order.findMany;
+  const originalFindReturns = prisma.customerReturn.findMany;
   prisma.customerLevel.count = async () => 1;
   prisma.customerLevel.findMany = async () => [
     { levelNumber: 1, name: 'Base', minSpend: 0, minOrders: 0, rewardOrderLimit: 1 },
@@ -115,8 +120,11 @@ test('loyalty tier spend uses the accepted decimal order snapshot', async (t) =>
   ];
   prisma.order.findMany = async () => [{
     id: 'order-1',
+    status: 'Delivered',
+    payment: true,
     amount: 0,
-    rewardApplied: '{}',
+    rewardApplied: '{"source":"LOYALTY","levelNumber":2}',
+    items: [{ price: 10.005, quantity: 1, returnableNetLineTotal: '10.005' }],
     locationPricingSnapshot: withOrderPricingSnapshot(null, {
       version: 2,
       currency: 'NPR',
@@ -124,13 +132,194 @@ test('loyalty tier spend uses the accepted decimal order snapshot', async (t) =>
       lines: [],
     }),
   }];
+  prisma.customerReturn.findMany = async () => [];
   t.after(() => {
     prisma.customerLevel.count = originalCount;
     prisma.customerLevel.findMany = originalFindLevels;
     prisma.order.findMany = originalFindOrders;
+    prisma.customerReturn.findMany = originalFindReturns;
   });
 
   const loyalty = await calculateUserLoyalty('user-1');
   assert.equal(loyalty.currentLevel.name, 'Threshold');
   assert.equal(loyalty.totalSpendDecimal, '10.005');
+});
+
+test('loyalty progress reverses a full accepted product return', async (t) => {
+  const originalCount = prisma.customerLevel.count;
+  const originalFindLevels = prisma.customerLevel.findMany;
+  const originalFindOrders = prisma.order.findMany;
+  const originalFindReturns = prisma.customerReturn.findMany;
+  prisma.customerLevel.count = async () => 1;
+  prisma.customerLevel.findMany = async () => [
+    { levelNumber: 1, name: 'Base', minSpend: 0, minOrders: 0, rewardOrderLimit: 1 },
+    { levelNumber: 2, name: 'Threshold', minSpend: 50, minOrders: 1, rewardOrderLimit: 1 },
+  ];
+  prisma.order.findMany = async () => [{
+    id: 'order-returned',
+    status: 'Delivered',
+    payment: true,
+    items: [{ productId: 'product-1', size: 'M', color: 'Black', price: 100, quantity: 2, returnableNetLineTotal: '200.00' }],
+    rewardApplied: '{"source":"LOYALTY","levelNumber":2}',
+    locationPricingSnapshot: withOrderPricingSnapshot(null, {
+      version: 2,
+      currency: 'NPR',
+      totals: { finalPayableTotal: '110.00', deliveryFee: '10.00' },
+      lines: [],
+    }),
+  }];
+  prisma.customerReturn.findMany = async () => [{
+    orderId: 'order-returned',
+    lifecycleStatus: 'REFUND_PENDING',
+    refundStatus: 'PENDING',
+    items: [
+      { productId: 'product-1', size: 'M', color: 'Black', quantity: 1, condition: 'GOOD', returnableNetAmount: '200.00' },
+      { productId: 'product-1', size: 'M', color: 'Black', quantity: 1, condition: 'DAMAGED', returnableNetAmount: '200.00' },
+    ],
+    totalRefundAmount: 200,
+  }];
+  t.after(() => {
+    prisma.customerLevel.count = originalCount;
+    prisma.customerLevel.findMany = originalFindLevels;
+    prisma.order.findMany = originalFindOrders;
+    prisma.customerReturn.findMany = originalFindReturns;
+  });
+
+  const loyalty = await calculateUserLoyalty('user-1');
+  assert.equal(loyalty.totalSpend, 0);
+  assert.equal(loyalty.totalOrders, 0);
+  assert.equal(loyalty.currentLevel.name, 'Base');
+  assert.equal(loyalty.activeReward.remainingUses, 1);
+});
+
+test('loyalty progress nets returns and split checkouts while reward uses track active eligible orders', async (t) => {
+  const originalCount = prisma.customerLevel.count;
+  const originalFindLevels = prisma.customerLevel.findMany;
+  const originalFindOrders = prisma.order.findMany;
+  const originalFindReturns = prisma.customerReturn.findMany;
+  let orderQuery;
+  prisma.customerLevel.count = async () => 1;
+  prisma.customerLevel.findMany = async () => [
+    { levelNumber: 1, name: 'Base', minSpend: 0, minOrders: 0, rewardOrderLimit: 1 },
+    { levelNumber: 2, name: 'Threshold', minSpend: 60, minOrders: 1, rewardOrderLimit: 3 },
+  ];
+  prisma.order.findMany = async (args) => {
+    orderQuery = args;
+    return [
+      {
+        id: 'split-1',
+        checkoutGroupId: 'checkout-1',
+        status: 'Delivered',
+        payment: true,
+        items: [{ price: 100, quantity: 1, returnableNetLineTotal: '100.00' }],
+        rewardApplied: '{}',
+        locationPricingSnapshot: withOrderPricingSnapshot(null, {
+          version: 2,
+          currency: 'NPR',
+          totals: { finalPayableTotal: '110.00', deliveryFee: '10.00' },
+          lines: [],
+        }),
+      },
+      {
+        id: 'split-2',
+        checkoutGroupId: 'checkout-1',
+        status: 'Delivered',
+        payment: true,
+        items: [{ price: 50, quantity: 1, returnableNetLineTotal: '50.00' }],
+        rewardApplied: '{"source":"LOYALTY","levelNumber":2}',
+        locationPricingSnapshot: withOrderPricingSnapshot(null, {
+          version: 2,
+          currency: 'NPR',
+          totals: { finalPayableTotal: '55.00', deliveryFee: '5.00' },
+          lines: [],
+        }),
+      },
+      {
+        id: 'pending-order',
+        status: 'Processing',
+        payment: true,
+        items: [{ price: 500, quantity: 1 }],
+        rewardApplied: '{"applied":true,"source":"Distributor Direct (PHONE)","levelNumber":2}',
+      },
+      {
+        id: 'unpaid-order',
+        status: 'Delivered',
+        payment: false,
+        items: [{ price: 500, quantity: 1 }],
+        rewardApplied: '{}',
+      },
+      {
+        id: 'excluded-order',
+        status: 'Delivered',
+        payment: true,
+        items: [{ price: 500, quantity: 1 }],
+        rewardApplied: '{"loyaltyExcluded":true}',
+      },
+      {
+        id: 'cancelled-order',
+        status: 'Cancelled',
+        payment: false,
+        items: [{ price: 500, quantity: 1 }],
+        rewardApplied: '{"source":"LOYALTY","levelNumber":2}',
+      },
+    ];
+  };
+  prisma.customerReturn.findMany = async () => [{
+    orderId: 'split-1',
+    lifecycleStatus: 'DISTRIBUTOR_REFUND_REVIEW',
+    refundStatus: 'PROCESSING',
+    items: [{ returnableNetAmount: '50.00' }],
+    totalRefundAmount: 50,
+  }];
+  t.after(() => {
+    prisma.customerLevel.count = originalCount;
+    prisma.customerLevel.findMany = originalFindLevels;
+    prisma.order.findMany = originalFindOrders;
+    prisma.customerReturn.findMany = originalFindReturns;
+  });
+
+  const loyalty = await calculateUserLoyalty('user-1');
+  assert.equal(orderQuery.where.userId, 'user-1');
+  assert.equal(loyalty.totalOrders, 1);
+  assert.equal(loyalty.totalSpend, 115);
+  assert.equal(loyalty.activeReward.remainingUses, 1);
+});
+
+test('checkout rechecks a loyalty reward under a customer-row lock', async () => {
+  let lockedUserId = null;
+  const client = {
+    $queryRaw: async (_query, userId) => {
+      lockedUserId = userId;
+      return [{ id: userId }];
+    },
+    customerLevel: {
+      count: async () => 1,
+      findMany: async () => [
+        { levelNumber: 1, name: 'Base', minSpend: 0, minOrders: 0, rewardOrderLimit: 1 },
+        { levelNumber: 2, name: 'Threshold', minSpend: 0, minOrders: 0, rewardOrderLimit: 1, discountAmount: 10 },
+      ],
+    },
+    order: {
+      findMany: async () => [{
+        id: 'existing-reward-order',
+        status: 'Processing',
+        payment: false,
+        amount: 100,
+        deliveryFee: 0,
+        items: [],
+        rewardApplied: '{"source":"LOYALTY","levelNumber":2}',
+      }],
+    },
+    customerReturn: { findMany: async () => [] },
+  };
+
+  await assert.rejects(
+    () => assertLoyaltyRewardStillAvailable({
+      client,
+      userId: 'customer-1',
+      rewardApplied: { levelNumber: 2, levelName: 'Threshold' },
+    }),
+    (error) => error.code === 'LOYALTY_REWARD_NO_LONGER_ELIGIBLE',
+  );
+  assert.equal(lockedUserId, 'customer-1');
 });

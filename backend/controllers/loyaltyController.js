@@ -7,9 +7,11 @@ import {
   subtractDecimals,
 } from "../services/accountingDecimal.js";
 import {
+  effectiveOrderPricingSnapshot,
   decimalFromStoredFloat,
   pricingSnapshotAmounts,
 } from "../services/checkoutPricingService.js";
+import { resolveOrderLineFinancialValues } from "../services/orderLinePricingService.js";
 import {
   cacheCustomerStatus,
   getCachedCustomerStatus,
@@ -47,7 +49,7 @@ const DEFAULT_LEVELS = [
     rewardType: "COMBO",
     rewardValue: 100,
     rewardTitle: "Rs. 100 Off + Handwritten Letter",
-    rewardDescription: "Rs. 100 flat discount on next 3 orders + Personalized handwritten thank-you note.",
+    rewardDescription: "Rs. 100 flat discount on up to 3 loyalty reward uses + Personalized handwritten thank-you note.",
     rewardOrderLimit: 3,
     freeShipping: false,
     discountAmount: 100,
@@ -66,7 +68,7 @@ const DEFAULT_LEVELS = [
     rewardType: "COMBO",
     rewardValue: 150,
     rewardTitle: "Free Delivery + Rs. 150 Off",
-    rewardDescription: "Free delivery & Rs. 150 off on next 3 orders + handwritten letter.",
+    rewardDescription: "Free delivery & Rs. 150 off on up to 3 loyalty reward uses + handwritten letter.",
     rewardOrderLimit: 3,
     freeShipping: true,
     discountAmount: 150,
@@ -85,7 +87,7 @@ const DEFAULT_LEVELS = [
     rewardType: "COMBO",
     rewardValue: 250,
     rewardTitle: "Free Delivery + Rs. 250 Off + Rs. 500 Gift",
-    rewardDescription: "Free shipping, Rs. 250 discount on next 3 orders, plus a physical gift valued at Rs. 500 when assigned distributor stock is available.",
+    rewardDescription: "Free shipping, Rs. 250 discount on up to 3 loyalty reward uses, plus a physical gift valued at Rs. 500 when assigned distributor stock is available.",
     rewardOrderLimit: 3,
     freeShipping: true,
     discountAmount: 250,
@@ -97,13 +99,129 @@ const DEFAULT_LEVELS = [
 ];
 
 // Helper to ensure default levels are seeded
-const ensureSeedLevels = async () => {
-  const count = await prisma.customerLevel.count();
+const ensureSeedLevels = async (client = prisma) => {
+  const count = await client.customerLevel.count();
   if (count === 0) {
     for (const lvl of DEFAULT_LEVELS) {
-      await prisma.customerLevel.create({ data: lvl });
+      await client.customerLevel.create({ data: lvl });
     }
   }
+};
+
+const parseJsonArray = (value) => {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== "string") return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const parseRewardData = (value) => {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  if (typeof value !== "string") return {};
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
+const isAppliedLoyaltyReward = (rewardData) => {
+  const source = String(rewardData.source || "");
+  return source === "LOYALTY" ||
+    (rewardData.applied === true && /^(Direct Hub|Distributor Direct)\b/.test(source));
+};
+
+const orderMerchandiseTotal = (order) => {
+  const storedItems = parseJsonArray(order.items);
+  const storedLineValues = storedItems.map((item) =>
+    item.returnableNetLineTotal ?? item._pricingDecimal?.returnableNetLineTotal
+  );
+  const snapshot = effectiveOrderPricingSnapshot(order);
+  if (snapshot?.lines?.length) {
+    const snapshotItems = resolveOrderLineFinancialValues(order);
+    if (snapshotItems.length) {
+      return addDecimals(...snapshotItems.map((item) => item.returnableNetLineTotal));
+    }
+  }
+  if (
+    storedLineValues.length > 0 &&
+    storedLineValues.every((value) => value !== undefined && value !== null)
+  ) {
+    return addDecimals(...storedLineValues.map((value) =>
+      decimalFromStoredFloat(value, "Loyalty merchandise value")
+    ));
+  }
+
+  const items = resolveOrderLineFinancialValues(order);
+  if (items.length) {
+    return addDecimals(...items.map((item) => item.returnableNetLineTotal));
+  }
+
+  const amounts = pricingSnapshotAmounts(order);
+  const merchandiseTotal = subtractDecimals(amounts.finalPayableTotal, amounts.deliveryFee || "0");
+  return compareDecimals(merchandiseTotal, "0") > 0
+    ? merchandiseTotal
+    : decimalFromStoredFloat("0");
+};
+
+const acceptedReturnAmount = (returnRecord) => {
+  const items = parseJsonArray(returnRecord.items);
+  const amountsBySku = new Map();
+  let hasUnvaluedItem = false;
+  for (const [index, item] of items.entries()) {
+    const amount = item.returnableNetAmount ?? item.refundAmount;
+    let itemAmount = null;
+    if (amount !== undefined && amount !== null) {
+      itemAmount = decimalFromStoredFloat(amount, "Loyalty returned item value");
+    } else if (item.unitPrice !== undefined || item.price !== undefined) {
+      itemAmount = decimalFromStoredFloat(item.quantity ?? 1, "Loyalty returned quantity")
+        .mul(decimalFromStoredFloat(item.unitPrice ?? item.price ?? 0, "Loyalty returned unit price"))
+        .toDecimalPlaces(2);
+    } else {
+      hasUnvaluedItem = true;
+      continue;
+    }
+
+    if (compareDecimals(itemAmount, "0") < 0) {
+      throw new TypeError("Accepted loyalty return values cannot be negative.");
+    }
+    const sku = JSON.stringify([
+      String(item.productId || item._id || item.id || `legacy-${index}`),
+      String(item.size || ""),
+      String(item.color || ""),
+    ]);
+    const previous = amountsBySku.get(sku);
+    if (!previous || compareDecimals(itemAmount, previous) > 0) {
+      amountsBySku.set(sku, itemAmount);
+    }
+  }
+  if (amountsBySku.size && !hasUnvaluedItem) {
+    return addDecimals(...amountsBySku.values());
+  }
+  const total = decimalFromStoredFloat(
+    returnRecord.totalRefundAmount ?? 0,
+    "Loyalty accepted return value",
+  );
+  if (compareDecimals(total, "0") < 0) {
+    throw new TypeError("Accepted loyalty return values cannot be negative.");
+  }
+  return total;
+};
+
+const isAcceptedLoyaltyReturn = (returnRecord) => {
+  const status = String(returnRecord.lifecycleStatus || "").toUpperCase();
+  return [
+    "REFUND_PENDING",
+    "DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW",
+    "DISTRIBUTOR_REFUND_REVIEW",
+    "REFUNDED",
+  ].includes(status) ||
+    (status === "LEGACY_PROCESSED" && String(returnRecord.refundStatus || "").toUpperCase() === "COMPLETED");
 };
 
 const toPublicLoyaltyLevel = (level = null) => {
@@ -173,32 +291,121 @@ export const buildPublicLoyaltySummary = (loyaltyData = {}) => {
 };
 
 // Helper to calculate a user's loyalty status based on their orders and configured levels
-export const calculateUserLoyalty = async (userId) => {
-  await ensureSeedLevels();
+export const calculateUserLoyalty = async (userId, { client = prisma } = {}) => {
+  await ensureSeedLevels(client);
 
   const [levels, orders] = await Promise.all([
-    prisma.customerLevel.findMany({ orderBy: { levelNumber: "asc" } }),
-    prisma.order.findMany({
-      where: {
-        userId,
-        status: { notIn: ["Cancelled"] },
-      },
+    client.customerLevel.findMany({ orderBy: { levelNumber: "asc" } }),
+    client.order.findMany({
+      where: { userId },
       orderBy: { date: "asc" },
     }),
   ]);
 
-  const eligibleOrders = orders.filter((order) => {
-    const rewardData = typeof order.rewardApplied === "string"
-      ? (() => {
-          try { return JSON.parse(order.rewardApplied); } catch { return {}; }
-        })()
-      : (order.rewardApplied || {});
-    return rewardData.loyaltyExcluded !== true;
-  });
+  const completedPaidOrders = orders.filter((order) =>
+    String(order.status || "").trim().toLowerCase() === "delivered" && order.payment === true
+  );
+  const orderIds = orders.map((order) => order.id);
+  const returns = orderIds.length
+    ? await client.customerReturn.findMany({
+        where: {
+          orderId: { in: orderIds },
+          OR: [
+            {
+              lifecycleStatus: {
+                in: [
+                  "REFUND_PENDING",
+                  "DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW",
+                  "DISTRIBUTOR_REFUND_REVIEW",
+                  "REFUNDED",
+                ],
+              },
+            },
+            { lifecycleStatus: "LEGACY_PROCESSED", refundStatus: "COMPLETED" },
+          ],
+        },
+        select: {
+          orderId: true,
+          items: true,
+          totalRefundAmount: true,
+          lifecycleStatus: true,
+          refundStatus: true,
+        },
+      })
+    : [];
+  const returnsByOrderId = new Map();
+  for (const returnRecord of returns) {
+    if (!isAcceptedLoyaltyReturn(returnRecord) || !returnRecord.orderId) continue;
+    const acceptedReturns = returnsByOrderId.get(returnRecord.orderId) || [];
+    acceptedReturns.push(returnRecord);
+    returnsByOrderId.set(returnRecord.orderId, acceptedReturns);
+  }
 
-  const totalOrders = eligibleOrders.length;
-  const totalSpendDecimal = eligibleOrders.reduce(
-    (total, order) => addDecimals(total, pricingSnapshotAmounts(order).finalPayableTotal),
+  const checkoutGroups = new Map();
+  const loyaltyRewardCheckoutGroups = new Map();
+  const retainedMerchandiseByOrderId = new Map();
+  for (const order of completedPaidOrders) {
+    const rewardData = parseRewardData(order.rewardApplied);
+    if (rewardData.loyaltyExcluded === true) continue;
+
+    const grossSpend = decimalFromStoredFloat(
+      pricingSnapshotAmounts(order).finalPayableTotal,
+      "Loyalty order value",
+    );
+    const merchandiseTotal = orderMerchandiseTotal(order);
+    const returnedValue = addDecimals(
+      ...(returnsByOrderId.get(order.id) || []).map(acceptedReturnAmount),
+    );
+    const cappedReturnedValue = compareDecimals(returnedValue, merchandiseTotal) > 0
+      ? merchandiseTotal
+      : returnedValue;
+    const retainedMerchandise = subtractDecimals(merchandiseTotal, cappedReturnedValue);
+    retainedMerchandiseByOrderId.set(order.id, retainedMerchandise);
+    const retainedSpend = retainedMerchandise.isZero()
+      ? decimalFromStoredFloat("0")
+      : (compareDecimals(grossSpend, cappedReturnedValue) > 0
+          ? subtractDecimals(grossSpend, cappedReturnedValue)
+          : decimalFromStoredFloat("0"));
+    const checkoutId = order.checkoutGroupId || order.id;
+    const group = checkoutGroups.get(checkoutId) || {
+      retainedMerchandise: decimalFromStoredFloat("0"),
+      retainedSpend: decimalFromStoredFloat("0"),
+    };
+    group.retainedMerchandise = addDecimals(group.retainedMerchandise, retainedMerchandise);
+    group.retainedSpend = addDecimals(group.retainedSpend, retainedSpend);
+    checkoutGroups.set(checkoutId, group);
+  }
+
+  for (const order of orders) {
+    if (String(order.status || "").trim().toLowerCase() === "cancelled") continue;
+    const rewardData = parseRewardData(order.rewardApplied);
+    if (!isAppliedLoyaltyReward(rewardData) || rewardData.loyaltyExcluded === true) continue;
+    const merchandiseTotal = orderMerchandiseTotal(order);
+    const returnedValue = addDecimals(
+      ...(returnsByOrderId.get(order.id) || []).map(acceptedReturnAmount),
+    );
+    const cappedReturnedValue = compareDecimals(returnedValue, merchandiseTotal) > 0
+      ? merchandiseTotal
+      : returnedValue;
+    const retainedMerchandise = retainedMerchandiseByOrderId.get(order.id) ||
+      subtractDecimals(merchandiseTotal, cappedReturnedValue);
+    if (compareDecimals(retainedMerchandise, "0") <= 0) continue;
+
+    const checkoutId = order.checkoutGroupId || order.id;
+    const rewardLevels = loyaltyRewardCheckoutGroups.get(checkoutId) || new Set();
+    rewardLevels.add(
+      rewardData.levelNumber !== undefined
+        ? Number(rewardData.levelNumber)
+        : rewardData.levelName,
+    );
+    loyaltyRewardCheckoutGroups.set(checkoutId, rewardLevels);
+  }
+
+  const eligibleCheckoutGroups = [...checkoutGroups.entries()]
+    .filter(([, group]) => compareDecimals(group.retainedMerchandise, "0") > 0);
+  const totalOrders = eligibleCheckoutGroups.length;
+  const totalSpendDecimal = eligibleCheckoutGroups.reduce(
+    (total, [, group]) => addDecimals(total, group.retainedSpend),
     "0",
   );
   const totalSpend = Number(totalSpendDecimal.toString());
@@ -277,17 +484,12 @@ export const calculateUserLoyalty = async (userId) => {
   const hasPerks = isFreeShipping || discountAmount > 0 || giftAmount > 0 || letterIncluded || customPerk;
 
   const rewardOrderLimit = Number(currentLevel.rewardOrderLimit || 3);
-  const loyaltyRewardOrderCount = eligibleOrders.filter((order) => {
-    const rewardData = typeof order.rewardApplied === "string"
-      ? (() => {
-          try { return JSON.parse(order.rewardApplied); } catch { return {}; }
-        })()
-      : (order.rewardApplied || {});
-    return rewardData.source !== "MARKETING_CARD";
-  }).length;
-  const ordersSinceQualifying = Math.max(0, loyaltyRewardOrderCount - Number(currentLevel.minOrders));
-  const remainingRewardUses = Math.max(0, rewardOrderLimit - ordersSinceQualifying);
-  const currentUseIndex = Math.min(rewardOrderLimit, ordersSinceQualifying + 1);
+  const loyaltyRewardUseCount = [...loyaltyRewardCheckoutGroups.values()].filter((levelsUsed) =>
+    levelsUsed.has(Number(currentLevel.levelNumber)) ||
+    levelsUsed.has(currentLevel.name)
+  ).length;
+  const remainingRewardUses = Math.max(0, rewardOrderLimit - loyaltyRewardUseCount);
+  const currentUseIndex = Math.min(rewardOrderLimit, loyaltyRewardUseCount + 1);
   const isRewardEligible = hasPerks && remainingRewardUses > 0;
 
   // Build list of perk tags for display
@@ -330,6 +532,40 @@ export const calculateUserLoyalty = async (userId) => {
     activeReward,
     allLevels: levels,
   };
+};
+
+export const assertLoyaltyRewardStillAvailable = async ({
+  client,
+  userId,
+  rewardApplied,
+} = {}) => {
+  if (!client || !userId || !rewardApplied) {
+    throw Object.assign(new Error("Customer and loyalty reward details are required."), {
+      status: 409,
+      code: "LOYALTY_REWARD_CONTEXT_MISSING",
+    });
+  }
+  const lockedCustomers = await client.$queryRaw`SELECT id FROM User WHERE id = ${userId} FOR UPDATE`;
+  if (!lockedCustomers.length) {
+    throw Object.assign(new Error("Your customer account could not be verified for this loyalty reward."), {
+      status: 409,
+      code: "LOYALTY_CUSTOMER_NOT_FOUND",
+    });
+  }
+  const loyalty = await calculateUserLoyalty(userId, { client });
+  const expectedLevel = rewardApplied.levelNumber !== undefined
+    ? Number(rewardApplied.levelNumber)
+    : String(rewardApplied.levelName || "");
+  const actualLevel = rewardApplied.levelNumber !== undefined
+    ? Number(loyalty.currentLevel.levelNumber)
+    : String(loyalty.currentLevel.name || "");
+  if (!loyalty.activeReward.isEligible || expectedLevel !== actualLevel) {
+    throw Object.assign(new Error("Your loyalty reward is no longer available. Refresh and try again."), {
+      status: 409,
+      code: "LOYALTY_REWARD_NO_LONGER_ELIGIBLE",
+    });
+  }
+  return loyalty.activeReward;
 };
 
 // GET /api/loyalty/levels (Public / Admin)

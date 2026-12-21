@@ -116,6 +116,27 @@ const getRequestClaimKey = (item) => [
   String(item.size || "").trim().toLowerCase(),
   String(item.color || "").trim().toLowerCase(),
 ].join("|");
+const toCurrencyCents = (value) => {
+  const amount = Number(value);
+  return Number.isFinite(amount) ? Math.round(amount * 100) : 0;
+};
+const allocateLineValueInCents = (lineTotalCents, lineQuantity, offsetQuantity, quantity) => {
+  if (
+    !Number.isInteger(lineQuantity) || lineQuantity <= 0 ||
+    !Number.isInteger(offsetQuantity) || offsetQuantity < 0 ||
+    !Number.isInteger(quantity) || quantity <= 0 ||
+    offsetQuantity + quantity > lineQuantity
+  ) return 0;
+  const baseCentsPerUnit = Math.trunc(lineTotalCents / lineQuantity);
+  const residualCents = lineTotalCents - baseCentsPerUnit * lineQuantity;
+  const cumulativeValue = (units) => baseCentsPerUnit * units + Math.min(units, residualCents);
+  return cumulativeValue(offsetQuantity + quantity) - cumulativeValue(offsetQuantity);
+};
+const getAcceptedLineNetCents = (item) => toCurrencyCents(
+  item.returnableNetLineTotal ??
+  item.lineTotal ??
+  (Number(item.purchasedUnitPrice ?? item.price ?? 0) * Number(item.quantity || 0)),
+);
 const getReturnExchangeDeadline = (order, item) => {
   const deliveredAt = order.delivery?.deliveredAt ||
     order.distributorDelivery?.deliveredAt ||
@@ -177,6 +198,7 @@ const getAvailableOrderItems = (order, returnRequests, exchangeRequests) => {
     return {
       ...item,
       availableQuantity,
+      claimedQuantity: claims.get(key) || 0,
       returnExchangeExpiresAt,
       ...(configuredWindowDays === undefined || configuredWindowDays === null
         ? {}
@@ -257,13 +279,24 @@ const getAvailableVariantQuantity = (product, size, color) => {
 const canCancelBeforeNcmHandoff = (order) => {
   const delivery = order.deliveryOrder || order.delivery || {};
   const distributorStatus = String(order.distributorDelivery?.status || "").toLowerCase();
+  const assignment = order.distributorAssignment || {};
+  const assignmentStatus = String(assignment.status || "").toLowerCase();
   const status = String(order.status || "").toLowerCase();
   const fulfillmentStatus = String(order.fulfillmentStatus || "").toLowerCase();
+  const distributorPostPackingStates = new Set([
+    "packed", "package_details_complete", "ready_for_pickup", "picked_up",
+    "dispatched", "on_the_way", "out_for_delivery", "customer_not_found",
+    "undelivered", "delivered", "returned", "return_requested",
+  ]);
+  const distributorHasPacked = Boolean(assignment.distributorId && assignment.packedAt) ||
+    (assignment.distributorId && distributorPostPackingStates.has(assignmentStatus)) ||
+    (assignment.distributorId && distributorPostPackingStates.has(fulfillmentStatus));
   const handedOffStates = new Set([
     "ncm_submission_started", "ncm_created", "pickup_confirmed", "picked_up",
     "in_transit", "arrived_at_destination", "out_for_delivery", "delivered", "return_requested",
   ]);
-  return status !== "cancelled" && status !== "delivered" && status !== "returned" &&
+  return !distributorHasPacked &&
+    status !== "cancelled" && status !== "delivered" && status !== "returned" &&
     distributorStatus !== "delivered" && distributorStatus !== "returned" &&
     !delivery.ncmOrderId && !handedOffStates.has(String(delivery.state || "").toLowerCase()) &&
     !handedOffStates.has(fulfillmentStatus);
@@ -868,11 +901,32 @@ const Orders = () => {
       .map((item, index) => ({
         item,
         lineKey: getOrderLineKey(item, index),
+        claimKey: getRequestClaimKey(item),
         quantity: Number(exchangeQuantities[getOrderLineKey(item, index)] || 0),
       }))
       .filter(({ quantity }) => quantity > 0);
-    const original = selectedItems.reduce((total, { item, quantity }) =>
-      total + Number(item.purchasedUnitPrice ?? item.price ?? 0) * quantity, 0);
+    const selectedByClaimKey = new Map();
+    for (const selected of selectedItems) {
+      const current = selectedByClaimKey.get(selected.claimKey) || {
+        quantity: 0,
+        claimedQuantity: Number(selected.item.claimedQuantity || 0),
+      };
+      current.quantity += selected.quantity;
+      selectedByClaimKey.set(selected.claimKey, current);
+    }
+    const originalCents = [...selectedByClaimKey.entries()].reduce((total, [claimKey, selection]) => {
+      const matchingOrderItems = (exchangeOrderTarget.items || [])
+        .filter((item) => getRequestClaimKey(item) === claimKey);
+      const lineTotalCents = matchingOrderItems.reduce((sum, item) => sum + getAcceptedLineNetCents(item), 0);
+      const lineQuantity = matchingOrderItems.reduce((sum, item) => sum + Number(item.quantity || 0), 0);
+      return total + allocateLineValueInCents(
+        lineTotalCents,
+        lineQuantity,
+        selection.claimedQuantity,
+        selection.quantity,
+      );
+    }, 0);
+    const original = originalCents / 100;
     if (exchangeMode !== "DIFFERENT_PRODUCT") {
       return { original, replacement: original, complete: selectedItems.length > 0 };
     }
@@ -1107,7 +1161,7 @@ const Orders = () => {
               <div><h2 className="text-base font-bold text-slate-900">Cancel order</h2><p className="text-xs text-slate-500 mt-1">#{cancelOrderTarget.orderReference}</p></div>
               <button type="button" disabled={actionLoading} onClick={() => setCancelOrderTarget(null)} className="p-1 text-slate-400 hover:text-slate-800" aria-label="Close"> <X className="w-5 h-5" /></button>
             </div>
-            <p className="text-xs text-slate-600">Cancellation is available only before NCM accepts the delivery order. After handoff, contact support to request an eligible exchange.</p>
+            <p className="text-xs text-slate-600">You can cancel before the distributor packs the order or it is handed to the delivery partner. Orders with recorded payment activity must go through the approved refund workflow.</p>
             <label className="block text-xs font-semibold text-slate-700">Reason
               <textarea required minLength={3} maxLength={1000} value={cancelReason} onChange={(event) => setCancelReason(event.target.value)} rows={3} className="mt-1 w-full border border-slate-300 rounded-lg p-3 font-normal" placeholder="Why are you cancelling this order?" />
             </label>

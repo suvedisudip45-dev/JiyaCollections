@@ -707,6 +707,7 @@ test("NCM batch history bounds resolution details but derives remaining variance
 
 test("NCM settlement posts a net receipt once for one waybill", async () => {
   const harness = makeHarness({ settlements: sampleSettlements() });
+  let carrierFeeInput;
   const result = await confirmWithEvidence({
     settlementIds: ["set-1"],
     financialAccountId: "treasury-1",
@@ -716,10 +717,14 @@ test("NCM settlement posts a net receipt once for one waybill", async () => {
     client: harness.client,
     settlementPoster: async (settlement, { client }) => {
       assert.ok(client);
+      assert.equal(settlement.transactionDate.toISOString(), "2026-10-27T04:00:00.000Z");
       harness.state.journals.push(settlement);
       return { id: "journal-1" };
     },
-    carrierFeeAccrualPoster: async () => ({ id: "fee-journal-1" }),
+    carrierFeeAccrualPoster: async (input) => {
+      carrierFeeInput = input;
+      return { id: "fee-journal-1" };
+    },
     now: new Date("2026-10-27T04:00:00.000Z"),
   });
 
@@ -735,6 +740,7 @@ test("NCM settlement posts a net receipt once for one waybill", async () => {
     ["PENDING", null],
   ]);
   assert.equal(harness.state.journals[0].cashAccountCode, "1120");
+  assert.equal(carrierFeeInput.transactionDate.toISOString(), "2026-10-27T04:00:00.000Z");
   assert.equal(Number(harness.state.documents.find((document) => document.side === "PAYABLE").originalAmount), 90);
   assert.equal(harness.state.documents.filter((document) => document.status === "PAID").length, 2);
   assert.equal(harness.state.batchCreates[0].items.create.length, 1);

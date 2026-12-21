@@ -75,6 +75,7 @@ test("Admin refund accounting refuses a distributor-funded return", async () => 
 
 test("NCM-funded customer refund posts against NCM COD without creating an Admin payable", async () => {
   let posted;
+  const ncmDocuments = [];
   const result = await postAdminCustomerRefundAccounting({
     client: {},
     returnRecord: {
@@ -82,6 +83,11 @@ test("NCM-funded customer refund posts against NCM COD without creating an Admin
       refundPayer: "NCM",
       approvedRefundAmount: "1700.00",
       totalRefundAmount: "1850.00",
+    },
+    partyResolver: async () => ({ id: "ncm-party" }),
+    documentCreator: async (document) => {
+      ncmDocuments.push(document);
+      return { id: `ncm-document-${ncmDocuments.length}` };
     },
     postAccounting: async (returnRecord, options) => {
       posted = { returnRecord, options };
@@ -94,6 +100,9 @@ test("NCM-funded customer refund posts against NCM COD without creating an Admin
   assert.equal(posted.returnRecord.totalRefundAmount.toString(), "1700");
   assert.equal(posted.returnRecord.refundMethod, "NCM");
   assert.equal(posted.options.recordAsPayable, false);
+  assert.deepEqual(ncmDocuments.map(({ sourceType, side, amount }) => ({ sourceType, side, amount })), [
+    { sourceType: "NCM_RETURN_REFUND", side: "RECEIVABLE", amount: "1700.00" },
+  ]);
 });
 
 test("zero-value return does not create a customer refund payable", async () => {

@@ -47,6 +47,15 @@ const createHarness = ({
           ? transactionState.collectionEvent
           : null
       ),
+      aggregate: async ({ where }) => ({
+        _sum: {
+          amount: transactionState.collectionEvent &&
+            where.eventType === "CUSTOMER_COLLECTION" &&
+            where.status.in.includes("VERIFIED")
+            ? transactionState.collectionEvent.amount
+            : null,
+        },
+      }),
     },
   });
   const client = {

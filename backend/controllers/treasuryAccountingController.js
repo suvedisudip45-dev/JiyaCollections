@@ -22,6 +22,26 @@ const serializeTreasuryAccount = {
   accountingAccount: { select: { id: true, accountCode: true, accountName: true, accountType: true } },
 };
 
+export const createNcmSettlementConfirmationPayload = ({
+  settlementId,
+  financialAccountId,
+  actualNetDeposit,
+  reference,
+  evidenceUrl,
+  notes,
+  reason,
+  createdBy,
+}) => ({
+  settlementIds: [settlementId],
+  financialAccountId,
+  actualNetDeposit: actualNetDeposit.toFixed(2),
+  reference,
+  evidenceUrl,
+  notes,
+  reason,
+  createdBy,
+});
+
 const responseForDuplicate = (existing, request) => {
   const sameRequest =
     accountingDecimal(existing.amount, "Stored Treasury amount").equals(request.amount) &&
@@ -335,25 +355,42 @@ export const collectReceivable = async (req, res) => {
         where: { OR: [{ id: receivableId }, { deliveryOrderId: receivableId }] },
       });
     if (ncmSettlement) {
-      let expectedNetDeposit;
+      if (String(req.body?.adjustmentType || "NONE").trim().toUpperCase() !== "NONE") {
+        return res.status(400).json({
+          success: false,
+          code: "NCM_ADJUSTMENT_NOT_SUPPORTED",
+          message: "NCM COD adjustments must be recorded through the NCM settlement workflow.",
+        });
+      }
+      let actualNetDeposit;
+      let adjustmentAmount;
       try {
-        expectedNetDeposit = parseNprAmountString(req.body?.amount, "Actual received amount", { allowZero: false });
+        actualNetDeposit = parseNprAmountString(req.body?.amount, "Actual received amount", { allowZero: false });
+        adjustmentAmount = parseNprAmountString(String(req.body?.adjustmentAmount ?? "0"), "Adjustment amount");
       } catch (error) {
         return res.status(400).json({ success: false, code: error.code || "INVALID_RECEIPT_AMOUNT", message: error.message });
+      }
+      if (!adjustmentAmount.isZero()) {
+        return res.status(400).json({
+          success: false,
+          code: "NCM_ADJUSTMENT_NOT_SUPPORTED",
+          message: "NCM COD adjustments must be recorded through the NCM settlement workflow.",
+        });
       }
       const settlementReason = String(req.body?.description || notes || "").trim();
       const result = await requestAccountingActionApproval({
         actionType: "NCM_SETTLEMENT_CONFIRM",
         requestKey: idempotencyKey,
-        payload: {
-          settlementIds: [ncmSettlement.id],
+        payload: createNcmSettlementConfirmationPayload({
+          settlementId: ncmSettlement.id,
           financialAccountId: toAccountId,
-          expectedNetDeposit: expectedNetDeposit.toFixed(2),
-          reference: idempotencyKey,
+          actualNetDeposit,
+          reference: req.body?.reference,
+          evidenceUrl: req.body?.evidenceUrl,
           notes,
           reason: settlementReason,
           createdBy: req.auth?.email || "admin",
-        },
+        }),
         actor: {
           accountId: actorAccountId,
           role: req.auth?.role,

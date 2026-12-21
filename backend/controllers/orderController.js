@@ -1,7 +1,10 @@
 import { prisma } from "../config/db.js";
 import { randomUUID } from "node:crypto";
 import validator from "validator";
-import { calculateUserLoyalty } from "./loyaltyController.js";
+import {
+  assertLoyaltyRewardStillAvailable,
+  calculateUserLoyalty,
+} from "./loyaltyController.js";
 import { getPlatformFeatures } from "../services/platformFeatureService.js";
 import { postSalesOrderAccounting } from "../services/accountingPostingEngine.js";
 import { recordDeliveredOrderCashReceipt } from "../services/orderPaymentAccountingService.js";
@@ -30,9 +33,17 @@ import {
 import { resolveLocationProductPrices } from "../services/locationPricingService.js";
 import { getAddressProvince } from "../services/deliveryLocationService.js";
 import { campaignMatchesOrder } from "../services/marketingCardService.js";
+import { redeemClaimedMarketingReward } from "../services/marketingCardCustomerService.js";
 import { calculateMarketingCardDiscount } from "../services/marketingCardReward.js";
+import {
+  allocateOrderLineAdjustments,
+  resolveOrderLineFinancialValues,
+} from "../services/orderLinePricingService.js";
 import { getRewardProductTierItems, normalizeRewardProductTier } from "../utils/rewardProductTier.js";
-import { invalidateCustomerCartCache } from "../services/storefrontRedisCache.js";
+import {
+  invalidateCustomerCartCache,
+  invalidateCustomerStatusCaches,
+} from "../services/storefrontRedisCache.js";
 import { withPrismaQueryCacheBypass } from "../utils/prismaQueryCache.js";
 import { containsSqlInjection, sanitizeText } from "../middleware/sanitize.js";
 import { bindGiftRewardsToCheckout, createPendingGiftEntitlement } from "../services/giftService.js";
@@ -975,6 +986,7 @@ const placeOrder = async (req, res) => {
             giftDescription: act.giftDescription || "",
             letterIncluded: Boolean(act.letterIncluded),
             customPerk: act.customPerk || "",
+            levelNumber: loyaltyStatus.currentLevel.levelNumber,
             levelName: loyaltyStatus.currentLevel.name,
             levelIcon: loyaltyStatus.currentLevel.badgeIcon,
             title: act.title || "VIP Reward",
@@ -1083,17 +1095,20 @@ const placeOrder = async (req, res) => {
       });
     }
     const packageOrders = await prisma.$transaction(async (tx) => {
-      if (selectedRedemptionId) {
-        const redeemed = await tx.marketingBenefitRedemption.updateMany({
-          where: { id: selectedRedemptionId, customerId: userId, status: "CLAIMED" },
-          data: { status: "REDEEMED", redeemedAt: new Date() },
+      if (rewardApplied?.source === "LOYALTY") {
+        const currentReward = await assertLoyaltyRewardStillAvailable({
+          client: tx,
+          userId,
+          rewardApplied,
         });
-        if (redeemed.count !== 1) {
-          const error = new Error("This card reward has already been applied to another order.");
-          error.code = "MARKETING_CARD_REWARD_REDEEMED";
-          error.status = 409;
-          throw error;
-        }
+        rewardApplied.usage = `Use ${currentReward.currentUseIndex} of ${currentReward.orderLimit}`;
+      }
+      if (selectedRedemptionId) {
+        await redeemClaimedMarketingReward({
+          client: tx,
+          redemptionId: selectedRedemptionId,
+          customerId: userId,
+        });
       }
       const createdOrders = [];
       for (const [index, shipment] of packages.entries()) {
@@ -1105,6 +1120,26 @@ const placeOrder = async (req, res) => {
           addDecimals(packageSubtotals[index], shipmentFee),
           shipmentDiscount,
         );
+        const shipmentOrderDiscountComponents = [
+          ...(shipmentLoyaltyDiscount.greaterThan(0) ? [{
+            source: "LOYALTY",
+            amount: shipmentLoyaltyDiscount.toString(),
+          }] : []),
+          ...(shipmentCardDiscount.greaterThan(0) ? [{
+            source: rewardApplied?.source === "MARKETING_CARD" ? "MARKETING_CARD" : "REWARD",
+            sourceId: rewardApplied?.benefitId || rewardApplied?.campaignId || rewardApplied?.cardId,
+            amount: shipmentCardDiscount.toString(),
+          }] : []),
+        ];
+        const shipmentItems = allocateOrderLineAdjustments({
+          items: shipment.items,
+          discounts: shipmentOrderDiscountComponents,
+          rewardProductTier,
+          commercialRoundingAdjustment: subtractDecimals(
+            packageAmounts[index],
+            shipmentPreRound,
+          ).toString(),
+        });
         const shipmentReward = rewardApplied
           ? {
             ...rewardApplied,
@@ -1113,7 +1148,7 @@ const placeOrder = async (req, res) => {
               : {}),
           }
           : null;
-        const shipmentLocationItems = shipment.items.filter((item) => item.discountSource === "LOCATION");
+        const shipmentLocationItems = shipmentItems.filter((item) => item.discountSource === "LOCATION");
         const shipmentHasLocationDiscount = shipmentLocationItems.length > 0;
         const locationSnapshot = shipmentHasLocationDiscount
           ? {
@@ -1131,7 +1166,7 @@ const placeOrder = async (req, res) => {
           }
           : null;
         const pricingSnapshot = createOrderPricingSnapshotV3({
-          lines: shipment.items.map((item) => ({
+          lines: shipmentItems.map((item) => ({
             productId: item.productId,
             size: item.size,
             color: item.color,
@@ -1141,6 +1176,9 @@ const placeOrder = async (req, res) => {
             discountPercentage: item._pricingDecimal.discountPercentage,
             catalogUnitPrice: item._pricingDecimal.catalogUnitPrice,
             catalogPriceSource: item._pricingDecimal.catalogPriceSource,
+            orderDiscountAllocations: item.orderDiscountAllocations,
+            commercialRoundingAllocation: item.commercialRoundingAllocation,
+            returnableNetLineTotal: item.returnableNetLineTotal,
             provenanceStatus: item._pricingDecimal.catalogPriceSource === "CART_COMPATIBILITY"
               ? "PARTIAL"
               : undefined,
@@ -1175,18 +1213,14 @@ const placeOrder = async (req, res) => {
           preCommercialRoundingTotal: shipmentPreRound.toString(),
           finalPayableTotal: packageAmounts[index].toString(),
           commercialRoundingRule: "NEAREST_NPR_5_V1",
-          orderDiscountComponents: [
-            ...(shipmentLoyaltyDiscount.greaterThan(0) ? [{
-              source: "LOYALTY",
-              amount: shipmentLoyaltyDiscount.toString(),
-            }] : []),
-            ...(shipmentCardDiscount.greaterThan(0) ? [{
-              source: rewardApplied?.source === "MARKETING_CARD" ? "MARKETING_CARD" : "REWARD",
-              sourceId: rewardApplied?.benefitId || rewardApplied?.campaignId || rewardApplied?.cardId,
-              amount: shipmentCardDiscount.toString(),
-              provenanceStatus: rewardApplied?.source === "MARKETING_CARD" ? "COMPLETE" : "PARTIAL",
-            }] : []),
-          ],
+          orderDiscountComponents: shipmentOrderDiscountComponents.map((component) => ({
+            ...component,
+            ...(component.source === "MARKETING_CARD"
+              ? { provenanceStatus: "COMPLETE" }
+              : component.source === "REWARD"
+                ? { provenanceStatus: "PARTIAL" }
+                : {}),
+          })),
           allocationRule: packages.length > 1 ? "CHECKOUT_SPLIT_RESIDUAL_V1" : null,
           group: checkoutGroupId ? {
             checkoutGroupId,
@@ -1199,7 +1233,7 @@ const placeOrder = async (req, res) => {
           data: {
             ...orderData,
             ...createOrderIdentity(),
-            items: shipment.items,
+            items: shipmentItems,
             amount: toLegacyFloatMirror(packageAmounts[index], "Legacy order amount mirror"),
             deliveryFee: toLegacyFloatMirror(shipmentFee, "Legacy delivery fee mirror"),
             loyaltyDiscount: toLegacyFloatMirror(shipmentLoyaltyDiscount, "Legacy loyalty discount mirror"),
@@ -1257,6 +1291,9 @@ const placeOrder = async (req, res) => {
       }
       return createdOrders;
     });
+    if (rewardApplied?.source === "LOYALTY") {
+      await invalidateCustomerStatusCaches();
+    }
 
     // Update user cart and saved addresses
     try {
@@ -1613,6 +1650,7 @@ const userOrders = async (req, res) => {
             deliveryType: true,
             status: true,
             assignedAt: true,
+            packedAt: true,
             dispatchedAt: true,
             onTheWayAt: true,
             deliveredAt: true,
@@ -1637,11 +1675,22 @@ const userOrders = async (req, res) => {
         parseOrderItemSnapshots(item.items),
         returnWindowByProductId,
       );
+      const pricedOrderItems = resolveOrderLineFinancialValues({
+        ...item,
+        items: orderItems,
+      });
       const assignment = assignmentByOrderId.get(item.id);
       return buildOrderListItem({
         ...item,
-        items: orderItems,
+        items: pricedOrderItems,
         assignedDistributorId: item.distributorId || assignment?.distributorId || null,
+        distributorAssignment: assignment?.distributorId
+          ? {
+            distributorId: assignment.distributorId,
+            status: assignment.status,
+            packedAt: assignment.packedAt,
+          }
+          : null,
         distributorDelivery: !assignment || String(assignment.deliveryType || "").toUpperCase() !== "SELF_DELIVERY"
           ? null
           : {
@@ -1998,8 +2047,18 @@ const adminCreateOrder = async (req, res) => {
     const exactFinalAmount = quantizeCurrencyAmount(preCommercialRoundingTotal, "NPR");
     const finalAmount = toLegacyFloatMirror(exactFinalAmount, "Legacy order amount mirror");
     const pricingAcceptedAt = new Date();
+    const pricedOrderItems = allocateOrderLineAdjustments({
+      items: frozenItemsSnapshot,
+      discounts: manualDiscount.greaterThan(0)
+        ? [{ source: "ADMIN_MANUAL", amount: manualDiscount.toString() }]
+        : [],
+      commercialRoundingAdjustment: subtractDecimals(
+        exactFinalAmount,
+        preCommercialRoundingTotal,
+      ).toString(),
+    });
     const pricingSnapshot = createOrderPricingSnapshotV3({
-      lines: frozenItemsSnapshot.map((item) => ({
+      lines: pricedOrderItems.map((item) => ({
         productId: item.productId,
         size: item.size,
         color: item.color,
@@ -2009,6 +2068,9 @@ const adminCreateOrder = async (req, res) => {
         discountPercentage: item._pricingDecimal.discountPercentage,
         catalogUnitPrice: item._pricingDecimal.catalogUnitPrice,
         catalogPriceSource: item._pricingDecimal.catalogPriceSource,
+        orderDiscountAllocations: item.orderDiscountAllocations,
+        commercialRoundingAllocation: item.commercialRoundingAllocation,
+        returnableNetLineTotal: item.returnableNetLineTotal,
         provenanceStatus: item._pricingDecimal.catalogPriceSource === "CART_COMPATIBILITY"
           ? "PARTIAL"
           : undefined,
@@ -2140,7 +2202,7 @@ const adminCreateOrder = async (req, res) => {
       orderData: {
         ...createOrderIdentity(),
         userId: orderUserId,
-        items: frozenItemsSnapshot,
+        items: pricedOrderItems,
         amount: finalAmount,
         deliveryFee: toLegacyFloatMirror(resolvedFee, "Legacy delivery fee mirror"),
         paymentMethod: normalizedPaymentMethod,

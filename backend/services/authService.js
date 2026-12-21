@@ -93,7 +93,7 @@ export const getAccountWorkspaceRoles = (account) => {
   const roleMappings = Array.isArray(account?.roleMappings) ? account.roleMappings : [];
   const mappedRoles = roleMappings
     .filter(({ isActive, role }) => isActive !== false && role?.isActive !== false)
-    .map(({ role }) => String(role?.code || "").trim().toUpperCase())
+    .map(({ role }) => String(role?.portalScope || role?.code || "").trim().toUpperCase())
     .filter(Boolean);
   const roles = mappedRoles.length || roleMappings.length
     ? mappedRoles
@@ -310,7 +310,7 @@ export const rotateRefreshToken = async ({
       manufacturerProfile: true,
       distributorProfile: true,
       marketingPartnerProfile: true,
-      roleMappings: { include: { role: { select: { code: true, isActive: true } } } },
+      roleMappings: { include: { role: { select: { code: true, portalScope: true, isActive: true } } } },
     },
   });
   if (account) {
@@ -496,7 +496,7 @@ export const switchAccountWorkspace = async ({
       manufacturerProfile: true,
       distributorProfile: true,
       marketingPartnerProfile: true,
-      roleMappings: { include: { role: { select: { code: true, isActive: true } } } },
+      roleMappings: { include: { role: { select: { code: true, portalScope: true, isActive: true } } } },
     },
   });
   const accountWithDriver = await hydrateDeliveryDriverProfile(account);
@@ -715,7 +715,7 @@ export const authenticateAccount = async ({
       manufacturerProfile: true,
       distributorProfile: true,
       marketingPartnerProfile: true,
-      roleMappings: { include: { role: { select: { code: true, isActive: true } } } },
+      roleMappings: { include: { role: { select: { code: true, portalScope: true, isActive: true } } } },
     },
   });
   if (account) {

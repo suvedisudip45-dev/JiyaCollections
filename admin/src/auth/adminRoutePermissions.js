@@ -63,6 +63,11 @@ export const ADMIN_ROUTE_PERMISSIONS = {
   "/audit-history": ["access:audit_read"],
 };
 
+export const canAccessAdminRoute = (requiredPermissions, canAny) =>
+  Array.isArray(requiredPermissions) &&
+  requiredPermissions.length > 0 &&
+  canAny(requiredPermissions);
+
 export const ADMIN_SECTION_PERMISSIONS = {
   catalog: ["product:create", "product:update", "product:delete", "product:list_admin", "category:create", "category:delete", "combo_bundle:create", "combo_bundle:update", "combo_bundle:delete", "subcategory:create", "subcategory:update", "subcategory:delete", "color:create", "color:delete", "offer:list", "offer:create", "offer:update", "offer:delete"],
   sales: ["order:list_admin", "order:control", "order:admin_create", "product:sales_analytics_read"],

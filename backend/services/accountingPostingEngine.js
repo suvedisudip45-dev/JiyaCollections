@@ -36,6 +36,57 @@ import {
   getExchangeCustomerSettlementAmount,
 } from "./exchangeCustomerSettlement.js";
 import { ensureTaxDocumentOperation } from "./taxDocumentOperationService.js";
+import { resolveOrderLineFinancialValues } from "./orderLinePricingService.js";
+
+const normalizeAccountingEventPayload = (payload) => ({
+  sourceType: payload.sourceType,
+  sourceId: payload.sourceId,
+  effectiveAt: new Date(payload.effectiveAt).toISOString(),
+  currency: payload.currency || "NPR",
+  lines: (payload.lines || [])
+    .map((line) => ({
+      accountId: line.accountId,
+      accountingPartyId: line.accountingPartyId || null,
+      productId: line.productId || null,
+      debit: new Prisma.Decimal(String(line.debit ?? 0)).toFixed(2),
+      credit: new Prisma.Decimal(String(line.credit ?? 0)).toFixed(2),
+    }))
+    .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))),
+});
+
+const hashAccountingEventPayload = (payload) =>
+  crypto.createHash("sha256")
+    .update(JSON.stringify(normalizeAccountingEventPayload(payload)))
+    .digest("hex");
+
+const assertJournalIdempotencyPayloadMatches = (existingEntry, expectedPayload) => {
+  const existingPayload = existingEntry.accountingEvent?.payload || {
+    sourceType: existingEntry.sourceType || "MANUAL_JOURNAL",
+    sourceId: existingEntry.sourceId || existingEntry.journalNumber,
+    effectiveAt: existingEntry.transactionDate,
+    currency: "NPR",
+    lines: (existingEntry.lines || []).map((line) => ({
+      accountId: line.accountId,
+      accountingPartyId: line.accountingPartyId || null,
+      productId: line.productId || null,
+      debit: line.debit,
+      credit: line.credit,
+    })),
+  };
+  const replayPayload = {
+    ...expectedPayload,
+    sourceId: expectedPayload.sourceId || existingPayload.sourceId,
+    effectiveAt: expectedPayload.effectiveAt || existingPayload.effectiveAt,
+  };
+  if (hashAccountingEventPayload(existingPayload) !== hashAccountingEventPayload(replayPayload)) {
+    const conflictError = new Error(
+      "This accounting idempotency key is already posted with different financial facts.",
+    );
+    conflictError.statusCode = 409;
+    conflictError.code = "ACCOUNTING_IDEMPOTENCY_PAYLOAD_MISMATCH";
+    throw conflictError;
+  }
+};
 
 const parseAccountingItems = (items, sourceLabel) => {
   if (items == null || items === "") return [];
@@ -319,7 +370,7 @@ export const getAccountByMappingKey = async (mappingKey, client = prisma) => {
  * 5. Idempotency (Cannot double post the same operational event)
  */
 export const postJournalEntry = async ({
-  transactionDate = new Date(),
+  transactionDate = null,
   sourceType,
   sourceId,
   idempotencyKey,
@@ -333,28 +384,14 @@ export const postJournalEntry = async ({
   throwOnIdempotencyConflict = false,
   client = prisma,
 }) => {
-  const cleanDate = transactionDate ? new Date(transactionDate) : new Date();
+  const hasExplicitTransactionDate = transactionDate !== null && transactionDate !== undefined;
+  const cleanDate = hasExplicitTransactionDate ? new Date(transactionDate) : new Date();
   const idempKey = idempotencyKey || (sourceType && sourceId ? `${sourceType}:${sourceId}` : null);
   const normalized = normalizeBalancedJournalLines(lines);
+  let expectedEventPayload = null;
 
   try {
     const postWithinTransaction = async (tx) => {
-      if (idempKey) {
-        const existingEntry = await tx.journalEntry.findUnique({
-          where: { idempotencyKey: idempKey },
-          include: { lines: { include: { account: true } } },
-        });
-        if (existingEntry?.status === "POSTED") {
-          if (afterPost) await afterPost(tx, existingEntry);
-          return existingEntry;
-        }
-      }
-
-      const { fiscalYear, period, fiscalYearNumber } = await ensureFiscalYearAndPeriod(cleanDate, tx);
-      if (!allowClosedPeriod && (fiscalYear.status === "CLOSED" || period.status === "CLOSED")) {
-        throw new Error(`Cannot post accounting transaction to closed period ${period.periodName} (${fiscalYear.name}).`);
-      }
-
       const processedLines = [];
       for (const line of normalized.lines) {
         const account = line.accountId
@@ -385,18 +422,12 @@ export const postJournalEntry = async ({
         });
       }
 
-      const sequence = await tx.journalSequence.upsert({
-        where: { fiscalYear: fiscalYearNumber },
-        create: { fiscalYear: fiscalYearNumber, nextNumber: 2 },
-        update: { nextNumber: { increment: 1 } },
-      });
-      const journalNumber = `JE-${fiscalYearNumber}-${String(sequence.nextNumber - 1).padStart(5, "0")}`;
       const eventSourceType = sourceType || "MANUAL_JOURNAL";
-      const accountingEventKey = idempKey || `JOURNAL:${journalNumber}`;
+      const eventPayloadSourceId = sourceId || null;
       const eventPayload = {
         sourceType: eventSourceType,
-        sourceId: sourceId || journalNumber,
-        effectiveAt: cleanDate.toISOString(),
+        sourceId: eventPayloadSourceId,
+        effectiveAt: hasExplicitTransactionDate ? cleanDate.toISOString() : null,
         currency: "NPR",
         lines: processedLines.map((line) => ({
           accountId: line.accountId,
@@ -406,6 +437,38 @@ export const postJournalEntry = async ({
           credit: line.credit.toFixed(2),
         })),
       };
+      expectedEventPayload = eventPayload;
+
+      if (idempKey) {
+        const existingEntry = await tx.journalEntry.findUnique({
+          where: { idempotencyKey: idempKey },
+          include: {
+            lines: { include: { account: true } },
+            accountingEvent: { select: { payload: true } },
+          },
+        });
+        if (existingEntry?.status === "POSTED") {
+          assertJournalIdempotencyPayloadMatches(existingEntry, expectedEventPayload);
+          if (afterPost) await afterPost(tx, existingEntry);
+          return existingEntry;
+        }
+      }
+
+      const { fiscalYear, period, fiscalYearNumber } = await ensureFiscalYearAndPeriod(cleanDate, tx);
+      if (!allowClosedPeriod && (fiscalYear.status === "CLOSED" || period.status === "CLOSED")) {
+        throw new Error(`Cannot post accounting transaction to closed period ${period.periodName} (${fiscalYear.name}).`);
+      }
+
+      const sequence = await tx.journalSequence.upsert({
+        where: { fiscalYear: fiscalYearNumber },
+        create: { fiscalYear: fiscalYearNumber, nextNumber: 2 },
+        update: { nextNumber: { increment: 1 } },
+      });
+      const journalNumber = `JE-${fiscalYearNumber}-${String(sequence.nextNumber - 1).padStart(5, "0")}`;
+      const accountingEventKey = idempKey || `JOURNAL:${journalNumber}`;
+      eventPayload.sourceId = sourceId || journalNumber;
+      eventPayload.effectiveAt = cleanDate.toISOString();
+      expectedEventPayload = eventPayload;
       let accountingEvent;
       if (accountingEventId) {
         accountingEvent = await tx.accountingEvent.findUnique({ where: { id: accountingEventId } });
@@ -429,7 +492,7 @@ export const postJournalEntry = async ({
             effectiveAt: cleanDate,
             status: "PROCESSING",
             payload: eventPayload,
-            payloadHash: crypto.createHash("sha256").update(JSON.stringify(eventPayload)).digest("hex"),
+            payloadHash: hashAccountingEventPayload(eventPayload),
           },
         });
       }
@@ -496,9 +559,15 @@ export const postJournalEntry = async ({
       }
       const existingEntry = await client.journalEntry.findUnique({
         where: { idempotencyKey: idempKey },
-        include: { lines: { include: { account: true } } },
+        include: {
+          lines: { include: { account: true } },
+          accountingEvent: { select: { payload: true } },
+        },
       });
-      if (existingEntry?.status === "POSTED") return existingEntry;
+      if (existingEntry?.status === "POSTED" && expectedEventPayload) {
+        assertJournalIdempotencyPayloadMatches(existingEntry, expectedEventPayload);
+        return existingEntry;
+      }
     }
     throw error;
   }
@@ -579,8 +648,8 @@ export const postManufacturerProductionAccounting = async ({
   recoverableInputVat = 0,
   supplierTaxIdType = null,
   supplierTaxIdNumber = null,
-  transactionDate = new Date(),
-  inputVatTaxPoint = transactionDate,
+  transactionDate = null,
+  inputVatTaxPoint = null,
   createdBy = "system",
   client = prisma,
 } = {}) => {
@@ -591,12 +660,14 @@ export const postManufacturerProductionAccounting = async ({
     throw new Error("Good production quantity must be a non-negative whole number.");
   }
   if (goodQuantity === 0) return null;
+  const postingDate = transactionDate ? new Date(transactionDate) : new Date();
+  const taxPoint = inputVatTaxPoint ? new Date(inputVatTaxPoint) : postingDate;
 
   const inventoryAmount = new Prisma.Decimal(String(inventoryValue))
     .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   const inputVatAmount = new Prisma.Decimal(String(recoverableInputVat || 0))
     .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-  const sellerTaxTreatment = await resolveSellerTaxTreatment(inputVatTaxPoint, { client });
+  const sellerTaxTreatment = await resolveSellerTaxTreatment(taxPoint, { client });
   if (
     !inventoryAmount.isFinite() || !inventoryAmount.greaterThan(0) ||
     !inputVatAmount.isFinite() || inputVatAmount.isNegative()
@@ -671,7 +742,7 @@ export const postManufacturerProductionAccounting = async ({
         sourceType: "MANUFACTURER_PRODUCTION",
         sourceId: productionRequest.id,
         amount: payableAmount,
-        issueDate: transactionDate,
+        issueDate: postingDate,
         idempotencyKey,
         notes: `Manufacturer payable for accepted production request ${productionRequest.id}.`,
       }, { client: tx });
@@ -684,7 +755,7 @@ export const postManufacturerLogisticsAccounting = async ({
   shipment,
   transfer,
   freightCharge,
-  transactionDate = new Date(),
+  transactionDate = null,
   createdBy = "system",
   client = prisma,
 } = {}) => {
@@ -765,7 +836,7 @@ const applyAdminOrderAdvanceToInvoice = async ({
   }
 
   const applicationJournal = await postJournalEntry({
-    transactionDate: new Date(),
+    transactionDate: null,
     sourceType: "ORDER_CUSTOMER_ADVANCE_APPLICATION",
     sourceId: receipt.id,
     idempotencyKey: `ORDER_CUSTOMER_ADVANCE_APPLICATION:${receipt.id}`,
@@ -831,6 +902,64 @@ const applyAdminOrderAdvanceToInvoice = async ({
       appliedAt: new Date(),
     },
   });
+};
+
+const applyCodOrderAdvances = async ({
+  client,
+  orderId,
+  amount,
+  journalEntryId,
+  accountingDocumentId,
+  saleSourceId,
+}) => {
+  let remaining = accountingDecimal(amount, "COD advance application");
+  if (!remaining.greaterThan(0)) return;
+  const receipts = await client.orderAdminPaymentReceipt.findMany({
+    where: { orderId },
+    orderBy: [{ receivedAt: "asc" }, { id: "asc" }],
+    include: { applications: { select: { amount: true } } },
+  });
+  for (const receipt of receipts) {
+    if (!remaining.greaterThan(0)) break;
+    const alreadyApplied = (receipt.applications || []).reduce(
+      (total, application) => total.plus(accountingDecimal(application.amount)),
+      accountingDecimal("0"),
+    );
+    const available = accountingDecimal(receipt.amount).minus(alreadyApplied);
+    if (!available.greaterThan(0)) continue;
+    const appliedAmount = available.greaterThan(remaining) ? remaining : available;
+    const idempotencyKey = `ORDER_ADMIN_PAYMENT_APPLICATION:${receipt.id}:${saleSourceId}`;
+    const existing = await client.orderAdminPaymentApplication.findUnique({
+      where: { idempotencyKey },
+    });
+    if (existing) {
+      if (
+        existing.orderId !== orderId ||
+        existing.receiptId !== receipt.id ||
+        existing.journalEntryId !== journalEntryId ||
+        !accountingDecimal(existing.amount).equals(appliedAmount)
+      ) {
+        throw new Error("Stored COD advance application does not match its sale journal.");
+      }
+    } else {
+      await client.orderAdminPaymentApplication.create({
+        data: {
+          orderId,
+          receiptId: receipt.id,
+          idempotencyKey,
+          amount: appliedAmount,
+          journalEntryId,
+          accountingDocumentId,
+        },
+      });
+    }
+    remaining = remaining.minus(appliedAmount);
+  }
+  if (remaining.greaterThan(0)) {
+    throw Object.assign(new Error("COD customer advances could not be linked to the delivered sale."), {
+      code: "ORDER_PREPAYMENT_APPLICATION_FAILED",
+    });
+  }
 };
 
 export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => {
@@ -1071,8 +1200,8 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
   directLegacyInventoryCogs = quantizeNprAmount(directLegacyInventoryCogs);
   const paymentMethod = String(order.paymentMethod || "COD").toUpperCase();
   const isCod = paymentMethod === "COD";
-  const orderAdminPaymentReceipt = order.payment === true && client.orderAdminPaymentReceipt
-    ? await client.orderAdminPaymentReceipt.findUnique({
+  const orderAdminPaymentReceipts = client.orderAdminPaymentReceipt?.findMany
+    ? await client.orderAdminPaymentReceipt.findMany({
         where: { orderId: order.id },
         select: {
           id: true,
@@ -1084,12 +1213,27 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
           accountingDocumentId: true,
         },
       })
-    : null;
-  const verifiedAdminAdvance = Boolean(
-    orderAdminPaymentReceipt &&
-    accountingDecimal(orderAdminPaymentReceipt.amount).equals(grossAmount) &&
-    orderAdminPaymentReceipt.tenderMethod === paymentMethod,
+    : [];
+  const totalAdminAdvance = orderAdminPaymentReceipts.reduce(
+    (total, receipt) => total.plus(accountingDecimal(receipt.amount)),
+    accountingDecimal("0"),
   );
+  const verifiedAdminAdvance = totalAdminAdvance.equals(grossAmount) &&
+    orderAdminPaymentReceipts.length > 0;
+  const codAdvanceAmount = isCod
+    ? accountingDecimal(
+        fulfillmentAttempt
+          ? String(order.paymentAdvanceAmount || "0")
+          : totalAdminAdvance.toString(),
+        "COD customer advance",
+      )
+    : accountingDecimal("0");
+  if (codAdvanceAmount.isNegative() || codAdvanceAmount.greaterThan(grossAmount)) {
+    throw Object.assign(new Error("COD customer advance exceeds the delivered sale amount."), {
+      code: "ORDER_PREPAYMENT_AMOUNT_MISMATCH",
+    });
+  }
+  const codReceivableAmount = grossAmount.minus(codAdvanceAmount);
   if (
     order.payment === true &&
     (!isCod || isSelfFulfilledDirectSale) &&
@@ -1173,12 +1317,12 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
   const lines = [
     {
       mappingKey: tenderMappingKey,
-      debit: grossAmount,
+      debit: isCod ? codReceivableAmount : grossAmount,
       credit: 0,
       description: isHubVisitSale
         ? `Distributor receivable for hub sale #${order.id.slice(-6)}`
         : isCod
-        ? `COD receivable for delivered Order #${order.id.slice(-6)}`
+        ? `Outstanding COD receivable for delivered Order #${order.id.slice(-6)}`
         : `Customer receivable for delivered Order #${order.id.slice(-6)}`,
       customerId: collectionDistributorParty || hubSaleDistributorParty || ncmParty ? null : order.userId,
       accountingPartyId: hubSaleDistributorParty?.id || collectionDistributorParty?.id || ncmParty?.id || customerParty?.id,
@@ -1198,6 +1342,16 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
       description: `${vatRate.toFixed(2)}% Output VAT Collected on Order #${order.id.slice(-6)}`,
     },
   ];
+
+  if (codAdvanceAmount.greaterThan(0)) {
+    lines.push({
+      accountCode: "2140",
+      debit: codAdvanceAmount,
+      credit: 0,
+      description: `Apply verified customer prepayment to delivered COD order #${order.id.slice(-6)}`,
+      accountingPartyId: customerParty?.id,
+    });
+  }
 
   if (deliveryTaxable.greaterThan(0)) {
     lines.push({
@@ -1279,10 +1433,10 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
     );
   }
 
-  const transactionDate = order.deliveredAt || deliveryOrder?.deliveredAt || new Date();
+  const transactionDate = order.deliveredAt || deliveryOrder?.deliveredAt || null;
 
   return await postJournalEntry({
-    transactionDate: new Date(transactionDate),
+    transactionDate: transactionDate ? new Date(transactionDate) : null,
     sourceType: "DELIVERY_SALE",
     sourceId: saleSourceId,
     idempotencyKey: `DELIVERY_SALE:${saleSourceId}`,
@@ -1290,9 +1444,9 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
     description: `Delivered sale, revenue, VAT, and manufacturer COGS for Order #${order.id.slice(-6)}`,
     lines,
     accountingEventId: opts.accountingEventId,
-    afterPost: async (tx) => {
+    afterPost: async (tx, postedEntry) => {
       if (collectionDistributorParty || ncmParty) {
-        await createAccountingDocument({
+        const codInvoice = await createAccountingDocument({
           documentType: "INVOICE",
           documentNumber: collectionDistributorParty
             ? `DCO-${saleSourceId}`
@@ -1301,15 +1455,25 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
           side: "RECEIVABLE",
           sourceType: collectionDistributorParty ? "DISTRIBUTOR_COD_SALE" : "NCM_COD_SALE",
           sourceId: saleSourceId,
-          amount: grossAmount,
+          amount: codReceivableAmount,
           issueDate: transactionDate,
           idempotencyKey: collectionDistributorParty
             ? `DISTRIBUTOR_COD_SALE:${saleSourceId}`
             : `NCM_COD_SALE:${saleSourceId}`,
           notes: collectionDistributorParty
-            ? `COD collected by distributor for delivered order ${order.id}.`
-            : `COD collected by NCM for delivered order ${order.id}.`,
+            ? `Remaining COD receivable from distributor for delivered order ${order.id}.`
+            : `Remaining COD receivable from NCM for delivered order ${order.id}.`,
         }, { client: tx });
+        if (codAdvanceAmount.greaterThan(0)) {
+          await applyCodOrderAdvances({
+            client: tx,
+            orderId: order.id,
+            amount: codAdvanceAmount,
+            journalEntryId: postedEntry.id,
+            accountingDocumentId: codInvoice.id,
+            saleSourceId,
+          });
+        }
       } else if (isHubVisitSale) {
         await createAccountingDocument({
           documentType: "INVOICE",
@@ -1339,15 +1503,19 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
           idempotencyKey: `DIRECT_ORDER_RECEIVABLE:${order.id}`,
           notes: `Customer receivable for delivered order ${order.id}.`,
         }, { client: tx });
-        if (orderAdminPaymentReceipt) {
-          await applyAdminOrderAdvanceToInvoice({
-            client: tx,
-            order,
-            receipt: orderAdminPaymentReceipt,
-            invoice: customerInvoice,
-            customerParty,
-            amount: grossAmount,
-          });
+        if (orderAdminPaymentReceipts.length > 0) {
+          for (const orderAdminPaymentReceipt of orderAdminPaymentReceipts) {
+            const receiptAmount = accountingDecimal(orderAdminPaymentReceipt.amount, "Order prepayment amount");
+            if (!receiptAmount.greaterThan(0)) continue;
+            await applyAdminOrderAdvanceToInvoice({
+              client: tx,
+              order,
+              receipt: orderAdminPaymentReceipt,
+              invoice: customerInvoice,
+              customerParty,
+              amount: receiptAmount,
+            });
+          }
         }
       }
 
@@ -1474,7 +1642,7 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
             address: sellerTaxTreatment.address,
           },
           buyerSnapshot: parseSnapshot(order.address),
-          lineSnapshots: parseItemsForAccounting(order.items),
+          lineSnapshots: parseItemsForAccounting(resolveOrderLineFinancialValues(order)),
           issuedBy: paperBillIssued ? paperBillAssignment.paperBillIssuedBy : null,
           providerStatus: effectiveBillMedium === "PHYSICAL" || effectiveBillMedium === "ELECTRONIC"
             ? "NOT_CONFIGURED"
@@ -1618,6 +1786,35 @@ export const postConfirmedDeliveryReturnAccounting = async ({ returnRecord, deli
 
   const paymentMethod = String(order.paymentMethod || "COD").toUpperCase();
   const isCod = paymentMethod === "COD";
+  const codAdvanceApplications = isCod && !isSelfFulfilledDirectSale && client.orderAdminPaymentApplication?.findMany
+    ? await client.orderAdminPaymentApplication.findMany({
+        where: {
+          orderId,
+          OR: [
+            { reversalReturnId: null },
+            { reversalReturnId: returnId },
+          ],
+        },
+        select: { id: true, amount: true, reversalReturnId: true },
+      })
+    : [];
+  const codAdvanceAmount = codAdvanceApplications.reduce(
+    (total, application) => total.plus(accountingDecimal(application.amount)),
+    accountingDecimal("0"),
+  );
+  if (codAdvanceAmount.greaterThan(grossAmount)) {
+    throw Object.assign(new Error("Applied COD advances exceed the returned sale amount."), {
+      code: "ORDER_PREPAYMENT_AMOUNT_MISMATCH",
+    });
+  }
+  const codReceivableToClear = grossAmount.minus(codAdvanceAmount);
+  const customerAdvanceParty = codAdvanceAmount.greaterThan(0) && order.userId
+    ? await ensureAccountingParty({
+        partyType: "CUSTOMER",
+        sourceEntityId: order.userId,
+        displayName: order.customerName || `Customer (${order.userId.slice(-6)})`,
+      }, { client })
+    : null;
   const tenderMappingKey = isSelfFulfilledDirectSale
     ? order.payment !== true
       ? "CUSTOMER_RECEIVABLE_CONTROL"
@@ -1658,10 +1855,20 @@ export const postConfirmedDeliveryReturnAccounting = async ({ returnRecord, deli
     {
       mappingKey: tenderMappingKey,
       debit: 0,
-      credit: grossAmount,
+      credit: isCod ? codReceivableToClear : grossAmount,
       description: `Clear COD/Payment receivable for returned Order #${order.id.slice(-6)}`,
     },
   ];
+
+  if (codAdvanceAmount.greaterThan(0)) {
+    lines.push({
+      accountCode: "2140",
+      debit: 0,
+      credit: codAdvanceAmount,
+      description: `Restore customer advance for returned COD order #${order.id.slice(-6)}`,
+      accountingPartyId: customerAdvanceParty?.id,
+    });
+  }
 
   if (legacyManufacturerCogs.greaterThan(0)) {
     lines.push(
@@ -1768,14 +1975,35 @@ export const postConfirmedDeliveryReturnAccounting = async ({ returnRecord, deli
     .plus(productionLayerInputVat)
     .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   return await postJournalEntry({
-    transactionDate: new Date(),
+    transactionDate: null,
     sourceType: "DELIVERY_RETURN",
     sourceId: returnId,
     idempotencyKey: `DELIVERY_RETURN:${returnId}`,
     referenceNumber: `RET-${returnId.slice(-6)}`,
     description: `Confirmed delivery return and financial reversal for Order #${order.id.slice(-6)}`,
     lines,
-    afterPost: async (tx) => {
+    afterPost: async (tx, postedEntry) => {
+      if (codAdvanceApplications.length > 0) {
+        const updatedApplications = await tx.orderAdminPaymentApplication.updateMany({
+          where: {
+            id: { in: codAdvanceApplications.map((application) => application.id) },
+            OR: [
+              { reversalReturnId: null },
+              { reversalReturnId: returnId },
+            ],
+          },
+          data: {
+            reversalJournalEntryId: postedEntry.id,
+            reversalReturnId: returnId,
+            reversedAt: new Date(),
+          },
+        });
+        if (updatedApplications.count !== codAdvanceApplications.length) {
+          throw Object.assign(new Error("COD advance applications changed during return posting."), {
+            code: "ORDER_PREPAYMENT_REVERSAL_CONFLICT",
+          });
+        }
+      }
       if (!manufacturerParty || !supplierCreditAmount.greaterThan(0)) return;
       const deliveryBill = await tx.accountingDocument.findFirst({
         where: {
@@ -1978,6 +2206,7 @@ export const postNcmCarrierFeeAccrualAccounting = async ({
   feeAmount,
   ncmPartyId,
   createdBy = "ADMIN",
+  transactionDate = null,
 }, { client = prisma } = {}) => {
   const fee = new Prisma.Decimal(String(feeAmount || 0));
   if (!fee.isFinite() || fee.isNegative()) {
@@ -1988,7 +2217,7 @@ export const postNcmCarrierFeeAccrualAccounting = async ({
     throw new Error("NCM settlement and carrier party are required to accrue carrier fees.");
   }
   return postJournalEntry({
-    transactionDate: new Date(),
+    transactionDate,
     sourceType: "NCM_CARRIER_FEE_ACCRUAL",
     sourceId: settlementId,
     idempotencyKey: `NCM_CARRIER_FEE_ACCRUAL:${settlementId}`,
@@ -2165,7 +2394,7 @@ export const postCustomerPaymentAccounting = async (paramsOrOrder) => {
     }
 
     return await postJournalEntry({
-      transactionDate: new Date(),
+      transactionDate: paramsOrOrder.transactionDate || null,
       sourceType: "CUSTOMER_PAYMENT",
       sourceId: orderId,
       idempotencyKey,
@@ -2313,6 +2542,7 @@ export const postSupplierPaymentAccounting = async ({
   supplierId = null,
   accountingPartyId = null,
   idempotencyKey,
+  transactionDate = null,
   client = prisma,
 }) => {
   try {
@@ -2332,7 +2562,7 @@ export const postSupplierPaymentAccounting = async ({
     const cashBankCode = cashAccountCode || (fromAccountType === "CASH" ? "1110" : "1120");
 
     return await postJournalEntry({
-      transactionDate: new Date(),
+      transactionDate,
       sourceType: "SUPPLIER_PAYMENT",
       sourceId: payableId,
       idempotencyKey: idempotencyKey || `SUPPLIER_PAYMENT:${payableId}:${Date.now()}`,
@@ -2380,6 +2610,7 @@ export const postMarketingCpaPayablePaymentAccounting = async ({
   document,
   amount,
   cashAccountId,
+  transactionDate = null,
   client = prisma,
 }) => {
   const paymentAmount = new Prisma.Decimal(String(amount ?? 0));
@@ -2391,7 +2622,7 @@ export const postMarketingCpaPayablePaymentAccounting = async ({
   }
 
   return postJournalEntry({
-    transactionDate: new Date(),
+    transactionDate,
     sourceType: "MARKETING_CPA_PAYMENT",
     sourceId: payoutId,
     idempotencyKey: `MARKETING_CPA_PAYMENT:${payoutId}`,
@@ -3343,7 +3574,7 @@ export const postDistributorCustomerRefundAccounting = async ({
 
 export const postNcmExchangeCodReceivable = async ({
   exchangeRequest,
-  transactionDate = new Date(),
+  transactionDate = null,
   client = prisma,
 } = {}) => {
   if (!exchangeRequest?.id) {
@@ -3954,7 +4185,7 @@ export const postTreasuryMovementAccounting = async ({
   description,
   partyName,
   client = prisma,
-  transactionDate = new Date(),
+  transactionDate = null,
 }) => {
   const normalizedType = String(movementType || "").toUpperCase();
   const normalizedCategory = String(category || "").toUpperCase();
@@ -4028,7 +4259,7 @@ export const postExpenseAccounting = async ({
   payeeName,
   supplierId = null,
   accountingPartyId = null,
-  transactionDate = new Date(),
+  transactionDate = null,
   client = prisma,
   throwOnError = false,
 }) => {
@@ -4061,7 +4292,17 @@ export const postExpenseAccounting = async ({
     ) {
       throw new Error("Expense paid and payable portions must be non-negative and equal the total expense.");
     }
-    const normalizedPaymentDate = transactionDate ? new Date(transactionDate) : new Date();
+    const stableIdempotencyKey = idempotencyKey || `EXPENSE:${sourceId}`;
+    const stableReferenceNumber = referenceNumber || null;
+    const existingEntry = await client.journalEntry.findUnique({
+      where: { idempotencyKey: stableIdempotencyKey },
+      include: { lines: { include: { account: true } } },
+    });
+    const normalizedPaymentDate = transactionDate
+      ? new Date(transactionDate)
+      : existingEntry?.transactionDate
+        ? new Date(existingEntry.transactionDate)
+        : new Date();
     const postingPayloadHash = crypto.createHash("sha256").update(JSON.stringify({
       sourceId,
       category: String(category || "").trim().toUpperCase(),
@@ -4077,18 +4318,13 @@ export const postExpenseAccounting = async ({
       accountingPartyId: accountingPartyId || null,
       transactionDate: normalizedPaymentDate.toISOString(),
     })).digest("hex");
-    const stableIdempotencyKey = idempotencyKey || `EXPENSE:${sourceId}`;
-    const stableReferenceNumber = referenceNumber || postingPayloadHash;
-    const existingEntry = await client.journalEntry.findUnique({
-      where: { idempotencyKey: stableIdempotencyKey },
-      include: { lines: { include: { account: true } } },
-    });
+    const resolvedReferenceNumber = stableReferenceNumber || postingPayloadHash;
     if (existingEntry) {
       if (
         existingEntry.status !== "POSTED" ||
         existingEntry.sourceType !== "EXPENSE_PAYMENT" ||
         existingEntry.sourceId !== sourceId ||
-        existingEntry.referenceNumber !== stableReferenceNumber
+        existingEntry.referenceNumber !== resolvedReferenceNumber
       ) {
         const conflict = new Error("Expense idempotency key was reused with different posting details.");
         conflict.statusCode = 409;
@@ -4131,11 +4367,11 @@ export const postExpenseAccounting = async ({
     }
 
     return await postJournalEntry({
-      transactionDate,
+      transactionDate: normalizedPaymentDate,
       sourceType: "EXPENSE_PAYMENT",
       sourceId,
       idempotencyKey: stableIdempotencyKey,
-      referenceNumber: stableReferenceNumber,
+      referenceNumber: resolvedReferenceNumber,
       description: title || `Operating expense: ${category}`,
       lines,
       client,
@@ -4156,7 +4392,7 @@ export const postDirectIncomeAccounting = async ({
   depositAccountCode,
   payerName,
   invoiceNumber,
-  transactionDate = new Date(),
+  transactionDate = null,
   client = prisma,
 }) => {
   const normalizedCategory = String(category || "").trim().toUpperCase();
@@ -4665,7 +4901,7 @@ export const postProfitDistributionAccounting = async ({
     ];
 
     return await postJournalEntry({
-      transactionDate: new Date(),
+      transactionDate: null,
       sourceType: "PROFIT_DISTRIBUTION",
       sourceId: `${distributionId}-${partnerId}`,
       idempotencyKey: `PROFIT_DISTRIBUTION:${distributionId}:${partnerId}`,
@@ -4739,7 +4975,7 @@ export const reverseJournalEntryById = async ({
     }));
 
     const reversalResult = await postJournalEntry({
-      transactionDate: new Date(),
+      transactionDate: null,
       sourceType: "REVERSAL",
       sourceId: `REV-${original.id}`,
       idempotencyKey: `REVERSAL:${original.id}`,
@@ -4861,7 +5097,7 @@ export const reverseSettlementJournalEntry = async ({
     }
 
     const reversal = await postJournalEntry({
-      transactionDate: new Date(),
+      transactionDate: null,
       sourceType: "SETTLEMENT_CORRECTION",
       sourceId: original.id,
       idempotencyKey: `SETTLEMENT_CORRECTION:${original.id}`,
@@ -4952,6 +5188,7 @@ export const postNcmRemittanceAccounting = async ({
   deliveryFeeActual = 0,
   returnRefundOffset = 0,
   actualNetDeposit = null,
+  transactionDate = null,
   isCash = false,
   cashAccountCode,
   destinationAccountName = "Bank Account",
@@ -5035,7 +5272,7 @@ export const postNcmRemittanceAccounting = async ({
   }
 
   return await postJournalEntry({
-    transactionDate: new Date(),
+    transactionDate,
     sourceType: "PAYMENT",
     sourceId: `NCM-REMIT-${settlementId}`,
     idempotencyKey: `NCM_REMITTANCE:${settlementId}`,

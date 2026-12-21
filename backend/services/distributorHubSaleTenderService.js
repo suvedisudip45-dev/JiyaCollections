@@ -30,9 +30,6 @@ export const normalizeDistributorDirectTender = ({
   if (isWalkIn && !["CASH", "QR_PAYMENT", "CARD"].includes(method)) {
     throw fail("Walk-in sales must be paid in full at the shop using cash, QR payment, or card.", 400, "HUB_SALE_TENDER_REQUIRED");
   }
-  if (isWalkIn && method !== "CASH" && !reference) {
-    throw fail("A transaction reference is required for QR or card tender.", 400, "HUB_SALE_TENDER_REFERENCE_REQUIRED");
-  }
   return {
     paymentMethod: method,
     externalReference: reference || null,
@@ -96,13 +93,13 @@ export const recordDistributorHubSaleTender = async ({
       eventType: HUB_SALE_TENDER_EVENT_TYPE,
       amount: tenderAmount,
       expectedAmount: tenderAmount,
-      status: "PENDING_VERIFICATION",
+      status: "RECORDED",
       paymentMethod: tender.paymentMethod,
       externalReference: tender.externalReference,
       idempotencyKey: `HUB_SALE_CUSTOMER_TENDER:${orderId}`,
       occurredAt,
       recordedByAccountId: recordedByAccountId || null,
-      notes: "Shop-reported customer tender; company remittance remains due separately.",
+      notes: "Distributor-reported in-store customer tender; no separate cash evidence is required and this event is excluded from online COD reconciliation.",
     },
   });
 };
@@ -128,7 +125,6 @@ export const getDistributorHubSaleDailySummary = async ({
   });
   const paymentMethods = new Map();
   let totalAmount = new Prisma.Decimal(0);
-  let pendingVerificationAmount = new Prisma.Decimal(0);
   let receiptCount = 0;
   for (const group of groups) {
     if (group.status === "REJECTED") continue;
@@ -141,13 +137,12 @@ export const getDistributorHubSaleDailySummary = async ({
     paymentMethods.set(method, current);
     totalAmount = totalAmount.plus(amount);
     receiptCount += count;
-    if (group.status === "PENDING_VERIFICATION") pendingVerificationAmount = pendingVerificationAmount.plus(amount);
   }
   return {
     date,
     receiptCount,
     totalAmount: totalAmount.toFixed(2),
-    pendingVerificationAmount: pendingVerificationAmount.toFixed(2),
+    pendingVerificationAmount: "0.00",
     paymentMethods: [...paymentMethods.entries()].map(([method, values]) => ({
       method,
       amount: values.amount.toFixed(2),

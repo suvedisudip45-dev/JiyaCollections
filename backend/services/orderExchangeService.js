@@ -5,6 +5,10 @@ import { buildNcmCustomerPickupInstruction, createExchangeOrder, createNcmVendor
 import { syncProductStock } from "./stockSyncService.js";
 import { postAdminCustomerRefundAccounting } from "./customerRefundAccountingService.js";
 import { calculateCustomerReturnRefundPolicy } from "./customerReturnWorkflowService.js";
+import {
+  allocateLineValueForQuantity,
+  resolveOrderLineFinancialValues,
+} from "./orderLinePricingService.js";
 import { assertDistributorOrderScansComplete } from "./distributorOrderScanService.js";
 import { getOriginalDeliveryDistributorId, resolveReturnExchangeRoute } from "./returnExchangeRouting.js";
 import { cancelUnfulfilledMarketingCardGiftForReturn } from "./giftService.js";
@@ -474,13 +478,20 @@ export const snapshotRequestedItems = (orderItems, requestedItems, priorExchange
       quantity: Math.max(0, Number(item.quantity || 0)),
       unitPrice: Number(item.purchasedUnitPrice ?? item.price ?? 0),
       unitCostPrice: item.unitCostPrice ?? item.agreedUnitCogsVatInclusiveAtAcceptance ?? item.costPrice ?? null,
+      returnableNetLineTotal: new Prisma.Decimal(String(
+        item.returnableNetLineTotal ??
+          (Number(item.purchasedUnitPrice ?? item.price ?? 0) * Math.max(0, Number(item.quantity || 0))),
+      )).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
       ...(item.returnExchangeWindowDays === undefined
         ? {}
         : { returnExchangeWindowDays: item.returnExchangeWindowDays }),
     };
     const key = itemKey(snapshot);
     const current = purchased.get(key);
-    if (current) current.quantity += snapshot.quantity;
+    if (current) {
+      current.quantity += snapshot.quantity;
+      current.returnableNetLineTotal = current.returnableNetLineTotal.plus(snapshot.returnableNetLineTotal);
+    }
     else purchased.set(key, snapshot);
   }
 
@@ -510,7 +521,18 @@ export const snapshotRequestedItems = (orderItems, requestedItems, priorExchange
     if (!purchase || quantity + (alreadyRequested.get(key) || 0) > purchase.quantity) {
       throw fail("The requested exchange quantity exceeds the quantity purchased or already requested.", "EXCHANGE_QUANTITY_EXCEEDED", 409);
     }
-    return { ...purchase, quantity };
+    const returnableNetAmount = allocateLineValueForQuantity({
+      lineTotal: purchase.returnableNetLineTotal.toString(),
+      lineQuantity: purchase.quantity,
+      offsetQuantity: alreadyRequested.get(key) || 0,
+      quantity,
+    });
+    return {
+      ...purchase,
+      quantity,
+      returnableNetLineTotal: purchase.returnableNetLineTotal.toString(),
+      returnableNetAmount: returnableNetAmount.toString(),
+    };
   });
 };
 
@@ -679,7 +701,11 @@ export const createCustomerExchangeRequest = async ({
     }
 
     const previousClaims = await lockAndGetOrderReturnExchangeClaims(tx, orderId);
-    let requestedItems = snapshotRequestedItems(order.items, items || [], previousClaims);
+    let requestedItems = snapshotRequestedItems(
+      resolveOrderLineFinancialValues(order),
+      items || [],
+      previousClaims,
+    );
     requestedItems = await snapshotReturnExchangeWindow({ client: tx, order, items: requestedItems });
     if (isAdminRequest) {
       requestedItems = recordAdminReturnExchangeWindowOverride(requestedItems);
@@ -728,7 +754,9 @@ export const createCustomerExchangeRequest = async ({
       catalogProducts: new Map(activeProducts.map((product) => [product.id, product])),
     });
     const originalTotalValue = requestedItems.reduce(
-      (total, item) => total.plus(new Prisma.Decimal(String(item.unitPrice)).mul(item.quantity)),
+      (total, item) => total.plus(new Prisma.Decimal(String(
+        item.returnableNetAmount ?? new Prisma.Decimal(String(item.unitPrice)).mul(item.quantity),
+      ))),
       new Prisma.Decimal(0),
     ).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     const replacementTotalValue = requestedReplacements.reduce(
@@ -3605,7 +3633,13 @@ export const resolveCustomerExchangeException = async ({
       if (!unitPrice.isFinite() || unitPrice.isNegative() || !quantity.isInteger() || quantity.lessThanOrEqualTo(0)) {
         throw fail("The original exchange item price snapshot is invalid.", "EXCHANGE_CONVERSION_ITEM_VALUE_INVALID", 409);
       }
-      return total.plus(unitPrice.mul(quantity));
+      const returnableNetAmount = item.returnableNetAmount === undefined
+        ? unitPrice.mul(quantity)
+        : new Prisma.Decimal(String(item.returnableNetAmount));
+      if (!returnableNetAmount.isFinite() || returnableNetAmount.isNegative()) {
+        throw fail("The original exchange net line value is invalid.", "EXCHANGE_CONVERSION_ITEM_VALUE_INVALID", 409);
+      }
+      return total.plus(returnableNetAmount);
     }, new Prisma.Decimal(0)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     const recordedValue = new Prisma.Decimal(String(current.originalTotalValue || 0))
       .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
@@ -3687,12 +3721,26 @@ export const resolveCustomerExchangeException = async ({
             quantity: expectedQuantity,
             condition: String(current.inspectionResult).toUpperCase() === "RESTOCKABLE" ? "RESTOCKABLE" : "DAMAGED",
           }];
-      return conditions.map((condition) => ({
-        ...item,
-        quantity: condition.quantity,
-        refundAmount: Number(new Prisma.Decimal(String(item.unitPrice ?? 0)).mul(condition.quantity).toFixed(2)),
-        condition: condition.condition,
-      }));
+      const itemNetAmount = item.returnableNetAmount === undefined
+        ? new Prisma.Decimal(String(item.unitPrice ?? item.purchasedUnitPrice ?? 0)).mul(expectedQuantity)
+        : new Prisma.Decimal(String(item.returnableNetAmount));
+      let claimedQuantity = 0;
+      return conditions.map((condition) => {
+        const refundValue = allocateLineValueForQuantity({
+          lineTotal: itemNetAmount.toFixed(2),
+          lineQuantity: expectedQuantity,
+          offsetQuantity: claimedQuantity,
+          quantity: condition.quantity,
+        });
+        claimedQuantity += condition.quantity;
+        return {
+          ...item,
+          quantity: condition.quantity,
+          returnableNetAmount: refundValue.toString(),
+          refundAmount: Number(refundValue.toString()),
+          condition: condition.condition,
+        };
+      });
     });
     if (current.returnItemHoldAt) {
       const inspectedCustodyItems = distributorInspection?.metadata?.inspectedItems || items.map((item) => ({

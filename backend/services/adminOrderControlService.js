@@ -98,10 +98,13 @@ const ORDER_CONTROL_SELECT = {
       createdAt: true,
     },
   },
-  adminPaymentReceipt: {
+  adminPaymentReceipts: {
+    orderBy: [{ receivedAt: "desc" }, { id: "desc" }],
+    take: 50,
     select: {
       id: true,
       amount: true,
+      receiptType: true,
       tenderMethod: true,
       externalPaymentReference: true,
       financialAccountId: true,
@@ -110,6 +113,16 @@ const ORDER_CONTROL_SELECT = {
       receivedByAccountId: true,
       receivedAt: true,
       appliedAt: true,
+      applications: {
+        orderBy: [{ appliedAt: "asc" }, { id: "asc" }],
+        select: {
+          id: true,
+          amount: true,
+          journalEntryId: true,
+          accountingDocumentId: true,
+          appliedAt: true,
+        },
+      },
     },
   },
 };

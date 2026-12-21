@@ -86,7 +86,7 @@ export const PrintSheetModal = ({
         const codeSummary = missingCodes.slice(0, 5).join(", ");
         const remainingCount = missingCodes.length - 5;
         setQrError(missingCodes.length
-          ? `QR codes could not be generated for ${missingCodes.length} card(s): ${codeSummary}${remainingCount > 0 ? ` and ${remainingCount} more` : ""}. Reopen the print sheet to issue fresh tokens.`
+          ? `QR codes could not be rendered for ${missingCodes.length} card(s): ${codeSummary}${remainingCount > 0 ? ` and ${remainingCount} more` : ""}. Close and reopen the print sheet to try again.`
           : "");
         setGeneratingQr(false);
       }

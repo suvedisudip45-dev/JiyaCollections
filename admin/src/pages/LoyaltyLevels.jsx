@@ -236,7 +236,7 @@ const LoyaltyLevels = ({ token }) => {
                   <div className="flex items-center justify-between">
                     <p className="text-[10px] font-bold text-amber-800 uppercase tracking-wide">🎁 Level Reward / Perks</p>
                     <span className="text-[10px] font-extrabold px-1.5 py-0.5 bg-amber-200 text-amber-900 rounded">
-                      Next {lvl.rewardOrderLimit || 3} Orders
+                      Up to {lvl.rewardOrderLimit || 3} Uses
                     </span>
                   </div>
                   <p className="font-bold text-gray-900 mt-1">{lvl.rewardTitle}</p>
@@ -684,18 +684,18 @@ const LoyaltyLevels = ({ token }) => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[10px] font-bold text-gray-500 uppercase mb-1">
-                      Eligible Transactions / Orders *
+                      Maximum Reward Uses *
                     </label>
                     <input
                       type="number"
                       min="1"
                       value={form.rewardOrderLimit}
                       onChange={(e) => setForm({ ...form, rewardOrderLimit: Number(e.target.value) })}
-                      placeholder="e.g. 3 (applies to next 3 purchases)"
+                      placeholder="e.g. 3 reward redemptions"
                       required
                       className="w-full px-3 py-1.5 bg-white border border-gray-300 rounded-lg text-xs focus:border-indigo-600 focus:outline-none"
                     />
-                    <p className="text-[10px] text-gray-400 mt-1">Number of orders this gift/discount applies to.</p>
+                    <p className="text-[10px] text-gray-400 mt-1">Maximum loyalty reward redemptions. Canceled or fully accepted returned orders restore a use.</p>
                   </div>
 
                   <div>

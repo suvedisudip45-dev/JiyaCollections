@@ -17,6 +17,19 @@ import {
 } from "../utils/decimalDisplay";
 
 const formatNpr = (value) => `${currency}${formatNprAmount(String(value ?? "0"))}`;
+const allocateLineValueInCents = (lineTotal, lineQuantity, offsetQuantity, quantity) => {
+  const totalCents = Math.round(Number(lineTotal || 0) * 100);
+  if (
+    !Number.isInteger(lineQuantity) || lineQuantity <= 0 ||
+    !Number.isInteger(offsetQuantity) || offsetQuantity < 0 ||
+    !Number.isInteger(quantity) || quantity <= 0 ||
+    offsetQuantity + quantity > lineQuantity
+  ) return 0;
+  const baseCentsPerUnit = Math.trunc(totalCents / lineQuantity);
+  const residualCents = totalCents - baseCentsPerUnit * lineQuantity;
+  const cumulativeValue = (units) => baseCentsPerUnit * units + Math.min(units, residualCents);
+  return (cumulativeValue(offsetQuantity + quantity) - cumulativeValue(offsetQuantity)) / 100;
+};
 const returnItemKey = (item) => [item.productId, item.size || "", item.color || ""].map((value) => String(value).trim().toLowerCase()).join("|");
 const supplierReturnLineTotal = (item) => {
   try {
@@ -182,7 +195,12 @@ const ReturnsManagement = ({ token }) => {
                 color: items[0].color,
                 quantity: 1,
                 unitPrice: items[0].unitPrice,
-                refundAmount: items[0].unitPrice,
+                refundAmount: allocateLineValueInCents(
+                  items[0].remainingNetLineTotal,
+                  items[0].availableQuantity,
+                  0,
+                  1,
+                ),
                 condition: "RESTOCKABLE",
               }]
             : [{ productId: "", name: "", size: "", color: "", quantity: 1, unitPrice: "", refundAmount: "", condition: "RESTOCKABLE" }],
@@ -227,7 +245,12 @@ const ReturnsManagement = ({ token }) => {
         color: selected.color,
         quantity,
         unitPrice: selected.unitPrice,
-        refundAmount: selected.unitPrice * quantity,
+        refundAmount: allocateLineValueInCents(
+          selected.remainingNetLineTotal,
+          selected.availableQuantity,
+          alreadySelected,
+          quantity,
+        ),
       };
     }
     setCustomerForm({ ...customerForm, items: updated });
@@ -244,7 +267,14 @@ const ReturnsManagement = ({ token }) => {
     const maxQuantity = selectedLine ? Math.max(1, selectedLine.availableQuantity - alreadySelected) : 1;
     const q = Math.min(maxQuantity, Math.max(1, Number(qty || 1)));
     updated[idx].quantity = q;
-    updated[idx].refundAmount = Number(updated[idx].unitPrice || 0) * q;
+    updated[idx].refundAmount = selectedLine
+      ? allocateLineValueInCents(
+        selectedLine.remainingNetLineTotal,
+        selectedLine.availableQuantity,
+        alreadySelected,
+        q,
+      )
+      : 0;
     setCustomerForm({ ...customerForm, items: updated });
   };
 

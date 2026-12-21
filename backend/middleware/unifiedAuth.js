@@ -130,7 +130,7 @@ export const createAuthenticate = (client = prisma, env = process.env) => async 
               },
             },
             marketingPartnerProfile: { select: { id: true } },
-            roleMappings: { include: { role: { select: { code: true, isActive: true } } } },
+            roleMappings: { include: { role: { select: { code: true, portalScope: true, isActive: true } } } },
           },
         })
       : null;

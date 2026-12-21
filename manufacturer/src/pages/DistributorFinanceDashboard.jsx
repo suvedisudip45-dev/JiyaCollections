@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { toast } from "react-toastify";
 import {
@@ -32,6 +32,33 @@ const DistributorFinanceDashboard = () => {
 
   const [requestEvidence, setRequestEvidence] = useState({});
   const [busyRequestId, setBusyRequestId] = useState(null);
+  const [codRemittanceForm, setCodRemittanceForm] = useState({
+    amount: "",
+    transferReference: "",
+    evidenceFile: null,
+    idempotencyKey: "",
+  });
+  const [submittingCodRemittance, setSubmittingCodRemittance] = useState(false);
+  const codRemittanceEvidenceInput = useRef(null);
+  const [remittanceEvidenceUrlById, setRemittanceEvidenceUrlById] = useState({});
+  const [loadingRemittanceEvidenceId, setLoadingRemittanceEvidenceId] = useState(null);
+  const [cashReconciliation, setCashReconciliation] = useState(null);
+  const [cashReconciliationError, setCashReconciliationError] = useState("");
+  const [cashHandoverAmounts, setCashHandoverAmounts] = useState({});
+  const [cashHandoverNotes, setCashHandoverNotes] = useState({});
+  const [verifyingCashHandoverId, setVerifyingCashHandoverId] = useState(null);
+
+  const loadCashReconciliation = useCallback(async () => {
+    try {
+      const response = await axios.get(`${backendUrl}/api/distributor/finance/cash-reconciliation`, {
+        headers: { token },
+      });
+      setCashReconciliation(response.data);
+      setCashReconciliationError("");
+    } catch (error) {
+      setCashReconciliationError(error.response?.data?.message || "Could not load driver cash handovers.");
+    }
+  }, [token]);
 
   const loadStatement = useCallback(async () => {
     setLoading(true);
@@ -56,12 +83,13 @@ const DistributorFinanceDashboard = () => {
         balanceSettlements: remittanceResponse.data.settlements || [],
         settlementRequests: remittanceResponse.data.settlementRequests || [],
       });
+      await loadCashReconciliation();
     } catch (error) {
       toast.error(error.response?.data?.message || "Could not load financial statement.");
     } finally {
       setLoading(false);
     }
-  }, [token, withVat]);
+  }, [loadCashReconciliation, token, withVat]);
 
   useEffect(() => {
     loadStatement();
@@ -73,6 +101,12 @@ const DistributorFinanceDashboard = () => {
   const cashPosition = statement?.cashPosition || {};
   const settlementPosition = statement?.settlementPosition || {};
   const codEvidence = statement?.codEvidence || {};
+  const codRemittanceLimit = compareDecimalStrings(
+    codEvidence.collectedButUnremitted || "0",
+    codEvidence.openCodReceivable || "0",
+  ) <= 0
+    ? codEvidence.collectedButUnremitted || "0"
+    : codEvidence.openCodReceivable || "0";
   const netBalance = subtractDecimalStrings(
     settlementPosition.outstandingReceivable || "0",
     settlementPosition.outstandingPayable || "0",
@@ -82,6 +116,7 @@ const DistributorFinanceDashboard = () => {
     summary.counterSaleReturns || "0",
   );
   const remittances = statement?.remittances || [];
+  const cashHandovers = [...(cashReconciliation?.handovers || [])].reverse().slice(0, 30);
   const settlementRequests = statement?.settlementRequests || [];
   const commissionBasisLabel = ["GROSS_PROFIT", "NET_PROFIT"].includes(statement?.rateCard?.commissionBasis)
     ? "gross profit (net product sales less delivered-unit COGS)"
@@ -114,6 +149,57 @@ const DistributorFinanceDashboard = () => {
     }
   };
 
+  const submitCodRemittance = async (event) => {
+    event.preventDefault();
+    const form = codRemittanceForm;
+    if (!form.amount || !form.transferReference.trim() || !form.evidenceFile) {
+      toast.error("Enter the online COD amount and bank reference, and attach transfer evidence.");
+      return;
+    }
+    const idempotencyKey = form.idempotencyKey || globalThis.crypto?.randomUUID?.();
+    if (!idempotencyKey) {
+      toast.error("Secure request-key generation is unavailable. Refresh the page and try again.");
+      return;
+    }
+    setCodRemittanceForm((current) => ({ ...current, idempotencyKey }));
+    const body = new FormData();
+    body.append("amount", form.amount);
+    body.append("transferReference", form.transferReference.trim());
+    body.append("evidence", form.evidenceFile);
+    body.append("idempotencyKey", idempotencyKey);
+    setSubmittingCodRemittance(true);
+    try {
+      const response = await axios.post(
+        `${backendUrl}/api/distributor/finance/remittances`,
+        body,
+        { headers: { token } },
+      );
+      toast.success(response.data.message || "Online COD remittance submitted for Admin verification.");
+      setCodRemittanceForm({ amount: "", transferReference: "", evidenceFile: null, idempotencyKey: "" });
+      if (codRemittanceEvidenceInput.current) codRemittanceEvidenceInput.current.value = "";
+      await loadStatement();
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Could not submit online COD remittance.");
+    } finally {
+      setSubmittingCodRemittance(false);
+    }
+  };
+
+  const loadRemittanceEvidence = async (remittanceId) => {
+    setLoadingRemittanceEvidenceId(remittanceId);
+    try {
+      const response = await axios.get(
+        `${backendUrl}/api/distributor/finance/remittances/${remittanceId}/evidence`,
+        { headers: { token } },
+      );
+      setRemittanceEvidenceUrlById((current) => ({ ...current, [remittanceId]: response.data.url }));
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Could not retrieve remittance evidence.");
+    } finally {
+      setLoadingRemittanceEvidenceId(null);
+    }
+  };
+
   const acknowledgePayout = async (request) => {
     setBusyRequestId(request.id);
     try {
@@ -128,6 +214,34 @@ const DistributorFinanceDashboard = () => {
       toast.error(error.response?.data?.message || "Could not acknowledge payout receipt.");
     } finally {
       setBusyRequestId(null);
+    }
+  };
+
+  const verifyCashHandover = async (event, handover) => {
+    event.preventDefault();
+    const confirmedAmount = cashHandoverAmounts[handover.id] ?? String(handover.submittedAmount);
+    const reviewNotes = (cashHandoverNotes[handover.id] || "").trim();
+    if (confirmedAmount === "") {
+      toast.error("Enter the cash amount physically received from the driver.");
+      return;
+    }
+    if (compareDecimalStrings(confirmedAmount, String(handover.submittedAmount)) !== 0 && !reviewNotes) {
+      toast.error("Add a note explaining the difference between cash reported and cash received.");
+      return;
+    }
+    setVerifyingCashHandoverId(handover.id);
+    try {
+      const response = await axios.post(
+        `${backendUrl}/api/distributor/finance/cash-handovers/${handover.id}/verify`,
+        { confirmedAmount, reviewNotes },
+        { headers: { token } },
+      );
+      toast.success(response.data.message || "Driver cash handover confirmed.");
+      await loadStatement();
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Could not confirm driver cash handover.");
+    } finally {
+      setVerifyingCashHandoverId(null);
     }
   };
 
@@ -362,6 +476,168 @@ const DistributorFinanceDashboard = () => {
           <span><b>Open COD receivable:</b> {currency}{formatAmount(codEvidence.openCodReceivable)}</span>
           <span><b>Variance:</b> {currency}{formatAmount(codEvidence.variance)}</span>
         </div>
+        <div className="rounded-xl border border-[#dedbd3] bg-[#f8f7f4] p-3">
+          <h3 className="text-xs font-bold text-[#171717]">Submit online COD remittance</h3>
+          <p className="mt-1 text-[10px] leading-5 text-[#575757]">
+            Only verified customer collections from online orders are eligible. In-store hub-sale records are excluded. Admin must verify the transfer before it posts to Treasury or clears the COD balance.
+            Available to submit: {currency}{formatAmount(codRemittanceLimit)}.
+          </p>
+          {compareDecimalStrings(codRemittanceLimit, "0") > 0 ? (
+            <form onSubmit={submitCodRemittance} className="mt-3 grid gap-2 sm:grid-cols-2">
+              <label className="text-[10px] font-semibold text-[#171717]">
+                Remittance amount (NPR)
+                <input
+                  type="number"
+                  min="0.01"
+                  max={codRemittanceLimit}
+                  step="0.01"
+                  required
+                  value={codRemittanceForm.amount}
+                  onChange={(event) => setCodRemittanceForm((current) => ({
+                    ...current,
+                    amount: event.target.value,
+                    idempotencyKey: "",
+                  }))}
+                  className="mt-1 w-full rounded-lg border border-[#dedbd3] bg-white p-2 text-xs"
+                />
+              </label>
+              <label className="text-[10px] font-semibold text-[#171717]">
+                Bank / wallet transfer reference
+                <input
+                  type="text"
+                  maxLength={191}
+                  required
+                  value={codRemittanceForm.transferReference}
+                  onChange={(event) => setCodRemittanceForm((current) => ({
+                    ...current,
+                    transferReference: event.target.value,
+                    idempotencyKey: "",
+                  }))}
+                  className="mt-1 w-full rounded-lg border border-[#dedbd3] bg-white p-2 text-xs"
+                />
+              </label>
+              <label className="text-[10px] font-semibold text-[#171717] sm:col-span-2">
+                Transfer evidence (JPG/PNG, max 8 MB)
+                <input
+                  ref={codRemittanceEvidenceInput}
+                  type="file"
+                  accept=".jpg,.jpeg,.jfif,.png,.avif,image/jpeg,image/png,image/avif"
+                  required
+                  onChange={(event) => setCodRemittanceForm((current) => ({
+                    ...current,
+                    evidenceFile: event.target.files?.[0] || null,
+                    idempotencyKey: "",
+                  }))}
+                  className="mt-1 w-full rounded-lg border border-[#dedbd3] bg-white p-2 text-xs"
+                />
+              </label>
+              <button
+                type="submit"
+                disabled={submittingCodRemittance}
+                className="justify-self-start rounded-lg bg-[#171717] px-3 py-2 text-[10px] font-bold text-white disabled:opacity-50 sm:col-span-2"
+              >
+                {submittingCodRemittance ? "Submitting…" : "Submit for Admin verification"}
+              </button>
+            </form>
+          ) : (
+            <p className="mt-2 text-[10px] text-slate-600">No verified, unremitted online COD is currently available to submit.</p>
+          )}
+        </div>
+      </section>
+      <section className="space-y-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 sm:p-5" aria-label="Driver cash handover reconciliation">
+        <div>
+          <h2 className="text-sm font-bold text-amber-950">Driver cash handovers</h2>
+          <p className="mt-1 max-w-4xl text-[11px] leading-5 text-amber-900">
+            Compare driver-reported cash with cash physically received at your distributor location. Confirming a handover verifies custody only; it does not remit COD to the company or settle your company balance.
+          </p>
+        </div>
+        {cashReconciliationError && (
+          <p role="alert" className="rounded-lg border border-rose-200 bg-white p-3 text-xs text-rose-800">
+            {cashReconciliationError} Do not treat driver cash as distributor-confirmed until this reconciliation is available.
+          </p>
+        )}
+        {cashReconciliation && (
+          <>
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              {[
+                ["Driver cash outstanding", cashReconciliation.summary?.driverOutstandingAmount],
+                ["Submitted for handover", cashReconciliation.summary?.handedOverAmount],
+                ["Distributor confirmed", cashReconciliation.summary?.distributorConfirmedAmount],
+                ["Unresolved handover difference", cashReconciliation.summary?.remainingDiscrepancyAmount],
+              ].map(([label, amount]) => (
+                <div key={label} className="rounded-xl border border-amber-200 bg-white p-3">
+                  <p className="text-[10px] font-bold uppercase tracking-wide text-[#575757]">{label}</p>
+                  <p className="mt-1 text-base font-black text-[#171717]">{currency}{formatAmount(amount || "0")}</p>
+                </div>
+              ))}
+            </div>
+            <div className="space-y-2">
+              <h3 className="text-xs font-bold text-amber-950">Recent handovers and confirmations</h3>
+              {cashHandovers.length ? cashHandovers.map((handover) => (
+                <article key={handover.id} className="space-y-2 rounded-xl border border-amber-200 bg-white p-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2 text-xs">
+                    <div>
+                      <p className="font-bold text-[#171717]">
+                        {handover.correctionOfId ? "Handover correction" : "Driver handover"} · {handover.status.replaceAll("_", " ")}
+                      </p>
+                      <p className="mt-1 text-[10px] text-[#575757]">
+                        Driver {handover.driverId} · {new Date(handover.createdAt).toLocaleString()}
+                      </p>
+                      <p className="mt-1 text-[10px] text-[#575757]">
+                        Expected {currency}{formatAmount(handover.expectedAmount)} · Driver reports {currency}{formatAmount(handover.submittedAmount)}
+                        {handover.confirmedAmount != null && <> · Distributor confirms {currency}{formatAmount(handover.confirmedAmount)}</>}
+                      </p>
+                      {handover.evidenceReference && <p className="mt-1 text-[10px] text-[#575757]">Voucher/reference: {handover.evidenceReference}</p>}
+                      {handover.reason && <p className="mt-1 text-[10px] text-amber-900">Notes: {handover.reason}</p>}
+                    </div>
+                    {handover.discrepancyAmount != null && (
+                      <span className="rounded-full bg-amber-100 px-2 py-1 text-[10px] font-bold text-amber-900">
+                        Difference {currency}{formatAmount(handover.discrepancyAmount)}
+                      </span>
+                    )}
+                  </div>
+                  {handover.status === "PENDING_VERIFICATION" && (
+                    <form onSubmit={(event) => verifyCashHandover(event, handover)} className="flex flex-wrap items-end gap-2 border-t border-amber-100 pt-2">
+                      <label className="min-w-40 flex-1 text-[10px] font-semibold text-[#171717]">
+                        Cash physically received (NPR)
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          required
+                          value={cashHandoverAmounts[handover.id] ?? String(handover.submittedAmount)}
+                          onChange={(event) => setCashHandoverAmounts((current) => ({ ...current, [handover.id]: event.target.value }))}
+                          className="mt-1 min-h-9 w-full rounded-lg border border-amber-200 px-2"
+                        />
+                      </label>
+                      <label className="min-w-40 flex-1 text-[10px] font-semibold text-[#171717]">
+                        Difference explanation (required if amount differs)
+                        <input
+                          type="text"
+                          maxLength={2000}
+                          value={cashHandoverNotes[handover.id] || ""}
+                          onChange={(event) => setCashHandoverNotes((current) => ({ ...current, [handover.id]: event.target.value }))}
+                          className="mt-1 min-h-9 w-full rounded-lg border border-amber-200 px-2"
+                        />
+                      </label>
+                      <button
+                        type="submit"
+                        disabled={verifyingCashHandoverId === handover.id}
+                        className="min-h-9 rounded-lg bg-amber-900 px-3 text-[10px] font-bold text-white disabled:opacity-50"
+                      >
+                        {verifyingCashHandoverId === handover.id ? "Recording…" : "Confirm cash received"}
+                      </button>
+                    </form>
+                  )}
+                </article>
+              )) : (
+                <p className="rounded-lg border border-dashed border-amber-300 bg-white p-4 text-center text-[11px] text-[#575757]">
+                  No driver cash handovers have been submitted.
+                </p>
+              )}
+            </div>
+          </>
+        )}
       </section>
       <section className="space-y-4 rounded-2xl border border-[#dedbd3] bg-[#ffffff] p-4 sm:p-5">
         <div>
@@ -531,10 +807,31 @@ const DistributorFinanceDashboard = () => {
               <div key={remittance.id} className="flex flex-wrap items-center justify-between gap-2 p-3 text-xs">
                 <div>
                   <p className="font-bold text-[#171717]">{currency}{formatAmount(remittance.amount)} · {remittance.reference || "No reference"}</p>
-                  <p className="mt-1 text-[10px] text-[#575757]">{new Date(remittance.receivedAt).toLocaleString()} · {remittance.status}</p>
+                  <p className="mt-1 text-[10px] text-[#575757]">
+                    {new Date(remittance.receivedAt).toLocaleString()} · {remittance.status} · {remittance.settlementScope === "ONLINE_COD" ? "online COD only" : "all receivables"}
+                  </p>
                   {remittance.reviewNotes && <p className="mt-1 text-[10px] text-rose-700">Admin note: {remittance.reviewNotes}</p>}
                 </div>
-                {remittance.evidenceUrl && <a href={remittance.evidenceUrl} target="_blank" rel="noreferrer" className="text-[10px] font-semibold text-blue-700 underline">View submitted evidence</a>}
+                {remittance.hasEvidence && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {remittanceEvidenceUrlById[remittance.id] && (
+                      <a href={remittanceEvidenceUrlById[remittance.id]} target="_blank" rel="noreferrer" className="text-[10px] font-semibold text-blue-700 underline">
+                        Open evidence
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      disabled={loadingRemittanceEvidenceId === remittance.id}
+                      onClick={() => loadRemittanceEvidence(remittance.id)}
+                      className="text-[10px] font-semibold text-blue-700 underline disabled:opacity-50"
+                    >
+                      {loadingRemittanceEvidenceId === remittance.id
+                        ? "Preparing link…"
+                        : remittanceEvidenceUrlById[remittance.id] ? "Refresh secure link" : "Get secure evidence link"}
+                    </button>
+                    <span className="text-[10px] text-slate-500">Link expires in 5 minutes.</span>
+                  </div>
+                )}
               </div>
             )) : <p className="p-4 text-center text-[11px] text-[#575757]">No distributor remittances submitted yet.</p>}
           </div>

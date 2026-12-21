@@ -5,9 +5,10 @@ import { loadNotificationConfig } from "../notifications/config.js";
 import { encryptNotificationText } from "../utils/secureNotificationPayload.js";
 import { accountingDecimal, quantizeNprAmount } from "./accountingDecimal.js";
 import {
-  effectiveOrderPricingSnapshot,
-  pricingSnapshotAmounts,
-} from "./checkoutPricingService.js";
+  getOrderGrossPayableAmount,
+  getOrderOutstandingAmount,
+  getOrderPrepaidAmount,
+} from "./orderPaymentBalanceService.js";
 import { generateSecureOtp, loadOtpConfig } from "./otpService.js";
 import { TOO_MANY_REQUESTS_MESSAGE } from "../utils/rateLimitMessage.js";
 import {
@@ -38,15 +39,7 @@ const parseAddress = (address) => {
 
 export const formatCollectionAmount = (order) => {
   try {
-    const amounts = pricingSnapshotAmounts(order);
-    const finalPayableTotal = accountingDecimal(amounts.finalPayableTotal, "Order amount");
-    const amount = effectiveOrderPricingSnapshot(order)
-      ? finalPayableTotal
-      : finalPayableTotal.plus(accountingDecimal(amounts.deliveryFee || "0", "Delivery fee"));
-    if (amount.isNegative()) {
-      throw fail("The order collection amount is invalid.", 409, "INVALID_COLLECTION_AMOUNT");
-    }
-    return quantizeNprAmount(amount).toFixed(2);
+    return getOrderGrossPayableAmount(order).toFixed(2);
   } catch (error) {
     if (error?.code === "INVALID_COLLECTION_AMOUNT") throw error;
     throw fail("The order collection amount is invalid.", 409, "INVALID_COLLECTION_AMOUNT");
@@ -149,16 +142,41 @@ const getAssignedOrder = async ({
   const attempts = deliveredItems && tx.distributorDeliveryFulfillmentAttempt?.findMany
     ? await tx.distributorDeliveryFulfillmentAttempt.findMany({
         where: { assignmentId: assignment.id },
-        select: { deliveredItems: true },
+        select: { deliveredItems: true, totalAmount: true },
       })
     : [];
   const quote = deliveredItems
     ? quoteDistributorDeliveryAttempt({ order, deliveredItems, attempts })
     : null;
-  const expectedAmount = quote ? quote.totalAmount.toFixed(2) : formatCollectionAmount(order);
+  const outstandingAmount = await getOrderOutstandingAmount(tx, order, {
+    includeVerifiedCustomerCollections: true,
+  });
+  let expectedAmount = outstandingAmount;
+  if (quote) {
+    const prepaidAmount = await getOrderPrepaidAmount(tx, order.id);
+    const previousAttemptGross = attempts.reduce(
+      (total, attempt) => total.plus(accountingDecimal(String(attempt.totalAmount || 0))),
+      accountingDecimal("0"),
+    );
+    const unappliedPrepayment = prepaidAmount.minus(previousAttemptGross);
+    const prepaymentForAttempt = accountingDecimal(
+      unappliedPrepayment.greaterThan(0)
+        ? (unappliedPrepayment.greaterThan(quote.totalAmount) ? quote.totalAmount : unappliedPrepayment).toString()
+        : "0",
+    );
+    const attemptBalance = quote.totalAmount.minus(prepaymentForAttempt);
+    expectedAmount = attemptBalance.greaterThan(outstandingAmount) ? outstandingAmount : attemptBalance;
+  }
+  expectedAmount = quantizeNprAmount(expectedAmount).toFixed(2);
+  if (accountingDecimal(expectedAmount).isZero()) {
+    throw fail("No COD balance remains for this order.", 409, "COD_BALANCE_ALREADY_SETTLED");
+  }
   const collectionAmount = requestedCollectionAmount == null || requestedCollectionAmount === ""
     ? expectedAmount
     : normalizeOrderCollectionAmount(order, requestedCollectionAmount);
+  if (accountingDecimal(collectionAmount).gt(expectedAmount)) {
+    throw fail("COD collection amount cannot exceed the remaining customer balance.", 400, "INVALID_COLLECTION_AMOUNT");
+  }
   if (quote && collectionAmount !== expectedAmount) {
     throw fail("COD collection amount must match the selected attempt items and prorated delivery fee.", 400, "DELIVERY_ATTEMPT_AMOUNT_MISMATCH");
   }

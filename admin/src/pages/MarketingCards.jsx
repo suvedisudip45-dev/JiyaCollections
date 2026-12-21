@@ -378,6 +378,30 @@ const MarketingCards = ({ token }) => {
     } finally { setWorking(false); }
   };
 
+  const handleResolvePartnerRejection = async (card) => {
+    const reason = window.prompt(`Admin review note for clearing the partner rejection on ${card.cardCode}:`)?.trim();
+    if (!reason) {
+      if (reason !== undefined) toast.error("An Admin resolution note is required.");
+      return;
+    }
+
+    setWorking(true);
+    try {
+      const response = await axios.post(
+        `${backendUrl}/api/marketing-cards/admin/cards/${encodeURIComponent(card.id)}/rejection/resolve`,
+        { reason },
+        { headers: { token } },
+      );
+      if (!response.data.success) throw new Error(response.data.message || "Unable to resolve card rejection.");
+      toast.success(response.data.message || "Partner rejection cleared.");
+      await loadCards(cardPage, filters);
+    } catch (error) {
+      toast.error(error.response?.data?.message || error.message || "Unable to resolve card rejection.");
+    } finally {
+      setWorking(false);
+    }
+  };
+
   // ── Submit helper ─────────────────────────────────────────────────────────
   const submit = async (url, body, successMessage, method = "post") => {
     setWorking(true);
@@ -482,42 +506,57 @@ const MarketingCards = ({ token }) => {
       return;
     }
 
-    const cardsWithoutTokens = selectedCards.filter((card) => !card.qrToken);
-    let printableCards = selectedCards;
-    if (cardsWithoutTokens.length) {
-      const confirmed = window.confirm(
-        `QR tokens are not available for ${cardsWithoutTokens.length} selected card(s). Reissuing them will invalidate any previous QR prints. Scanned, reserved, and order-attached cards cannot be reissued. Continue?`
+    let printableCards;
+    setWorking(true);
+    try {
+      const response = await axios.post(
+        `${backendUrl}/api/marketing-cards/admin/cards/qr-tokens/print`,
+        { cardIds: selectedCards.map((card) => card.id) },
+        { headers: { token } }
       );
-      if (!confirmed) return;
+      if (!response.data.success) throw new Error(response.data.message || "Unable to load QR codes.");
 
-      setWorking(true);
-      try {
-        const response = await axios.post(
-          `${backendUrl}/api/marketing-cards/admin/cards/qr-tokens/reissue`,
-          { cardIds: cardsWithoutTokens.map((card) => card.id) },
+      let tokensById = new Map((response.data.cards || []).map((card) => [card.id, card.qrToken]));
+      let successMessage = response.data.message;
+      const legacyCardIds = response.data.legacyCardIds || [];
+      if (legacyCardIds.length) {
+        const confirmed = window.confirm(
+          `${legacyCardIds.length} selected card(s) were generated before stable QR reprinting was supported. Their original token cannot be recovered. Replacing these legacy QR codes will invalidate old prints for those cards only. New reprints will then use the same code. Continue?`
+        );
+        if (!confirmed) return;
+
+        const replacementResponse = await axios.post(
+          `${backendUrl}/api/marketing-cards/admin/cards/qr-tokens/replace-legacy`,
+          { cardIds: legacyCardIds, confirmLegacyReplacement: true },
           { headers: { token } }
         );
-        if (!response.data.success) throw new Error(response.data.message || "Unable to prepare QR codes.");
-
-        const tokensById = new Map((response.data.cards || []).map((card) => [card.id, card.qrToken]));
-        printableCards = selectedCards.map((card) => ({
-          ...card,
-          qrToken: card.qrToken || tokensById.get(card.id),
-        }));
-        if (printableCards.some((card) => !card.qrToken)) {
-          throw new Error("The server did not return a QR token for every selected card. Refresh and try again.");
+        if (!replacementResponse.data.success) {
+          throw new Error(replacementResponse.data.message || "Unable to replace legacy QR codes.");
         }
-
-        setCards((currentCards) => currentCards.map((card) => (
-          tokensById.has(card.id) ? { ...card, qrToken: tokensById.get(card.id) } : card
-        )));
-        toast.success(response.data.message || "QR tokens prepared for printing.");
-      } catch (error) {
-        toast.error(error.response?.data?.message || error.message || "Unable to prepare QR codes.");
-        return;
-      } finally {
-        setWorking(false);
+        tokensById = new Map([
+          ...tokensById,
+          ...(replacementResponse.data.cards || []).map((card) => [card.id, card.qrToken]),
+        ]);
+        successMessage = replacementResponse.data.message;
       }
+
+      printableCards = selectedCards.map((card) => ({
+        ...card,
+        qrToken: tokensById.get(card.id),
+      }));
+      if (printableCards.some((card) => !card.qrToken)) {
+        throw new Error("The server did not return an original QR code for every selected card. Refresh and try again.");
+      }
+
+      setCards((currentCards) => currentCards.map((card) => (
+        tokensById.has(card.id) ? { ...card, qrToken: tokensById.get(card.id) } : card
+      )));
+      toast.success(successMessage || "Original QR codes loaded for printing.");
+    } catch (error) {
+      toast.error(error.response?.data?.message || error.message || "Unable to load the original QR codes.");
+      return;
+    } finally {
+      setWorking(false);
     }
 
     const firstCard = printableCards[0];
@@ -1020,6 +1059,7 @@ const MarketingCards = ({ token }) => {
                         <th className="px-4 py-3">Benefit / Offer</th>
                         <th className="px-4 py-3">Status</th>
                         <th className="px-4 py-3">Created</th>
+                        <th className="px-4 py-3">Partner review</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -1054,8 +1094,31 @@ const MarketingCards = ({ token }) => {
                             </td>
                             <td className="px-4 py-3">
                               <Badge status={card.physicalStatus} />
+                              {card.partnerRejected && (
+                                <span
+                                  title={card.partnerRejectionReason || "Partner rejection reason unavailable"}
+                                  className="mt-1 block w-fit max-w-48 truncate rounded-full bg-rose-100 px-2 py-0.5 text-[9px] font-bold uppercase text-rose-800"
+                                >
+                                  Partner rejected
+                                  {card.partnerRejectionReason ? `: ${card.partnerRejectionReason}` : ""}
+                                </span>
+                              )}
                             </td>
                             <td className="px-4 py-3 text-slate-400">{new Date(card.createdAt).toLocaleDateString()}</td>
+                            <td className="px-4 py-3" onClick={(event) => event.stopPropagation()}>
+                              {card.partnerRejected ? (
+                                <button
+                                  type="button"
+                                  disabled={working}
+                                  onClick={() => handleResolvePartnerRejection(card)}
+                                  className="whitespace-nowrap rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[10px] font-bold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+                                >
+                                  Review &amp; clear
+                                </button>
+                              ) : (
+                                <span className="text-[10px] text-slate-300">—</span>
+                              )}
+                            </td>
                           </tr>
                         );
                       })}

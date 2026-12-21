@@ -64,7 +64,15 @@ const createHarness = ({ periodStatus = "OPEN" } = {}) => {
       },
     },
     journalEntry: {
-      findUnique: async ({ where }) => state.entries.find((entry) => entry.idempotencyKey === where.idempotencyKey) || null,
+      findUnique: async ({ where }) => {
+        const entry = state.entries.find((item) => item.idempotencyKey === where.idempotencyKey);
+        return entry
+          ? {
+              ...entry,
+              accountingEvent: state.events.find((event) => event.id === entry.accountingEventId) || null,
+            }
+          : null;
+      },
       create: async ({ data }) => {
         if (data.idempotencyKey && state.entries.some((entry) => entry.idempotencyKey === data.idempotencyKey)) {
           throw Object.assign(new Error("Unique constraint failed"), { code: "P2002" });
@@ -143,17 +151,14 @@ test("posting resolves semantic account mapping keys", async () => {
   assert.equal(state.entries.length, 1);
 });
 
-test("a duplicate source returns the original journal without another sequence or balance update", async () => {
+test("an exact duplicate returns the original journal without another sequence or balance update", async () => {
   const { client, state } = createHarness();
   const first = await postJournalEntry({ client, sourceType: "UNIT_TEST", sourceId: "duplicate-source", lines });
   const second = await postJournalEntry({
     client,
     sourceType: "UNIT_TEST",
     sourceId: "duplicate-source",
-    lines: [
-      { accountCode: "1000", debit: "99.00", credit: 0 },
-      { accountCode: "4000", debit: 0, credit: "99.00" },
-    ],
+    lines: [...lines].reverse(),
   });
 
   assert.equal(second.id, first.id);
@@ -161,6 +166,53 @@ test("a duplicate source returns the original journal without another sequence o
   assert.equal(state.events.length, 1);
   assert.equal(state.accounts[0].currentBalance.toFixed(2), "10.10");
   assert.equal(state.sequences.get(2083).nextNumber, 2);
+});
+
+test("a reused idempotency key with changed amounts is rejected without running afterPost", async () => {
+  const { client, state } = createHarness();
+  await postJournalEntry({ client, sourceType: "UNIT_TEST", sourceId: "changed-source", lines });
+  let afterPostCalls = 0;
+
+  await assert.rejects(
+    () => postJournalEntry({
+      client,
+      sourceType: "UNIT_TEST",
+      sourceId: "changed-source",
+      lines: [
+        { accountCode: "1000", debit: "99.00", credit: 0 },
+        { accountCode: "4000", debit: 0, credit: "99.00" },
+      ],
+      afterPost: async () => { afterPostCalls += 1; },
+    }),
+    (error) => error.code === "ACCOUNTING_IDEMPOTENCY_PAYLOAD_MISMATCH" && error.statusCode === 409,
+  );
+
+  assert.equal(afterPostCalls, 0);
+  assert.equal(state.entries.length, 1);
+  assert.equal(state.accounts[0].currentBalance.toFixed(2), "10.10");
+});
+
+test("a reused idempotency key with a changed transaction date is rejected", async () => {
+  const { client, state } = createHarness();
+  await postJournalEntry({
+    client,
+    sourceType: "UNIT_TEST",
+    sourceId: "changed-date-source",
+    transactionDate: new Date("2026-09-28T12:00:00.000Z"),
+    lines,
+  });
+
+  await assert.rejects(
+    () => postJournalEntry({
+      client,
+      sourceType: "UNIT_TEST",
+      sourceId: "changed-date-source",
+      transactionDate: new Date("2026-09-29T12:00:00.000Z"),
+      lines,
+    }),
+    (error) => error.code === "ACCOUNTING_IDEMPOTENCY_PAYLOAD_MISMATCH" && error.statusCode === 409,
+  );
+  assert.equal(state.entries.length, 1);
 });
 
 test("closed accounting periods reject posting before journal or sequence creation", async () => {

@@ -25,6 +25,18 @@ import Pagination from "../components/Pagination";
 
 const QRCodeScannerModal = React.lazy(() => import("../components/QRCodeScannerModal"));
 
+const getBillIssueLabel = (invoice) => {
+  if (!invoice) return "Not issued";
+  const billType = invoice.documentType === "VAT_TAX_INVOICE" ? "VAT bill" : "PAN bill";
+  if (invoice.status === "PAPER_ISSUED") return `Physical ${billType} issued`;
+  if (invoice.status === "ELECTRONIC_ISSUED") return `Electronic ${billType} issued`;
+  if (invoice.status === "ELECTRONIC_PENDING") return `Electronic ${billType} pending IRD acknowledgement`;
+  if (invoice.status === "NO_PHYSICAL_COPY") return "No statutory bill selected";
+  if (invoice.status === "INTERNAL_ONLY") return "Internal record only";
+  if (invoice.status === "PENDING_PAPER_DETAILS") return "Physical bill details pending";
+  return "Not issued";
+};
+
 const getKathmanduDateKey = () => {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Kathmandu",
@@ -273,11 +285,6 @@ const DirectOrders = () => {
       toast.error("Enter the physical bill number from the distributor's active bill range.");
       return;
     }
-    if (orderType === "HUB_VISIT" && paymentMethod !== "CASH" && !tenderReference.trim()) {
-      toast.error("Enter the QR or card transaction reference.");
-      return;
-    }
-
     setSubmitting(true);
     try {
       const payload = {
@@ -373,6 +380,7 @@ const DirectOrders = () => {
 
   const totalWalkInSales = directOrders.filter((o) => o.directOrderType === "HUB_VISIT").length;
   const totalPhoneSales = directOrders.filter((o) => o.directOrderType === "PHONE_ORDER").length;
+  const activeReceiptInvoice = activeReceiptOrder?.salesInvoices?.[0] || null;
 
   return (
     <div className="space-y-6">
@@ -524,6 +532,7 @@ const DirectOrders = () => {
                   const isWalkIn = o.directOrderType === "HUB_VISIT";
                   const items = Array.isArray(o.items) ? o.items : [];
                   const address = o.address || {};
+                  const invoice = o.salesInvoices?.[0] || null;
                   const dateStr = o.date ? new Date(o.date).toLocaleDateString() : "Today";
 
                   return (
@@ -544,6 +553,20 @@ const DirectOrders = () => {
                           {isWalkIn ? <Store className="w-3 h-3" /> : <PhoneCall className="w-3 h-3" />}
                           {isWalkIn ? "Hub Walk-In (No Courier)" : "Phone (Self Delivery)"}
                         </span>
+                        <div className="mt-2 text-[9px] leading-4 text-slate-600">
+                          <p className="font-bold text-slate-700">Tax bill: {getBillIssueLabel(invoice)}</p>
+                          {invoice?.invoiceNumber && <p>Bill no. {invoice.invoiceNumber}</p>}
+                          {invoice && <p>VAT {currency}{Number(invoice.vatAmount || 0).toFixed(2)} · {invoice.billMedium}</p>}
+                          {invoice?.providerStatus && invoice.status === "ELECTRONIC_PENDING" && (
+                            <p>IRD status: {invoice.providerStatus}</p>
+                          )}
+                          {(invoice?.adjustments || []).map((adjustment) => (
+                            <p key={adjustment.id}>
+                              Return credit note: {adjustment.status} · VAT reversed {currency}{Number(adjustment.vatAmount || 0).toFixed(2)}
+                              {adjustment.externalDocumentNumber ? ` · ${adjustment.externalDocumentNumber}` : ""}
+                            </p>
+                          ))}
+                        </div>
                       </td>
 
                       {/* Customer Info */}
@@ -593,12 +616,12 @@ const DirectOrders = () => {
                           }`}
                         >
                           {o.customerTender
-                            ? `Collected at shop (${o.customerTender.paymentMethod || o.paymentMethod})`
+                            ? `Reported at shop (${o.customerTender.paymentMethod || o.paymentMethod})`
                             : o.payment ? "✓ Company receipt posted" : "Payment not recorded"}
                         </span>
                         {o.customerTender && (
                           <span className="block mt-1 text-[9px] text-slate-500">
-                            Company remittance due separately
+                            Distributor-reported; excluded from online COD evidence reconciliation
                           </span>
                         )}
                       </td>
@@ -952,7 +975,7 @@ const DirectOrders = () => {
                   </span>
                   <span className="text-[10px] text-emerald-800">Prices follow the admin catalog. Eligible customer loyalty discounts are applied automatically.</span>
                   <span className="mt-1 text-[10px] text-amber-800">
-                    Walk-in tender is recorded as paid to the shop. This does not mark the shop’s remittance to the company as settled.
+                    Walk-in tender is recorded from the distributor’s report; separate proof of customer cash is not required. Online COD reconciliation remains separate.
                   </span>
                 </div>
               </div>
@@ -960,15 +983,14 @@ const DirectOrders = () => {
               {orderType === "HUB_VISIT" && paymentMethod !== "CASH" && (
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    QR / Card Transaction Reference *
+                    QR / Card Transaction Reference (optional)
                   </label>
                   <input
                     type="text"
-                    required
                     maxLength={191}
                     value={tenderReference}
                     onChange={(event) => setTenderReference(event.target.value)}
-                    placeholder="Enter the payment provider reference"
+                    placeholder="Enter a reference if available"
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-emerald-500"
                   />
                 </div>
@@ -1054,7 +1076,7 @@ const DirectOrders = () => {
               </div>
 
               <div className="flex justify-between items-center font-bold text-sm text-slate-900 pt-1">
-                <span>{activeReceiptOrder.customerTender ? "RECEIVED AT SHOP:" : "AMOUNT TO COLLECT:"}</span>
+                <span>{activeReceiptOrder.customerTender ? "TENDER REPORTED AT SHOP:" : "AMOUNT TO COLLECT:"}</span>
                 <span>{currency}{activeReceiptOrder.amount}</span>
               </div>
               {activeReceiptOrder.customerTender && (
@@ -1063,7 +1085,22 @@ const DirectOrders = () => {
                   {activeReceiptOrder.customerTender.externalReference && (
                     <p><strong>Transaction reference:</strong> {activeReceiptOrder.customerTender.externalReference}</p>
                   )}
-                  <p className="mt-1">Customer payment received by the shop.</p>
+                  <p className="mt-1">Distributor-reported in-store tender; no separate cash evidence is required.</p>
+                </div>
+              )}
+              {activeReceiptInvoice && (
+                <div className="border-t border-dashed border-slate-300 pt-2 text-[10px] text-slate-600">
+                  <p><strong>VAT bill:</strong> {getBillIssueLabel(activeReceiptInvoice)}</p>
+                  {activeReceiptInvoice.invoiceNumber && <p><strong>Bill number:</strong> {activeReceiptInvoice.invoiceNumber}</p>}
+                  <p><strong>Taxable amount:</strong> {currency}{Number(activeReceiptInvoice.taxableAmount || 0).toFixed(2)} · <strong>VAT:</strong> {currency}{Number(activeReceiptInvoice.vatAmount || 0).toFixed(2)}</p>
+                  {activeReceiptInvoice.status === "ELECTRONIC_PENDING" && (
+                    <p>Electronic bill is not issued until IRD acknowledgement. Provider status: {activeReceiptInvoice.providerStatus || "not submitted"}.</p>
+                  )}
+                  {(activeReceiptInvoice.adjustments || []).map((adjustment) => (
+                    <p key={adjustment.id}>
+                      Return VAT reversal {currency}{Number(adjustment.vatAmount || 0).toFixed(2)} · credit note {adjustment.externalDocumentNumber || adjustment.internalReference || adjustment.status}
+                    </p>
+                  ))}
                 </div>
               )}
               <p className="text-[10px] text-center text-slate-400 italic">

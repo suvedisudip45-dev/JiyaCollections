@@ -529,6 +529,7 @@ test("delivered storefront sale applies a verified bank/QR advance to its custom
   let updatedReceipt = null;
   client.orderAdminPaymentReceipt = {
     findUnique: async () => receipt,
+    findMany: async () => [receipt],
     update: async ({ data }) => {
       updatedReceipt = data;
       return { ...receipt, ...data };
@@ -580,6 +581,88 @@ test("delivered storefront sale applies a verified bank/QR advance to its custom
   assert.equal(allocations[0].cashTransactionId, receipt.cashTransactionId);
   assert.equal(allocations[0].journalEntryId, applicationJournal.id);
   assert.equal(updatedReceipt.appliedAt instanceof Date, true);
+});
+
+test("delivered COD sale nets verified installments from carrier receivable and links their applications", async () => {
+  const { client, state } = createComprehensiveHarness();
+  state.taxRegistrationVersions = [];
+  const receipts = [
+    { id: "receipt-cod-1", amount: "10.00", receivedAt: new Date("2026-01-01"), applications: [] },
+    { id: "receipt-cod-2", amount: "20.00", receivedAt: new Date("2026-01-02"), applications: [] },
+  ];
+  const applications = [];
+  client.orderAdminPaymentReceipt = {
+    findMany: async () => receipts,
+  };
+  client.orderAdminPaymentApplication = {
+    findUnique: async ({ where }) => applications.find((entry) => entry.idempotencyKey === where.idempotencyKey) || null,
+    create: async ({ data }) => {
+      const application = { id: `payment-application-${applications.length + 1}`, ...data };
+      applications.push(application);
+      return application;
+    },
+  };
+
+  const journal = await postDeliveredOrderAccounting({
+    id: "ord-cod-partial-advance",
+    orderReference: "ORD-COD-PARTIAL",
+    userId: "customer-cod-partial",
+    amount: "100.00",
+    deliveryFee: "0.00",
+    payment: false,
+    paymentMethod: "COD",
+    orderType: "ONLINE_STORE",
+    items: [],
+  }, { client });
+
+  const carrierReceivable = journal.lines.find((line) => line.account.accountCode === "1170");
+  const customerAdvance = journal.lines.find((line) => line.account.accountCode === "2140");
+  const codInvoice = state.documents.find((document) => document.sourceType === "NCM_COD_SALE");
+  assert.equal(carrierReceivable.debit.toFixed(2), "70.00");
+  assert.equal(customerAdvance.debit.toFixed(2), "30.00");
+  assert.equal(codInvoice.originalAmount.toFixed(2), "70.00");
+  assert.deepEqual(applications.map((application) => application.amount.toFixed(2)), ["10.00", "20.00"]);
+  assert.ok(applications.every((application) => application.journalEntryId === journal.id));
+});
+
+test("full COD return restores applied installments to customer advance rather than overclearing NCM receivable", async () => {
+  const { client } = createComprehensiveHarness();
+  const applications = [{ id: "application-return-1", amount: "30.00", reversalJournalEntryId: null }];
+  const calls = {};
+  client.order.findUnique = async () => ({
+    id: "ord-cod-partial-return",
+    userId: "customer-cod-return",
+    amount: "100.00",
+    deliveryFee: "0.00",
+    payment: true,
+    paymentMethod: "COD",
+    orderType: "ONLINE_STORE",
+    items: [],
+  });
+  client.orderAdminPaymentApplication = {
+    findMany: async ({ where }) => {
+      calls.applicationLookup = where;
+      return applications;
+    },
+    updateMany: async ({ data }) => {
+      calls.reversal = data;
+      return { count: applications.length };
+    },
+  };
+
+  const journal = await postConfirmedDeliveryReturnAccounting({
+    returnRecord: { id: "return-cod-partial-1", orderId: "ord-cod-partial-return" },
+    client,
+  });
+
+  assert.equal(journal.lines.find((line) => line.account.accountCode === "1170").credit.toFixed(2), "70.00");
+  assert.equal(journal.lines.find((line) => line.account.accountCode === "2140").credit.toFixed(2), "30.00");
+  assert.equal(calls.reversal.reversalJournalEntryId, journal.id);
+  assert.equal(calls.reversal.reversalReturnId, "return-cod-partial-1");
+  assert.deepEqual(calls.applicationLookup.OR, [
+    { reversalReturnId: null },
+    { reversalReturnId: "return-cod-partial-1" },
+  ]);
 });
 
 test("delivered-sale rejects order amounts outside the database Decimal range before writes", async () => {

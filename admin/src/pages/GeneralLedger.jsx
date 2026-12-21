@@ -1,5 +1,5 @@
 /* eslint-disable react/prop-types */
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import axios from "axios";
 import { toast } from "react-toastify";
 import { backendUrl } from "../App";
@@ -15,6 +15,8 @@ const GeneralLedger = ({ token }) => {
   const { startDate, endDate } = dateRange;
   const [calendarYears, setCalendarYears] = useState([]);
   const [statementData, setStatementData] = useState(null);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pagination, setPagination] = useState(null);
   const [loading, setLoading] = useState(false);
 
   // Load Accounts list on mount
@@ -29,9 +31,7 @@ const GeneralLedger = ({ token }) => {
         if (res.data.success && active) {
           const accs = res.data.accounts || [];
           setAccounts(accs);
-          if (accs.length > 0 && !selectedAccountId) {
-            setSelectedAccountId(accs[0].id);
-          }
+          if (accs.length > 0) setSelectedAccountId((current) => current || accs[0].id);
         }
         if (!calendarResponse.data?.success) throw new Error(calendarResponse.data?.message || "Could not load the configured Nepali calendar.");
         if (active && Array.isArray(calendarResponse.data.years)) setCalendarYears(calendarResponse.data.years);
@@ -52,11 +52,11 @@ const GeneralLedger = ({ token }) => {
     return () => { active = false; };
   }, [token]);
 
-  const fetchStatement = async (accId = selectedAccountId) => {
+  const fetchStatement = useCallback(async (accId = selectedAccountId, requestedPage = currentPage) => {
     if (!accId) return;
     try {
       setLoading(true);
-      const params = { calendar: "BS" };
+      const params = { calendar: "BS", page: requestedPage, limit: 50 };
       if (startDate) params.startDate = startDate;
       if (endDate) params.endDate = endDate;
 
@@ -70,6 +70,7 @@ const GeneralLedger = ({ token }) => {
 
       if (res.data.success) {
         setStatementData(res.data);
+        setPagination(res.data.pagination || null);
       } else {
         toast.error(res.data.message || "Failed to load ledger statement");
       }
@@ -79,13 +80,21 @@ const GeneralLedger = ({ token }) => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [currentPage, endDate, selectedAccountId, startDate, token]);
 
   useEffect(() => {
     if (selectedAccountId) {
-      fetchStatement(selectedAccountId);
+      fetchStatement(selectedAccountId, currentPage);
     }
-  }, [selectedAccountId, startDate, endDate, token]);
+  }, [currentPage, fetchStatement, selectedAccountId]);
+
+  const applyFilters = () => {
+    if (currentPage === 1) {
+      fetchStatement(selectedAccountId, 1);
+    } else {
+      setCurrentPage(1);
+    }
+  };
 
   const selectedAccount = statementData?.account || accounts.find((a) => a.id === selectedAccountId);
   const metrics = statementData?.metrics || {};
@@ -108,7 +117,7 @@ const GeneralLedger = ({ token }) => {
         </div>
         <div className="flex items-center gap-3">
           <button
-            onClick={() => fetchStatement(selectedAccountId)}
+            onClick={() => fetchStatement(selectedAccountId, currentPage)}
             className="px-3.5 py-2 border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-xl flex items-center gap-1.5 transition-colors shadow-xs"
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -131,7 +140,10 @@ const GeneralLedger = ({ token }) => {
           <div className="flex gap-2">
             <select
               value={selectedAccountId}
-              onChange={(e) => setSelectedAccountId(e.target.value)}
+              onChange={(e) => {
+                setSelectedAccountId(e.target.value);
+                setCurrentPage(1);
+              }}
               className="w-full px-3 py-2 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white text-slate-900"
             >
               {accounts.map((acc) => (
@@ -152,7 +164,10 @@ const GeneralLedger = ({ token }) => {
             inputMode="numeric"
             pattern="[0-9]{4}-[0-9]{2}-[0-9]{2}"
             value={startDate}
-            onChange={(e) => setDateRange((range) => ({ ...range, startDate: e.target.value }))}
+            onChange={(e) => {
+              setDateRange((range) => ({ ...range, startDate: e.target.value }));
+              setCurrentPage(1);
+            }}
             className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white"
           />
         </div>
@@ -167,11 +182,14 @@ const GeneralLedger = ({ token }) => {
               inputMode="numeric"
               pattern="[0-9]{4}-[0-9]{2}-[0-9]{2}"
               value={endDate}
-              onChange={(e) => setDateRange((range) => ({ ...range, endDate: e.target.value }))}
+              onChange={(e) => {
+                setDateRange((range) => ({ ...range, endDate: e.target.value }));
+                setCurrentPage(1);
+              }}
               className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900 focus:bg-white"
             />
             <button
-              onClick={() => fetchStatement(selectedAccountId)}
+              onClick={applyFilters}
               className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl shadow-xs"
             >
               Filter
@@ -231,7 +249,11 @@ const GeneralLedger = ({ token }) => {
             </p>
           </div>
           <span className="text-xs text-slate-500 font-medium">
-            {statementLines.length} journal postings in range
+            {pagination
+              ? pagination.total === 0
+                ? "No journal postings in range"
+                : `Showing ${(pagination.page - 1) * pagination.limit + 1}-${Math.min(pagination.page * pagination.limit, pagination.total)} of ${pagination.total} journal postings`
+              : `${statementLines.length} journal postings in range`}
           </span>
         </div>
 
@@ -323,6 +345,34 @@ const GeneralLedger = ({ token }) => {
             )}
           </table>
         </div>
+        {pagination && pagination.totalPages > 1 && (
+          <div className="flex flex-col gap-2 border-t border-slate-100 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-[11px] text-slate-500">
+              Detail rows are paginated; opening, period, and closing metrics cover the full selected range.
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={!pagination.hasPreviousPage || loading}
+                onClick={() => setCurrentPage((page) => page - 1)}
+                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Previous
+              </button>
+              <span className="min-w-20 text-center text-xs text-slate-600">
+                Page {pagination.page} of {pagination.totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={!pagination.hasNextPage || loading}
+                onClick={() => setCurrentPage((page) => page + 1)}
+                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

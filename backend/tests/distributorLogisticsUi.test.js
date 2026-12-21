@@ -7,6 +7,11 @@ import {
   rejectPeerStockTransfer,
 } from "../services/distributorLogisticsService.js";
 import {
+  listDriverCashCollections,
+  submitDriverCashHandover,
+  verifyDriverCashHandover,
+} from "../services/deliveryCashHandoverService.js";
+import {
   validatePeerReceiptLine,
   validatePodForm,
 } from "../../manufacturer/src/utils/distributorLogisticsValidation.js";
@@ -154,6 +159,203 @@ test("private transfer evidence requires a participant and validates the shipmen
   assert.equal(eventWrites, 0);
 });
 
+test("driver cash collections are scoped and exclude confirmed handover allocations from outstanding cash", async () => {
+  let eventQuery;
+  let allocationQuery;
+  const records = await listDriverCashCollections({
+    distributorId: "distributor-1",
+    driverId: "driver-1",
+    client: {
+      distributorCashEvent: {
+        findMany: async (query) => {
+          eventQuery = query;
+          return [{
+            id: "collection-1",
+            orderId: "order-1",
+            amount: "50.00",
+            expectedAmount: "50.00",
+            status: "VERIFIED",
+            deliveryDriverId: "driver-1",
+            occurredAt: new Date("2026-12-20T10:00:00Z"),
+            order: { orderReference: "JC-1001" },
+            deliveryManifestStop: { id: "stop-1", stopSequence: 1, manifestId: "manifest-1" },
+          }];
+        },
+      },
+      deliveryCashHandoverAllocation: {
+        findMany: async (query) => {
+          allocationQuery = query;
+          return [{ collectionEventId: "collection-1", confirmedAmount: "20.00" }];
+        },
+      },
+    },
+  });
+
+  assert.equal(eventQuery.where.distributorId, "distributor-1");
+  assert.equal(eventQuery.where.deliveryDriverId, "driver-1");
+  assert.equal(allocationQuery.where.handover.status, "VERIFIED");
+  assert.equal(records[0].orderReference, "JC-1001");
+  assert.equal(records[0].handedOverAmount, "20.00");
+  assert.equal(records[0].outstandingAmount, "30.00");
+});
+
+test("driver handover submission is idempotent and retains collection allocations", async () => {
+  let savedHandover = null;
+  let handoverWrites = 0;
+  let auditWrites = 0;
+  const tx = {
+    deliveryCashHandover: {
+      findUnique: async () => savedHandover,
+      create: async ({ data }) => {
+        handoverWrites += 1;
+        savedHandover = {
+          id: "handover-1",
+          ...data,
+          status: "PENDING_VERIFICATION",
+          confirmedAmount: null,
+          discrepancyAmount: null,
+          createdAt: new Date("2026-12-20T11:00:00Z"),
+          updatedAt: new Date("2026-12-20T11:00:00Z"),
+          allocations: data.allocations.create.map((allocation, index) => ({
+            id: `allocation-${index + 1}`,
+            ...allocation,
+            confirmedAmount: null,
+            createdAt: new Date("2026-12-20T11:00:00Z"),
+          })),
+        };
+        return savedHandover;
+      },
+    },
+    distributorCashEvent: {
+      findMany: async () => [{
+        id: "collection-1",
+        amount: "50.00",
+        expectedAmount: "50.00",
+        occurredAt: new Date("2026-12-20T10:00:00Z"),
+      }],
+    },
+    deliveryCashHandoverAllocation: { findMany: async () => [] },
+    systemAuditOutbox: {
+      create: async () => {
+        auditWrites += 1;
+        return { id: `audit-${auditWrites}` };
+      },
+    },
+  };
+  const client = { $transaction: (operation) => operation(tx) };
+  const input = {
+    distributorId: "distributor-1",
+    driverId: "driver-1",
+    actorAccountId: "driver-account-1",
+    collectionEventIds: ["collection-1"],
+    submittedAmount: "50.00",
+    idempotencyKey: "handover-request-1",
+    evidenceReference: "Voucher 1001",
+    client,
+  };
+
+  const first = await submitDriverCashHandover(input);
+  const replay = await submitDriverCashHandover(input);
+
+  assert.equal(first.expectedAmount, "50");
+  assert.equal(first.allocations.length, 1);
+  assert.equal(replay._replayed, true);
+  assert.equal(handoverWrites, 1);
+  assert.equal(auditWrites, 1);
+});
+
+test("COD order payment is confirmed only after the full customer collection is handed over", async (t) => {
+  for (const confirmedAmount of ["50.00", "40.00"]) {
+    await t.test(`confirmed handover amount ${confirmedAmount}`, async () => {
+      let handover = {
+        id: `handover-${confirmedAmount}`,
+        distributorId: "distributor-1",
+        driverId: "driver-1",
+        correctionOfId: null,
+        status: "PENDING_VERIFICATION",
+        expectedAmount: "50.00",
+        submittedAmount: "50.00",
+        confirmedAmount: null,
+        discrepancyAmount: null,
+        allocations: [{
+          id: `allocation-${confirmedAmount}`,
+          collectionEventId: `collection-${confirmedAmount}`,
+          expectedAmount: "50.00",
+          confirmedAmount: null,
+          createdAt: new Date("2026-12-20T11:00:00Z"),
+        }],
+      };
+      let collectionStatus = "PENDING_VERIFICATION";
+      let orderPaid = false;
+      const tx = {
+        deliveryCashHandover: {
+          findFirst: async () => handover,
+          updateMany: async ({ data }) => {
+            handover = { ...handover, ...data };
+            return { count: 1 };
+          },
+          findUnique: async () => handover,
+        },
+        deliveryCashHandoverAllocation: {
+          update: async ({ where, data }) => {
+            handover.allocations = handover.allocations.map((allocation) => (
+              allocation.id === where.id ? { ...allocation, ...data } : allocation
+            ));
+          },
+          aggregate: async () => ({
+            _sum: {
+              confirmedAmount: handover.allocations[0].confirmedAmount,
+            },
+          }),
+        },
+        distributorCashEvent: {
+          findFirst: async () => ({
+            id: `collection-${confirmedAmount}`,
+            orderId: `order-${confirmedAmount}`,
+            amount: "50.00",
+            status: collectionStatus,
+          }),
+          updateMany: async ({ data }) => {
+            collectionStatus = data.status;
+            return { count: 1 };
+          },
+          aggregate: async () => ({
+            _sum: { amount: collectionStatus === "VERIFIED" ? "50.00" : "0.00" },
+          }),
+        },
+        order: {
+          findFirst: async () => ({
+            id: `order-${confirmedAmount}`,
+            status: "Delivered",
+            payment: orderPaid,
+            paymentMethod: "COD",
+            amount: "50.00",
+            deliveryFee: "0.00",
+            locationPricingSnapshot: null,
+          }),
+          updateMany: async ({ data }) => {
+            orderPaid = data.payment;
+            return { count: 1 };
+          },
+        },
+        systemAuditOutbox: { create: async () => ({ id: "audit-1" }) },
+      };
+      const client = { $transaction: (operation) => operation(tx) };
+
+      await verifyDriverCashHandover({
+        distributorId: "distributor-1",
+        handoverId: handover.id,
+        actorAccountId: "distributor-account-1",
+        confirmedAmount,
+        client,
+      });
+
+      assert.equal(collectionStatus, confirmedAmount === "50.00" ? "VERIFIED" : "PENDING_VERIFICATION");
+      assert.equal(orderPaid, confirmedAmount === "50.00");
+    });
+  }
+});
+
 test("logistics UI routes retain authenticated permission and distributor context middleware", async () => {
   const routeSource = await readFile(new URL("../routes/distributorRoute.js", import.meta.url), "utf8");
   const controllerSource = await readFile(new URL("../controllers/distributorLogisticsController.js", import.meta.url), "utf8");
@@ -178,9 +380,15 @@ test("route proposal UI labels deterministic ordering and preserves the current 
 
 test("driver completion and private evidence routes retain driver and assigned-stop authorization", async () => {
   const routeSource = await readFile(new URL("../routes/driverRoute.js", import.meta.url), "utf8");
+  const distributorRouteSource = await readFile(new URL("../routes/distributorRoute.js", import.meta.url), "utf8");
   const controllerSource = await readFile(new URL("../controllers/distributorLogisticsController.js", import.meta.url), "utf8");
   const driverPageSource = await readFile(new URL("../../manufacturer/src/pages/DriverDeliveries.jsx", import.meta.url), "utf8");
+  const financePageSource = await readFile(new URL("../../manufacturer/src/pages/DistributorFinanceDashboard.jsx", import.meta.url), "utf8");
   assert.match(routeSource, /driverRouter\.get\("\/manifests", \.\.\.driverContext, authorize\("driver:delivery_read"\), getDriverManifests\)/);
+  assert.match(routeSource, /"\/cash-collections"[\s\S]*?authorize\("driver:delivery_read"\)[\s\S]*?getDriverCashCollectionsController/);
+  assert.match(routeSource, /"\/cash-handovers"[\s\S]*?authorize\("driver:delivery_complete"\)[\s\S]*?submitDriverCashHandoverController/);
+  assert.match(distributorRouteSource, /"\/finance\/cash-reconciliation"[\s\S]*?authorize\("distributor:profile_read"\)[\s\S]*?setDistributorContext[\s\S]*?getDistributorCashReconciliationController/);
+  assert.match(distributorRouteSource, /"\/finance\/cash-handovers\/:handoverId\/verify"[\s\S]*?authorize\("distributor:profile_read"\)[\s\S]*?setDistributorContext[\s\S]*?verifyDistributorCashHandoverController/);
   assert.match(routeSource, /"\/manifests\/:manifestId\/stops\/:stopId\/delivery-otp"[\s\S]*?authorize\("driver:delivery_complete"\)[\s\S]*?requireAssignedDriverStop\(undefined, \["IN_TRANSIT"\]\)/);
   assert.match(routeSource, /"\/manifests\/:manifestId\/stops\/:stopId\/complete"[\s\S]*?authorize\("driver:delivery_complete"\)[\s\S]*?requireAssignedDriverStop\(\)[\s\S]*?secureEvidenceUpload\("photo"\)[\s\S]*?completeLogisticsStop/);
   assert.match(routeSource, /"\/manifests\/:manifestId\/stops\/:stopId\/evidence\/:kind"[\s\S]*?authorize\("driver:delivery_read"\)[\s\S]*?requireAssignedDriverStop\(\)[\s\S]*?getLogisticsEvidence/);
@@ -190,4 +398,7 @@ test("driver completion and private evidence routes retain driver and assigned-s
   assert.match(controllerSource, /getPrivateEvidenceDownloadUrl\(publicId, kind\)/);
   assert.match(driverPageSource, /responseType: "blob"/);
   assert.match(driverPageSource, /buildPodSubmissionFingerprint/);
+  assert.match(driverPageSource, /Submit for distributor confirmation/);
+  assert.match(financePageSource, /Confirm cash received/);
+  assert.match(financePageSource, /does not remit COD to the company/);
 });

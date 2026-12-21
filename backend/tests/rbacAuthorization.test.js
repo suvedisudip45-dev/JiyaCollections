@@ -1,9 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ADMIN_ROUTE_PERMISSIONS, ADMIN_SECTION_PERMISSIONS } from "../../admin/src/auth/adminRoutePermissions.js";
+import {
+  ADMIN_ROUTE_PERMISSIONS,
+  ADMIN_SECTION_PERMISSIONS,
+  canAccessAdminRoute,
+} from "../../admin/src/auth/adminRoutePermissions.js";
 import { createAuthorize } from "../middleware/authorize.js";
 import { requireRole } from "../middleware/unifiedAuth.js";
 import { deactivateAccountRole, hasPermission, resolveAccountPermissions } from "../services/rbacService.js";
+import { accountHasWorkspaceRole, getAccountWorkspaceRoles } from "../services/authService.js";
 
 const invoke = (middleware, req) => new Promise((resolve) => {
   const response = {
@@ -59,6 +64,19 @@ test("permission cache is isolated by active workspace role", async () => {
     client,
     cache,
     principalRole: "DISTRIBUTOR",
+  });
+
+  test("custom roles grant their configured workspace scope", () => {
+    const account = {
+      role: "ADMIN",
+      roleMappings: [{
+        isActive: true,
+        role: { code: "FINANCE_ADMIN", portalScope: "ADMIN", isActive: true },
+      }],
+    };
+
+    assert.deepEqual(getAccountWorkspaceRoles(account), ["ADMIN"]);
+    assert.equal(accountHasWorkspaceRole(account, "ADMIN"), true);
   });
 
   assert.deepEqual([...manufacturer], ["manufacturer:read"]);
@@ -201,4 +219,12 @@ test("combo bundle management permissions are exposed to the admin route map", (
 test("Admin expenses route and finance section include direct-income read permission", () => {
   assert.equal(ADMIN_ROUTE_PERMISSIONS["/expenses"].includes("finance:income_read"), true);
   assert.equal(ADMIN_SECTION_PERMISSIONS.finance.includes("finance:income_read"), true);
+});
+
+test("Admin route access fails closed when permission mapping is missing", () => {
+  assert.equal(canAccessAdminRoute(undefined, () => true), false);
+  assert.equal(canAccessAdminRoute([], () => true), false);
+  assert.equal(canAccessAdminRoute(["finance:dashboard_read"], (permissions) =>
+    permissions.includes("finance:dashboard_read")
+  ), true);
 });

@@ -202,12 +202,12 @@ const ensureDistributorParty = async (tx, distributorId) => {
   return { distributor, party };
 };
 
-const getDistributorReceivableBalance = async (tx, partyId) => {
+const getDistributorReceivableBalance = async (tx, partyId, sourceTypes = DISTRIBUTOR_RECEIVABLE_SOURCE_TYPES) => {
   const documents = await tx.accountingDocument.findMany({
     where: {
       partyId,
       side: "RECEIVABLE",
-      sourceType: { in: DISTRIBUTOR_RECEIVABLE_SOURCE_TYPES },
+      sourceType: { in: sourceTypes },
       status: { in: ["OPEN", "PARTIALLY_PAID"] },
     },
     select: { documentType: true, remainingAmount: true },
@@ -595,6 +595,7 @@ export const getDistributorCodEvidenceReport = async ({ distributorId, client = 
         reference: true,
         evidenceUrl: true,
         status: true,
+        settlementScope: true,
         reviewedAt: true,
         reviewNotes: true,
         financialAccountId: true,
@@ -946,6 +947,7 @@ export const listDistributorRemittances = async ({ distributorId, take = 50, cur
       reference: true,
       evidenceUrl: true,
       status: true,
+      settlementScope: true,
       reviewedAt: true,
       reviewNotes: true,
       financialAccount: { select: { id: true, accountName: true } },
@@ -1157,6 +1159,7 @@ export const submitDistributorRemittance = async ({
   amount,
   reference,
   evidenceUrl = null,
+  settlementScope = "ALL_RECEIVABLES",
   idempotencyKey,
   recordedByAccountId = null,
   client = prisma,
@@ -1168,6 +1171,10 @@ export const submitDistributorRemittance = async ({
   const normalizedEvidenceUrl = validateText(evidenceUrl, "Evidence URL", 2000, { required: true });
   if (!/^https:\/\//i.test(normalizedEvidenceUrl)) {
     throw fail("Evidence URL must use HTTPS.", 400, "INVALID_EVIDENCE_URL");
+  }
+  const normalizedScope = String(settlementScope || "").trim().toUpperCase();
+  if (!["ALL_RECEIVABLES", "ONLINE_COD"].includes(normalizedScope)) {
+    throw fail("Remittance scope must be ALL_RECEIVABLES or ONLINE_COD.", 400, "INVALID_REMITTANCE_SCOPE");
   }
   const normalizedKey = validateText(idempotencyKey, "Idempotency key", 160, { required: true });
   if (typeof recordedByAccountId !== "string" || !recordedByAccountId.trim()) {
@@ -1184,7 +1191,7 @@ export const submitDistributorRemittance = async ({
           replay.distributorId !== distributorId ||
           !new Prisma.Decimal(String(replay.amount)).equals(decAmount) ||
           replay.reference !== normalizedReference ||
-          replay.evidenceUrl !== normalizedEvidenceUrl
+          (replay.settlementScope || "ALL_RECEIVABLES") !== normalizedScope
         ) {
           throw fail("This idempotency key was already used with different remittance details.", 409, "IDEMPOTENCY_KEY_REUSED");
         }
@@ -1212,21 +1219,29 @@ export const submitDistributorRemittance = async ({
         select: { id: true, sourceId: true, sourceType: true, documentType: true, remainingAmount: true },
       });
       const codDocuments = receivableDocuments.filter((document) => document.sourceType === "DISTRIBUTOR_COD_SALE");
+      const onlineCodReceivable = sumDocumentBalances(codDocuments);
       const hubSaleBalance = sumDocumentBalances(receivableDocuments.filter((document) =>
         ["DISTRIBUTOR_HUB_SALE", "DISTRIBUTOR_HUB_SALE_RETURN"].includes(document.sourceType),
       ));
       const availableCollected = await getAvailableCollectedFunds(tx, distributorId, codDocuments);
-      const availableForRemittance = availableCollected.plus(Prisma.Decimal.max(hubSaleBalance, 0));
+      const scopedReceivable = normalizedScope === "ONLINE_COD"
+        ? Prisma.Decimal.max(onlineCodReceivable.minus(pending), 0)
+        : availableReceivable;
+      const availableForRemittance = normalizedScope === "ONLINE_COD"
+        ? Prisma.Decimal.min(availableCollected, scopedReceivable)
+        : availableCollected.plus(Prisma.Decimal.max(hubSaleBalance, 0));
       if (decAmount.greaterThan(availableForRemittance)) {
         throw fail(
-          `Remittance exceeds verified COD collections and open hub-sale receivables of NPR ${availableForRemittance.toFixed(2)}.`,
+          normalizedScope === "ONLINE_COD"
+            ? `Remittance exceeds verified online COD collections and open COD receivables of NPR ${availableForRemittance.toFixed(2)}.`
+            : `Remittance exceeds verified COD collections and open hub-sale receivables of NPR ${availableForRemittance.toFixed(2)}.`,
           409,
           "REMITTANCE_EXCEEDS_COLLECTED_FUNDS",
         );
       }
-      if (decAmount.greaterThan(availableReceivable)) {
+      if (decAmount.greaterThan(scopedReceivable)) {
         throw fail(
-          `Remittance exceeds the available distributor receivable of NPR ${availableReceivable.toFixed(2)}.`,
+          `Remittance exceeds the available receivable for this scope of NPR ${scopedReceivable.toFixed(2)}.`,
           409,
           "REMITTANCE_EXCEEDS_RECEIVABLE",
         );
@@ -1236,6 +1251,7 @@ export const submitDistributorRemittance = async ({
         data: {
           distributorId,
           amount: decAmount,
+          settlementScope: normalizedScope,
           reference: normalizedReference,
           evidenceUrl: normalizedEvidenceUrl,
           status: "PENDING_REVIEW",
@@ -1280,7 +1296,7 @@ export const submitDistributorRemittance = async ({
           replay.distributorId !== distributorId ||
           !new Prisma.Decimal(String(replay.amount)).equals(decAmount) ||
           replay.reference !== normalizedReference ||
-          replay.evidenceUrl !== normalizedEvidenceUrl
+          (replay.settlementScope || "ALL_RECEIVABLES") !== normalizedScope
         ) {
           throw fail("This idempotency key was already used with different remittance details.", 409, "IDEMPOTENCY_KEY_REUSED");
         }
@@ -1338,6 +1354,11 @@ export const reviewDistributorRemittance = async ({
         throw fail("Remittance is not awaiting review.", 409, "REMITTANCE_NOT_PENDING");
       }
 
+      const settlementScope = batch.settlementScope || "ALL_RECEIVABLES";
+      if (!["ALL_RECEIVABLES", "ONLINE_COD"].includes(settlementScope)) {
+        throw fail("Remittance has an unsupported settlement scope.", 409, "INVALID_REMITTANCE_SCOPE");
+      }
+
       const { distributor, party } = await ensureDistributorParty(tx, distributorId);
       if (normalizedDecision === "REJECT") {
         const claimed = await tx.distributorRemittanceBatch.updateMany({
@@ -1390,7 +1411,10 @@ export const reviewDistributorRemittance = async ({
       }
 
       const batchAmount = new Prisma.Decimal(String(batch.amount));
-      const receivableBalance = await getDistributorReceivableBalance(tx, party.id);
+      const sourceTypes = settlementScope === "ONLINE_COD"
+        ? ["DISTRIBUTOR_COD_SALE"]
+        : ["DISTRIBUTOR_COD_SALE", "DISTRIBUTOR_HUB_SALE"];
+      const receivableBalance = await getDistributorReceivableBalance(tx, party.id, sourceTypes);
       if (batchAmount.greaterThan(receivableBalance)) {
         throw fail("Verified remittance exceeds the distributor's open receivable.", 409, "REMITTANCE_EXCEEDS_RECEIVABLE");
       }
@@ -1426,7 +1450,7 @@ export const reviewDistributorRemittance = async ({
         side: "RECEIVABLE",
         amount: batchAmount,
         journalEntryId: journal.id,
-        sourceTypes: ["DISTRIBUTOR_COD_SALE", "DISTRIBUTOR_HUB_SALE"],
+        sourceTypes,
         idempotencyKey: `DISTRIBUTOR_REMITTANCE:${batch.id}`,
         notes: `Apply verified distributor remittance ${batch.id}.`,
       }, { client: tx });

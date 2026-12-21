@@ -11,11 +11,15 @@ import {
   accrueDistributorDeliveryEarning,
   accrueDistributorStockTransferEarning,
 } from "../services/distributorServiceEarningService.js";
-import { calculateUserLoyalty } from "./loyaltyController.js";
+import {
+  assertLoyaltyRewardStillAvailable,
+  calculateUserLoyalty,
+} from "./loyaltyController.js";
 import { getPagination, paginatedResponse } from "../utils/pagination.js";
 import { createOrderIdentity } from "../utils/orderReference.js";
 import { directOrderReceiptRequiredError } from "../utils/directOrderReceiptPolicy.js";
 import { createCustomerOrderNotification } from "../services/portalNotificationService.js";
+import { invalidateCustomerStatusCaches } from "../services/storefrontRedisCache.js";
 import { logger } from "../utils/logger.js";
 import {
   addDecimals,
@@ -42,6 +46,38 @@ import {
   recordDistributorHubSaleTender,
 } from "../services/distributorHubSaleTenderService.js";
 import { prepareDistributorDirectSalePaperBillChoice } from "../services/paperBillService.js";
+
+const distributorSalesInvoiceSelect = {
+  id: true,
+  documentNumber: true,
+  invoiceNumber: true,
+  documentType: true,
+  issueChannel: true,
+  status: true,
+  taxStatus: true,
+  billMedium: true,
+  vatRate: true,
+  taxableAmount: true,
+  vatAmount: true,
+  totalAmount: true,
+  issueDate: true,
+  providerStatus: true,
+  externalProvider: true,
+  externalReference: true,
+  adjustments: {
+    orderBy: { occurredAt: "desc" },
+    select: {
+      id: true,
+      adjustmentType: true,
+      status: true,
+      amount: true,
+      vatAmount: true,
+      internalReference: true,
+      externalDocumentNumber: true,
+      occurredAt: true,
+    },
+  },
+};
 
 const parseJSON = (value, fallback = {}) => {
   if (!value) return fallback;
@@ -153,6 +189,11 @@ export const getDistributorDirectOrders = async (req, res) => {
         skip: pagination.skip,
         take: pagination.limit,
         include: {
+          salesInvoices: {
+            orderBy: [{ taxPoint: "desc" }, { createdAt: "desc" }],
+            take: 1,
+            select: distributorSalesInvoiceSelect,
+          },
           distributorCashEvents: {
             where: { eventType: HUB_SALE_TENDER_EVENT_TYPE },
             orderBy: { occurredAt: "desc" },
@@ -369,6 +410,7 @@ export const createDistributorDirectOrder = async (req, res) => {
             applied: true,
             adminCreated: false,
             source: `Distributor Direct (${directOrderType})`,
+            levelNumber: loyaltyStatus.currentLevel.levelNumber,
             levelName: loyaltyStatus.currentLevel.name,
             levelIcon: loyaltyStatus.currentLevel.badgeIcon,
             discountAmount: Number(loyaltyDiscount.toString()),
@@ -438,6 +480,14 @@ export const createDistributorDirectOrder = async (req, res) => {
     }
 
     const order = await prisma.$transaction(async (tx) => {
+      if (loyaltyRewardApplied?.applied && linkedUser?.id) {
+        const currentReward = await assertLoyaltyRewardStillAvailable({
+          client: tx,
+          userId: linkedUser.id,
+          rewardApplied: loyaltyRewardApplied,
+        });
+        loyaltyRewardApplied.usageBadge = currentReward.usageBadge;
+      }
       phase = "ensure_inventory_location";
       await ensureInventoryLocation(tx, {
         kind: "DISTRIBUTOR",
@@ -603,8 +653,15 @@ export const createDistributorDirectOrder = async (req, res) => {
           dedupeKey: `DISTRIBUTOR_DIRECT_ORDER_PLACED:${created.id}`,
         });
       }
-      return { ...finalized, customerTender };
+      const salesInvoices = await tx.salesInvoice.findMany({
+        where: { orderId: created.id },
+        orderBy: [{ taxPoint: "desc" }, { createdAt: "desc" }],
+        take: 1,
+        select: distributorSalesInvoiceSelect,
+      });
+      return { ...finalized, customerTender, salesInvoices };
     }, { isolationLevel: "Serializable" });
+    if (loyaltyRewardApplied?.applied) await invalidateCustomerStatusCaches();
 
     return res.status(201).json({
       success: true,

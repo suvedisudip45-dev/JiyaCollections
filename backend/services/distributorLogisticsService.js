@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { ensureInventoryLocation, applyInventoryMovement } from "./inventoryLedgerService.js";
 import { recordSystemAudit } from "./auditService.js";
 import { updateSelfDeliveryStatus } from "./distributorSelfDeliveryService.js";
+import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
 import {
   planCostLayerAllocations,
   planReceivedCostLayerAllocations,
@@ -1299,9 +1300,13 @@ export const completeRouteStop = async ({
   }
   return proof;
   };
-  return executeInTransaction
-    ? execute(client)
-    : client.$transaction(execute, { isolationLevel: "Serializable" });
+  const result = executeInTransaction
+    ? await execute(client)
+    : await client.$transaction(execute, { isolationLevel: "Serializable" });
+  if (!executeInTransaction && String(body.outcome || "").trim().toUpperCase() === "DELIVERED") {
+    await invalidateCustomerStatusCaches();
+  }
+  return result;
 };
 
 export const dispatchPeerStockTransfer = async ({

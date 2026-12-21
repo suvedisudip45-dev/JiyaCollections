@@ -125,3 +125,15 @@ Existing focused tests validate selected mocked accounting reports, financial st
 **P4.3:** **IN PROGRESS, INCOMPLETE**.
 **Phase 4:** **INCOMPLETE**.
 No Phase 6 or Phase 7 work was started by P5-R6.
+
+## Implementation update (2026-12-21)
+
+The current source executes General Ledger, Trial Balance, and financial-statement ledger reads in MySQL `REPEATABLE READ` transactions and returns a `ledgerAsOf` timestamp. Trial Balance now uses grouped debit/credit totals instead of two journal-line queries per account. Financial statements aggregate balances in the database and load detailed lines only for cash-affecting journals needed by the cash-flow calculation. This is a consistent ledger-read improvement, not proof of source completeness or reconciliation.
+
+General Ledger now supports an additive `page`/`limit` query contract (maximum 50 detail rows per request). The Admin page uses it with 50 rows, while full-period opening/debit/credit/closing metrics remain independent of the current detail page and running balances continue from earlier lines. Opening balances use database aggregation rather than loading every pre-period journal line. Calls that omit both parameters preserve the existing complete period-detail response for compatibility. Each page request has its own repeatable-read snapshot; separate page requests are not a shared historical snapshot.
+
+The financial-statement P&L now explicitly reports unclassified revenue/expense account balances and includes their net impact in net profit and current-fiscal-year profit. Standard distributor commission and salary expense accounts are included in operating expenses. Custom accounts still need governed statement classifications before their placement in gross profit, EBITDA, or detailed categories can be treated as authoritative.
+
+NCM carrier-fee and remittance journals now use the settlement confirmation timestamp. The trigger remains settlement confirmation; this does not assert expense recognition at delivery. Journal idempotency now rejects a reused key when financial payloads differ, while retries that omit an effective date reuse the posted journal's date rather than conflicting on a newly generated processing timestamp. Historical distributor statement fallback resolves an effective rate card at delivery time when one exists; legacy rows without a historical rate record remain unsnapshotted and are not proven historical amounts.
+
+Focused source-level tests cover these changes, including page opening balances, full-period totals, deterministic ordering, and pagination-limit validation. No database-backed snapshot/concurrency test, production report comparison, historical monetary conversion, migration, or deployment validation was performed. Remaining Float-backed operational monetary fields and full migration/reconciliation gates in the precision audit remain open.

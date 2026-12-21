@@ -5,7 +5,10 @@ import distributorRouter from "../routes/distributorRoute.js";
 import adminDistributorRateRouter, { adminDistributorFinanceRouter } from "../routes/adminDistributorRateRoute.js";
 import adminDistributorDetailRouter from "../routes/adminDistributorDetailRoute.js";
 import {
+  getAdminDistributorCashRemittanceEvidence,
+  getDistributorCashRemittanceEvidence,
   reviewAdminDistributorSettlementRequest,
+  submitDistributorCashRemittance,
   submitDistributorSettlementRequestEvidence,
 } from "../controllers/distributorFinanceController.js";
 
@@ -29,7 +32,15 @@ test("Distributor and Admin route routers are properly constructed", () => {
   assert.ok(!distRoutes.some((r) => r.path === "/finance/ask-settlement" && r.methods.includes("post")));
   assert.ok(distRoutes.some((r) => r.path === "/finance/settlement-requests/:requestId/evidence" && r.methods.includes("post")));
   assert.ok(distRoutes.some((r) => r.path === "/finance/settlement-requests/:requestId/acknowledge" && r.methods.includes("post")));
-  assert.ok(!distRoutes.some((r) => r.path === "/finance/remittances" && r.methods.includes("post")));
+  assert.ok(distRoutes.some((r) => r.path === "/finance/remittances" && r.methods.includes("post")));
+  const remittanceSubmissionRoute = distributorRouter.stack.find((layer) =>
+    layer.route?.path === "/finance/remittances" && layer.route.methods.post
+  )?.route;
+  assert.equal(remittanceSubmissionRoute?.stack.slice(-1)[0]?.handle, submitDistributorCashRemittance);
+  const distributorRemittanceEvidenceRoute = distributorRouter.stack.find((layer) =>
+    layer.route?.path === "/finance/remittances/:batchId/evidence" && layer.route.methods.get
+  )?.route;
+  assert.equal(distributorRemittanceEvidenceRoute?.stack.slice(-1)[0]?.handle, getDistributorCashRemittanceEvidence);
   assert.ok(distRoutes.some((r) => r.path === "/rates" && r.methods.includes("get")));
 
   const adminRateRoutes = adminDistributorRateRouter.stack
@@ -66,6 +77,10 @@ test("Distributor and Admin route routers are properly constructed", () => {
     r.path === "/:id/finance/settlement-requests/:requestId/review" && r.methods.includes("post")
   ));
   assert.equal(reviewRoute?.stack.slice(-1)[0]?.handle, reviewAdminDistributorSettlementRequest);
+  const adminRemittanceEvidenceRoute = adminDistributorDetailRouter.stack.find((layer) =>
+    layer.route?.path === "/:id/finance/remittances/:batchId/evidence" && layer.route.methods.get
+  )?.route;
+  assert.equal(adminRemittanceEvidenceRoute?.stack.slice(-1)[0]?.handle, getAdminDistributorCashRemittanceEvidence);
 
   const evidenceRoute = distributorRouter.stack.find((layer) =>
     layer.route?.path === "/finance/settlement-requests/:requestId/evidence"

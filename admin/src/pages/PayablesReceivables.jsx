@@ -210,6 +210,7 @@ const PayablesReceivables = ({ token }) => {
   const canSettlePayable = can("finance:payable_settle");
   const canCreateReceivable = can("finance:receivable_create");
   const canCollectReceivable = can("finance:receivable_collect");
+  const canViewNcmDeliveries = can("delivery:admin_list");
   const [data, setData]     = useState(null);
   const [initiatedPayouts, setInitiatedPayouts] = useState([]);
   const [payoutEvidence, setPayoutEvidence] = useState({});
@@ -1529,7 +1530,12 @@ const PayablesReceivables = ({ token }) => {
                             </div>
                             <div className="flex items-center gap-3 shrink-0 sm:flex-col sm:items-end">
                               <div className="text-right"><p className="text-base font-black text-emerald-700">{fmt(r.remainingBalance)}</p>{totalDiffersFromRemaining&&<p className="text-[10px] text-slate-400">of {fmt(r.totalAmount)}</p>}</div>
-                              {canCollectReceivable&&(r.isAccountingDocument||r.referenceType==="DELIVERY_SETTLEMENT")&&<button onClick={()=>{setShowCollect(r);setCForm({amount:String(r.remainingBalance),toAccountId:accounts[0]?.id||"",notes:"",partial:false,adjustmentType:"NONE",adjustmentAmount:"",tenderMethod:"CASH",evidenceReference:""});}} className="px-3.5 py-2 bg-emerald-700 text-white text-[11px] font-bold rounded-xl hover:bg-emerald-600 whitespace-nowrap shadow-sm">✅ Collect</button>}
+                              {canCollectReceivable&&r.isAccountingDocument&&r.referenceType!=="DELIVERY_SETTLEMENT"&&<button onClick={()=>{setShowCollect(r);setCForm({amount:String(r.remainingBalance),toAccountId:accounts[0]?.id||"",notes:"",partial:false,adjustmentType:"NONE",adjustmentAmount:"",tenderMethod:"CASH",evidenceReference:""});}} className="px-3.5 py-2 bg-emerald-700 text-white text-[11px] font-bold rounded-xl hover:bg-emerald-600 whitespace-nowrap shadow-sm">✅ Collect</button>}
+                              {canCollectReceivable&&r.referenceType==="DELIVERY_SETTLEMENT"&&(
+                                canViewNcmDeliveries
+                                  ? <Link to="/ncm-deliveries" className="px-3.5 py-2 bg-emerald-700 text-white text-[11px] font-bold rounded-xl hover:bg-emerald-600 whitespace-nowrap shadow-sm">Open NCM settlements</Link>
+                                  : <span className="max-w-40 text-right text-[10px] text-amber-700">Settle through NCM Deliveries with delivery access</span>
+                              )}
                               {canCollectReceivable&&!r.isAccountingDocument&&r.referenceType!=="DELIVERY_SETTLEMENT"&&<span className="max-w-40 text-right text-[10px] text-amber-700">Receipt blocked: source invoice required</span>}
                             </div>
                           </div>

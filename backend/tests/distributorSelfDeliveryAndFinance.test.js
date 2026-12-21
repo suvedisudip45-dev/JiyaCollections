@@ -1268,11 +1268,12 @@ test("distributor service-fee VAT defaults to zero when no rate is configured", 
 
 test("6. Distributor Financial Statement calculates earnings, VAT breakdown, and balances", async (t) => {
   const mockDistributor = { id: "dist-1", name: "Kathmandu Hub", city: "Kathmandu", status: "ACTIVE", isActive: true };
+  const historicalDeliveryDate = new Date("2026-04-15T12:00:00.000Z");
   const delivered = [
-    { id: "a-1", orderId: "o-1", deliveryType: "SELF_DELIVERY", status: "delivered", deliveredAt: new Date() },
-    { id: "a-2", orderId: "o-2", deliveryType: "SELF_DELIVERY", status: "delivered", deliveredAt: new Date() },
-    { id: "a-4", orderId: "o-4", deliveryType: "SELF_DELIVERY", status: "delivered", deliveredAt: new Date() },
-    { id: "a-3", orderId: "o-3", deliveryType: "SELF_DELIVERY", status: "returned", deliveredAt: new Date(), returnedAt: new Date() },
+    { id: "a-1", orderId: "o-1", deliveryType: "SELF_DELIVERY", status: "delivered", deliveredAt: historicalDeliveryDate },
+    { id: "a-2", orderId: "o-2", deliveryType: "SELF_DELIVERY", status: "delivered", deliveredAt: historicalDeliveryDate },
+    { id: "a-4", orderId: "o-4", deliveryType: "SELF_DELIVERY", status: "delivered", deliveredAt: historicalDeliveryDate },
+    { id: "a-3", orderId: "o-3", deliveryType: "SELF_DELIVERY", status: "returned", deliveredAt: historicalDeliveryDate, returnedAt: new Date() },
     { id: "a-hub-return", orderId: "o-hub-return", deliveryType: "SELF_DELIVERY", status: "returned", deliveredAt: new Date(), returnedAt: new Date() },
     { id: "a-ncm", orderId: "o-ncm", deliveryType: "NCM", status: "delivered", deliveredAt: new Date() },
   ];
@@ -1286,14 +1287,20 @@ test("6. Distributor Financial Statement calculates earnings, VAT breakdown, and
     { id: "s-2", distributorId: "dist-1", amount: 20, paidAmount: 0, status: "PENDING", requestedAt: new Date() },
   ];
   const mockRateCard = {
-    id: "rc-1",
+    id: "rc-current",
     distributorId: "dist-1",
-    deliveryCharge: 100,
+    deliveryCharge: 200,
     returnCharge: 50,
-    commissionRate: 10, // Rs. 10 commission per delivery
+    commissionRate: 20,
     bonusRate: 20, // Legacy field is ignored for new delivery earnings.
     vatRate: 13,
     status: "APPROVED",
+  };
+  const historicalRateCard = {
+    ...mockRateCard,
+    id: "rc-historical",
+    deliveryCharge: 100,
+    commissionRate: 10,
   };
 
   stubMethod(t, prisma.distributor, "findUnique", async () => mockDistributor);
@@ -1392,7 +1399,14 @@ test("6. Distributor Financial Statement calculates earnings, VAT breakdown, and
     journalEntryId: "salary-journal-1",
   }]);
   stubMethod(t, prisma.distributorSettlementRequest, "findMany", async () => settlements);
-  stubMethod(t, prisma.distributorDeliveryChargeNegotiation, "findFirst", async () => mockRateCard);
+  const rateCardLookups = [];
+  stubMethod(t, prisma.distributorDeliveryChargeNegotiation, "findFirst", async ({ where }) => {
+    const effectiveAt = where.OR?.find((condition) => condition.effectiveFrom?.lte)?.effectiveFrom?.lte;
+    rateCardLookups.push(effectiveAt || null);
+    return effectiveAt && effectiveAt < new Date("2026-07-01T00:00:00.000Z")
+      ? historicalRateCard
+      : mockRateCard;
+  });
 
   // 1. With VAT View (13%)
   const statementWithVat = await getDistributorFinancialStatement({
@@ -1412,6 +1426,7 @@ test("6. Distributor Financial Statement calculates earnings, VAT breakdown, and
   // Settled Paid = 100
   // Net Payable = 386.60 - 100 paid - 20 pending = 266.60
   assert.equal(statementWithVat.summary.grossDeliveryEarnings, 300);
+  assert.ok(rateCardLookups.some((effectiveAt) => effectiveAt?.getTime() === historicalDeliveryDate.getTime()));
   assert.equal(statementWithVat.summary.earnedIncentives, 0);
   assert.equal(statementWithVat.summary.returnFeesEarned, 50);
   assert.equal(statementWithVat.summary.exchangeFeesEarned, 25);
@@ -1448,6 +1463,10 @@ test("6. Distributor Financial Statement calculates earnings, VAT breakdown, and
   assert.equal(
     statementWithVat.transactions.find((item) => item.type === "DELIVERY" && item.referenceId === "o-3").grossAmount,
     100,
+  );
+  assert.equal(
+    statementWithVat.transactions.find((item) => item.type === "DELIVERY" && item.referenceId === "o-3").rateCardId,
+    "rc-historical",
   );
   assert.equal(
     statementWithVat.transactions.find((item) => item.type === "RETURN" && item.referenceId === "o-3").netAmount,

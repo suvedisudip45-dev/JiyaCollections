@@ -71,7 +71,7 @@ import AccessRoles from "./pages/AccessRoles";
 import AccessPermissions from "./pages/AccessPermissions";
 import AuditHistory from "./pages/AuditHistory";
 import NotFound from "./pages/NotFound";
-import { ADMIN_ROUTE_PERMISSIONS } from "./auth/adminRoutePermissions";
+import { ADMIN_ROUTE_PERMISSIONS, canAccessAdminRoute } from "./auth/adminRoutePermissions";
 import { ToastContainer, toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 import { installAuthInterceptor } from "./api/authInterceptor";
@@ -82,9 +82,12 @@ installAuthInterceptor();
 export const backendUrl = String(import.meta.env.VITE_BACKEND_URL || "").replace(/\/+$/, "");
 export const currency = "Rs ";
 
-const AccessRoute = ({ requiredPermissions = [], children }) => {
+const AccessRoute = ({ requiredPermissions, children }) => {
   const { canAny } = usePermissions();
-  if (!requiredPermissions.length || canAny(requiredPermissions)) return children;
+  if (!Array.isArray(requiredPermissions) || requiredPermissions.length === 0) {
+    return <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-5 text-sm text-rose-900">Access permissions are not configured for this page.</div>;
+  }
+  if (canAccessAdminRoute(requiredPermissions, canAny)) return children;
   return <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-5 text-sm text-amber-900">You do not have permission to access this page.</div>;
 };
 

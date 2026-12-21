@@ -99,6 +99,7 @@ export const recordAdminOrderBankPaymentControl = async (req, res) => {
     const result = await recordAdminOrderBankPayment({
       orderId: req.params.orderId,
       tenderMethod: req.body?.tenderMethod,
+      amount: req.body?.amount,
       financialAccountId: req.body?.financialAccountId,
       evidenceReference: req.body?.evidenceReference,
       idempotencyKey: req.body?.idempotencyKey,
@@ -115,7 +116,7 @@ export const recordAdminOrderBankPaymentControl = async (req, res) => {
       ...result,
       message: result.alreadyProcessed
         ? "This bank/QR payment was already recorded."
-        : "Bank/QR payment recorded and order marked paid. Delivery status was not changed.",
+        : "Verified bank/QR payment recorded. Any remaining COD balance was updated without changing delivery status.",
     });
   } catch (error) {
     console.error("recordAdminOrderBankPaymentControl error:", error);
@@ -148,7 +149,7 @@ export const recordAdminOrderCodReceiptControl = async (req, res) => {
       ...result,
       message: result.alreadyProcessed
         ? "This COD receipt was already recorded."
-        : "COD receipt recorded and the remaining delivery COD set to zero.",
+        : "COD receipt recorded and remaining customer balance updated.",
     });
   } catch (error) {
     console.error("recordAdminOrderCodReceiptControl error:", error);

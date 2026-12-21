@@ -3,6 +3,7 @@ import { recordSystemAudit } from "./auditService.js";
 import { syncProductStock } from "./stockSyncService.js";
 import { transitionOrderProductionAllocations } from "./manufacturerProductionService.js";
 import { releaseGiftRewardOnOrderCancellation } from "./giftService.js";
+import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
 import {
   createAdminPortalNotifications,
   createCustomerOrderNotification,
@@ -22,8 +23,29 @@ const parseJsonArray = (value) => {
 
 const normalize = (value) => String(value || "").trim().toLowerCase();
 const normalizeSkuKey = (value) => String(value || "Standard").trim().replace(/\s+/g, " ").toLowerCase();
+const DISTRIBUTOR_POST_PACKING_STATUSES = new Set([
+  "packed",
+  "package_details_complete",
+  "ready_for_pickup",
+  "picked_up",
+  "dispatched",
+  "on_the_way",
+  "out_for_delivery",
+  "customer_not_found",
+  "undelivered",
+  "delivered",
+  "returned",
+  "return_requested",
+]);
 
 const cancelledError = (message, code, statusCode = 400) => Object.assign(new Error(message), { code, statusCode });
+
+export const isBeforeDistributorPacking = ({ order, assignment }) => {
+  if (!assignment?.distributorId) return true;
+  return !assignment.packedAt &&
+    !DISTRIBUTOR_POST_PACKING_STATUSES.has(normalize(assignment.status)) &&
+    !DISTRIBUTOR_POST_PACKING_STATUSES.has(normalize(order?.fulfillmentStatus));
+};
 
 export const isBeforeNcmHandoff = ({ order, delivery, submissionAttempt, assignment }) => {
   const attemptMayHaveReachedCarrier = submissionAttempt && (
@@ -138,7 +160,7 @@ const cancelOrderBeforeHandoff = async ({
   }
   const orderWhere = { id: orderId, ...(customerId ? { userId: customerId } : {}) };
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const order = await tx.order.findFirst({
       where: orderWhere,
       include: { deliveryOrder: true },
@@ -148,6 +170,13 @@ const cancelOrderBeforeHandoff = async ({
       return { alreadyCancelled: true, order };
     }
     const assignment = await tx.orderAssignment.findUnique({ where: { orderId: order.id } });
+    if (actorRole === "CUSTOMER" && !isBeforeDistributorPacking({ order, assignment })) {
+      throw cancelledError(
+        "This order can no longer be cancelled because the distributor has packed it or handed it to the delivery partner.",
+        "CANCELLATION_CUTOFF_PASSED",
+        409,
+      );
+    }
     const [journalEntry, accountingDocument, cashTransaction, distributorCashEvent] = await Promise.all([
       tx.journalEntry.findFirst({ where: { sourceId: order.id }, select: { id: true } }),
       tx.accountingDocument.findFirst({ where: { sourceId: order.id }, select: { id: true } }),
@@ -180,6 +209,25 @@ const cancelOrderBeforeHandoff = async ({
       : null;
     if (!isBeforeNcmHandoff({ order, delivery, submissionAttempt, assignment })) {
       throw cancelledError("This order can no longer be cancelled because it has been handed to the delivery partner. Submit an exchange request instead.", "CANCELLATION_CUTOFF_PASSED", 409);
+    }
+
+    const customerDistributorAssignment = actorRole === "CUSTOMER" && assignment?.distributorId;
+    if (customerDistributorAssignment) {
+      const assignmentChanged = await tx.orderAssignment.updateMany({
+        where: {
+          orderId: order.id,
+          status: assignment.status,
+          packedAt: assignment.packedAt,
+        },
+        data: { status: "cancelled", rejectionReason: cancellationReason },
+      });
+      if (assignmentChanged.count !== 1) {
+        throw cancelledError(
+          "The order changed while cancellation was being processed. Refresh and try again.",
+          "CANCELLATION_CONFLICT",
+          409,
+        );
+      }
     }
 
     const changed = await tx.order.updateMany({
@@ -219,7 +267,7 @@ const cancelOrderBeforeHandoff = async ({
       });
     }
 
-    if (assignment) {
+    if (assignment && !customerDistributorAssignment) {
       await tx.orderAssignment.updateMany({
         where: { orderId: order.id },
         data: { status: "cancelled", rejectionReason: cancellationReason },
@@ -366,6 +414,10 @@ const cancelOrderBeforeHandoff = async ({
       order: await tx.order.findUnique({ where: { id: order.id } }),
     };
   }, { isolationLevel: "Serializable" });
+  if (!result.alreadyCancelled && result.order?.userId) {
+    await invalidateCustomerStatusCaches();
+  }
+  return result;
 };
 
 export const cancelCustomerOrder = ({ orderId, customerId, reason }) =>

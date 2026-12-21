@@ -6,6 +6,8 @@ import { accountingDecimal, parseNprAmountString, serializeAccountingDecimal } f
 import { pricingSnapshotAmounts, withAdminOrderPriceAdjustment } from "./checkoutPricingService.js";
 import { recordSystemAudit } from "./auditService.js";
 import { validateTreasuryAccountTypeMapping } from "./treasuryAccountingService.js";
+import { getOrderGrossPayableAmount, getOrderOutstandingAmount } from "./orderPaymentBalanceService.js";
+import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
 import {
   ensureNcmOrderCodAmount,
   verifyNcmCodReceiptWindow,
@@ -30,14 +32,46 @@ const ASSIGNMENT_HANDOFF_STATES = new Set([
   "delivered",
 ]);
 
-const loadEditableOrder = async (tx, orderId) => {
+const NCM_DELIVERY_DISPATCH_STATUSES = new Set([
+  "SENT FOR DELIVERY",
+  "OUT FOR DELIVERY",
+  "CUSTOMER NOT FOUND",
+  "DELIVERY ATTEMPT FAILED",
+  "UNDELIVERED",
+  "DELIVERED",
+  "RETURNED",
+  "RETURN REQUESTED",
+]);
+
+const isNcmBeforeDeliveryCutoff = (delivery) => {
+  const state = String(delivery?.state || "").trim().toUpperCase();
+  const ncmStatus = String(delivery?.ncmStatus || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ");
+  return Boolean(delivery?.ncmOrderId) &&
+    !delivery.ncmReconciliationRequired &&
+    ["BOOKED", "NCM_CREATED", "PICKUP_CONFIRMED", "PICKED_UP", "IN_TRANSIT", "ARRIVED_AT_DESTINATION"].includes(state) &&
+    !NCM_DELIVERY_DISPATCH_STATUSES.has(ncmStatus);
+};
+
+const loadEditableOrder = async (tx, orderId, { allowNcmBeforeDeliveryCutoff = false } = {}) => {
   const order = await tx.order.findUnique({
     where: { id: orderId },
     include: {
       deliveryOrder: {
-        select: { id: true, state: true, ncmOrderId: true, itemAmount: true, codAmount: true },
+        select: {
+          id: true,
+          state: true,
+          ncmOrderId: true,
+          ncmStatus: true,
+          ncmReconciliationRequired: true,
+          itemAmount: true,
+          codAmount: true,
+        },
       },
-      adminPaymentReceipt: true,
+      adminPaymentReceipts: { select: { id: true } },
     },
   });
   if (!order) throw fail("Order not found.", "ORDER_NOT_FOUND", 404);
@@ -51,18 +85,26 @@ const loadEditableOrder = async (tx, orderId) => {
   const delivery = order.deliveryOrder;
   const assignment = await tx.orderAssignment.findUnique({
     where: { orderId },
-    select: { id: true, status: true, dispatchedAt: true },
+    select: { id: true, status: true, dispatchedAt: true, deliveryType: true },
   });
+  const ncmBeforeCutoff = allowNcmBeforeDeliveryCutoff && isNcmBeforeDeliveryCutoff(delivery);
+  const selfDeliveryBeforeCompletion = allowNcmBeforeDeliveryCutoff &&
+    String(assignment?.deliveryType || "").toUpperCase() === "SELF_DELIVERY" &&
+    !["delivered", "returned", "cancelled"].includes(String(assignment?.status || "").toLowerCase());
   if (
-    delivery?.ncmOrderId != null ||
-    CARRIER_HANDOFF_STATES.has(String(delivery?.state || "").toUpperCase()) ||
-    assignment?.dispatchedAt ||
-    ASSIGNMENT_HANDOFF_STATES.has(String(assignment?.status || "").toLowerCase())
+    (!ncmBeforeCutoff && !selfDeliveryBeforeCompletion && (
+      delivery?.ncmOrderId != null ||
+      CARRIER_HANDOFF_STATES.has(String(delivery?.state || "").toUpperCase())
+    )) ||
+    (!ncmBeforeCutoff && !selfDeliveryBeforeCompletion && (
+      assignment?.dispatchedAt ||
+      ASSIGNMENT_HANDOFF_STATES.has(String(assignment?.status || "").toLowerCase())
+    ))
   ) {
     throw fail("This order has reached carrier or driver handoff. Reconcile delivery before changing its price or payment.", "ORDER_HANDOFF_LOCKED", 409);
   }
 
-  if (delivery?.id) {
+  if (delivery?.id && !ncmBeforeCutoff && !selfDeliveryBeforeCompletion) {
     const attempt = await tx.ncmRequestAttempt.findFirst({
       where: {
         deliveryOrderId: delivery.id,
@@ -97,6 +139,23 @@ const auditActor = ({ actorId, actorRole, requestContext }) => ({
   portalSource: "ADMIN",
   ...requestContext,
 });
+
+const markNcmPaymentReconciliationRequired = async (client, delivery, reason) => {
+  const result = await runSerializable(client, async (tx) => tx.deliveryOrder.updateMany({
+    where: { id: delivery.id, ncmOrderId: delivery.ncmOrderId },
+    data: {
+      ncmReconciliationRequired: true,
+      ncmReconciliationReason: String(reason || "NCM COD/payment state requires reconciliation.").slice(0, 1000),
+    },
+  }));
+  if (result.count !== 1) {
+    throw fail(
+      "NCM payment state could not be marked for reconciliation. Stop delivery and reconcile the waybill manually.",
+      "NCM_PAYMENT_RECONCILIATION_MARK_FAILED",
+      500,
+    );
+  }
+};
 
 export const adjustAdminOrderPrice = async ({
   orderId,
@@ -144,7 +203,7 @@ export const adjustAdminOrderPrice = async ({
     }
 
     const order = await loadEditableOrder(tx, orderId);
-    if (order.payment || order.adminPaymentReceipt) {
+    if (order.payment || order.adminPaymentReceipts?.length) {
       throw fail("Order price cannot change after any payment has been recorded.", "ORDER_PRICE_LOCKED_AFTER_PAYMENT", 409);
     }
 
@@ -224,16 +283,6 @@ const COD_RECEIPT_NCM_STATES = new Set([
   "IN_TRANSIT",
   "ARRIVED_AT_DESTINATION",
 ]);
-const NCM_DELIVERY_DISPATCH_STATUSES = new Set([
-  "SENT FOR DELIVERY",
-  "OUT FOR DELIVERY",
-  "CUSTOMER NOT FOUND",
-  "DELIVERY ATTEMPT FAILED",
-  "UNDELIVERED",
-  "DELIVERED",
-  "RETURNED",
-  "RETURN REQUESTED",
-]);
 const UNCERTAIN_NCM_SUBMISSION_STATES = new Set([
   "NCM_SUBMISSION_STARTED",
   "NCM_SUBMISSION_PENDING",
@@ -255,7 +304,7 @@ const loadCodReceiptOrder = async (tx, orderId) => {
           codAmount: true,
         },
       },
-      adminPaymentReceipt: true,
+      adminPaymentReceipts: { select: { id: true } },
     },
   });
   if (!order) throw fail("Order not found.", "ORDER_NOT_FOUND", 404);
@@ -265,8 +314,8 @@ const loadCodReceiptOrder = async (tx, orderId) => {
   if (["cancelled", "delivered", "returned"].includes(String(order.status || "").toLowerCase())) {
     throw fail("A cancelled, delivered, or returned order cannot receive a COD payment.", "ORDER_NOT_EDITABLE", 409);
   }
-  if (order.payment || order.adminPaymentReceipt) {
-    throw fail("This order already has a recorded payment.", "ORDER_PAYMENT_ALREADY_RECORDED", 409);
+  if (order.payment) {
+    throw fail("This order is already fully paid.", "ORDER_PAYMENT_ALREADY_RECORDED", 409);
   }
   if (String(order.paymentMethod || "COD").trim().toUpperCase() !== "COD") {
     throw fail("Only unpaid COD orders can be recorded through this workflow.", "ORDER_PAYMENT_NOT_COD", 409);
@@ -350,6 +399,7 @@ const loadReceiptTreasuryAccount = async (tx, financialAccountId, method, { codR
 const recordAdminOrderPaymentReceipt = async ({
   orderId,
   tenderMethod,
+  amount: requestedAmount,
   financialAccountId,
   evidenceReference,
   idempotencyKey,
@@ -385,50 +435,30 @@ const recordAdminOrderPaymentReceipt = async ({
   if (!key || key.length > 191 || /\s/.test(key)) {
     throw fail("A valid payment idempotency key is required.", "IDEMPOTENCY_KEY_REQUIRED");
   }
-
-  let codReceiptPreflight = null;
-  if (isCodReceipt) {
-    codReceiptPreflight = await runSerializable(client, async (tx) => {
-      const replay = await tx.orderAdminPaymentReceipt.findUnique({ where: { idempotencyKey: key } });
-      if (replay) {
-        if (
-          replay.orderId !== orderId ||
-          replay.tenderMethod !== method ||
-          replay.financialAccountId !== financialAccountId ||
-          replay.externalPaymentReference !== reference
-        ) {
-          throw fail("This idempotency key was already used for a different payment.", "IDEMPOTENCY_KEY_CONFLICT", 409);
-        }
-        return { receipt: replay, alreadyProcessed: true };
+  const receiptType = isCodReceipt ? "COD_RECEIPT" : "PREPAYMENT";
+  const replayMatchesRequest = (receipt) => {
+    let amountMatches = true;
+    if (requestedAmount !== undefined && requestedAmount !== null && requestedAmount !== "") {
+      try {
+        amountMatches = accountingDecimal(receipt.amount).equals(
+          parseNprAmountString(requestedAmount, "Payment amount", { allowZero: false }),
+        );
+      } catch {
+        amountMatches = false;
       }
-
-      const order = await loadCodReceiptOrder(tx, orderId);
-      const amount = accountingDecimal(pricingSnapshotAmounts(order).finalPayableTotal, "Order total");
-      if (!amount.greaterThan(0)) throw fail("A positive order total is required to record payment.", "INVALID_ORDER_TOTAL", 409);
-      await loadReceiptTreasuryAccount(tx, financialAccountId, method, { codReceipt: true });
-      return { order };
-    });
-    if (codReceiptPreflight.alreadyProcessed) return codReceiptPreflight;
-    if (codReceiptPreflight.order.deliveryOrder?.ncmOrderId != null) {
-      await verifyNcmReceiptWindow({
-        ncmOrderId: codReceiptPreflight.order.deliveryOrder.ncmOrderId,
-      });
-      await updateNcmCod({
-        ncmOrderId: codReceiptPreflight.order.deliveryOrder.ncmOrderId,
-        expectedCod: 0,
-      });
     }
-  }
+    return receipt.orderId === orderId &&
+      receipt.receiptType === receiptType &&
+      receipt.tenderMethod === method &&
+      receipt.financialAccountId === financialAccountId &&
+      receipt.externalPaymentReference === reference &&
+      amountMatches;
+  };
 
-  return runSerializable(client, async (tx) => {
+  const paymentPreflight = await runSerializable(client, async (tx) => {
     const replay = await tx.orderAdminPaymentReceipt.findUnique({ where: { idempotencyKey: key } });
     if (replay) {
-      if (
-        replay.orderId !== orderId ||
-        replay.tenderMethod !== method ||
-        replay.financialAccountId !== financialAccountId ||
-        replay.externalPaymentReference !== reference
-      ) {
+      if (!replayMatchesRequest(replay)) {
         throw fail("This idempotency key was already used for a different payment.", "IDEMPOTENCY_KEY_CONFLICT", 409);
       }
       return { receipt: replay, alreadyProcessed: true };
@@ -436,18 +466,104 @@ const recordAdminOrderPaymentReceipt = async ({
 
     const order = isCodReceipt
       ? await loadCodReceiptOrder(tx, orderId)
-      : await loadEditableOrder(tx, orderId);
+      : await loadEditableOrder(tx, orderId, { allowNcmBeforeDeliveryCutoff: true });
     if (!isCodReceipt && String(order.orderType || "").toUpperCase() !== "ONLINE_STORE") {
       throw fail("Bank/QR prepayment recording is currently available for storefront orders only.", "ORDER_TYPE_NOT_SUPPORTED", 409);
     }
-    if (order.payment || order.adminPaymentReceipt) {
-      throw fail("This order already has a recorded payment.", "ORDER_PAYMENT_ALREADY_RECORDED", 409);
+    if (order.payment) {
+      throw fail("This order is already fully paid.", "ORDER_PAYMENT_ALREADY_RECORDED", 409);
+    }
+    const outstanding = await getOrderOutstandingAmount(tx, order);
+    if (!outstanding.greaterThan(0)) {
+      throw fail("No customer balance remains to receive.", "ORDER_BALANCE_ALREADY_SETTLED", 409);
+    }
+    let receiptAmount = outstanding;
+    if (!isCodReceipt && requestedAmount !== undefined && requestedAmount !== null && requestedAmount !== "") {
+      try {
+        receiptAmount = parseNprAmountString(requestedAmount, "Payment amount", { allowZero: false });
+      } catch (error) {
+        throw fail(error.message, error.code || "INVALID_ORDER_PAYMENT");
+      }
+    }
+    if (receiptAmount.greaterThan(outstanding)) {
+      throw fail("Payment amount cannot exceed the remaining order balance.", "ORDER_PAYMENT_EXCEEDS_BALANCE", 409);
+    }
+    await loadReceiptTreasuryAccount(tx, financialAccountId, method, { codReceipt: isCodReceipt });
+    if (tx.cashTransaction?.findFirst) {
+      const duplicateReference = await tx.cashTransaction.findFirst({
+        where: { externalPaymentReference: reference, toAccountId: financialAccountId },
+        select: { id: true },
+      });
+      if (duplicateReference) {
+        throw fail("This payment reference is already recorded in the selected Treasury account.", "PAYMENT_REFERENCE_ALREADY_RECORDED", 409);
+      }
+    }
+    return { order, amount: receiptAmount.toString(), outstanding: outstanding.toString() };
+  });
+  if (paymentPreflight.alreadyProcessed) return paymentPreflight;
+
+  const ncmDelivery = paymentPreflight.order.deliveryOrder?.ncmOrderId != null
+    ? paymentPreflight.order.deliveryOrder
+    : null;
+  let ncmCodUpdateConfirmed = false;
+  if (ncmDelivery) {
+    const ncmOrderId = ncmDelivery.ncmOrderId;
+    try {
+      await verifyNcmReceiptWindow({ ncmOrderId });
+      const remainingCod = String(paymentPreflight.order.paymentMethod || "COD").toUpperCase() === "COD"
+        ? accountingDecimal(paymentPreflight.outstanding).minus(paymentPreflight.amount)
+        : accountingDecimal("0");
+      await updateNcmCod({
+        ncmOrderId,
+        expectedCod: remainingCod.greaterThan(0) ? remainingCod.toFixed(2) : "0",
+      });
+      ncmCodUpdateConfirmed = true;
+    } catch (error) {
+      if (Number(error?.statusCode || 0) >= 500 || !error?.statusCode) {
+        await markNcmPaymentReconciliationRequired(
+          client,
+          ncmDelivery,
+          `COD status/update could not be verified before payment ${key}: ${error.message}`,
+        );
+      }
+      throw error;
+    }
+  }
+
+  try {
+    const result = await runSerializable(client, async (tx) => {
+    const replay = await tx.orderAdminPaymentReceipt.findUnique({ where: { idempotencyKey: key } });
+    if (replay) {
+      if (!replayMatchesRequest(replay)) {
+        throw fail("This idempotency key was already used for a different payment.", "IDEMPOTENCY_KEY_CONFLICT", 409);
+      }
+      return { receipt: replay, alreadyProcessed: true };
+    }
+
+    const order = isCodReceipt
+      ? await loadCodReceiptOrder(tx, orderId)
+      : await loadEditableOrder(tx, orderId, { allowNcmBeforeDeliveryCutoff: true });
+    if (!isCodReceipt && String(order.orderType || "").toUpperCase() !== "ONLINE_STORE") {
+      throw fail("Bank/QR prepayment recording is currently available for storefront orders only.", "ORDER_TYPE_NOT_SUPPORTED", 409);
+    }
+    if (order.payment) {
+      throw fail("This order is already fully paid.", "ORDER_PAYMENT_ALREADY_RECORDED", 409);
     }
     if (isCodReceipt && String(order.paymentMethod || "COD").trim().toUpperCase() !== "COD") {
       throw fail("Only unpaid COD orders can be recorded through this workflow.", "ORDER_PAYMENT_NOT_COD", 409);
     }
-    const amount = accountingDecimal(pricingSnapshotAmounts(order).finalPayableTotal, "Order total");
-    if (!amount.greaterThan(0)) throw fail("A positive order total is required to record payment.", "INVALID_ORDER_TOTAL", 409);
+    const outstanding = await getOrderOutstandingAmount(tx, order);
+    const amount = accountingDecimal(paymentPreflight.amount, "Payment amount");
+    if (
+      !outstanding.greaterThan(0) ||
+      amount.greaterThan(outstanding) ||
+      (ncmCodUpdateConfirmed && !outstanding.equals(paymentPreflight.outstanding))
+    ) {
+      throw fail("Order balance changed while recording payment. Refresh and retry.", "ORDER_PAYMENT_UPDATE_CONFLICT", 409);
+    }
+    const grossAmount = getOrderGrossPayableAmount(order);
+    const remainingBalance = outstanding.minus(amount);
+    const fullyPaid = !remainingBalance.greaterThan(0);
 
     const treasury = await loadReceiptTreasuryAccount(tx, financialAccountId, method, { codReceipt: isCodReceipt });
 
@@ -470,7 +586,7 @@ const recordAdminOrderPaymentReceipt = async ({
 
     const cashTransaction = await tx.cashTransaction.create({
       data: {
-        idempotencyKey: `${isCodReceipt ? "ORDER_ADMIN_COD_RECEIPT" : "ORDER_BANK_RECEIPT"}:${order.id}`,
+        idempotencyKey: `${isCodReceipt ? "ORDER_ADMIN_COD_RECEIPT" : "ORDER_BANK_RECEIPT"}:${key}`,
         externalPaymentReference: reference,
         receiptPayloadHash: createHash("sha256").update(JSON.stringify({
           orderId: order.id,
@@ -497,10 +613,10 @@ const recordAdminOrderPaymentReceipt = async ({
     const journalEntry = await postJournal({
       transactionDate: new Date(),
       sourceType: "ORDER_CUSTOMER_ADVANCE",
-      sourceId: order.id,
-      idempotencyKey: `ORDER_CUSTOMER_ADVANCE:${order.id}`,
-      referenceNumber: `ADV-${order.orderReference}`,
-      description: `Customer advance received for order ${order.orderReference}`,
+      sourceId: `${order.id}:${key}`,
+      idempotencyKey: `ORDER_CUSTOMER_ADVANCE:${key}`,
+      referenceNumber: `ADV-${order.orderReference}-${key.slice(-12)}`,
+      description: `Customer payment received for order ${order.orderReference}`,
       createdBy: actorId,
       lines: [
         {
@@ -514,7 +630,7 @@ const recordAdminOrderPaymentReceipt = async ({
           accountCode: "2140",
           debit: 0,
           credit: amount,
-          description: `Customer advance held for order ${order.orderReference}`,
+          description: `Customer payment held for order ${order.orderReference}`,
           accountingPartyId: party.id,
         },
       ],
@@ -525,6 +641,7 @@ const recordAdminOrderPaymentReceipt = async ({
         orderId: order.id,
         idempotencyKey: key,
         amount,
+        receiptType,
         tenderMethod: method,
         externalPaymentReference: reference,
         financialAccountId: treasury.id,
@@ -535,16 +652,30 @@ const recordAdminOrderPaymentReceipt = async ({
     });
     await tx.order.update({
       where: { id: order.id },
-      data: { payment: true, paymentMethod: method },
+      data: {
+        payment: fullyPaid,
+        paymentMethod: fullyPaid ? method : order.paymentMethod || "COD",
+      },
     });
+    if (tx.deliveryOtpChallenge?.updateMany) {
+      await tx.deliveryOtpChallenge.updateMany({
+        where: { orderId: order.id, status: "PENDING" },
+        data: { status: "SUPERSEDED", activeOrderKey: null },
+      });
+    }
     if (order.deliveryOrder) {
       const deliveryUpdate = await tx.deliveryOrder.updateMany({
         where: {
           id: order.deliveryOrder.id,
           state: order.deliveryOrder.state,
-          ncmOrderId: isCodReceipt ? order.deliveryOrder.ncmOrderId : null,
+          ncmOrderId: order.deliveryOrder.ncmOrderId,
         },
-        data: { codAmount: 0, itemAmount: Number(amount.toString()) },
+        data: {
+          codAmount: String(order.paymentMethod || "COD").toUpperCase() === "COD"
+            ? Number(remainingBalance.greaterThan(0) ? remainingBalance.toString() : "0")
+            : 0,
+          itemAmount: Number(grossAmount.toString()),
+        },
       });
       if (deliveryUpdate.count !== 1) {
         throw fail(
@@ -559,11 +690,16 @@ const recordAdminOrderPaymentReceipt = async ({
       action: isCodReceipt ? "ORDER_ADMIN_COD_RECEIPT_RECORDED" : "ORDER_ADMIN_BANK_PAYMENT_RECORDED",
       entityType: "Order",
       entityId: order.id,
-      beforeState: { payment: false, paymentMethod: order.paymentMethod },
+      beforeState: {
+        payment: false,
+        paymentMethod: order.paymentMethod,
+        outstandingBalance: outstanding.toFixed(2),
+      },
       afterState: {
-        payment: true,
-        paymentMethod: method,
+        payment: fullyPaid,
+        paymentMethod: fullyPaid ? method : order.paymentMethod || "COD",
         amount: serializeAccountingDecimal(amount),
+        outstandingBalance: remainingBalance.greaterThan(0) ? remainingBalance.toFixed(2) : "0.00",
         externalPaymentReference: reference,
         financialAccountId: treasury.id,
         cashTransactionId: cashTransaction.id,
@@ -575,9 +711,26 @@ const recordAdminOrderPaymentReceipt = async ({
     return {
       receipt,
       alreadyProcessed: false,
-      ...(isCodReceipt ? { ncmCodUpdated: codReceiptPreflight.order.deliveryOrder?.ncmOrderId != null } : {}),
+      ...(ncmCodUpdateConfirmed ? { ncmCodUpdated: true } : {}),
     };
-  });
+    });
+    if (!result.alreadyProcessed) await invalidateCustomerStatusCaches();
+    return result;
+  } catch (error) {
+    if (ncmCodUpdateConfirmed) {
+      await markNcmPaymentReconciliationRequired(
+        client,
+        ncmDelivery,
+        `NCM COD was updated but payment ${key} was not committed: ${error.message}`,
+      );
+      throw fail(
+        "NCM COD was updated, but the payment was not committed. The waybill is marked for reconciliation before delivery continues.",
+        "ORDER_PAYMENT_NCM_RECONCILIATION_REQUIRED",
+        409,
+      );
+    }
+    throw error;
+  }
 };
 
 export const recordAdminOrderBankPayment = (options = {}) =>

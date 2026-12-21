@@ -20,11 +20,15 @@ import {
   getDistributorInventory,
   receiveCardAsDistributor,
   bulkUpdateDistributorCards,
-  regenerateMarketingCardQrTokens,
+  getMarketingCardQrTokensForPrint,
+  replaceLegacyMarketingCardQrTokens,
   searchMarketingCampaignProducts,
   setMarketingCampaignProductRule,
 } from "../services/marketingCardService.js";
-import { getAdminMarketingPartnerDetail } from "../services/marketingPartnerService.js";
+import {
+  getAdminMarketingPartnerDetail,
+  resolvePartnerCardRejection,
+} from "../services/marketingPartnerService.js";
 import {
   getOwnStoreMarketingCardAnalytics,
   getPartnerCardAnalytics,
@@ -213,16 +217,50 @@ export const adminListCards = async (req, res) => {
   } catch (error) { return sendError(res, error); }
 };
 
-export const adminReissueCardQrTokens = async (req, res) => {
+export const adminResolveCardRejection = async (req, res) => {
   try {
-    const result = await regenerateMarketingCardQrTokens({
+    const result = await resolvePartnerCardRejection({
+      cardId: req.params.cardId,
+      actorId: req.adminId,
+      reason: req.body?.reason,
+    });
+    return res.json({
+      success: true,
+      ...result,
+      message: `Partner rejection for card ${result.cardCode} was reviewed and cleared.`,
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+export const adminGetCardQrTokensForPrint = async (req, res) => {
+  try {
+    const result = await getMarketingCardQrTokensForPrint({
       cardIds: req.body.cardIds,
       actorId: req.adminId,
     });
     return res.json({
       success: true,
       ...result,
-      message: "QR tokens reissued. Any previous QR prints for these cards are now invalid.",
+      message: result.legacyCardIds.length
+        ? `Original QR codes loaded. ${result.legacyCardIds.length} legacy card(s) need an explicit one-time replacement before printing.`
+        : "The original QR codes are ready to print. Existing card QR codes were not changed.",
+    });
+  } catch (error) { return sendError(res, error); }
+};
+
+export const adminReplaceLegacyCardQrTokens = async (req, res) => {
+  try {
+    const result = await replaceLegacyMarketingCardQrTokens({
+      cardIds: req.body?.cardIds,
+      actorId: req.adminId,
+      confirmLegacyReplacement: req.body?.confirmLegacyReplacement,
+    });
+    return res.json({
+      success: true,
+      ...result,
+      message: "Legacy QR codes were replaced. The new codes will remain unchanged on future reprints.",
     });
   } catch (error) { return sendError(res, error); }
 };

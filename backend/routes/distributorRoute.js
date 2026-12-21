@@ -39,10 +39,16 @@ import {
 import {
   getDistributorStatement,
   getDistributorCashRemittances,
+  getDistributorCashRemittanceEvidence,
+  submitDistributorCashRemittance,
   submitDistributorSettlementRequestEvidence,
   acknowledgeDistributorSettlementRequest,
   listDistributorRates,
 } from "../controllers/distributorFinanceController.js";
+import {
+  getDistributorCashReconciliationController,
+  verifyDistributorCashHandoverController,
+} from "../controllers/deliveryCashHandoverController.js";
 import {
   acceptDistributorPaperBillAllocationController,
   getDistributorPaperBillAllocations,
@@ -136,6 +142,35 @@ distributorRouter.get(
   authorize("distributor:profile_read"),
   setDistributorContext,
   getDistributorCashRemittances,
+);
+distributorRouter.get(
+  "/finance/remittances/:batchId/evidence",
+  authenticate,
+  authorize("distributor:profile_read"),
+  setDistributorContext,
+  getDistributorCashRemittanceEvidence,
+);
+distributorRouter.post(
+  "/finance/remittances",
+  authenticate,
+  authorize("distributor:profile_read"),
+  setDistributorContext,
+  ...secureEvidenceUpload("evidence"),
+  submitDistributorCashRemittance,
+);
+distributorRouter.get(
+  "/finance/cash-reconciliation",
+  authenticate,
+  authorize("distributor:profile_read"),
+  setDistributorContext,
+  getDistributorCashReconciliationController,
+);
+distributorRouter.post(
+  "/finance/cash-handovers/:handoverId/verify",
+  authenticate,
+  authorize("distributor:profile_read"),
+  setDistributorContext,
+  verifyDistributorCashHandoverController,
 );
 distributorRouter.post(
   "/finance/settlement-requests/:requestId/evidence",

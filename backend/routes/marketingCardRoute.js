@@ -16,7 +16,9 @@ import {
   adminGetMarketingPartnerDetail,
   adminGenerateBatch,
   adminListCards,
-  adminReissueCardQrTokens,
+  adminResolveCardRejection,
+  adminGetCardQrTokensForPrint,
+  adminReplaceLegacyCardQrTokens,
   adminCardMetrics,
   adminCardStats,
   adminOwnStoreCardAnalytics,
@@ -82,7 +84,11 @@ marketingCardRouter.post("/admin/batches", authenticate, authorize("marketing_ca
 marketingCardRouter.post("/admin/assignments", authenticate, authorize("marketing_card:admin_manage"), adminAssignCards);
 marketingCardRouter.post("/admin/own-store/assignments", authenticate, authorize("marketing_card:custom_assign"), adminAssignCardsToOrganization);
 marketingCardRouter.get("/admin/cards", authenticate, authorize("marketing_card:admin_manage"), adminListCards);
-marketingCardRouter.post("/admin/cards/qr-tokens/reissue", authenticate, authorize("marketing_card:admin_manage"), adminReissueCardQrTokens);
+marketingCardRouter.post("/admin/cards/:cardId/rejection/resolve", authenticate, authorize("marketing_card:admin_manage"), adminResolveCardRejection);
+marketingCardRouter.post("/admin/cards/qr-tokens/print", authenticate, authorize("marketing_card:admin_manage"), adminGetCardQrTokensForPrint);
+marketingCardRouter.post("/admin/cards/qr-tokens/replace-legacy", authenticate, authorize("marketing_card:admin_manage"), adminReplaceLegacyCardQrTokens);
+// Keep the legacy path read-only so old clients cannot rotate printed QR codes.
+marketingCardRouter.post("/admin/cards/qr-tokens/reissue", authenticate, authorize("marketing_card:admin_manage"), adminGetCardQrTokensForPrint);
 marketingCardRouter.post("/admin/cards/invalidate", authenticate, authorize("marketing_card:admin_manage"), adminInvalidate);
 marketingCardRouter.get("/admin/metrics", authenticate, authorize("marketing_card:admin_manage"), adminCardMetrics);
 marketingCardRouter.get("/admin/analytics", authenticate, authorize("marketing_card:admin_manage"), adminOwnStoreCardAnalytics);
