@@ -248,7 +248,12 @@ const createComprehensiveHarness = () => {
       upsert: async ({ where, create, update }) => {
         let invoice = state.salesInvoices.find((entry) => entry.idempotencyKey === where.idempotencyKey);
         if (!invoice) {
-          invoice = { id: `sales-invoice-${state.salesInvoices.length + 1}`, ...create };
+          invoice = {
+            id: `sales-invoice-${state.salesInvoices.length + 1}`,
+            ...create,
+            orderId: create.orderId || create.order?.connect?.id,
+            fulfillmentAttemptId: create.fulfillmentAttemptId || create.fulfillmentAttempt?.connect?.id || null,
+          };
           state.salesInvoices.push(invoice);
         } else {
           Object.assign(invoice, update);
@@ -889,6 +894,12 @@ test("self-delivered COD posts to distributor receivable and creates an idempote
 
 test("delivery attempts create separate idempotent invoices for one customer order", async () => {
   const { client, state } = createComprehensiveHarness();
+  const invoiceUpsert = client.salesInvoice.upsert;
+  const invoiceCreateInputs = [];
+  client.salesInvoice.upsert = async (args) => {
+    invoiceCreateInputs.push(args.create);
+    return invoiceUpsert(args);
+  };
   const order = {
     id: "order-partial-invoice",
     orderReference: "ORD-PARTIAL-INVOICE",
@@ -938,6 +949,16 @@ test("delivery attempts create separate idempotent invoices for one customer ord
     state.salesInvoices.map((invoice) => invoice.fulfillmentAttemptId).sort(),
     ["attempt-partial-invoice-1", "attempt-partial-invoice-2"],
   );
+  assert.deepEqual(invoiceCreateInputs.map((data) => data.order), [
+    { connect: { id: order.id } },
+    { connect: { id: order.id } },
+    { connect: { id: order.id } },
+  ]);
+  assert.deepEqual(invoiceCreateInputs.map((data) => data.fulfillmentAttempt?.connect?.id), [
+    firstAttempt.id,
+    firstAttempt.id,
+    secondAttempt.id,
+  ]);
 });
 
 test("distributor return inspection posts restock and defective loss at inspection once", async () => {
@@ -1517,6 +1538,12 @@ test("unpaid direct manufacturer COD sale recognizes customer receivable with a 
 
 test("unpaid direct distributor hub sales recognize distributor receivable and cost-layer COGS", async () => {
   const { client, state } = createComprehensiveHarness();
+  const invoiceUpsert = client.salesInvoice.upsert;
+  let invoiceCreate = null;
+  client.salesInvoice.upsert = async (args) => {
+    invoiceCreate = args.create;
+    return invoiceUpsert(args);
+  };
   const journal = await postDeliveredOrderAccounting({
     id: "ord-distributor-direct-001",
     userId: "user-direct-001",
@@ -1566,6 +1593,8 @@ test("unpaid direct distributor hub sales recognize distributor receivable and c
   assert.equal(revenueLine.credit.toFixed(2), "2000.00");
   assert.equal(vatLine.credit.toFixed(2), "260.00");
   assert.equal(state.salesInvoices[0].vatRate.toFixed(2), "13.00");
+  assert.deepEqual(invoiceCreate.order, { connect: { id: "ord-distributor-direct-001" } });
+  assert.equal(invoiceCreate.orderId, undefined);
   assert.equal(state.salesInvoices[0].taxableAmount.toFixed(2), "2000.00");
   assert.equal(state.salesInvoices[0].vatAmount.toFixed(2), "260.00");
   assert.equal(state.salesInvoices[0].totalAmount.toFixed(2), "2260.00");
