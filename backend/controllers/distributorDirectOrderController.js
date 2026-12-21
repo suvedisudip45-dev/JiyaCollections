@@ -91,11 +91,27 @@ const parseJSON = (value, fallback = {}) => {
 
 const errorResponse = (req, res, error, action, phase = null, context = {}) => {
   const exception = error instanceof Error ? error : new Error(String(error));
-  const validationDetail = exception.name === "PrismaClientValidationError"
-    ? exception.message.match(
-      /(?:Unknown argument\b|Unknown field\b|Invalid value for argument\b|Argument\s+`?[^`\r\n]+?`?\s+(?:is missing|of type|is required)|Expected\b[^\r\n]*\bprovided\b)[^\r\n]*/i,
-    )?.[0]?.slice(0, 400) || ""
-    : "";
+  let validationDetail = "";
+  if (exception.name === "PrismaClientValidationError") {
+    const diagnosticPattern =
+      /(?:Unknown (?:argument|arg|field)\b|Invalid value\b|Argument\s+`?[^`\r\n]+?`?\s*(?:is|must|cannot|should|:)|Expected\b[^\r\n]*\bprovided\b|Provided\b[^\r\n]*\bexpected\b)[^\r\n]*/i;
+    validationDetail = exception.message
+      .split(/\r?\n/)
+      .map((line) => line.match(diagnosticPattern)?.[0])
+      .filter(Boolean)
+      .slice(-5)
+      .join("\n")
+      .slice(0, 800);
+    if (!validationDetail) {
+      const finalInputObjectEnd = exception.message.lastIndexOf("\n}");
+      if (finalInputObjectEnd >= 0) {
+        validationDetail = exception.message
+          .slice(finalInputObjectEnd + 2)
+          .trim()
+          .slice(0, 800);
+      }
+    }
+  }
   const exceptionMessage = validationDetail
     ? validationDetail
     : exception.name === "PrismaClientValidationError"
@@ -130,6 +146,16 @@ const errorResponse = (req, res, error, action, phase = null, context = {}) => {
         ? rawAccountingDiagnostic.createFields
           .filter((field) => typeof field === "string")
           .slice(0, 40)
+        : [],
+      unknownCreateFields: Array.isArray(rawAccountingDiagnostic.unknownCreateFields)
+        ? rawAccountingDiagnostic.unknownCreateFields
+          .filter((field) => typeof field === "string")
+          .slice(0, 20)
+        : [],
+      generatedModelFields: Array.isArray(rawAccountingDiagnostic.generatedModelFields)
+        ? rawAccountingDiagnostic.generatedModelFields
+          .filter((field) => typeof field === "string")
+          .slice(0, 60)
         : [],
       relationConnects: rawAccountingDiagnostic.relationConnects &&
         typeof rawAccountingDiagnostic.relationConnects === "object"

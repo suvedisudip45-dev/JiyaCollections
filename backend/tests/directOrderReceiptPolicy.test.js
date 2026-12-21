@@ -117,7 +117,7 @@ test("hub-sale failures log phase and bounded order context", async () => {
   const originalLoggerError = logger.error;
   let logEntry = null;
   const validationError = new Error(
-    'Invalid `prisma.salesInvoice.upsert()` invocation with buyerSnapshot phone private; Argument order is missing.',
+    'Invalid `prisma.salesInvoice.upsert()` invocation:\n{\n  buyerSnapshot: {"phone":"private"}\n}\nArgument `taxPoint`: Invalid value provided. Expected DateTime, provided String.',
   );
   validationError.name = "PrismaClientValidationError";
   prisma.product.findMany = async () => {
@@ -145,7 +145,7 @@ test("hub-sale failures log phase and bounded order context", async () => {
     assert.equal(logEntry.metadata.phase, "load_products");
     assert.equal(logEntry.metadata.distributorId, "distributor-1");
     assert.equal(logEntry.metadata.directOrderType, "HUB_VISIT");
-    assert.match(logEntry.metadata.exceptionMessage, /Argument order is missing/);
+    assert.match(logEntry.metadata.exceptionMessage, /Expected DateTime, provided String/);
     assert.doesNotMatch(logEntry.metadata.exceptionMessage, /private/);
   } finally {
     prisma.product.findMany = originalFindMany;

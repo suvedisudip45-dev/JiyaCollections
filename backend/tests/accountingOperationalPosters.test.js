@@ -1643,6 +1643,8 @@ test("delivered-sale invoice failures carry safe Prisma operation diagnostics", 
       assert.equal(error.accountingDiagnostic.model, "SalesInvoice");
       assert.equal(error.accountingDiagnostic.relationConnects.order, true);
       assert.equal(error.accountingDiagnostic.relationConnects.fulfillmentAttempt, false);
+      assert.deepEqual(error.accountingDiagnostic.unknownCreateFields, []);
+      assert.ok(error.accountingDiagnostic.generatedModelFields.includes("taxTreatment"));
       assert.ok(error.accountingDiagnostic.createFields.includes("order"));
       assert.ok(error.accountingDiagnostic.createFields.includes("buyerSnapshot"));
       return true;
