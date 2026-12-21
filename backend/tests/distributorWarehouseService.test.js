@@ -60,6 +60,43 @@ test("short printed SKU suffix resolves to its unique active inventory SKU", asy
   assert.equal(result.color, "Brown");
 });
 
+test("SKU scan aggregates available quantity across active platform-owned hub locations", async () => {
+  const inventorySku = {
+    id: "sku-id-hoodie",
+    skuCode: "HOODIE-L-WHITE",
+    productId: "product-hoodie",
+    size: "L",
+    color: "White",
+    product: { id: "product-hoodie", name: "Hoodie", image: null, price: 3500 },
+    balances: [
+      { quantityOnHand: 1, reservedQuantity: 1 },
+      { quantityOnHand: 5, reservedQuantity: 1 },
+    ],
+  };
+  const tx = {
+    inventoryUnit: { findUnique: async () => null },
+    inventorySku: {
+      findFirst: async ({ include }) => {
+        assert.deepEqual(include.balances.where.location, {
+          kind: "DISTRIBUTOR",
+          inventoryOwner: "PLATFORM",
+          distributorId: "dist-1",
+          isActive: true,
+        });
+        return inventorySku;
+      },
+      findMany: async () => [],
+    },
+  };
+
+  const result = await resolveDistributorBarcode({
+    tx,
+    distributorId: "dist-1",
+    code: inventorySku.skuCode,
+  });
+  assert.equal(result.availableQuantity, 4);
+});
+
 test("short printed SKU suffix is rejected when it matches multiple active SKUs", async () => {
   const tx = {
     inventoryUnit: { findUnique: async () => null },
