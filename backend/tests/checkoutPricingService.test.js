@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Prisma } from "@prisma/client";
+import { addDecimals } from "../services/accountingDecimal.js";
 import {
   allocatePricingAmount,
   applyPercentagePriceDiscount,
@@ -20,6 +21,11 @@ import {
   withAdminOrderPriceAdjustment,
   withOrderPricingSnapshot,
 } from "../services/checkoutPricingService.js";
+import {
+  allocateLineValueForQuantity,
+  allocateOrderLineAdjustments,
+  resolveOrderLineFinancialValues,
+} from "../services/orderLinePricingService.js";
 
 test("checkout pricing uses decimal arithmetic and preserves fractional unit prices", () => {
   const lineA = calculatePricedLine({ unitPrice: "12.35", quantity: "2" });
@@ -175,6 +181,95 @@ test("v3 snapshots preserve typed discount provenance and reconcile accepted amo
     preCommercialRoundingTotal: "165",
     finalPayableTotal: "165",
     orderDiscountComponents: [{ source: "LOYALTY", amount: "5" }],
+  });
+
+  test("order discounts and commercial rounding reconcile to returnable line values", () => {
+    const items = [
+      { productId: "tier-a-1", productTier: "A", size: "M", color: "Black", quantity: 1, _pricingDecimal: { lineTotal: "100" } },
+      { productId: "tier-a-2", productTier: "A", size: "M", color: "Navy", quantity: 1, _pricingDecimal: { lineTotal: "200" } },
+      { productId: "tier-b", productTier: "B", size: "M", color: "Grey", quantity: 1, _pricingDecimal: { lineTotal: "100" } },
+    ];
+    const allocated = allocateOrderLineAdjustments({
+      items,
+      discounts: [{ source: "MARKETING_CARD", amount: "10.00" }],
+      rewardProductTier: "A",
+      commercialRoundingAdjustment: "-1.00",
+    });
+
+    assert.deepEqual(
+      allocated.map((item) => item.orderDiscountAllocations[0]?.amount || "0"),
+      ["3.33", "6.67", "0"],
+    );
+    assert.deepEqual(
+      allocated.map((item) => item.returnableNetLineTotal),
+      ["96.42", "192.83", "99.75"],
+    );
+    assert.equal(
+      allocated.reduce((sum, item) => sum + Number(item.returnableNetLineTotal), 0).toFixed(2),
+      "389.00",
+    );
+
+    const snapshot = createOrderPricingSnapshotV3({
+      lines: allocated.map((item) => ({
+        productId: item.productId,
+        size: item.size,
+        color: item.color,
+        catalogUnitPrice: item._pricingDecimal.lineTotal,
+        unitPrice: item._pricingDecimal.lineTotal,
+        quantity: "1",
+        lineTotal: item._pricingDecimal.lineTotal,
+        orderDiscountAllocations: item.orderDiscountAllocations,
+        commercialRoundingAllocation: item.commercialRoundingAllocation,
+        returnableNetLineTotal: item.returnableNetLineTotal,
+      })),
+      subtotal: "400.00",
+      discountTotal: "10.00",
+      deliveryFee: "0",
+      preCommercialRoundingTotal: "390.00",
+      finalPayableTotal: "389.00",
+      orderDiscountComponents: [{ source: "MARKETING_CARD", amount: "10.00" }],
+    });
+    assert.equal(readOrderPricingSnapshot(snapshot).lines[0].returnableNetLineTotal, "96.42");
+
+    const invalidSnapshot = structuredClone(snapshot);
+    invalidSnapshot.lines[0].returnableNetLineTotal = "96.43";
+    assert.equal(readOrderPricingSnapshot(invalidSnapshot), null);
+  });
+
+  test("partial quantity returns allocate cents once across repeated claims", () => {
+    const portions = [
+      allocateLineValueForQuantity({ lineTotal: "10.01", lineQuantity: 3, quantity: 1 }),
+      allocateLineValueForQuantity({ lineTotal: "10.01", lineQuantity: 3, offsetQuantity: 1, quantity: 1 }),
+      allocateLineValueForQuantity({ lineTotal: "10.01", lineQuantity: 3, offsetQuantity: 2, quantity: 1 }),
+    ];
+
+    assert.deepEqual(portions.map((portion) => portion.toString()), ["3.34", "3.34", "3.33"]);
+    assert.equal(addDecimals(...portions).toString(), "10.01");
+  });
+
+  test("legacy v3 orders derive line discounts from the accepted reward snapshot", () => {
+    const order = {
+      rewardApplied: JSON.stringify({ source: "MARKETING_CARD", productTier: "A", discountAmount: 10 }),
+      items: [
+        { productId: "a", productTier: "A", size: "M", color: "Black", quantity: 1, purchasedUnitPrice: 100 },
+        { productId: "b", productTier: "B", size: "M", color: "Navy", quantity: 1, purchasedUnitPrice: 100 },
+      ],
+      locationPricingSnapshot: withOrderPricingSnapshot(null, createOrderPricingSnapshotV3({
+        lines: [
+          { productId: "a", size: "M", color: "Black", catalogUnitPrice: "100", unitPrice: "100", quantity: "1", lineTotal: "100" },
+          { productId: "b", size: "M", color: "Navy", catalogUnitPrice: "100", unitPrice: "100", quantity: "1", lineTotal: "100" },
+        ],
+        subtotal: "200",
+        discountTotal: "10",
+        deliveryFee: "0",
+        preCommercialRoundingTotal: "190",
+        finalPayableTotal: "190",
+        orderDiscountComponents: [{ source: "MARKETING_CARD", amount: "10" }],
+      })),
+    };
+    const resolved = resolveOrderLineFinancialValues(order);
+
+    assert.deepEqual(resolved.map((item) => item.returnableNetLineTotal), ["90", "100"]);
   });
 
   assert.equal(snapshot.version, 3);

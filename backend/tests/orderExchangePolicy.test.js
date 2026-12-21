@@ -2091,6 +2091,27 @@ test("return requests cannot exceed purchased and previously returned quantities
   assert.throws(() => returnItemsFromOrder(orderItems, [item], [{ items: [{ ...item, quantity: 2 }] }]), { code: "RETURN_QUANTITY_EXCEEDED" });
 });
 
+test("return and exchange snapshots use the original order's net allocated line value", () => {
+  const orderItems = [{
+    productId: "p-discounted",
+    name: "Discounted Top",
+    size: "M",
+    color: "Black",
+    quantity: 2,
+    purchasedUnitPrice: 100,
+    returnableNetLineTotal: "180.00",
+  }];
+  const requestedItem = { productId: "p-discounted", size: "M", color: "Black", quantity: 1 };
+  const firstReturn = returnItemsFromOrder(orderItems, [requestedItem]);
+  const exchange = snapshotRequestedItems(orderItems, [requestedItem], []);
+  const secondReturn = returnItemsFromOrder(orderItems, [requestedItem], [{ items: firstReturn }]);
+
+  assert.equal(firstReturn[0].refundAmount, 90);
+  assert.equal(firstReturn[0].returnableNetAmount, "90");
+  assert.equal(exchange[0].returnableNetAmount, "90");
+  assert.equal(secondReturn[0].refundAmount, 90);
+});
+
 test("return and exchange requests share item claims while allowing remaining quantities", () => {
   const orderItems = [{ productId: "p1", name: "Top", size: "M", color: "Black", quantity: 2, price: 100 }];
   const item = { productId: "p1", size: "M", color: "Black", quantity: 1 };
@@ -2400,6 +2421,10 @@ test("admin approval routes a self-delivery return to the original distributor w
     shippingConfig: {
       findFirst: async () => ({ distributorReturnSettlementRate: 17 }),
     },
+    accountPayable: {
+      findFirst: async () => null,
+      create: async () => ({ id: "customer-refund-payable-1" }),
+    },
     customerReturn: {
       findUnique: async () => current,
       updateMany: async ({ data }) => {
@@ -2472,6 +2497,10 @@ test("admin approval routes a Hub Visit return to the selling distributor", asyn
     portalNotification: { createMany: async () => ({ count: 1 }) },
     shippingConfig: {
       findFirst: async () => ({ distributorReturnSettlementRate: 17 }),
+    },
+    accountPayable: {
+      findFirst: async () => null,
+      create: async () => ({ id: "customer-refund-payable-2" }),
     },
     customerReturn: {
       findUnique: async () => current,

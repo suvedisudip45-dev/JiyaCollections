@@ -386,6 +386,54 @@ const snapshotLineV3 = (line) => {
   const serializedRate = line.discountPercentage === null || line.discountPercentage === undefined
     ? undefined
     : serializeAccountingDecimal(line.discountPercentage);
+  const hasOrderDiscountAllocations = line.orderDiscountAllocations !== undefined;
+  const orderDiscountAllocations = hasOrderDiscountAllocations
+    ? line.orderDiscountAllocations.map((allocation) => {
+        const amount = accountingDecimal(allocation.amount, "Line order discount allocation");
+        if (amount.isNegative()) {
+          throw Object.assign(new TypeError("Line order discount allocations cannot be negative."), {
+            code: "INVALID_ORDER_DISCOUNT",
+          });
+        }
+        return {
+          source: normalizePricingSource(allocation.source) || "UNCLASSIFIED_ORDER_DISCOUNT",
+          ...(allocation.sourceId ? { sourceId: String(allocation.sourceId) } : {}),
+          amount: serializeAccountingDecimal(amount),
+        };
+      })
+    : undefined;
+  const commercialRoundingAllocation = line.commercialRoundingAllocation === undefined
+    ? undefined
+    : serializeAccountingDecimal(accountingDecimal(
+      line.commercialRoundingAllocation,
+      "Line commercial rounding allocation",
+    ));
+  const returnableNetLineTotal = line.returnableNetLineTotal === undefined
+    ? undefined
+    : serializeAccountingDecimal(accountingDecimal(line.returnableNetLineTotal, "Returnable line total"));
+  if (
+    hasOrderDiscountAllocations !== (commercialRoundingAllocation !== undefined) ||
+    hasOrderDiscountAllocations !== (returnableNetLineTotal !== undefined)
+  ) {
+    throw Object.assign(new Error("Order line discount and rounding allocations must be recorded together."), {
+      code: "ORDER_PRICING_SNAPSHOT_MISMATCH",
+    });
+  }
+  if (hasOrderDiscountAllocations) {
+    const allocatedDiscount = addDecimals(...orderDiscountAllocations.map((allocation) => allocation.amount));
+    const expectedNetLineTotal = addDecimals(
+      subtractDecimals(acceptedLineTotal, allocatedDiscount),
+      commercialRoundingAllocation,
+    );
+    if (
+      expectedNetLineTotal.isNegative() ||
+      !expectedNetLineTotal.equals(returnableNetLineTotal)
+    ) {
+      throw Object.assign(new Error("Returnable line value does not reconcile to its accepted price adjustments."), {
+        code: "ORDER_PRICING_SNAPSHOT_MISMATCH",
+      });
+    }
+  }
   if (lineGross !== null && compareDecimals(lineDiscountTotal, lineGross) > 0) {
     throw Object.assign(new TypeError("Line discounts cannot exceed the original line gross."), {
       code: "INVALID_ORDER_DISCOUNT",
@@ -414,6 +462,11 @@ const snapshotLineV3 = (line) => {
     ...(source ? { pricingSource: source } : {}),
     ...(line.discountSourceId ? { pricingSourceId: String(line.discountSourceId) } : {}),
     ...(normalizedPriceSteps ? { pricingSteps: normalizedPriceSteps } : {}),
+    ...(hasOrderDiscountAllocations ? {
+      orderDiscountAllocations,
+      commercialRoundingAllocation,
+      returnableNetLineTotal,
+    } : {}),
     ...(serializedRate !== undefined ? {
       discountRate: { value: serializedRate, unit: "PERCENT" },
       discountPercentage: serializedRate,
@@ -460,13 +513,7 @@ export const createOrderPricingSnapshotV3 = ({
   const exactAdjustments = accountingDecimal(otherAdjustments, "Other order adjustments");
   const exactPreRound = accountingDecimal(preCommercialRoundingTotal, "Pre-rounding order total");
   const exactFinal = accountingDecimal(finalPayableTotal, "Final order total");
-  const lineTotal = addDecimals(...normalizedLines.map((line) => line.acceptedLineTotal));
-  if (normalizedLines.length && !lineTotal.equals(exactSubtotal)) {
-    throw Object.assign(new Error("Accepted line totals do not reconcile to the order merchandise total."), {
-      code: "ORDER_PRICING_SNAPSHOT_MISMATCH",
-    });
-  }
-
+  const commercialRoundingAdjustment = subtractDecimals(exactFinal, exactPreRound);
   const suppliedDiscounts = orderDiscountComponents.map((component, index) => ({
     source: normalizePricingSource(component.source) || "UNCLASSIFIED_ORDER_DISCOUNT",
     kind: "DISCOUNT",
@@ -488,6 +535,69 @@ export const createOrderPricingSnapshotV3 = ({
     });
   }
   const unclassifiedDiscountRemainder = subtractDecimals(exactDiscount, classifiedDiscountTotal);
+  const lineTotal = addDecimals(...normalizedLines.map((line) => line.acceptedLineTotal));
+  if (normalizedLines.length && !lineTotal.equals(exactSubtotal)) {
+    throw Object.assign(new Error("Accepted line totals do not reconcile to the order merchandise total."), {
+      code: "ORDER_PRICING_SNAPSHOT_MISMATCH",
+    });
+  }
+  const hasOrderLineAllocations = normalizedLines.some((line) => line.orderDiscountAllocations !== undefined);
+  if (hasOrderLineAllocations) {
+    if (normalizedLines.some((line) => line.orderDiscountAllocations === undefined)) {
+      throw Object.assign(new Error("Every order line must include its allocated order-level adjustments."), {
+        code: "ORDER_PRICING_SNAPSHOT_MISMATCH",
+      });
+    }
+    const lineDiscountsBySource = new Map();
+    for (const line of normalizedLines) {
+      for (const allocation of line.orderDiscountAllocations) {
+        lineDiscountsBySource.set(
+          allocation.source,
+          addDecimals(lineDiscountsBySource.get(allocation.source) || "0", allocation.amount),
+        );
+      }
+    }
+    const adjustmentsBySource = new Map();
+    for (const adjustment of suppliedDiscounts) {
+      adjustmentsBySource.set(
+        adjustment.source,
+        addDecimals(adjustmentsBySource.get(adjustment.source) || "0", adjustment.amount),
+      );
+    }
+    if (!unclassifiedDiscountRemainder.isZero()) {
+      adjustmentsBySource.set(
+        "UNCLASSIFIED_ORDER_DISCOUNT",
+        addDecimals(
+          adjustmentsBySource.get("UNCLASSIFIED_ORDER_DISCOUNT") || "0",
+          unclassifiedDiscountRemainder,
+        ),
+      );
+    }
+    const allDiscountSources = new Set([...lineDiscountsBySource.keys(), ...adjustmentsBySource.keys()]);
+    if ([...allDiscountSources].some((source) =>
+      !addDecimals(lineDiscountsBySource.get(source) || "0")
+        .equals(addDecimals(adjustmentsBySource.get(source) || "0"))
+    )) {
+      throw Object.assign(new Error("Per-line order discounts do not reconcile to the order discount components."), {
+        code: "ORDER_PRICING_SNAPSHOT_MISMATCH",
+      });
+    }
+    const lineRoundingAdjustment = addDecimals(...normalizedLines.map((line) => line.commercialRoundingAllocation));
+    if (!lineRoundingAdjustment.equals(commercialRoundingAdjustment)) {
+      throw Object.assign(new Error("Per-line commercial rounding does not reconcile to the order total."), {
+        code: "ORDER_PRICING_SNAPSHOT_MISMATCH",
+      });
+    }
+    const returnableMerchandiseTotal = addDecimals(...normalizedLines.map((line) => line.returnableNetLineTotal));
+    if (!returnableMerchandiseTotal.equals(
+      addDecimals(exactSubtotal, commercialRoundingAdjustment).minus(exactDiscount),
+    )) {
+      throw Object.assign(new Error("Returnable line values do not reconcile to the discounted merchandise total."), {
+        code: "ORDER_PRICING_SNAPSHOT_MISMATCH",
+      });
+    }
+  }
+
   const orderProvenanceComplete = unclassifiedDiscountRemainder.isZero() &&
     suppliedDiscounts.every((component) => component.source !== "UNCLASSIFIED_ORDER_DISCOUNT" &&
       component.provenanceStatus !== "PARTIAL");
@@ -522,7 +632,6 @@ export const createOrderPricingSnapshotV3 = ({
   const lineDiscountTotal = serializeAccountingDecimal(
     addDecimals(...normalizedLines.map((line) => line.lineDiscountTotal)),
   );
-  const commercialRoundingAdjustment = subtractDecimals(exactFinal, exactPreRound);
   const provenanceStatus = normalizedLines.every((line) => line.provenanceStatus === "COMPLETE") &&
     orderProvenanceComplete &&
     exactAdjustments.isZero()
@@ -599,6 +708,11 @@ export const readOrderPricingSnapshot = (value) => {
         "Snapshot commercial rounding adjustment",
       );
       const lineDiscountTotal = accountingDecimal(snapshot.totals.lineDiscountTotal, "Snapshot line discounts");
+      const hasLineOrderAllocations = snapshot.lines.some((line) =>
+        line.orderDiscountAllocations !== undefined ||
+        line.commercialRoundingAllocation !== undefined ||
+        line.returnableNetLineTotal !== undefined
+      );
       const acceptedLinesTotal = addDecimals(...snapshot.lines.map((line) => line.acceptedLineTotal));
       if (subtotal.isNegative() || discounts.isNegative() || deliveryFee.isNegative() ||
         finalPayableTotal.isNegative() ||
@@ -644,6 +758,35 @@ export const readOrderPricingSnapshot = (value) => {
             if (component.rate.unit !== "PERCENT" || rate.isNegative() || rate.greaterThan(100)) return null;
           }
         }
+        if (hasLineOrderAllocations) {
+          if (
+            !Array.isArray(line.orderDiscountAllocations) ||
+            typeof line.commercialRoundingAllocation !== "string" ||
+            typeof line.returnableNetLineTotal !== "string"
+          ) return null;
+          const orderLineDiscounts = line.orderDiscountAllocations.map((allocation) => {
+            if (!allocation || typeof allocation.source !== "string") {
+              throw new TypeError("Snapshot line order discount allocation is invalid.");
+            }
+            const amount = accountingDecimal(allocation.amount, "Snapshot line order discount allocation");
+            if (amount.isNegative()) throw new TypeError("Snapshot line order discount allocation is negative.");
+            return { source: normalizePricingSource(allocation.source), amount };
+          });
+          const orderLineDiscountTotal = addDecimals(...orderLineDiscounts.map(({ amount }) => amount));
+          const roundingAllocation = accountingDecimal(
+            line.commercialRoundingAllocation,
+            "Snapshot line commercial rounding allocation",
+          );
+          const returnableNetLineTotal = accountingDecimal(
+            line.returnableNetLineTotal,
+            "Snapshot returnable line total",
+          );
+          if (
+            returnableNetLineTotal.isNegative() ||
+            !subtractDecimals(addDecimals(acceptedLineTotal, roundingAllocation), orderLineDiscountTotal)
+              .equals(returnableNetLineTotal)
+          ) return null;
+        }
         if (line.pricingSteps?.length) {
           if (line.catalogUnitPrice === null) return null;
           let previousPrice = accountingDecimal(line.catalogUnitPrice, "Snapshot catalog unit price");
@@ -664,6 +807,37 @@ export const readOrderPricingSnapshot = (value) => {
         .filter((adjustment) => adjustment.kind === "DISCOUNT");
       if (orderDiscountComponents.some((adjustment) => accountingDecimal(adjustment.amount).isNegative())) return null;
       if (!addDecimals(...orderDiscountComponents.map((adjustment) => adjustment.amount)).equals(discounts)) return null;
+      if (hasLineOrderAllocations) {
+        const lineDiscountsBySource = new Map();
+        for (const line of snapshot.lines) {
+          for (const allocation of line.orderDiscountAllocations) {
+            const source = normalizePricingSource(allocation.source);
+            lineDiscountsBySource.set(
+              source,
+              addDecimals(lineDiscountsBySource.get(source) || "0", allocation.amount),
+            );
+          }
+        }
+        const adjustmentsBySource = new Map();
+        for (const adjustment of orderDiscountComponents) {
+          const source = normalizePricingSource(adjustment.source);
+          adjustmentsBySource.set(
+            source,
+            addDecimals(adjustmentsBySource.get(source) || "0", adjustment.amount),
+          );
+        }
+        const discountSources = new Set([...lineDiscountsBySource.keys(), ...adjustmentsBySource.keys()]);
+        if ([...discountSources].some((source) =>
+          !addDecimals(lineDiscountsBySource.get(source) || "0")
+            .equals(addDecimals(adjustmentsBySource.get(source) || "0"))
+        )) return null;
+        const lineRoundingAdjustment = addDecimals(...snapshot.lines.map((line) => line.commercialRoundingAllocation));
+        if (!lineRoundingAdjustment.equals(commercialRoundingAdjustment)) return null;
+        const returnableMerchandiseTotal = addDecimals(...snapshot.lines.map((line) => line.returnableNetLineTotal));
+        if (!returnableMerchandiseTotal.equals(
+          addDecimals(subtotal, commercialRoundingAdjustment).minus(discounts),
+        )) return null;
+      }
       const hasPartialProvenance = snapshot.lines.some((line) => line.provenanceStatus === "PARTIAL" ||
         line.discountComponents.some((component) => component.source === "UNCLASSIFIED" ||
           component.provenanceStatus === "PARTIAL") ||

@@ -36,6 +36,7 @@ import {
   getExchangeCustomerSettlementAmount,
 } from "./exchangeCustomerSettlement.js";
 import { ensureTaxDocumentOperation } from "./taxDocumentOperationService.js";
+import { resolveOrderLineFinancialValues } from "./orderLinePricingService.js";
 
 const parseAccountingItems = (items, sourceLabel) => {
   if (items == null || items === "") return [];
@@ -1474,7 +1475,7 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
             address: sellerTaxTreatment.address,
           },
           buyerSnapshot: parseSnapshot(order.address),
-          lineSnapshots: parseItemsForAccounting(order.items),
+          lineSnapshots: parseItemsForAccounting(resolveOrderLineFinancialValues(order)),
           issuedBy: paperBillIssued ? paperBillAssignment.paperBillIssuedBy : null,
           providerStatus: effectiveBillMedium === "PHYSICAL" || effectiveBillMedium === "ELECTRONIC"
             ? "NOT_CONFIGURED"

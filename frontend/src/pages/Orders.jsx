@@ -116,6 +116,27 @@ const getRequestClaimKey = (item) => [
   String(item.size || "").trim().toLowerCase(),
   String(item.color || "").trim().toLowerCase(),
 ].join("|");
+const toCurrencyCents = (value) => {
+  const amount = Number(value);
+  return Number.isFinite(amount) ? Math.round(amount * 100) : 0;
+};
+const allocateLineValueInCents = (lineTotalCents, lineQuantity, offsetQuantity, quantity) => {
+  if (
+    !Number.isInteger(lineQuantity) || lineQuantity <= 0 ||
+    !Number.isInteger(offsetQuantity) || offsetQuantity < 0 ||
+    !Number.isInteger(quantity) || quantity <= 0 ||
+    offsetQuantity + quantity > lineQuantity
+  ) return 0;
+  const baseCentsPerUnit = Math.trunc(lineTotalCents / lineQuantity);
+  const residualCents = lineTotalCents - baseCentsPerUnit * lineQuantity;
+  const cumulativeValue = (units) => baseCentsPerUnit * units + Math.min(units, residualCents);
+  return cumulativeValue(offsetQuantity + quantity) - cumulativeValue(offsetQuantity);
+};
+const getAcceptedLineNetCents = (item) => toCurrencyCents(
+  item.returnableNetLineTotal ??
+  item.lineTotal ??
+  (Number(item.purchasedUnitPrice ?? item.price ?? 0) * Number(item.quantity || 0)),
+);
 const getReturnExchangeDeadline = (order, item) => {
   const deliveredAt = order.delivery?.deliveredAt ||
     order.distributorDelivery?.deliveredAt ||
@@ -177,6 +198,7 @@ const getAvailableOrderItems = (order, returnRequests, exchangeRequests) => {
     return {
       ...item,
       availableQuantity,
+      claimedQuantity: claims.get(key) || 0,
       returnExchangeExpiresAt,
       ...(configuredWindowDays === undefined || configuredWindowDays === null
         ? {}
@@ -868,11 +890,32 @@ const Orders = () => {
       .map((item, index) => ({
         item,
         lineKey: getOrderLineKey(item, index),
+        claimKey: getRequestClaimKey(item),
         quantity: Number(exchangeQuantities[getOrderLineKey(item, index)] || 0),
       }))
       .filter(({ quantity }) => quantity > 0);
-    const original = selectedItems.reduce((total, { item, quantity }) =>
-      total + Number(item.purchasedUnitPrice ?? item.price ?? 0) * quantity, 0);
+    const selectedByClaimKey = new Map();
+    for (const selected of selectedItems) {
+      const current = selectedByClaimKey.get(selected.claimKey) || {
+        quantity: 0,
+        claimedQuantity: Number(selected.item.claimedQuantity || 0),
+      };
+      current.quantity += selected.quantity;
+      selectedByClaimKey.set(selected.claimKey, current);
+    }
+    const originalCents = [...selectedByClaimKey.entries()].reduce((total, [claimKey, selection]) => {
+      const matchingOrderItems = (exchangeOrderTarget.items || [])
+        .filter((item) => getRequestClaimKey(item) === claimKey);
+      const lineTotalCents = matchingOrderItems.reduce((sum, item) => sum + getAcceptedLineNetCents(item), 0);
+      const lineQuantity = matchingOrderItems.reduce((sum, item) => sum + Number(item.quantity || 0), 0);
+      return total + allocateLineValueInCents(
+        lineTotalCents,
+        lineQuantity,
+        selection.claimedQuantity,
+        selection.quantity,
+      );
+    }, 0);
+    const original = originalCents / 100;
     if (exchangeMode !== "DIFFERENT_PRODUCT") {
       return { original, replacement: original, complete: selectedItems.length > 0 };
     }
