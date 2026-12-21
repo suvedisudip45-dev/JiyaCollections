@@ -2,6 +2,7 @@ import { prisma } from "../config/db.js";
 import {
   assertMarketingCardNotRejected,
   expireCampaignCards,
+  getActivePartnerCardRejection,
   isMarketingCardRejected,
 } from "./marketingCardService.js";
 import { postMarketingCpaRedemptionAccounting } from "./accountingPostingEngine.js";
@@ -260,7 +261,7 @@ export const getPartnerCards = async ({ partnerId, campaignId, status, page = 1,
   const [cards, total] = await Promise.all([
     prisma.marketingCard.findMany({
       where,
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       skip,
       take: Number(limit),
       include: {
@@ -296,7 +297,7 @@ export const getPartnerCardDetail = async ({ partnerId, cardId }) => {
       assignedManufacturer: { select: { id: true, name: true, city: true } },
       customerLinks: { select: { id: true, status: true, linkedAt: true, activatedAt: true } },
       benefitRedemptions: { select: { id: true, benefitId: true, status: true, redeemedAt: true, suspendedFromStatus: true, suspendedAt: true } },
-      events: { orderBy: { createdAt: "asc" } },
+      events: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
     },
   });
   if (!card) {
@@ -392,8 +393,9 @@ export const validatePartnerQr = async ({ partnerId, cardCode }) => {
       },
       benefitRedemptions: true,
       events: {
-        where: { eventType: "CARD_REJECTED_BY_PARTNER" },
-        select: { eventType: true },
+        where: { eventType: { in: ["CARD_REJECTED_BY_PARTNER", "CARD_REJECTION_REVERSED"] } },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { id: true, eventType: true, createdAt: true, referenceId: true },
       },
     },
   });
@@ -410,7 +412,7 @@ export const validatePartnerQr = async ({ partnerId, cardCode }) => {
   const isRedeemed = redemptions.some((r) => (
     r.status === "REDEEMED" || (r.status === "SUSPENDED" && r.suspendedFromStatus === "REDEEMED")
   ));
-  const isRejected = redemptions.some((r) => r.status === "REJECTED") || isMarketingCardRejected(card);
+  const isRejected = isMarketingCardRejected(card);
   const hasBenefit = Boolean(card.hasBenefit && card.benefit);
 
   // Extract customer info from customer profile or order shipping address
@@ -548,8 +550,9 @@ export const redeemPartnerBenefit = async (
         partner: true,
         customerLinks: { where: { status: { not: "CANCELLED" } } },
         events: {
-          where: { eventType: "CARD_REJECTED_BY_PARTNER" },
-          select: { eventType: true },
+          where: { eventType: { in: ["CARD_REJECTED_BY_PARTNER", "CARD_REJECTION_REVERSED"] } },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          select: { id: true, eventType: true, createdAt: true, referenceId: true },
         },
       },
     });
@@ -647,8 +650,9 @@ export const rejectPartnerCard = async (
       where: { cardCode: String(cardCode).trim().toUpperCase(), partnerId },
       include: {
         events: {
-          where: { eventType: "CARD_REJECTED_BY_PARTNER" },
-          select: { id: true },
+          where: { eventType: { in: ["CARD_REJECTED_BY_PARTNER", "CARD_REJECTION_REVERSED"] } },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          select: { id: true, eventType: true, createdAt: true, referenceId: true },
         },
       },
     });
@@ -658,7 +662,7 @@ export const rejectPartnerCard = async (
       throw error;
     }
 
-    if (!card.events.length) {
+    if (!getActivePartnerCardRejection(card).length) {
       await tx.marketingCardEvent.create({
         data: {
           cardId: card.id,
@@ -677,7 +681,75 @@ export const rejectPartnerCard = async (
       reason: reason || "Suspicious card flagged",
     };
   };
-  return typeof client.$transaction === "function" ? client.$transaction(reject) : reject(client);
+  return typeof client.$transaction === "function"
+    ? client.$transaction(reject, { isolationLevel: "Serializable" })
+    : reject(client);
+};
+
+export const resolvePartnerCardRejection = async (
+  { cardId, actorId, reason },
+  { client = prisma } = {},
+) => {
+  const resolutionReason = String(reason || "").trim();
+  if (!cardId || !resolutionReason || resolutionReason.length > 500) {
+    throw Object.assign(new Error("A card ID and an Admin resolution note of 1–500 characters are required."), {
+      code: "INVALID_INPUT",
+      statusCode: 400,
+    });
+  }
+
+  return client.$transaction(async (tx) => {
+    const card = await tx.marketingCard.findUnique({
+      where: { id: String(cardId) },
+      include: {
+        events: {
+          where: { eventType: { in: ["CARD_REJECTED_BY_PARTNER", "CARD_REJECTION_REVERSED"] } },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          select: { id: true, eventType: true, createdAt: true, referenceId: true },
+        },
+        benefitRedemptions: {
+          where: { status: "REJECTED" },
+          select: { status: true },
+        },
+      },
+    });
+    if (!card) {
+      throw Object.assign(new Error("Marketing card not found."), {
+        code: "MARKETING_CARD_NOT_FOUND",
+        statusCode: 404,
+      });
+    }
+    const activeRejection = getActivePartnerCardRejection(card)[0] || null;
+    if (!isMarketingCardRejected(card)) {
+      throw Object.assign(new Error("This card has no active partner rejection to resolve."), {
+        code: "MARKETING_CARD_REJECTION_NOT_ACTIVE",
+        statusCode: 409,
+      });
+    }
+
+    await tx.marketingBenefitRedemption.deleteMany({
+      where: { cardId: card.id, status: "REJECTED" },
+    });
+    const event = await tx.marketingCardEvent.create({
+      data: {
+        cardId: card.id,
+        eventType: "CARD_REJECTION_REVERSED",
+        actorRole: "ADMIN",
+        actorId,
+        fromStatus: "REJECTED",
+        toStatus: "ACTIVE",
+        referenceId: activeRejection?.id || null,
+        metadata: { reason: resolutionReason },
+      },
+    });
+    return {
+      cardId: card.id,
+      cardCode: card.cardCode,
+      status: "ACTIVE",
+      resolvedAt: event.createdAt,
+      reason: resolutionReason,
+    };
+  }, { isolationLevel: "Serializable" });
 };
 
 export const updatePartnerProfile = async ({ partnerId, name, contactPhone, website, address }) =>

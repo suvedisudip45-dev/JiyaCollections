@@ -54,11 +54,28 @@ export const assertCampaignAcceptingCardDistribution = (campaign, now = new Date
   }
 };
 
-export const isMarketingCardRejected = (card) =>
-  Boolean(
-    card?.events?.some((event) => event.eventType === "CARD_REJECTED_BY_PARTNER") ||
-    card?.benefitRedemptions?.some((redemption) => redemption.status === "REJECTED")
+export const getActivePartnerCardRejection = (card) => {
+  const rejectionEvents = (card?.events || [])
+    .filter((event) => ["CARD_REJECTED_BY_PARTNER", "CARD_REJECTION_REVERSED"].includes(event.eventType));
+  const reversedEventIds = new Set(
+    rejectionEvents
+      .filter((event) => event.eventType === "CARD_REJECTION_REVERSED" && event.referenceId)
+      .map((event) => event.referenceId),
   );
+  return rejectionEvents
+    .filter((event) => event.eventType === "CARD_REJECTED_BY_PARTNER" && (!event.id || !reversedEventIds.has(event.id)))
+    .sort((left, right) => (
+      new Date(right.createdAt || 0).getTime() - new Date(left.createdAt || 0).getTime() ||
+      String(right.id || "").localeCompare(String(left.id || ""))
+    ));
+};
+
+export const isMarketingCardRejected = (card) => {
+  const rejectionEvents = (card?.events || [])
+    .filter((event) => ["CARD_REJECTED_BY_PARTNER", "CARD_REJECTION_REVERSED"].includes(event.eventType));
+  if (rejectionEvents.length) return getActivePartnerCardRejection(card).length > 0;
+  return Boolean(card?.benefitRedemptions?.some((redemption) => redemption.status === "REJECTED"));
+};
 
 export const assertMarketingCardNotRejected = (card) => {
   if (isMarketingCardRejected(card)) {
@@ -154,8 +171,18 @@ const normalizeCode = (value, fallback = "AAMA") => {
 
 const geographyCode = (campaign) => get4CharCodeForCampaign(campaign);
 
-const secureToken = () => crypto.randomBytes(32).toString("hex");
 const hashToken = (token) => crypto.createHash("sha256").update(token).digest("hex");
+export const marketingCardQrTokenForCard = (cardId, secret = process.env.JWT_REFRESH_SECRET) => {
+  const key = String(secret || "");
+  if (key.length < 32) {
+    throw new Error("JWT_REFRESH_SECRET must contain at least 32 characters to generate marketing card QR tokens.");
+  }
+  const normalizedCardId = String(cardId || "").trim();
+  if (!normalizedCardId) throw new Error("A card ID is required to generate a marketing card QR token.");
+  return crypto.createHmac("sha256", key)
+    .update(`marketing-card-qr:v1:${normalizedCardId}`)
+    .digest("hex");
+};
 const randomBatchSuffix = () => crypto.randomBytes(4).toString("hex").toUpperCase();
 const normalizeLocation = (value) => String(value || "").trim().toLowerCase().replace(/\s+/g, " ");
 const parseJsonObject = (value) => {
@@ -677,13 +704,15 @@ export const generateBatch = async ({ campaignId, quantity, actorId }) => {
 
     const cards = [];
     for (let index = 1; index <= count; index += 1) {
-      const token = secureToken();
       const serial = String(campaign.generatedQuantity + index).padStart(5, "0");
       const cardCode = `AAMA-${geographyCode(campaign)}-${normalizeCode(partnerCode).slice(0, 3)}-${batchSegment}B${serial}`;
       const assignedBenefitId = benefitAssignments[index - 1] || null;
+      const cardId = crypto.randomUUID();
+      const token = marketingCardQrTokenForCard(cardId);
 
       const card = await tx.marketingCard.create({
         data: {
+          id: cardId,
           cardCode,
           qrTokenHash: hashToken(token),
           partnerId: campaign.marketingPartnerId,
@@ -703,30 +732,12 @@ export const generateBatch = async ({ campaignId, quantity, actorId }) => {
   return created;
 };
 
-export const assertMarketingCardQrReissuable = (card) => {
-  if (!card || card.physicalStatus === "CANCELLED") {
-    const error = new Error("Cancelled cards cannot have their QR token reissued.");
-    error.code = "MARKETING_CARD_NOT_ELIGIBLE";
-    throw error;
-  }
-  if (
-    ["RESERVED", "ATTACHED"].includes(card.physicalStatus) ||
-    card.exchangeLockRequestId ||
-    card.orderLink ||
-    card.customerLinks?.length
-  ) {
-    const error = new Error("This card has been scanned, reserved, or attached to an order and its QR token cannot be reissued.");
-    error.code = "MARKETING_CARD_NOT_ELIGIBLE";
-    throw error;
-  }
-};
-
-export const regenerateMarketingCardQrTokens = async ({ cardIds, actorId }) => {
+const validateQrTokenCardIds = (cardIds) => {
   if (!Array.isArray(cardIds) || cardIds.length === 0) {
     throw new Error("At least one card ID is required.");
   }
   if (cardIds.length > 500) {
-    throw new Error("Cannot reissue QR tokens for more than 500 cards at once.");
+    throw new Error("Cannot prepare QR codes for more than 500 cards at once.");
   }
   if (cardIds.some((cardId) => typeof cardId !== "string" || !cardId.trim())) {
     throw new Error("Every card ID must be a non-empty string.");
@@ -735,7 +746,50 @@ export const regenerateMarketingCardQrTokens = async ({ cardIds, actorId }) => {
   if (uniqueCardIds.length !== cardIds.length) {
     throw new Error("Duplicate card IDs are not allowed.");
   }
+  return uniqueCardIds;
+};
 
+export const getMarketingCardQrTokensForPrint = async ({ cardIds, actorId }) => {
+  const uniqueCardIds = validateQrTokenCardIds(cardIds);
+  return prisma.$transaction(async (tx) => {
+    const cards = await tx.marketingCard.findMany({
+      where: { id: { in: uniqueCardIds } },
+      select: { id: true, cardCode: true, qrTokenHash: true },
+    });
+    if (cards.length !== uniqueCardIds.length) {
+      throw new Error("One or more selected cards could not be found.");
+    }
+
+    const printableCards = [];
+    const legacyCardIds = [];
+    for (const card of cards) {
+      const qrToken = marketingCardQrTokenForCard(card.id);
+      if (card.qrTokenHash !== hashToken(qrToken)) {
+        legacyCardIds.push(card.id);
+        printableCards.push({ id: card.id, cardCode: card.cardCode, qrToken: null });
+        continue;
+      }
+
+      await addEvent(tx, {
+        cardId: card.id,
+        eventType: "CARD_QR_TOKEN_PRINTED",
+        actorId,
+        actorRole: "ADMIN",
+        metadata: { reason: "ADMIN_PRINT" },
+      });
+      printableCards.push({ id: card.id, cardCode: card.cardCode, qrToken });
+    }
+
+    return { cards: printableCards, legacyCardIds };
+  }, { isolationLevel: "Serializable" });
+};
+
+export const replaceLegacyMarketingCardQrTokens = async ({
+  cardIds,
+  actorId,
+  confirmLegacyReplacement = false,
+}) => {
+  const uniqueCardIds = validateQrTokenCardIds(cardIds);
   return prisma.$transaction(async (tx) => {
     const cards = await tx.marketingCard.findMany({
       where: { id: { in: uniqueCardIds } },
@@ -755,8 +809,35 @@ export const regenerateMarketingCardQrTokens = async ({ cardIds, actorId }) => {
 
     const printableCards = [];
     for (const card of cards) {
-      assertMarketingCardQrReissuable(card);
-      const qrToken = secureToken();
+      const qrToken = marketingCardQrTokenForCard(card.id);
+      if (card.qrTokenHash === hashToken(qrToken)) {
+        printableCards.push({ id: card.id, cardCode: card.cardCode, qrToken });
+        continue;
+      }
+      if (confirmLegacyReplacement !== true) {
+        throw Object.assign(new Error(
+          "Explicit confirmation is required to replace this legacy QR token. Its previous print will stop working.",
+        ), {
+          code: "MARKETING_CARD_QR_REPLACEMENT_CONFIRMATION_REQUIRED",
+          statusCode: 409,
+        });
+      }
+      if (
+        !card ||
+        card.physicalStatus === "CANCELLED" ||
+        ["RESERVED", "ATTACHED"].includes(card.physicalStatus) ||
+        card.exchangeLockRequestId ||
+        card.orderLink ||
+        card.customerLinks?.length
+      ) {
+        throw Object.assign(new Error(
+          `Card ${card.cardCode} is already in use and its legacy QR cannot be replaced.`,
+        ), {
+          code: "MARKETING_CARD_NOT_ELIGIBLE",
+          statusCode: 409,
+        });
+      }
+
       const updated = await tx.marketingCard.updateMany({
         where: {
           id: card.id,
@@ -769,19 +850,22 @@ export const regenerateMarketingCardQrTokens = async ({ cardIds, actorId }) => {
         data: { qrTokenHash: hashToken(qrToken) },
       });
       if (updated.count !== 1) {
-        const error = new Error("Card state changed while preparing QR codes. Refresh the card list and try again.");
-        error.code = "MARKETING_CARD_NOT_ELIGIBLE";
-        throw error;
+        throw Object.assign(new Error(
+          `Card ${card.cardCode} changed while replacing its legacy QR. Refresh and try again.`,
+        ), {
+          code: "MARKETING_CARD_NOT_ELIGIBLE",
+          statusCode: 409,
+        });
       }
 
       await addEvent(tx, {
         cardId: card.id,
-        eventType: "CARD_QR_TOKEN_REISSUED",
+        eventType: "CARD_QR_TOKEN_REPLACED",
         actorId,
         actorRole: "ADMIN",
         fromStatus: card.physicalStatus,
         toStatus: card.physicalStatus,
-        metadata: { reason: "ADMIN_PRINT_REISSUE" },
+        metadata: { reason: "ADMIN_CONFIRMED_LEGACY_QR_REPLACEMENT" },
       });
       printableCards.push({ id: card.id, cardCode: card.cardCode, qrToken });
     }
@@ -814,11 +898,37 @@ export const listAdminCards = async ({ partnerId, campaignId, manufacturerId, di
         batch: true,
         assignedManufacturer: { select: { id: true, name: true, city: true } },
         assignedDistributor: { select: { id: true, name: true, city: true } },
+        events: {
+          where: { eventType: { in: ["CARD_REJECTED_BY_PARTNER", "CARD_REJECTION_REVERSED"] } },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          select: { id: true, eventType: true, createdAt: true, referenceId: true, metadata: true },
+        },
+        benefitRedemptions: {
+          where: { status: "REJECTED" },
+          select: { status: true },
+        },
       },
     }),
     prisma.marketingCard.count({ where }),
   ]);
-  return { cards, total, page: Number(page), pageSize: take, totalPages: Math.ceil(total / take) };
+  return {
+    cards: cards.map((card) => {
+      const partnerRejected = isMarketingCardRejected(card);
+      const latestRejection = getActivePartnerCardRejection(card)[0] || null;
+      return {
+        ...card,
+        partnerRejected,
+        partnerRejectionReason: partnerRejected
+          ? latestRejection?.metadata?.reason || "Legacy partner rejection"
+          : null,
+        partnerRejectedAt: partnerRejected ? latestRejection?.createdAt || null : null,
+      };
+    }),
+    total,
+    page: Number(page),
+    pageSize: take,
+    totalPages: Math.ceil(total / take),
+  };
 };
 
 export const getAdminCardStats = async () => {

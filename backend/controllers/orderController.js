@@ -30,6 +30,7 @@ import {
 import { resolveLocationProductPrices } from "../services/locationPricingService.js";
 import { getAddressProvince } from "../services/deliveryLocationService.js";
 import { campaignMatchesOrder } from "../services/marketingCardService.js";
+import { redeemClaimedMarketingReward } from "../services/marketingCardCustomerService.js";
 import { calculateMarketingCardDiscount } from "../services/marketingCardReward.js";
 import { getRewardProductTierItems, normalizeRewardProductTier } from "../utils/rewardProductTier.js";
 import { invalidateCustomerCartCache } from "../services/storefrontRedisCache.js";
@@ -1084,16 +1085,11 @@ const placeOrder = async (req, res) => {
     }
     const packageOrders = await prisma.$transaction(async (tx) => {
       if (selectedRedemptionId) {
-        const redeemed = await tx.marketingBenefitRedemption.updateMany({
-          where: { id: selectedRedemptionId, customerId: userId, status: "CLAIMED" },
-          data: { status: "REDEEMED", redeemedAt: new Date() },
+        await redeemClaimedMarketingReward({
+          client: tx,
+          redemptionId: selectedRedemptionId,
+          customerId: userId,
         });
-        if (redeemed.count !== 1) {
-          const error = new Error("This card reward has already been applied to another order.");
-          error.code = "MARKETING_CARD_REWARD_REDEEMED";
-          error.status = 409;
-          throw error;
-        }
       }
       const createdOrders = [];
       for (const [index, shipment] of packages.entries()) {

@@ -4,10 +4,11 @@ import { prisma } from "../config/db.js";
 import {
   campaignMatchesOrder,
   cardTokenHash,
-  assertMarketingCardQrReissuable,
+  getMarketingCardQrTokensForPrint,
   isCardOrderAssignmentOwner,
+  marketingCardQrTokenForCard,
   normalizeMaxScansPerCustomer,
-  regenerateMarketingCardQrTokens,
+  replaceLegacyMarketingCardQrTokens,
 } from "../services/marketingCardService.js";
 import {
   assertCardOrderEligibility,
@@ -53,48 +54,32 @@ test("card token hashing is deterministic and one-way shaped", () => {
   assert.notEqual(hash, token);
 });
 
-test("QR token reissue is limited to unused, unreserved cards", () => {
-  assert.doesNotThrow(() => assertMarketingCardQrReissuable({
-    physicalStatus: "GENERATED",
-    customerLinks: [],
-    orderLink: null,
-    exchangeLockRequestId: null,
-  }));
-  for (const card of [
-    { physicalStatus: "CANCELLED" },
-    { physicalStatus: "RESERVED" },
-    { physicalStatus: "ATTACHED" },
-    { physicalStatus: "GENERATED", customerLinks: [{ id: "link-1" }] },
-    { physicalStatus: "GENERATED", orderLink: { id: "order-link-1" } },
-    { physicalStatus: "GENERATED", exchangeLockRequestId: "exchange-1" },
-  ]) {
-    assert.throws(() => assertMarketingCardQrReissuable(card), {
-      code: "MARKETING_CARD_NOT_ELIGIBLE",
-    });
-  }
+test("marketing card QR tokens are deterministic per card", () => {
+  const first = marketingCardQrTokenForCard("card-1", "a".repeat(32));
+  const second = marketingCardQrTokenForCard("card-1", "a".repeat(32));
+  const otherCard = marketingCardQrTokenForCard("card-2", "a".repeat(32));
+
+  assert.equal(first, second);
+  assert.match(first, /^[a-f0-9]{64}$/);
+  assert.notEqual(first, otherCard);
+  assert.notEqual(first, marketingCardQrTokenForCard("card-1", "b".repeat(32)));
 });
 
-test("QR token reissue stores only the token hash and returns the raw token for printing", async () => {
+test("QR reprinting returns the original token without changing its hash", async () => {
   const originalTransaction = prisma.$transaction;
+  const originalRefreshSecret = process.env.JWT_REFRESH_SECRET;
+  const secret = "static-qr-test-secret-with-at-least-32-characters";
+  process.env.JWT_REFRESH_SECRET = secret;
+  const token = marketingCardQrTokenForCard("card-1", secret);
   const card = {
     id: "card-1",
     cardCode: "AAMA-TEST-1",
-    qrTokenHash: cardTokenHash("old-token"),
-    physicalStatus: "GENERATED",
-    exchangeLockRequestId: null,
-    customerLinks: [],
-    orderLink: null,
+    qrTokenHash: cardTokenHash(token),
   };
   const events = [];
   const tx = {
     marketingCard: {
       findMany: async () => [card],
-      updateMany: async ({ where, data }) => {
-        assert.deepEqual(where.customerLinks, { none: {} });
-        assert.equal(where.orderLink, null);
-        card.qrTokenHash = data.qrTokenHash;
-        return { count: 1 };
-      },
     },
     marketingCardEvent: {
       create: async ({ data }) => { events.push(data); },
@@ -106,18 +91,110 @@ test("QR token reissue stores only the token hash and returns the raw token for 
     return operation(tx);
   };
   try {
-    const result = await regenerateMarketingCardQrTokens({
+    const firstPrint = await getMarketingCardQrTokensForPrint({
       cardIds: [card.id],
       actorId: "admin-1",
     });
-    const rawToken = result.cards[0].qrToken;
-    assert.match(rawToken, /^[a-f0-9]{64}$/);
-    assert.equal(card.qrTokenHash, cardTokenHash(rawToken));
-    assert.equal(events[0].eventType, "CARD_QR_TOKEN_REISSUED");
+    const secondPrint = await getMarketingCardQrTokensForPrint({
+      cardIds: [card.id],
+      actorId: "admin-1",
+    });
+
+    assert.equal(firstPrint.cards[0].qrToken, token);
+    assert.equal(secondPrint.cards[0].qrToken, token);
+    assert.equal(card.qrTokenHash, cardTokenHash(token));
+    assert.equal(events.length, 2);
+    assert.equal(events[0].eventType, "CARD_QR_TOKEN_PRINTED");
     assert.equal(events[0].actorId, "admin-1");
-    assert.equal("qrToken" in events[0].metadata, false);
+    assert.equal(JSON.stringify(events).includes(token), false);
   } finally {
     prisma.$transaction = originalTransaction;
+    if (originalRefreshSecret === undefined) delete process.env.JWT_REFRESH_SECRET;
+    else process.env.JWT_REFRESH_SECRET = originalRefreshSecret;
+  }
+});
+
+test("legacy random QR tokens are identified without changing the stored hash", async () => {
+  const originalTransaction = prisma.$transaction;
+  const originalRefreshSecret = process.env.JWT_REFRESH_SECRET;
+  process.env.JWT_REFRESH_SECRET = "static-qr-test-secret-with-at-least-32-characters";
+  const card = {
+    id: "legacy-card",
+    cardCode: "AAMA-LEGACY-1",
+    qrTokenHash: cardTokenHash("unrecoverable-original-token"),
+  };
+  let eventCreated = false;
+  prisma.$transaction = async (operation) => operation({
+    marketingCard: { findMany: async () => [card] },
+    marketingCardEvent: { create: async () => { eventCreated = true; } },
+  });
+  try {
+    const result = await getMarketingCardQrTokensForPrint({ cardIds: [card.id], actorId: "admin-1" });
+    assert.deepEqual(result.legacyCardIds, [card.id]);
+    assert.equal(result.cards[0].qrToken, null);
+    assert.equal(card.qrTokenHash, cardTokenHash("unrecoverable-original-token"));
+    assert.equal(eventCreated, false);
+  } finally {
+    prisma.$transaction = originalTransaction;
+    if (originalRefreshSecret === undefined) delete process.env.JWT_REFRESH_SECRET;
+    else process.env.JWT_REFRESH_SECRET = originalRefreshSecret;
+  }
+});
+
+test("an explicitly replaced legacy QR remains the same on subsequent reprints", async () => {
+  const originalTransaction = prisma.$transaction;
+  const originalRefreshSecret = process.env.JWT_REFRESH_SECRET;
+  const secret = "static-qr-test-secret-with-at-least-32-characters";
+  process.env.JWT_REFRESH_SECRET = secret;
+  const card = {
+    id: "legacy-card",
+    cardCode: "AAMA-LEGACY-1",
+    qrTokenHash: cardTokenHash("unrecoverable-original-token"),
+    physicalStatus: "GENERATED",
+    exchangeLockRequestId: null,
+    customerLinks: [],
+    orderLink: null,
+  };
+  const events = [];
+  const tx = {
+    marketingCard: {
+      findMany: async () => [card],
+      updateMany: async ({ where, data }) => {
+        assert.equal(where.qrTokenHash, cardTokenHash("unrecoverable-original-token"));
+        card.qrTokenHash = data.qrTokenHash;
+        return { count: 1 };
+      },
+    },
+    marketingCardEvent: {
+      create: async ({ data }) => { events.push(data); },
+    },
+  };
+  prisma.$transaction = async (operation) => operation(tx);
+  try {
+    await assert.rejects(
+      replaceLegacyMarketingCardQrTokens({ cardIds: [card.id], actorId: "admin-1" }),
+      (error) => error.code === "MARKETING_CARD_QR_REPLACEMENT_CONFIRMATION_REQUIRED",
+    );
+    assert.equal(card.qrTokenHash, cardTokenHash("unrecoverable-original-token"));
+    const replacement = await replaceLegacyMarketingCardQrTokens({
+      cardIds: [card.id],
+      actorId: "admin-1",
+      confirmLegacyReplacement: true,
+    });
+    const reprint = await getMarketingCardQrTokensForPrint({
+      cardIds: [card.id],
+      actorId: "admin-1",
+    });
+    assert.equal(replacement.cards[0].qrToken, marketingCardQrTokenForCard(card.id, secret));
+    assert.equal(reprint.cards[0].qrToken, replacement.cards[0].qrToken);
+    assert.equal(card.qrTokenHash, cardTokenHash(replacement.cards[0].qrToken));
+    assert.equal(events[0].eventType, "CARD_QR_TOKEN_REPLACED");
+    assert.equal(events[1].eventType, "CARD_QR_TOKEN_PRINTED");
+    assert.equal(JSON.stringify(events).includes(replacement.cards[0].qrToken), false);
+  } finally {
+    prisma.$transaction = originalTransaction;
+    if (originalRefreshSecret === undefined) delete process.env.JWT_REFRESH_SECRET;
+    else process.env.JWT_REFRESH_SECRET = originalRefreshSecret;
   }
 });
 
