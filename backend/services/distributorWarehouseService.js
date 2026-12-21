@@ -195,7 +195,14 @@ export const resolveDistributorBarcode = async ({ tx, distributorId, code }) => 
   const skuInclude = {
     product: { select: { id: true, name: true, image: true, price: true } },
     balances: {
-      where: { location: { kind: "DISTRIBUTOR", distributorId, isActive: true } },
+      where: {
+        location: {
+          kind: "DISTRIBUTOR",
+          inventoryOwner: "PLATFORM",
+          distributorId,
+          isActive: true,
+        },
+      },
       select: { quantityOnHand: true, reservedQuantity: true },
     },
   };
@@ -222,8 +229,10 @@ export const resolveDistributorBarcode = async ({ tx, distributorId, code }) => 
     sku = matches[0] || null;
   }
   if (!sku) throw fail("Barcode or QR code does not match an active SKU.", "BARCODE_NOT_FOUND", 404);
-  const balance = sku.balances[0];
-  const quantity = balance ? Math.max(0, Number(balance.quantityOnHand) - Number(balance.reservedQuantity)) : 0;
+  const quantity = sku.balances.reduce(
+    (total, balance) => total + Math.max(0, Number(balance.quantityOnHand) - Number(balance.reservedQuantity)),
+    0,
+  );
   return {
     inventorySkuId: sku.id,
     skuCode: sku.skuCode,

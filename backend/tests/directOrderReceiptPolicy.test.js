@@ -10,6 +10,7 @@ import {
 } from "../controllers/distributorDirectOrderController.js";
 import { adminCreateOrder } from "../controllers/orderController.js";
 import { prisma } from "../config/db.js";
+import { logger } from "../utils/logger.js";
 
 const invoke = async (handler, req) => {
   const result = { statusCode: 200, body: null };
@@ -108,6 +109,91 @@ test("distributor direct-order delivery requires bill choice before changing ord
     assert.equal(orderUpdated, false);
   } finally {
     prisma.$transaction = originalTransaction;
+  }
+});
+
+test("hub-sale failures log phase and bounded order context", async () => {
+  const originalFindMany = prisma.product.findMany;
+  const originalLoggerError = logger.error;
+  let logEntry = null;
+  prisma.product.findMany = async () => {
+    throw new Error("simulated hub product lookup failure");
+  };
+  logger.error = (message, metadata) => {
+    logEntry = { message, metadata };
+  };
+
+  try {
+    const result = await invoke(createDistributorDirectOrder, {
+      distributorId: "distributor-1",
+      auth: { accountId: "account-1" },
+      body: {
+        directOrderType: "HUB_VISIT",
+        customerName: "Walk-in",
+        customerPhone: "9800000000",
+        billMedium: "NONE",
+        items: [{ productId: "product-1", size: "L", color: "White", quantity: 1 }],
+      },
+    });
+
+    assert.equal(result.statusCode, 500);
+    assert.equal(logEntry.message, "createDistributorDirectOrder failed");
+    assert.equal(logEntry.metadata.phase, "load_products");
+    assert.equal(logEntry.metadata.distributorId, "distributor-1");
+    assert.equal(logEntry.metadata.directOrderType, "HUB_VISIT");
+    assert.equal(logEntry.metadata.exceptionMessage, "simulated hub product lookup failure");
+  } finally {
+    prisma.product.findMany = originalFindMany;
+    logger.error = originalLoggerError;
+  }
+});
+
+test("phone-order delivery failures log phase, order context, and exception detail", async () => {
+  const originalTransaction = prisma.$transaction;
+  const originalLoggerError = logger.error;
+  let logEntry = null;
+  prisma.$transaction = async (callback) => callback({
+    order: {
+      findFirst: async () => ({
+        id: "order-phone-1",
+        status: "Dispatched",
+        directOrderType: "PHONE_ORDER",
+      }),
+      update: async () => {
+        throw new Error("simulated phone delivery update failure");
+      },
+    },
+    orderAssignment: {
+      findFirst: async () => ({
+        id: "assignment-phone-1",
+        paperBillStatus: "NO_PHYSICAL_COPY",
+      }),
+    },
+  });
+  logger.error = (message, metadata) => {
+    logEntry = { message, metadata };
+  };
+
+  try {
+    const result = await invoke(updateDistributorDirectOrderStatus, {
+      distributorId: "distributor-1",
+      body: {
+        orderId: "order-phone-1",
+        status: "Delivered",
+        billMedium: "NONE",
+      },
+    });
+
+    assert.equal(result.statusCode, 500);
+    assert.equal(logEntry.message, "updateDistributorDirectOrderStatus failed");
+    assert.equal(logEntry.metadata.phase, "update_order");
+    assert.equal(logEntry.metadata.orderId, "order-phone-1");
+    assert.equal(logEntry.metadata.directOrderType, "PHONE_ORDER");
+    assert.equal(logEntry.metadata.requestedStatus, "Delivered");
+    assert.equal(logEntry.metadata.exceptionMessage, "simulated phone delivery update failure");
+  } finally {
+    prisma.$transaction = originalTransaction;
+    logger.error = originalLoggerError;
   }
 });
 

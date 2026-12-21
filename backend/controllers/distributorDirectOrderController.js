@@ -89,31 +89,45 @@ const parseJSON = (value, fallback = {}) => {
   }
 };
 
-const errorResponse = (req, res, error, action, phase = null) => {
-  console.error(`${action} error:`, error);
-  const phaseErrorDetails = action === "createDistributorDirectOrder" &&
-    ["post_accounting", "accrue_counter_sale_earning"].includes(phase)
-    ? {
-        exceptionClass: error instanceof Error ? error.constructor.name : typeof error,
-        exceptionMessage: String(error instanceof Error ? error.message : error).slice(0, 500),
-        exceptionStack: error instanceof Error && typeof error.stack === "string"
-          ? error.stack.split("\n").slice(0, 8).join("\n").slice(0, 2000)
-          : null,
-      }
-    : {};
+const errorResponse = (req, res, error, action, phase = null, context = {}) => {
+  const exception = error instanceof Error ? error : new Error(String(error));
+  const allowedOrderTypes = new Set(["HUB_VISIT", "PHONE_ORDER"]);
+  const allowedBillMedia = new Set(["PHYSICAL", "ELECTRONIC", "NONE"]);
+  const requestedOrderType = String(context.directOrderType || req.body?.directOrderType || "").trim().toUpperCase();
+  const requestedBillMedium = String(req.body?.billMedium || "").trim().toUpperCase();
+  const requestedStatus = String(req.body?.status || "").trim().toLowerCase();
+  const statusByInput = new Map([
+    ["order placed", "Order Placed"],
+    ["dispatched", "Dispatched"],
+    ["on the way", "On the Way"],
+    ["delivered", "Delivered"],
+    ["cancelled", "Cancelled"],
+  ]);
+  const requestedOrderId = String(context.orderId || req.body?.orderId || "").trim();
   logger.error(`${action} failed`, {
     correlationId: req.correlationId || null,
-    prismaCode: error.code || null,
-    prismaModel: error.meta?.modelName || null,
-    databaseConstraint: error.meta?.field_name || null,
-    databaseTarget: error.meta?.target || null,
+    distributorId: req.distributorId || null,
+    accountId: req.auth?.accountId || null,
+    orderId: requestedOrderId ? requestedOrderId.slice(0, 191) : null,
+    directOrderType: allowedOrderTypes.has(requestedOrderType) ? requestedOrderType : null,
+    requestedStatus: statusByInput.get(requestedStatus) || null,
+    billMedium: allowedBillMedia.has(requestedBillMedium) ? requestedBillMedium : null,
+    prismaCode: error?.code || null,
+    prismaModel: error?.meta?.modelName || null,
+    databaseConstraint: error?.meta?.field_name || null,
+    databaseTarget: error?.meta?.target || null,
     phase,
-    ...phaseErrorDetails,
+    exceptionClass: exception.constructor.name,
+    exceptionMessage: exception.message.slice(0, 500),
+    exceptionStack: typeof exception.stack === "string"
+      ? exception.stack.split("\n").slice(0, 8).join("\n").slice(0, 2000)
+      : null,
   });
-  return res.status(error.statusCode || 500).json({
+  const statusCode = error?.statusCode || exception.statusCode;
+  return res.status(statusCode || 500).json({
     success: false,
-    message: error.statusCode ? error.message : "The distributor direct order could not be completed.",
-    ...(error.code ? { code: error.code } : {}),
+    message: statusCode ? exception.message : "The distributor direct order could not be completed.",
+    ...(error?.code ? { code: error.code } : {}),
   });
 };
 
@@ -231,6 +245,8 @@ export const getDistributorDirectOrders = async (req, res) => {
 
 export const createDistributorDirectOrder = async (req, res) => {
   let phase = "validate_request";
+  let diagnosticOrderId = null;
+  let diagnosticDirectOrderType = null;
   try {
     const distributorId = req.distributorId;
     const {
@@ -270,6 +286,7 @@ export const createDistributorDirectOrder = async (req, res) => {
     if (!["HUB_VISIT", "PHONE_ORDER"].includes(directOrderType)) {
       return res.status(400).json({ success: false, message: "directOrderType must be HUB_VISIT or PHONE_ORDER." });
     }
+    diagnosticDirectOrderType = directOrderType;
     const isWalkIn = directOrderType === "HUB_VISIT";
     const normalizedBillMedium = String(billMedium || "").trim().toUpperCase();
     if (billMedium && !["PHYSICAL", "ELECTRONIC", "NONE"].includes(normalizedBillMedium)) {
@@ -543,6 +560,7 @@ export const createDistributorDirectOrder = async (req, res) => {
           ),
         },
       });
+      diagnosticOrderId = created.id;
 
       phase = "create_assignment";
       const assignment = await tx.orderAssignment.create({
@@ -653,6 +671,7 @@ export const createDistributorDirectOrder = async (req, res) => {
           dedupeKey: `DISTRIBUTOR_DIRECT_ORDER_PLACED:${created.id}`,
         });
       }
+      phase = "load_sales_invoice";
       const salesInvoices = await tx.salesInvoice.findMany({
         where: { orderId: created.id },
         orderBy: [{ taxPoint: "desc" }, { createdAt: "desc" }],
@@ -679,7 +698,10 @@ export const createDistributorDirectOrder = async (req, res) => {
       loyaltyDiscountAmt: Number(loyaltyDiscount.toString()),
     });
   } catch (error) {
-    return errorResponse(req, res, error, "createDistributorDirectOrder", phase);
+    return errorResponse(req, res, error, "createDistributorDirectOrder", phase, {
+      orderId: diagnosticOrderId,
+      directOrderType: diagnosticDirectOrderType,
+    });
   }
 };
 
@@ -701,6 +723,8 @@ export const createAdminDistributorHubSale = async (req, res) => {
 };
 
 export const updateDistributorDirectOrderStatus = async (req, res) => {
+  let phase = "validate_request";
+  let diagnosticDirectOrderType = null;
   try {
     const { orderId, status, payment, billMedium, paperBillNumber } = req.body || {};
     const receiptDeclarationError = directOrderReceiptRequiredError(payment);
@@ -724,11 +748,14 @@ export const updateDistributorDirectOrderStatus = async (req, res) => {
       return res.status(400).json({ success: false, message: "Select a valid direct order status." });
     }
     const updated = await prisma.$transaction(async (tx) => {
+      phase = "load_order";
       const order = await tx.order.findFirst({
         where: { id: orderId, distributorId: req.distributorId, orderType: "DIRECT_DISTRIBUTOR" },
       });
       if (!order) throw Object.assign(new Error("Order not found or unauthorized."), { statusCode: 404 });
+      diagnosticDirectOrderType = order.directOrderType;
       if (normalizedStatus === "Delivered" && order.status !== "Delivered") {
+        phase = "load_assignment";
         const assignment = await tx.orderAssignment.findFirst({
           where: { orderId: order.id, distributorId: req.distributorId },
         });
@@ -741,6 +768,7 @@ export const updateDistributorDirectOrderStatus = async (req, res) => {
         const billChoiceNotRecorded =
           String(assignment.paperBillStatus || "NOT_SELECTED").toUpperCase() === "NOT_SELECTED";
         if (billChoiceNotRecorded) {
+          phase = "persist_bill_choice";
           const paperBillChoice = await prepareDistributorDirectSalePaperBillChoice({
             client: tx,
             distributorId: req.distributorId,
@@ -754,6 +782,7 @@ export const updateDistributorDirectOrderStatus = async (req, res) => {
           });
         }
       }
+      phase = "update_order";
       const updateData = {};
       if (normalizedStatus) {
         updateData.status = normalizedStatus;
@@ -762,6 +791,7 @@ export const updateDistributorDirectOrderStatus = async (req, res) => {
       const updatedOrder = await tx.order.update({ where: { id: order.id }, data: updateData });
       if (normalizedStatus && order.status !== normalizedStatus && order.userId &&
           !String(order.userId).startsWith("GUEST_")) {
+        phase = "notify_customer_status";
         await createCustomerOrderNotification(tx, {
           customerProfileId: order.userId,
           category: "ORDER_STATUS",
@@ -773,14 +803,18 @@ export const updateDistributorDirectOrderStatus = async (req, res) => {
           dedupeKey: `DIRECT_DISTRIBUTOR_ORDER_STATUS:${order.id}:${normalizedStatus}`,
         });
       }
+      phase = "update_assignment_status";
       await tx.orderAssignment.updateMany({
         where: { orderId: order.id, distributorId: req.distributorId },
         data: { status: updateData.fulfillmentStatus || order.fulfillmentStatus },
       });
       if (normalizedStatus === "Delivered" && order.status !== "Delivered") {
+        phase = "post_delivered_accounting";
         await postDeliveredOrderAccounting({ order: updatedOrder }, { client: tx });
+        phase = "accrue_collaboration_sales";
         await accrueCollaborationSalesForOrder({ orderId: order.id, deliveredAt: new Date(), client: tx });
         if (order.directOrderType === "PHONE_ORDER") {
+          phase = "load_delivery_earning_context";
           const [assignment, distributor] = await Promise.all([
             tx.orderAssignment.findFirst({
               where: { orderId: order.id, distributorId: req.distributorId },
@@ -791,6 +825,7 @@ export const updateDistributorDirectOrderStatus = async (req, res) => {
             }),
           ]);
           if (assignment && distributor) {
+            phase = "accrue_delivery_earning";
             await accrueDistributorDeliveryEarning({
               distributorId: req.distributorId,
               distributorName: distributor.name,
@@ -800,6 +835,7 @@ export const updateDistributorDirectOrderStatus = async (req, res) => {
               effectiveAt: new Date(),
               client: tx,
             });
+            phase = "accrue_stock_transfer_earning";
             await accrueDistributorStockTransferEarning({
               distributorId: req.distributorId,
               distributorName: distributor.name,
@@ -814,12 +850,15 @@ export const updateDistributorDirectOrderStatus = async (req, res) => {
       }
       return updatedOrder;
     }, { isolationLevel: "Serializable" });
+    phase = "respond";
     return res.json({
       success: true,
       message: "Direct distributor order updated.",
       order: { ...updated, ...exactPricingApiFields(updated) },
     });
   } catch (error) {
-    return errorResponse(req, res, error, "updateDistributorDirectOrderStatus");
+    return errorResponse(req, res, error, "updateDistributorDirectOrderStatus", phase, {
+      directOrderType: diagnosticDirectOrderType,
+    });
   }
 };
