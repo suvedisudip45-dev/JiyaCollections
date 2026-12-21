@@ -171,17 +171,17 @@ The storefront checkout is designed around server-authoritative pricing rather t
 
 Storefront checkout submits COD; Admin social-media order entry remains COD.
 In Admin order control, authorized staff can make a fixed-NPR discount or
-increase to the final amount including delivery, and can record a full bank
-transfer/QR prepayment for an unpaid storefront order before handoff. Admins
-can also record a full COD receipt into a selected active Treasury account
-before delivery; self-delivery receipts remain available until delivery
-completes, while NCM receipts are available only before the parcel is sent out
-for delivery and require verified zero COD on the carrier waybill. Receipts
-require a Treasury account and payment reference, post as customer advances,
-and do not change delivery status. Customer order details show **Paid** for
-these recorded receipts. Marketing cards are promotional benefits, not
-payment cards, and no payment gateway or payment-provider callback is part of
-this release.
+increase to the final amount including delivery, and can record partial or full
+bank transfer/QR payments for an online storefront order after verifying that
+the funds reached the selected active Treasury account. Each receipt is capped
+at the displayed outstanding balance; the order remains COD until fully paid.
+The UI shows the verified receipt history and remaining COD. For a booked NCM
+waybill, the COD update is verified before out-for-delivery; reconciliation is
+required if the carrier update and local posting do not agree. Admins can also
+record receipt of the remaining COD into Treasury. These actions post as
+customer advances and do not change delivery status. Marketing cards are
+promotional benefits, not payment cards, and no payment gateway or
+payment-provider callback is part of this release.
 
 In Admin order control, a delivered NCM COD order is shown as paid by the
 customer via NCM. The order's recorded-payment flag remains separate from the
@@ -204,7 +204,7 @@ Customer checkout and admin-created direct/social orders collect the customer's 
 
 The Place Order submit action is disabled and shows a progress indicator during order submission. A synchronous handler guard also prevents repeat submissions before the disabled state renders.
 
-`PlaceOrder.jsx` loads the customer's claimed Own Store discount rewards and eligible VIP loyalty reward in the Offers Available section. Checkout defaults to no reward; the customer may select one reward or none. Rewards show their eligible product tier (ALL/S/A/B) and per-claim expiry timestamp when configured. Reward validity starts at the individual claim time, not the campaign end or card expiry, and remains usable at checkout after the marketing-card feature is disabled. The storefront filters card rewards by product tier, campaign minimum order value, and campaign province/district before offering them; the backend remains authoritative and recalculates the tier subtotal and reward from database product records. The UI does not stack card and loyalty discounts.
+`PlaceOrder.jsx` loads the customer's claimed Own Store discount rewards and eligible VIP loyalty reward in the Offers Available section. Checkout defaults to no reward; the customer may select one reward or none. Rewards show their eligible product tier (ALL/S/A/B) and per-claim expiry timestamp when configured. Reward validity starts at the individual claim time, not the campaign end or card expiry, and remains usable at checkout after the marketing-card feature is disabled. The storefront filters card rewards by product tier, campaign minimum order value, and campaign province/district before offering them; the backend remains authoritative and recalculates the tier subtotal and reward from database product records. Loyalty tier progress uses delivered, paid orders, nets accepted return line values, and counts split shipments once; cancelled and fully returned orders no longer contribute. The UI does not stack card and loyalty discounts.
 
 The customer order receipt shows applied order-level loyalty and marketing-card discounts separately from the merchandise subtotal and delivery charge. It uses the accepted pricing snapshot where available, with legacy loyalty/reward fields as a fallback for older orders. Return and exchange amounts use the saved line allocation of those discounts, not the undiscounted line price.
 

@@ -9,7 +9,8 @@
 
 - Customer website orders and manually entered social-media orders.
 - One active distributor in the first phase.
-- Cash on Delivery (COD) as the only customer order payment method.
+- COD as the storefront checkout default, with Admin-only manually verified
+  bank/QR prepayments and receipt of the remaining COD balance into Treasury.
 - Product variant selection, server-side price/discount validation, inventory
   reservation, dispatch and delivery.
 - Delivery proof, failed delivery, customer-unreachable handling, cancellation,
@@ -38,10 +39,19 @@ The repository contains substantial, separate implementations for storefront
 checkout, direct order entry, distributor fulfillment, NCM delivery, returns,
 exchanges, COD cash positions, promotional cards, and gift fulfillment. That
 does not amount to a verified end-to-end production release. The release is
-blocked by operational and workflow gaps below, including missing partial COD
-collection states, no explicit driver-to-distributor cash handover, no points
-ledger, incomplete customer-unreachable handling, legacy/canonical stock
-coexistence, and unverified deployment/database state.
+blocked by operational and workflow gaps below, including incomplete partial
+customer cash-collection states (distinct from the new Admin-verified
+prepayment support), incomplete customer-unreachable handling, no points ledger,
+legacy/canonical stock coexistence, and unverified deployment/database state.
+An authenticated driver-to-distributor cash handover path has since been wired
+in source; its additive migration, focused build/test verification, and
+end-to-end staging run are still required before it can count as operational.
+Admin-verified partial bank/QR receipt support is also implemented in source:
+receipts are individually idempotent and capped at the outstanding balance,
+the remaining COD is used for NCM and self-delivery, and COD receivable
+accounting is net of advances. Its additive schema migrations have not been
+applied or tested against an isolated database, and its payment-to-refund
+behavior still requires end-to-end staging validation.
 
 The COD amount used by the current storefront delivery-code flow was corrected
 in this audit: current order pricing snapshots store an all-in `finalPayableTotal`
@@ -60,18 +70,18 @@ Focused COD/OTP and direct-order policy tests passed after these changes.
 | Inventory reservation, dispatch and movement | Distributor assignment and ledger-backed inventory flows exist, but legacy catalog stock and canonical location-ledger paths coexist. The broader ERP audit records checkout projection/allocation separation and other legacy writers. | Partial; reconcile the one distributor's actual stock and test oversell/retry paths |
 | Delivery assignment and proof of delivery | Distributor self-delivery, NCM bookings/webhooks/reconciliation, manifest stops and POD evidence exist in selected paths. Delivery status and COD settlement are intentionally separate. | Partial; enforce POD and verify NCM/self-delivery recovery in staging |
 | Failed delivery and customer unreachable | Generic failed/rescheduled delivery states exist. No dedicated customer-unreachable reason/state and end-to-end retry policy was verified across storefront, driver, distributor and NCM paths. | Gap; define retry/contact limits, reschedule, return-to-hub and cancellation behavior |
-| COD collection and order paid state | Storefront orders default to COD. Self-delivery uses an authenticated distributor actor and a customer OTP when enabled; with OTP disabled, collection is pending verification and does not set the order paid. Collection event IDs are unique/idempotent. | Partial; only full-amount collection is represented, and OTP/deployment controls need staging verification |
+| COD collection and order paid state | Storefront orders default to COD. Admin-verified bank/QR installments reduce COD without setting paid until the order total is covered. Self-delivery OTP and partial-item attempts use the outstanding amount; with OTP disabled, customer cash collection remains pending verification. | Source-supported with focused tests; schema migration, NCM integration and end-to-end staging verification required |
 | Expected versus actual collection | The customer collection event stores the scheduled/expected amount; the self-delivery request does not accept a separate actual collected amount. | Gap for mismatch, short collection and over-collection |
 | Full, partial, failed and pending collection | Pending verification, verified, posted and rejected event states exist, but partial/failed customer collection and amount adjustments are not modeled as a complete order collection lifecycle. | Partial |
-| Driver-to-distributor handover | Distributor remittance and settlement services cover distributor-to-company cash evidence/review; no distinct driver cash-custody handover event or reconciliation was found. | Gap |
+| Driver-to-distributor handover | Driver can submit selected customer collections with a handover amount/reference; distributor can view expected, submitted, confirmed and discrepancy values and confirm physical receipt. This custody handover remains separate from distributor-to-company remittance. | Implemented in source; migration and end-to-end staging validation required |
 | COD outstanding and settlement | Distributor COD receivables, verified collection totals, remittance batches, Admin review, Treasury posting, idempotency, and aggregate cash-position reporting exist. NCM COD settlement is a separate carrier flow. | Partial; no production data, bank statement or complete population was reconciled |
-| Protection from delivery-only payment | Active self-delivery only sets `Order.payment` in the OTP-verified collection path; delivery-only status does not do so there. The legacy `recordDeliveredOrderCashReceipt` helper now also requires a verified/posted canonical collection event whose amount matches the authoritative COD due. | Guarded in source and regression-tested; maintain this evidence requirement |
+| Protection from delivery-only payment | Delivery status alone does not establish payment. Full payment requires Admin-verified receipts or verified/posted customer collections covering the order total; driver handover confirmation can verify pending collection evidence. | Guarded in source; verify complete posting and handover behavior in staging |
 | Cancellation | Unpaid orders can be cancelled before carrier handoff with a reason; financial activity/paid orders fail closed rather than implying a refund. | Partial; paid cancellation/refund is a separate, incomplete workflow |
-| Returns and refund/customer credit | Requests link to the original order and have idempotency keys, review, physical receipt/inspection, refund obligations and route-specific settlement. Return inspection records an aggregate result; the repository does not establish a universal per-line received-good/damaged/unsellable quantity and disposition ledger. Refund and store-credit evidence differ by route. | Partial; normalize the operating checklist and verify physical/financial linkage |
+| Returns and refund/customer credit | Requests link to the original order and have idempotency keys, review, physical receipt/inspection, refund obligations and route-specific settlement. A confirmed full delivery return now clears only the remaining COD receivable and restores applied Admin advances to customer advances using a return-linked journal reversal. Return inspection records an aggregate result; the repository does not establish a universal per-line received-good/damaged/unsellable quantity and disposition ledger. Refund and store-credit evidence differ by route. | Partial; focused journal test exists, but verify refund linkage, migration and full workflow in staging |
 | Exchanges | Requests link to original orders/items, retain replacement snapshots and price differences, use request/event idempotency, and selected distributor flows reserve replacement stock. Exact price-difference evidence is required for delivery completion. | Partial; route-specific cancellation/reversal and reporting are not universal |
 | Marketing cards and offers | Unique card codes/QR hashes, customer linking/activation, campaign/benefit windows, eligibility and discount validation, duplicate redemption constraint, redemption history/events, cancellation, and reports exist. Cards are promotional, not payment instruments. | Implemented in source with operational gates; confirm the default required-card-at-delivery behavior and seed eligible inventory |
 | Gifts | Gift entitlements and accepted distributor gift inventory are separate from COD and card payment. Gift selection, reservation, dispatch/receipt and order fulfillment flows exist. | Partial; test exact-value stock availability and no-stock recovery |
-| Customer loyalty | Tier/spend/order-count rewards and checkout discounts exist. No point balance/ledger model, point earning/redemption, expiry, or return/cancellation/exchange reversal ledger was found. | Not a points program; points requirements are not implemented |
+| Customer loyalty | Tier progress is projected from delivered, paid orders and net retained merchandise value; accepted returns reduce spend, full returns remove the purchase, partial returns retain an order count while merchandise remains, and split shipments count as one checkout. Cancelled or fully returned orders do not consume loyalty reward uses. | Implemented in source with focused projection tests; it remains a tier/reward projection, not a points ledger, and production data has not been reconciled |
 
 ## 4. COD amount and collection controls
 
@@ -83,13 +93,19 @@ Focused COD/OTP and direct-order policy tests passed after these changes.
 - `DeliveryOtpChallenge.collectionAmount` binds an OTP to the order, distributor
   and amount. `DistributorCashEvent.idempotencyKey` is unique per order for the
   customer collection event. A retry cannot create a second collection event.
+- Admin-verified bank/QR receipts are recorded as multiple source-linked
+  customer advances. The outstanding COD is the accepted order total less
+  those receipts and verified customer collections. NCM waybill COD is changed
+  only before out-for-delivery; uncertain carrier/database outcomes require
+  reconciliation. COD sale accounting debits the carrier/distributor only for
+  the remaining amount and records applications of advances to the sale.
 - When SMS/OTP is unavailable, the distributor must explicitly confirm
   collection; the event remains `PENDING_VERIFICATION` and `Order.payment`
   remains false. This fallback requires a staffed review and must not be
   reported as paid.
-- A verified event currently represents the full expected amount. There is no
-  separate actual amount for the customer handoff, no partial-collection
-  allocation, and no explicit failed-collection event/reason taxonomy.
+- Customer COD cash collections still need explicit short/over/failed
+  collection handling and independently recorded actual amounts. Partial
+  prepayment support does not resolve those collection-evidence gaps.
 - Distributor remittance submission is capped against open COD receivables and
   verified, unremitted collections. Admin verification and accounting/Treasury
   posting exist in the canonical settlement service; retain that service and
@@ -127,14 +143,22 @@ inspection, refund, or restock. For every release case, operators need to retain
 the original order and item/variant, requested and received quantities,
 inspection result, good/damaged/unsellable disposition, refund or customer
 credit evidence, replacement reservation, price difference/additional COD,
-and any loyalty adjustment.
+and any loyalty adjustment. Loyalty qualification now requires delivered,
+paid orders; an accepted product return nets its saved line value out of spend,
+and a full return or cancellation removes that checkout's progress. Split
+shipments are counted as one checkout. Reward-use counts are based on active
+orders that actually applied a loyalty reward, rather than all orders after a
+minimum order count.
 
 Current code supports selected pieces, but a universal per-item custody and
-financial reversal chain is not verified. The older source audit
+financial reversal chain is not verified. Loyalty progress is recalculated
+from current qualifying orders and accepted return records; it is not a
+separate points ledger or an independently reconciled historical points
+balance. The older source audit
 [R14 Returns and Exchanges](./accounting/12-r14-returns-exchanges.md) records
 route differences and remaining cancellation/refund/reconciliation gaps. The
 existing loyalty system is a tier/reward projection, not a points ledger; do
-not claim point reversals or balances.
+not claim point balances or a points ledger.
 
 ## 7. Single-distributor first-phase operating model
 
@@ -156,16 +180,17 @@ feature.
 
 ## 8. Required release gates
 
-1. Verify the corrected authoritative COD due amount across customer checkout,
-   delivery OTP, order display, receipt/accounting, split shipment and returns.
-   The checkout/OTP double-count correction in this audit has focused test
-   coverage; run full workflow tests before release.
-2. Keep every `Order.payment` writer bound to verified collection evidence.
-   Confirm payment is never inferred from NCM POD or a `Delivered` status.
-3. Decide and implement/operate partial, failed, short, over and pending COD
-   collection; define actual-vs-expected amount capture, driver cash handover,
-   outstanding amount handling and reconciliation without introducing a
-   parallel ledger.
+1. Verify the COD due amount across checkout, Admin receipt history, delivery
+   OTP, NCM waybill, self-delivery partial attempts, accounting and returns.
+   Apply and test the new installment/application migrations on an isolated
+   staging database; test NCM update success, rejection, uncertain status,
+   out-for-delivery cutoff and local-commit failure.
+2. Keep every `Order.payment` writer bound to verified receipts or verified
+   customer collection evidence. Confirm payment is never inferred from NCM POD
+   or a `Delivered` status.
+3. Decide and implement/operate short, over, failed and pending COD cash
+   collection; verify the driver cash handover migration and end-to-end driver
+   submission/distributor confirmation, including variance and reconciliation.
 4. Approve explicit customer-unreachable contact, reschedule, attempt-limit,
    failed-delivery, return-to-hub and cancellation policies.
 5. Reconcile one distributor's physical stock to the canonical inventory

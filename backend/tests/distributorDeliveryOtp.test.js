@@ -22,6 +22,7 @@ const createHarness = ({ activeChallenge = null, order = null } = {}) => {
     notification: null,
     events: [],
     outbox: [],
+    prepaidAmount: 0,
   };
   const tx = {
     orderAssignment: {
@@ -43,6 +44,9 @@ const createHarness = ({ activeChallenge = null, order = null } = {}) => {
         paymentMethod: "COD",
         address: { phone: "9800000000" },
       }),
+    },
+    orderAdminPaymentReceipt: {
+      aggregate: async () => ({ _sum: { amount: state.prepaidAmount } }),
     },
     deliveryOtpChallenge: {
       findUnique: async () => state.challenge,
@@ -150,6 +154,31 @@ test("delivery OTP issues an encrypted SMS challenge bound to the distributor an
         return "654321";
       },
       now: new Date("2026-01-01T00:00:00.000Z"),
+    });
+
+    test("self-delivery OTP uses remaining COD after verified Admin installments", async () => {
+      const previousSecret = process.env.OTP_SERVER_SECRET;
+      process.env.OTP_SERVER_SECRET = secret;
+      try {
+        const harness = createHarness();
+        harness.state.prepaidAmount = 200;
+        const result = await issueDistributorDeliveryOtp({
+          distributorId: "distributor-1",
+          orderId: "order-1",
+          client: harness.client,
+          env: { SELF_DELIVERY_OTP_ENABLED: "true" },
+          notificationConfig,
+          otpConfig: { length: 6, expiryMinutes: 5 },
+          otpGenerator: () => "654321",
+          now: new Date("2026-01-01T00:00:00.000Z"),
+        });
+
+        assert.equal(result.expectedCollectionAmount, "1400.00");
+        assert.equal(harness.state.challenge.collectionAmount, "1400.00");
+      } finally {
+        if (previousSecret === undefined) delete process.env.OTP_SERVER_SECRET;
+        else process.env.OTP_SERVER_SECRET = previousSecret;
+      }
     });
 
     assert.equal(result.success, true);

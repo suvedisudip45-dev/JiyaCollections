@@ -64,6 +64,30 @@ hours; stale, missing, or future-dated sync records are not eligible. The
 refresh records the provider status and an exchange audit event without
 changing the exchange amount or posting accounting entries.
 
+## Driver-to-distributor COD cash handover
+
+`GET /api/driver/cash-collections` lists customer COD collections assigned to
+the authenticated driver; `POST /api/driver/cash-handovers` submits selected
+collections with the cash amount and a signed voucher/reference. The Distributor
+Finance dashboard reads `GET /api/distributor/finance/cash-reconciliation` and
+confirms via `POST /api/distributor/finance/cash-handovers/:handoverId/verify`.
+The Driver Deliveries page lists customer COD collections assigned to the
+authenticated driver and lets the driver submit selected collections. The dashboard
+shows expected, driver-reported, physically confirmed, and outstanding amounts;
+the distributor records the cash actually received, including any variance.
+Handovers are idempotent and audited. Distributor confirmation updates eligible
+collection verification and the associated COD order payment only when verified
+customer collections plus Admin-verified prepayments cover the order total. The
+driver collection amount is the remaining COD after any verified prepayments. A handover confirms custody
+between driver and distributor; it is not distributor-to-company remittance,
+Treasury receipt, or company settlement.
+
+The handover tables are covered by an additive Prisma migration. Apply and
+verify that migration on an isolated staging copy before enabling the flow in
+production; exercise exact, short, over, retry, and cross-distributor cases.
+Do not treat the page's summary as a persisted database reconciliation or as
+evidence that production migration state has been checked.
+
 Customer return submission suspends the reward on the order's marketing card;
 Admin sees whether a partner benefit was already provided. Rejecting the return
 restores the reward's prior state. Exchanges keep the original card and reward
@@ -302,14 +326,17 @@ obligation to zero cancels it rather than recording it as paid.
 
 For unpaid distributor self-delivery, when notifications and SMS are enabled,
 a customer OTP is required before the parcel can be marked delivered. The OTP
-is bound to the assigned order, distributor, and authoritative COD amount. For
-current checkout orders, the amount comes from the accepted pricing snapshot's
-final payable total, which already includes delivery; legacy orders without a
-valid snapshot use order amount plus delivery fee. If either notification
-setting is disabled, the distributor must explicitly confirm that the full COD
-amount was collected; the cash event is recorded as pending verification, not
-as OTP verified. Delivery and the distributor COD receivable are still
-recorded, but this does not mark the company as having received cash. In the
+is bound to the assigned order, distributor, and remaining COD amount after
+Admin-verified prepayments and prior verified customer collections. Current
+checkout totals use the accepted pricing snapshot's final payable total, which
+already includes delivery; legacy orders without a valid snapshot use order
+amount plus delivery fee. Partial-item attempts apply the deposit against
+delivered item value and prorated delivery charges without collecting more than
+the remaining order balance. If either notification setting is disabled, the
+distributor must explicitly confirm the outstanding COD amount; the cash
+event is recorded as pending verification, not as OTP verified. Delivery and
+the distributor COD receivable are still recorded, but this does not mark the
+company as having received cash. In the
 Distributor Finance dashboard, submit remittances against verified COD
 collections or open hub-sale receivables, with the transfer reference and proof.
 Admins

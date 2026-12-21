@@ -134,7 +134,7 @@ The backend mounts the following major route groups in `backend/server.js`:
 | `/api/storefront-collections` | Public published-collection directory/detail and permission-protected Admin collection management; card/banner images upload to Cloudinary through a secure JPG/PNG/WebP endpoint (10 MB max) that validates MIME type, extension, file signature, and decoded image content; product memberships are managed through the existing product create/update endpoints |
 | `/api/cart` | Cart add/update/remove flows |
 | `/api/order` | Orders, admin order lookup, customer order reads, admin create order |
-| `/api/order/admin/control/:orderId` | Permission-protected Admin order detail with bounded split-shipment, carrier, cash/accounting, and audit history; address and price adjustments are audited and locked after carrier/driver handoff; `POST /:orderId/bank-payment` records a full verified storefront bank/QR prepayment before handoff; `POST /:orderId/cod-receipt` records a full customer COD receipt into a selected Treasury account, clears local COD and verifies NCM COD zeroing before NCM out-for-delivery; receipt routes require `order:control`, `finance:receivable_collect`, and `finance:treasury_read` |
+| `/api/order/admin/control/:orderId` | Permission-protected Admin order detail with bounded split-shipment, carrier, cash/accounting, and audit history; price adjustments are locked after any payment or handoff; `POST /:orderId/bank-payment` records an Admin-verified bank/QR installment for an online storefront order, capped at its outstanding balance; `POST /:orderId/cod-receipt` records receipt of the remaining COD into a selected Treasury account. Each receipt posts atomically as a customer advance. COD is reduced for self-delivery and NCM; a booked NCM waybill is updated and verified only before out-for-delivery, with uncertain outcomes requiring reconciliation. Routes require `order:control`, `finance:receivable_collect`, and `finance:treasury_read` |
 | `/api/order-assignment/admin/control` | Permission-protected Admin failed-order assignment override; reasoned and ledger-reserved |
 | `/api/returns` | Customer and supplier return workflows; Admin supplier-credit reconciliation, eligible later-bill lookup, and audited credit application; exchange lifecycle |
 | `/api/shipping` | Shipping config and dynamic rate calculation; checkout quotes return the stock-eligible probable distributor and fail rather than invent a generic rate when no shipping origin can be resolved |
@@ -616,16 +616,25 @@ reference, and a JPG/PNG transfer evidence image; Admin verification rechecks th
 inside a serializable transaction, posts the treasury receipt, creates a cash
 transaction, and allocates the amount to the distributor's receivable documents.
 
-Storefront and Admin-created customer orders default to COD. Admin may record a
-manually verified full bank/QR prepayment for an unpaid storefront order before
-carrier/driver handoff, or record a full COD receipt into a selected Treasury
-account while delivery is still pending. NCM COD receipts are accepted only
-before the parcel is sent out for delivery; the linked waybill is updated and
-verified at zero COD before the local receipt posts. Self-delivery COD can be
-received by Admin until delivery completes. Both receipt paths post an atomic
-customer advance and do not change delivery status. These are manual
-accounting workflows, not payment-provider integrations. Marketing cards
+Storefront orders default to COD. Admin may record one or more manually verified
+bank/QR installments for an online storefront order, each capped at the exact
+remaining order balance. The receipt and Treasury/journal postings are atomic;
+the order remains COD and unpaid until cumulative verified payments cover the
+full payable. The local delivery COD and self-delivery OTP/partial-attempt
+collection are calculated from the outstanding balance after prepayments.
+Booked NCM COD is updated and verified before the parcel is sent out for
+delivery. If NCM state or the local commit is uncertain after an attempted
+waybill update, the delivery is marked for reconciliation rather than treated
+as successfully updated. Admin can also record receipt of the remaining COD
+balance into Treasury. These manual accounting workflows do not change
+delivery status and are not payment-provider integrations. Marketing cards
 remain promotional benefits and do not process or represent payment.
+
+When a confirmed full delivery return reverses a COD sale, its journal clears
+only the remaining carrier/distributor receivable and restores applied Admin
+payments to customer-advance liability. Each application is linked to the
+return's reversal journal so retries cannot apply the reversal twice. This
+accounting reversal does not itself execute a cash refund.
 
 Admin return approval snapshots the configured percentage charge against
 returned product value; the original delivery fee is excluded. For distributor
@@ -864,7 +873,7 @@ Own Store campaign creation and public/organization card assignment use the addi
 
 Marketing-card QR tokens are deterministic HMACs of each card ID using `JWT_REFRESH_SECRET`; only the token hash is stored. The Admin print endpoint recomputes the original token and logs the print without rotating it. Legacy random-token cards cannot be reversed from their hashes; the print flow requires explicit confirmation before replacing an unused, unattached legacy card's QR, after which future reprints are stable. Keep `JWT_REFRESH_SECRET` stable while those cards need reprinting.
 
-Checkout accepts a single explicit reward choice (`CARD`, `LOYALTY`, or `NONE`) and applies no reward when the choice is omitted. Card discounts are recalculated and validated from the claimed reward on the server, including its per-redemption expiry, while redemption is changed to `REDEEMED` in the same transaction as order creation. Card and loyalty benefits cannot be stacked; loyalty reward usage is not consumed by an order using a card reward. A physical Own Store card's gift benefit creates an entitlement only after the customer scans and claims that card; expired card-gift claims are excluded from checkout reservation.
+Checkout accepts a single explicit reward choice (`CARD`, `LOYALTY`, or `NONE`) and applies no reward when the choice is omitted. Card discounts are recalculated and validated from the claimed reward on the server, including its per-redemption expiry, while redemption is changed to `REDEEMED` in the same transaction as order creation. Card and loyalty benefits cannot be stacked; storefront and direct-hub loyalty reward uses are rechecked under a customer-row lock when their order is created and are counted only for active orders that actually applied a loyalty reward. Loyalty tier progress is projected from delivered, paid orders, deducts accepted return line values, removes fully returned/cancelled purchases, and counts a split checkout once. A physical Own Store card's gift benefit creates an entitlement only after the customer scans and claims that card; expired card-gift claims are excluded from checkout reservation.
 Own Store percentage discounts may set an optional `MarketingBenefit.maxDiscountAmount`; checkout applies the lower of the percentage discount, that cap, and the eligible item subtotal.
 
 Own Store `MarketingBenefit.productTier` and loyalty `CustomerLevel.productTier` accept `ALL`, `S`, `A`, or `B`. Checkout uses backend-loaded product tiers and applies discounts only to matching-tier line subtotals; free shipping and non-discount loyalty perks require at least one matching-tier product. Claimed card gifts stay pending until a matching-tier order can reserve them. Admin may edit Own Store reward definitions only while the campaign has no generated cards or batches, avoiding retroactive changes to issued rewards.

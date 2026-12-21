@@ -1,7 +1,10 @@
 import { prisma } from "../config/db.js";
 import { randomUUID } from "node:crypto";
 import validator from "validator";
-import { calculateUserLoyalty } from "./loyaltyController.js";
+import {
+  assertLoyaltyRewardStillAvailable,
+  calculateUserLoyalty,
+} from "./loyaltyController.js";
 import { getPlatformFeatures } from "../services/platformFeatureService.js";
 import { postSalesOrderAccounting } from "../services/accountingPostingEngine.js";
 import { recordDeliveredOrderCashReceipt } from "../services/orderPaymentAccountingService.js";
@@ -37,7 +40,10 @@ import {
   resolveOrderLineFinancialValues,
 } from "../services/orderLinePricingService.js";
 import { getRewardProductTierItems, normalizeRewardProductTier } from "../utils/rewardProductTier.js";
-import { invalidateCustomerCartCache } from "../services/storefrontRedisCache.js";
+import {
+  invalidateCustomerCartCache,
+  invalidateCustomerStatusCaches,
+} from "../services/storefrontRedisCache.js";
 import { withPrismaQueryCacheBypass } from "../utils/prismaQueryCache.js";
 import { containsSqlInjection, sanitizeText } from "../middleware/sanitize.js";
 import { bindGiftRewardsToCheckout, createPendingGiftEntitlement } from "../services/giftService.js";
@@ -980,6 +986,7 @@ const placeOrder = async (req, res) => {
             giftDescription: act.giftDescription || "",
             letterIncluded: Boolean(act.letterIncluded),
             customPerk: act.customPerk || "",
+            levelNumber: loyaltyStatus.currentLevel.levelNumber,
             levelName: loyaltyStatus.currentLevel.name,
             levelIcon: loyaltyStatus.currentLevel.badgeIcon,
             title: act.title || "VIP Reward",
@@ -1088,6 +1095,14 @@ const placeOrder = async (req, res) => {
       });
     }
     const packageOrders = await prisma.$transaction(async (tx) => {
+      if (rewardApplied?.source === "LOYALTY") {
+        const currentReward = await assertLoyaltyRewardStillAvailable({
+          client: tx,
+          userId,
+          rewardApplied,
+        });
+        rewardApplied.usage = `Use ${currentReward.currentUseIndex} of ${currentReward.orderLimit}`;
+      }
       if (selectedRedemptionId) {
         await redeemClaimedMarketingReward({
           client: tx,
@@ -1276,6 +1291,9 @@ const placeOrder = async (req, res) => {
       }
       return createdOrders;
     });
+    if (rewardApplied?.source === "LOYALTY") {
+      await invalidateCustomerStatusCaches();
+    }
 
     // Update user cart and saved addresses
     try {

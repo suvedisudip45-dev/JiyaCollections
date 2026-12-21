@@ -46,6 +46,10 @@ import {
   listDistributorRates,
 } from "../controllers/distributorFinanceController.js";
 import {
+  getDistributorCashReconciliationController,
+  verifyDistributorCashHandoverController,
+} from "../controllers/deliveryCashHandoverController.js";
+import {
   acceptDistributorPaperBillAllocationController,
   getDistributorPaperBillAllocations,
 } from "../controllers/paperBillController.js";
@@ -153,6 +157,20 @@ distributorRouter.post(
   setDistributorContext,
   ...secureEvidenceUpload("evidence"),
   submitDistributorCashRemittance,
+);
+distributorRouter.get(
+  "/finance/cash-reconciliation",
+  authenticate,
+  authorize("distributor:profile_read"),
+  setDistributorContext,
+  getDistributorCashReconciliationController,
+);
+distributorRouter.post(
+  "/finance/cash-handovers/:handoverId/verify",
+  authenticate,
+  authorize("distributor:profile_read"),
+  setDistributorContext,
+  verifyDistributorCashHandoverController,
 );
 distributorRouter.post(
   "/finance/settlement-requests/:requestId/evidence",

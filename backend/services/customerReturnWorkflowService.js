@@ -29,6 +29,7 @@ import {
   suspendMarketingCardRewardForReturn,
 } from "./marketingCardRewardSuspensionService.js";
 import { cancelUnfulfilledMarketingCardGiftForReturn } from "./giftService.js";
+import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
 import {
   NCM_DISTRIBUTOR_PICKUP_SELECT,
 } from "./ncmReturnPickupService.js";
@@ -2317,6 +2318,9 @@ export const inspectCustomerReturn = async ({ returnId, adminId, actorContext, r
       : updated;
   }, { isolationLevel: "Serializable" });
 
+  if (record.lifecycleStatus === "REFUND_PENDING" && record.userId) {
+    await invalidateCustomerStatusCaches();
+  }
   return record;
 };
 

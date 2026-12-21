@@ -4,6 +4,7 @@ import { recordDistributorDeliveryAttempt } from "../services/distributorDeliver
 import { hashDistributorDeliveryAttemptRequest } from "../services/distributorDeliveryAttemptPricing.js";
 
 const createHarness = () => {
+  const state = { prepayments: [], collections: [] };
   const calls = {
     inventory: [],
     earnings: [],
@@ -58,10 +59,26 @@ const createHarness = () => {
       },
     },
     distributor: { findUnique: async () => ({ id: "dist-1", name: "Distributor" }) },
+    orderAdminPaymentReceipt: {
+      aggregate: async () => ({
+        _sum: { amount: state.prepayments.reduce((total, receipt) => total + Number(receipt.amount), 0) },
+      }),
+    },
+    distributorCashEvent: {
+      aggregate: async () => ({
+        _sum: { amount: state.collections.reduce((total, event) => total + Number(event.amount), 0) },
+      }),
+      create: async ({ data }) => {
+        const event = { id: `collection-${state.collections.length + 1}`, ...data };
+        state.collections.push(event);
+        return event;
+      },
+    },
   };
   return {
     calls,
     tx,
+    state,
     getAttempt: () => createdAttempt,
     input: {
       distributorId: "dist-1",
@@ -105,6 +122,27 @@ test("partial delivery persists per-attempt quantity and queues only that attemp
   assert.equal(harness.calls.earnings[0].deliveryChargeOverride, undefined);
   assert.equal(harness.calls.stockTransfers[0].fulfillmentAttemptId, result.attempt.id);
   assert.equal(harness.calls.accounting[0].fulfillmentAttempt.id, result.attempt.id);
+});
+
+test("partial delivery applies a verified installment before calculating remaining COD", async () => {
+  const harness = createHarness();
+  const findOrder = harness.tx.order.findUnique;
+  harness.tx.order.findUnique = async () => {
+    const order = await findOrder();
+    return { ...order, paymentMethod: "COD" };
+  };
+  harness.state.prepayments.push({ amount: "50.00" });
+  await recordDistributorDeliveryAttempt({
+    ...harness.input,
+    collectionAmount: "60.00",
+    collectionConfirmed: true,
+    actorContext: { actorId: "distributor-user-1" },
+  });
+
+  assert.equal(String(harness.getAttempt().totalAmount), "110");
+  assert.equal(String(harness.getAttempt().collectionAmount), "60.00");
+  assert.equal(String(harness.state.collections[0].amount), "60.00");
+  assert.equal(String(harness.calls.accounting[0].order.paymentAdvanceAmount), "50");
 });
 
 test("delivery attempt replay is idempotent and a reused key with changed quantities conflicts", async () => {

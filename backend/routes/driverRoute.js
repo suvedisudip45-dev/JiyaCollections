@@ -1,6 +1,10 @@
 import express from "express";
 import { getDriverManifests, getDriverProfile } from "../controllers/driverDeliveryController.js";
 import {
+  getDriverCashCollectionsController,
+  submitDriverCashHandoverController,
+} from "../controllers/deliveryCashHandoverController.js";
+import {
   completeLogisticsStop,
   getLogisticsEvidence,
   syncOfflineLogisticsDraft,
@@ -15,6 +19,18 @@ const driverContext = [authenticate, setDeliveryDriverContext];
 
 driverRouter.get("/profile", ...driverContext, authorize("driver:delivery_read"), getDriverProfile);
 driverRouter.get("/manifests", ...driverContext, authorize("driver:delivery_read"), getDriverManifests);
+driverRouter.get(
+  "/cash-collections",
+  ...driverContext,
+  authorize("driver:delivery_read"),
+  getDriverCashCollectionsController,
+);
+driverRouter.post(
+  "/cash-handovers",
+  ...driverContext,
+  authorize("driver:delivery_complete"),
+  submitDriverCashHandoverController,
+);
 driverRouter.post(
   "/manifests/:manifestId/stops/:stopId/delivery-otp",
   ...driverContext,

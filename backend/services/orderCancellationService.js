@@ -3,6 +3,7 @@ import { recordSystemAudit } from "./auditService.js";
 import { syncProductStock } from "./stockSyncService.js";
 import { transitionOrderProductionAllocations } from "./manufacturerProductionService.js";
 import { releaseGiftRewardOnOrderCancellation } from "./giftService.js";
+import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
 import {
   createAdminPortalNotifications,
   createCustomerOrderNotification,
@@ -138,7 +139,7 @@ const cancelOrderBeforeHandoff = async ({
   }
   const orderWhere = { id: orderId, ...(customerId ? { userId: customerId } : {}) };
 
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const order = await tx.order.findFirst({
       where: orderWhere,
       include: { deliveryOrder: true },
@@ -366,6 +367,10 @@ const cancelOrderBeforeHandoff = async ({
       order: await tx.order.findUnique({ where: { id: order.id } }),
     };
   }, { isolationLevel: "Serializable" });
+  if (!result.alreadyCancelled && result.order?.userId) {
+    await invalidateCustomerStatusCaches();
+  }
+  return result;
 };
 
 export const cancelCustomerOrder = ({ orderId, customerId, reason }) =>

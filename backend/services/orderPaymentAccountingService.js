@@ -2,7 +2,8 @@ import { prisma } from "../config/db.js";
 import { postCustomerPaymentAccounting } from "./accountingPostingEngine.js";
 import { accountingDecimal } from "./accountingDecimal.js";
 import { pricingSnapshotAmounts } from "./checkoutPricingService.js";
-import { formatCollectionAmount } from "./distributorDeliveryOtpService.js";
+import { getOrderOutstandingAmount, getOrderPrepaidAmount } from "./orderPaymentBalanceService.js";
+import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
 
 const accountingFailure = (message, code) => Object.assign(new Error(message), { code });
 
@@ -64,24 +65,28 @@ export const recordDeliveredOrderCashReceipt = async (
       throw accountingFailure("Only COD collection can be recorded through this workflow.", "CUSTOMER_PAYMENT_NOT_COD");
     }
 
-    const collection = await tx.distributorCashEvent.findFirst({
+    const collection = await tx.distributorCashEvent.aggregate({
       where: {
         orderId,
         eventType: "CUSTOMER_COLLECTION",
         status: { in: ["VERIFIED", "POSTED"] },
       },
-      orderBy: { occurredAt: "desc" },
-      select: { amount: true },
+      _sum: { amount: true },
     });
-    if (!collection) {
+    const prepaidAmount = await getOrderPrepaidAmount(tx, orderId);
+    const collectedAmount = accountingDecimal(String(collection._sum.amount || 0), "Collected COD amount");
+    if (collectedAmount.isZero() && prepaidAmount.isZero()) {
       throw accountingFailure(
-        "A verified COD collection event is required before recording customer payment.",
+        "A verified COD collection or Admin-verified customer prepayment is required before recording customer payment.",
         "CUSTOMER_COLLECTION_EVIDENCE_REQUIRED",
       );
     }
-    if (!accountingDecimal(collection.amount, "Collected COD amount").equals(formatCollectionAmount(order))) {
+    const outstanding = await getOrderOutstandingAmount(tx, order, {
+      includeVerifiedCustomerCollections: true,
+    });
+    if (outstanding.greaterThan(0)) {
       throw accountingFailure(
-        "The verified COD collection does not match the order amount.",
+        "Verified customer payments do not cover the delivered order total.",
         "CUSTOMER_COLLECTION_AMOUNT_MISMATCH",
       );
     }
@@ -96,9 +101,13 @@ export const recordDeliveredOrderCashReceipt = async (
 
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return typeof client.$transaction === "function"
+      const result = typeof client.$transaction === "function"
         ? await client.$transaction(execute, { isolationLevel: "Serializable" })
         : await execute(client);
+      if (typeof client.$transaction === "function" && result.payment) {
+        await invalidateCustomerStatusCaches();
+      }
+      return result;
     } catch (error) {
       if (error?.code !== "P2034" || attempt >= 2) throw error;
       await new Promise((resolve) => setTimeout(resolve, 10 * (attempt + 1)));

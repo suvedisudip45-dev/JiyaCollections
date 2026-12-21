@@ -904,6 +904,64 @@ const applyAdminOrderAdvanceToInvoice = async ({
   });
 };
 
+const applyCodOrderAdvances = async ({
+  client,
+  orderId,
+  amount,
+  journalEntryId,
+  accountingDocumentId,
+  saleSourceId,
+}) => {
+  let remaining = accountingDecimal(amount, "COD advance application");
+  if (!remaining.greaterThan(0)) return;
+  const receipts = await client.orderAdminPaymentReceipt.findMany({
+    where: { orderId },
+    orderBy: [{ receivedAt: "asc" }, { id: "asc" }],
+    include: { applications: { select: { amount: true } } },
+  });
+  for (const receipt of receipts) {
+    if (!remaining.greaterThan(0)) break;
+    const alreadyApplied = (receipt.applications || []).reduce(
+      (total, application) => total.plus(accountingDecimal(application.amount)),
+      accountingDecimal("0"),
+    );
+    const available = accountingDecimal(receipt.amount).minus(alreadyApplied);
+    if (!available.greaterThan(0)) continue;
+    const appliedAmount = available.greaterThan(remaining) ? remaining : available;
+    const idempotencyKey = `ORDER_ADMIN_PAYMENT_APPLICATION:${receipt.id}:${saleSourceId}`;
+    const existing = await client.orderAdminPaymentApplication.findUnique({
+      where: { idempotencyKey },
+    });
+    if (existing) {
+      if (
+        existing.orderId !== orderId ||
+        existing.receiptId !== receipt.id ||
+        existing.journalEntryId !== journalEntryId ||
+        !accountingDecimal(existing.amount).equals(appliedAmount)
+      ) {
+        throw new Error("Stored COD advance application does not match its sale journal.");
+      }
+    } else {
+      await client.orderAdminPaymentApplication.create({
+        data: {
+          orderId,
+          receiptId: receipt.id,
+          idempotencyKey,
+          amount: appliedAmount,
+          journalEntryId,
+          accountingDocumentId,
+        },
+      });
+    }
+    remaining = remaining.minus(appliedAmount);
+  }
+  if (remaining.greaterThan(0)) {
+    throw Object.assign(new Error("COD customer advances could not be linked to the delivered sale."), {
+      code: "ORDER_PREPAYMENT_APPLICATION_FAILED",
+    });
+  }
+};
+
 export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => {
   const client = opts.client || prisma;
   const order = orderOrParams.order || orderOrParams;
@@ -1142,8 +1200,8 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
   directLegacyInventoryCogs = quantizeNprAmount(directLegacyInventoryCogs);
   const paymentMethod = String(order.paymentMethod || "COD").toUpperCase();
   const isCod = paymentMethod === "COD";
-  const orderAdminPaymentReceipt = order.payment === true && client.orderAdminPaymentReceipt
-    ? await client.orderAdminPaymentReceipt.findUnique({
+  const orderAdminPaymentReceipts = client.orderAdminPaymentReceipt?.findMany
+    ? await client.orderAdminPaymentReceipt.findMany({
         where: { orderId: order.id },
         select: {
           id: true,
@@ -1155,12 +1213,27 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
           accountingDocumentId: true,
         },
       })
-    : null;
-  const verifiedAdminAdvance = Boolean(
-    orderAdminPaymentReceipt &&
-    accountingDecimal(orderAdminPaymentReceipt.amount).equals(grossAmount) &&
-    orderAdminPaymentReceipt.tenderMethod === paymentMethod,
+    : [];
+  const totalAdminAdvance = orderAdminPaymentReceipts.reduce(
+    (total, receipt) => total.plus(accountingDecimal(receipt.amount)),
+    accountingDecimal("0"),
   );
+  const verifiedAdminAdvance = totalAdminAdvance.equals(grossAmount) &&
+    orderAdminPaymentReceipts.length > 0;
+  const codAdvanceAmount = isCod
+    ? accountingDecimal(
+        fulfillmentAttempt
+          ? String(order.paymentAdvanceAmount || "0")
+          : totalAdminAdvance.toString(),
+        "COD customer advance",
+      )
+    : accountingDecimal("0");
+  if (codAdvanceAmount.isNegative() || codAdvanceAmount.greaterThan(grossAmount)) {
+    throw Object.assign(new Error("COD customer advance exceeds the delivered sale amount."), {
+      code: "ORDER_PREPAYMENT_AMOUNT_MISMATCH",
+    });
+  }
+  const codReceivableAmount = grossAmount.minus(codAdvanceAmount);
   if (
     order.payment === true &&
     (!isCod || isSelfFulfilledDirectSale) &&
@@ -1244,12 +1317,12 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
   const lines = [
     {
       mappingKey: tenderMappingKey,
-      debit: grossAmount,
+      debit: isCod ? codReceivableAmount : grossAmount,
       credit: 0,
       description: isHubVisitSale
         ? `Distributor receivable for hub sale #${order.id.slice(-6)}`
         : isCod
-        ? `COD receivable for delivered Order #${order.id.slice(-6)}`
+        ? `Outstanding COD receivable for delivered Order #${order.id.slice(-6)}`
         : `Customer receivable for delivered Order #${order.id.slice(-6)}`,
       customerId: collectionDistributorParty || hubSaleDistributorParty || ncmParty ? null : order.userId,
       accountingPartyId: hubSaleDistributorParty?.id || collectionDistributorParty?.id || ncmParty?.id || customerParty?.id,
@@ -1269,6 +1342,16 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
       description: `${vatRate.toFixed(2)}% Output VAT Collected on Order #${order.id.slice(-6)}`,
     },
   ];
+
+  if (codAdvanceAmount.greaterThan(0)) {
+    lines.push({
+      accountCode: "2140",
+      debit: codAdvanceAmount,
+      credit: 0,
+      description: `Apply verified customer prepayment to delivered COD order #${order.id.slice(-6)}`,
+      accountingPartyId: customerParty?.id,
+    });
+  }
 
   if (deliveryTaxable.greaterThan(0)) {
     lines.push({
@@ -1361,9 +1444,9 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
     description: `Delivered sale, revenue, VAT, and manufacturer COGS for Order #${order.id.slice(-6)}`,
     lines,
     accountingEventId: opts.accountingEventId,
-    afterPost: async (tx) => {
+    afterPost: async (tx, postedEntry) => {
       if (collectionDistributorParty || ncmParty) {
-        await createAccountingDocument({
+        const codInvoice = await createAccountingDocument({
           documentType: "INVOICE",
           documentNumber: collectionDistributorParty
             ? `DCO-${saleSourceId}`
@@ -1372,15 +1455,25 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
           side: "RECEIVABLE",
           sourceType: collectionDistributorParty ? "DISTRIBUTOR_COD_SALE" : "NCM_COD_SALE",
           sourceId: saleSourceId,
-          amount: grossAmount,
+          amount: codReceivableAmount,
           issueDate: transactionDate,
           idempotencyKey: collectionDistributorParty
             ? `DISTRIBUTOR_COD_SALE:${saleSourceId}`
             : `NCM_COD_SALE:${saleSourceId}`,
           notes: collectionDistributorParty
-            ? `COD collected by distributor for delivered order ${order.id}.`
-            : `COD collected by NCM for delivered order ${order.id}.`,
+            ? `Remaining COD receivable from distributor for delivered order ${order.id}.`
+            : `Remaining COD receivable from NCM for delivered order ${order.id}.`,
         }, { client: tx });
+        if (codAdvanceAmount.greaterThan(0)) {
+          await applyCodOrderAdvances({
+            client: tx,
+            orderId: order.id,
+            amount: codAdvanceAmount,
+            journalEntryId: postedEntry.id,
+            accountingDocumentId: codInvoice.id,
+            saleSourceId,
+          });
+        }
       } else if (isHubVisitSale) {
         await createAccountingDocument({
           documentType: "INVOICE",
@@ -1410,15 +1503,19 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
           idempotencyKey: `DIRECT_ORDER_RECEIVABLE:${order.id}`,
           notes: `Customer receivable for delivered order ${order.id}.`,
         }, { client: tx });
-        if (orderAdminPaymentReceipt) {
-          await applyAdminOrderAdvanceToInvoice({
-            client: tx,
-            order,
-            receipt: orderAdminPaymentReceipt,
-            invoice: customerInvoice,
-            customerParty,
-            amount: grossAmount,
-          });
+        if (orderAdminPaymentReceipts.length > 0) {
+          for (const orderAdminPaymentReceipt of orderAdminPaymentReceipts) {
+            const receiptAmount = accountingDecimal(orderAdminPaymentReceipt.amount, "Order prepayment amount");
+            if (!receiptAmount.greaterThan(0)) continue;
+            await applyAdminOrderAdvanceToInvoice({
+              client: tx,
+              order,
+              receipt: orderAdminPaymentReceipt,
+              invoice: customerInvoice,
+              customerParty,
+              amount: receiptAmount,
+            });
+          }
         }
       }
 
@@ -1689,6 +1786,35 @@ export const postConfirmedDeliveryReturnAccounting = async ({ returnRecord, deli
 
   const paymentMethod = String(order.paymentMethod || "COD").toUpperCase();
   const isCod = paymentMethod === "COD";
+  const codAdvanceApplications = isCod && !isSelfFulfilledDirectSale && client.orderAdminPaymentApplication?.findMany
+    ? await client.orderAdminPaymentApplication.findMany({
+        where: {
+          orderId,
+          OR: [
+            { reversalReturnId: null },
+            { reversalReturnId: returnId },
+          ],
+        },
+        select: { id: true, amount: true, reversalReturnId: true },
+      })
+    : [];
+  const codAdvanceAmount = codAdvanceApplications.reduce(
+    (total, application) => total.plus(accountingDecimal(application.amount)),
+    accountingDecimal("0"),
+  );
+  if (codAdvanceAmount.greaterThan(grossAmount)) {
+    throw Object.assign(new Error("Applied COD advances exceed the returned sale amount."), {
+      code: "ORDER_PREPAYMENT_AMOUNT_MISMATCH",
+    });
+  }
+  const codReceivableToClear = grossAmount.minus(codAdvanceAmount);
+  const customerAdvanceParty = codAdvanceAmount.greaterThan(0) && order.userId
+    ? await ensureAccountingParty({
+        partyType: "CUSTOMER",
+        sourceEntityId: order.userId,
+        displayName: order.customerName || `Customer (${order.userId.slice(-6)})`,
+      }, { client })
+    : null;
   const tenderMappingKey = isSelfFulfilledDirectSale
     ? order.payment !== true
       ? "CUSTOMER_RECEIVABLE_CONTROL"
@@ -1729,10 +1855,20 @@ export const postConfirmedDeliveryReturnAccounting = async ({ returnRecord, deli
     {
       mappingKey: tenderMappingKey,
       debit: 0,
-      credit: grossAmount,
+      credit: isCod ? codReceivableToClear : grossAmount,
       description: `Clear COD/Payment receivable for returned Order #${order.id.slice(-6)}`,
     },
   ];
+
+  if (codAdvanceAmount.greaterThan(0)) {
+    lines.push({
+      accountCode: "2140",
+      debit: 0,
+      credit: codAdvanceAmount,
+      description: `Restore customer advance for returned COD order #${order.id.slice(-6)}`,
+      accountingPartyId: customerAdvanceParty?.id,
+    });
+  }
 
   if (legacyManufacturerCogs.greaterThan(0)) {
     lines.push(
@@ -1846,7 +1982,28 @@ export const postConfirmedDeliveryReturnAccounting = async ({ returnRecord, deli
     referenceNumber: `RET-${returnId.slice(-6)}`,
     description: `Confirmed delivery return and financial reversal for Order #${order.id.slice(-6)}`,
     lines,
-    afterPost: async (tx) => {
+    afterPost: async (tx, postedEntry) => {
+      if (codAdvanceApplications.length > 0) {
+        const updatedApplications = await tx.orderAdminPaymentApplication.updateMany({
+          where: {
+            id: { in: codAdvanceApplications.map((application) => application.id) },
+            OR: [
+              { reversalReturnId: null },
+              { reversalReturnId: returnId },
+            ],
+          },
+          data: {
+            reversalJournalEntryId: postedEntry.id,
+            reversalReturnId: returnId,
+            reversedAt: new Date(),
+          },
+        });
+        if (updatedApplications.count !== codAdvanceApplications.length) {
+          throw Object.assign(new Error("COD advance applications changed during return posting."), {
+            code: "ORDER_PREPAYMENT_REVERSAL_CONFLICT",
+          });
+        }
+      }
       if (!manufacturerParty || !supplierCreditAmount.greaterThan(0)) return;
       const deliveryBill = await tx.accountingDocument.findFirst({
         where: {

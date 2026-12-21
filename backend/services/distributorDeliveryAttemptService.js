@@ -5,12 +5,12 @@ import { recordSystemAudit } from "./auditService.js";
 import { enqueueDeliveredSaleAccounting } from "./accountingOutboxService.js";
 import { consumeDistributorOrderInventory } from "./distributorOrderInventoryService.js";
 import { createCustomerOrderNotification } from "./portalNotificationService.js";
+import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
 import {
   accrueDistributorDeliveryEarning,
   accrueDistributorStockTransferEarning,
 } from "./distributorServiceEarningService.js";
 import {
-  formatCollectionAmount,
   isDistributorDeliveryOtpEnabled,
   normalizeOrderCollectionAmount,
   verifyDistributorDeliveryOtp,
@@ -20,6 +20,11 @@ import {
   normalizeDeliveredItems,
   quoteDistributorDeliveryAttempt,
 } from "./distributorDeliveryAttemptPricing.js";
+import {
+  getOrderGrossPayableAmount,
+  getOrderOutstandingAmount,
+  getOrderPrepaidAmount,
+} from "./orderPaymentBalanceService.js";
 
 const fail = (message, statusCode = 400, code = "DELIVERY_ATTEMPT_ERROR") =>
   Object.assign(new Error(message), { statusCode, code });
@@ -41,7 +46,7 @@ const toSkuKey = (item) => [
 ].join("|");
 const exactAmount = (value) => new Prisma.Decimal(String(value ?? 0)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
 
-const makeAttemptOrder = (order, accountingItems, quote, effectiveAt, isCod, distributorId) => ({
+const makeAttemptOrder = (order, accountingItems, quote, effectiveAt, isCod, distributorId, advanceAmount) => ({
   ...order,
   amount: quote.totalAmount.toNumber(),
   deliveryFee: quote.deliveryFeeAmount.toNumber(),
@@ -50,6 +55,7 @@ const makeAttemptOrder = (order, accountingItems, quote, effectiveAt, isCod, dis
   items: accountingItems,
   deliveredAt: effectiveAt,
   collectionDistributorId: isCod ? distributorId : null,
+  paymentAdvanceAmount: advanceAmount,
 });
 
 export const recordDistributorDeliveryAttempt = async ({
@@ -134,19 +140,37 @@ export const recordDistributorDeliveryAttempt = async ({
     const attempts = await tx.distributorDeliveryFulfillmentAttempt.findMany({
       where: { assignmentId: assignment.id },
       orderBy: { attemptNumber: "asc" },
-      select: { id: true, deliveredItems: true, attemptNumber: true },
+      select: { id: true, deliveredItems: true, attemptNumber: true, totalAmount: true },
     });
     const quote = quoteDistributorDeliveryAttempt({ order, deliveredItems: normalizedItems, attempts });
     const isCod = String(order.paymentMethod || "COD").trim().toUpperCase() === "COD" && !order.payment;
+    const prepaidAmount = await getOrderPrepaidAmount(tx, order.id);
+    const previousAttemptGross = attempts.reduce(
+      (total, attempt) => total.plus(new Prisma.Decimal(String(attempt.totalAmount || 0))),
+      new Prisma.Decimal(0),
+    );
+    const unusedPrepayment = Prisma.Decimal.max(prepaidAmount.minus(previousAttemptGross), 0);
+    const advanceAmount = isCod
+      ? Prisma.Decimal.min(unusedPrepayment, quote.totalAmount)
+      : new Prisma.Decimal(0);
+    const currentOutstanding = isCod
+      ? await getOrderOutstandingAmount(tx, order, { includeVerifiedCustomerCollections: true })
+      : new Prisma.Decimal(0);
+    const expectedCollection = isCod
+      ? Prisma.Decimal.min(
+          Prisma.Decimal.max(quote.totalAmount.minus(advanceAmount), 0),
+          currentOutstanding,
+        ).toDecimalPlaces(2)
+      : new Prisma.Decimal(0);
     let collection = null;
     let collectionVerified = false;
     const now = new Date();
     const attemptId = crypto.randomUUID();
     const attemptNumber = attempts.length + 1;
     const collectionKey = `delivery-collection:${attemptId}`;
-    if (isCod) {
+    if (isCod && expectedCollection.greaterThan(0)) {
       const submittedAmount = normalizeOrderCollectionAmount(order, collectionAmount);
-      if (submittedAmount !== quote.totalAmount.toFixed(2)) {
+      if (submittedAmount !== expectedCollection.toFixed(2)) {
         throw fail("COD collection amount must exactly match the items and delivery fee for this attempt.", 400, "DELIVERY_ATTEMPT_AMOUNT_MISMATCH");
       }
       if (!actorContext.actorId) throw fail("An authenticated collection actor is required.", 401, "COLLECTION_ACTOR_REQUIRED");
@@ -207,15 +231,15 @@ export const recordDistributorDeliveryAttempt = async ({
         merchandiseAmount: quote.merchandiseAmount,
         deliveryFeeAmount: quote.deliveryFeeAmount,
         totalAmount: quote.totalAmount,
-        collectionAmount: isCod ? collection.collectionAmount : "0.00",
-        collectionPaymentMethod: isCod ? collection.paymentMethod : null,
+        collectionAmount: isCod ? collection?.collectionAmount || "0.00" : "0.00",
+        collectionPaymentMethod: isCod ? collection?.paymentMethod || null : null,
         effectiveAt: now,
         actorAccountId: actorContext.actorId || null,
         notes: notes ? String(notes).slice(0, 2000) : null,
       },
     });
 
-    if (isCod) {
+    if (isCod && collection) {
       await tx.distributorCashEvent.create({
         data: {
           distributorId,
@@ -223,7 +247,7 @@ export const recordDistributorDeliveryAttempt = async ({
           deliveryFulfillmentAttemptId: attempt.id,
           eventType: "CUSTOMER_COLLECTION",
           amount: collection.collectionAmount,
-          expectedAmount: quote.totalAmount,
+          expectedAmount: expectedCollection,
           status: collectionVerified ? "VERIFIED" : "PENDING_VERIFICATION",
           paymentMethod: collection.paymentMethod,
           idempotencyKey: collectionKey,
@@ -294,12 +318,13 @@ export const recordDistributorDeliveryAttempt = async ({
         },
         _sum: { amount: true },
       });
-      if (new Prisma.Decimal(String(collected._sum.amount || 0)).gte(formatCollectionAmount(order))) {
+      const verifiedCollections = new Prisma.Decimal(String(collected._sum.amount || 0));
+      if (verifiedCollections.plus(prepaidAmount).gte(getOrderGrossPayableAmount(order))) {
         orderUpdateData.payment = true;
       }
     }
     const updatedOrder = await tx.order.update({ where: { id: order.id }, data: orderUpdateData });
-    const attemptOrder = makeAttemptOrder(order, accountingItems, quote, now, isCod, distributorId);
+    const attemptOrder = makeAttemptOrder(order, accountingItems, quote, now, isCod, distributorId, advanceAmount);
     const accountingEvent = await enqueueSale(
       { order: attemptOrder, fulfillmentAttempt: attempt },
       { client: tx },
@@ -353,6 +378,7 @@ export const recordDistributorDeliveryAttempt = async ({
   try {
     const result = await client.$transaction(execute, { isolationLevel: "Serializable" });
     if (result?.deliveryOtpError) throw result.deliveryOtpError;
+    if (result?.order?.status === "Delivered") await invalidateCustomerStatusCaches();
     return result;
   } catch (error) {
     if (error?.code !== "P2002") throw error;

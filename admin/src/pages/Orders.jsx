@@ -309,7 +309,6 @@ const AdminOrderCard = ({
             </span>
           )}
         </div>
-
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -1290,6 +1289,7 @@ export const AdminOrderDetail = ({ token }) => {
     tenderMethod: "BANK_TRANSFER",
     financialAccountId: "",
     evidenceReference: "",
+    amount: "",
   });
   const [paymentIdempotencyKey, setPaymentIdempotencyKey] = useState("");
   const [paymentAccounts, setPaymentAccounts] = useState([]);
@@ -1317,6 +1317,14 @@ export const AdminOrderDetail = ({ token }) => {
   const [requestBusy, setRequestBusy] = useState(false);
   const requestHistoryLoadId = useRef(0);
   const canRecordOrderPayment = can("finance:receivable_collect") && can("finance:treasury_read");
+  const outstandingBalance = Math.max(
+    Number(controlDetails?.order?.amount || 0) -
+      (controlDetails?.order?.adminPaymentReceipts || []).reduce(
+        (total, receipt) => total + Number(receipt.amount || 0),
+        0,
+      ),
+    0,
+  );
 
   const fetchOrderReturnExchangeRequests = useCallback(async () => {
     const loadId = requestHistoryLoadId.current + 1;
@@ -1568,6 +1576,14 @@ export const AdminOrderDetail = ({ token }) => {
         tenderMethod: "BANK_TRANSFER",
         financialAccountId: eligibleAccounts[0]?.id || "",
         evidenceReference: "",
+        amount: Math.max(
+          Number(controlDetails?.order?.amount || 0) -
+            (controlDetails?.order?.adminPaymentReceipts || []).reduce(
+              (total, receipt) => total + Number(receipt.amount || 0),
+              0,
+            ),
+          0,
+        ).toFixed(2),
       });
       setPaymentIdempotencyKey(newOrderControlKey());
       setPaymentDialogOpen(true);
@@ -1602,6 +1618,7 @@ export const AdminOrderDetail = ({ token }) => {
         tenderMethod: defaultMethod,
         financialAccountId: defaultAccount?.id || "",
         evidenceReference: "",
+        amount: "",
       });
       setPaymentIdempotencyKey(newOrderControlKey());
       setPaymentDialogOpen(true);
@@ -1862,23 +1879,29 @@ export const AdminOrderDetail = ({ token }) => {
       !handedOffStates.includes(String(delivery?.state || "").toUpperCase()) &&
       !assignment?.dispatchedAt &&
       !assignmentHandedOffStates.includes(String(assignment?.status || "").toLowerCase());
+    const paymentReceipts = operational.adminPaymentReceipts || [];
     const canAdjustOrderPrice = canControlOrders &&
       beforeCarrierHandoff &&
       !operational.payment &&
-      !operational.adminPaymentReceipt;
+      paymentReceipts.length === 0;
+    const canUpdateNcmCod = delivery?.ncmOrderId != null &&
+      !delivery.ncmReconciliationRequired &&
+      !isNcmDeliveryDispatched(delivery);
+    const canUpdateSelfDeliveryBalance = String(assignment?.deliveryType || "").toUpperCase() === "SELF_DELIVERY" &&
+      !["delivered", "returned", "cancelled"].includes(String(assignment?.status || "").toLowerCase()) &&
+      !orderIsTerminal;
     const canRecordBankPayment = canControlOrders &&
       canRecordOrderPayment &&
-      beforeCarrierHandoff &&
+      (canUpdateNcmCod || canUpdateSelfDeliveryBalance || beforeCarrierHandoff) &&
       !operational.payment &&
-      !operational.adminPaymentReceipt &&
+      outstandingBalance > 0 &&
       String(operational.orderType || "").toUpperCase() === "ONLINE_STORE";
     const priceAdjustments = operational.adminPriceAdjustments || [];
-    const paymentReceipt = operational.adminPaymentReceipt;
     const canRecordCodReceipt = canControlOrders &&
       canRecordOrderPayment &&
       !orderIsTerminal &&
       !operational.payment &&
-      !paymentReceipt &&
+      outstandingBalance > 0 &&
       String(operational.paymentMethod || "COD").trim().toUpperCase() === "COD" &&
       ["ONLINE_STORE", "ADMIN_DIRECT"].includes(String(operational.orderType || "").toUpperCase()) &&
       !isNcmDeliveryDispatched(delivery);
@@ -1953,7 +1976,9 @@ export const AdminOrderDetail = ({ token }) => {
             ["Assignment", assignment ? `${assignment.status} · ${assignment.distributor?.name || assignment.manufacturer?.name || "Hub not identified"}` : "Not assigned"],
             ["Delivery", delivery ? `${delivery.state} · ${delivery.ncmStatus || delivery.deliveryType || "NCM"}` : "No carrier delivery record"],
             ["Order value", `${currency}${Number(operational.amount || 0).toLocaleString()}`],
-            ["COD due", paymentReceipt || operational.payment || ncmCodPaid ? `${currency}0` : `${currency}${Number(operational.amount || 0).toLocaleString()}`],
+            ["COD due", operational.payment || ncmCodPaid
+              ? `${currency}0`
+              : `${currency}${Number(delivery?.ncmOrderId != null ? delivery.codAmount : outstandingBalance).toLocaleString()}`],
             ["Delivery fee", `${currency}${Number(operational.deliveryFee || 0).toLocaleString()}`],
             ["Last updated", dateTime(operational.updatedAt)],
           ].map(([label, value]) => (
@@ -2077,17 +2102,20 @@ export const AdminOrderDetail = ({ token }) => {
           {paperBill.adjustedAt && <p className="mt-1 text-xs text-amber-700">Adjusted: {dateTime(paperBill.adjustedAt)}{paperBill.adjustmentReason ? ` · ${paperBill.adjustmentReason}` : ""}</p>}
         </div>
 
-        {(paymentReceipt || priceAdjustments.length > 0) && (
+        {(paymentReceipts.length > 0 || priceAdjustments.length > 0) && (
           <div className="grid gap-3 lg:grid-cols-2">
-            {paymentReceipt && (
+            {paymentReceipts.length > 0 && (
               <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
-                <h3 className="text-xs font-bold uppercase tracking-wide text-emerald-800">Admin payment receipt</h3>
-                <p className="mt-2 text-sm font-bold text-emerald-950">{currency}{Number(paymentReceipt.amount || 0).toLocaleString()} · {String(paymentReceipt.tenderMethod || "").replace(/_/g, " ")}</p>
-                <p className="mt-1 text-xs text-emerald-900">Receipt reference: {paymentReceipt.externalPaymentReference}</p>
-                <p className="mt-1 text-[11px] text-emerald-800">Received {dateTime(paymentReceipt.receivedAt)} · COD due is zero.</p>
-                {paymentReceipt.appliedAt
-                  ? <p className="mt-1 text-[11px] text-emerald-800">Advance applied to the delivered-sale receivable {dateTime(paymentReceipt.appliedAt)}.</p>
-                  : <p className="mt-1 text-[11px] text-emerald-800">Held as a customer advance until the order is delivered.</p>}
+                <h3 className="text-xs font-bold uppercase tracking-wide text-emerald-800">Verified customer payments</h3>
+                <ul className="mt-2 space-y-2">
+                  {paymentReceipts.map((receipt) => (
+                    <li key={receipt.id} className="text-xs text-emerald-950">
+                      <strong>{currency}{Number(receipt.amount || 0).toLocaleString()} · {String(receipt.tenderMethod || "").replace(/_/g, " ")}</strong>
+                      <span className="block text-[11px]">Receipt reference: {receipt.externalPaymentReference} · {receipt.receiptType === "COD_RECEIPT" ? "COD received" : "Prepayment"}</span>
+                      <span className="block text-[11px]">Received {dateTime(receipt.receivedAt)} · {receipt.appliedAt ? `Advance applied ${dateTime(receipt.appliedAt)}` : "Held as a customer advance until delivery."}</span>
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
             {priceAdjustments.length > 0 && (
@@ -2611,14 +2639,31 @@ export const AdminOrderDetail = ({ token }) => {
               </h2>
               <p className="mt-1 text-xs text-slate-600">
                 {paymentMode === "COD_RECEIPT"
-                  ? "Confirm the full COD amount was received by Admin and select the Treasury account. NCM COD can be cleared before the parcel is sent out for delivery."
-                  : "Verify the money reached the selected Treasury account before recording it. This accepts the full order total only and is locked after carrier handoff."}
+                  ? "Confirm the remaining COD balance was received by Admin and select the Treasury account. NCM COD can be updated only before the parcel is sent out for delivery."
+                  : "Verify the money reached the selected Treasury account before recording it. Partial or full payments are accepted; self-delivery COD updates until completion and NCM updates only before out-for-delivery."}
               </p>
             </div>
             <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm">
-              <span className="text-xs font-semibold text-emerald-800">Full payment to record</span>
-              <strong className="mt-1 block text-lg text-emerald-950">{currency}{Number(controlDetails?.order?.amount || 0).toLocaleString()}</strong>
+              <span className="text-xs font-semibold text-emerald-800">
+                {paymentMode === "COD_RECEIPT" ? "Remaining COD to record" : "Remaining order balance"}
+              </span>
+              <strong className="mt-1 block text-lg text-emerald-950">{currency}{outstandingBalance.toLocaleString()}</strong>
             </div>
+            {paymentMode !== "COD_RECEIPT" && (
+              <label className="block text-xs font-semibold text-slate-700">
+                Verified payment amount (NPR)
+                <input
+                  type="number"
+                  required
+                  min="0.01"
+                  max={outstandingBalance.toFixed(2)}
+                  step="0.01"
+                  value={paymentForm.amount}
+                  onChange={(event) => setPaymentForm((current) => ({ ...current, amount: event.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-normal"
+                />
+              </label>
+            )}
             <label className="block text-xs font-semibold text-slate-700">
               Payment method
               <select
@@ -2674,8 +2719,8 @@ export const AdminOrderDetail = ({ token }) => {
             </label>
             <p className="rounded-lg bg-slate-50 p-3 text-[11px] text-slate-600">
               {paymentMode === "COD_RECEIPT"
-                ? "This records the full customer payment, sets the remaining COD to zero, and leaves delivery status unchanged. The receipt is held as a customer advance until delivery."
-                : "This records the order as paid, sets its COD due to zero, and leaves the delivery status unchanged. The receipt is held as a customer advance until the sale is recognized on delivery."}
+                ? "This records receipt of the remaining COD balance and leaves delivery status unchanged."
+                : "Only record funds verified in the selected Treasury account. The unpaid balance remains COD and the payment is held as a customer advance until delivery accounting recognizes the sale."}
             </p>
             <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
               <button type="button" onClick={() => setPaymentDialogOpen(false)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600">Cancel</button>

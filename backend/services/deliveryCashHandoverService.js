@@ -1,8 +1,12 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { recordSystemAudit } from "./auditService.js";
-import { formatCollectionAmount } from "./distributorDeliveryOtpService.js";
+import {
+  getOrderGrossPayableAmount,
+  getOrderPrepaidAmount,
+} from "./orderPaymentBalanceService.js";
 import { getDistributorCashPosition } from "./distributorCashSettlementService.js";
+import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
 
 const fail = (message, code = "DELIVERY_CASH_HANDOVER_ERROR", statusCode = 400) =>
   Object.assign(new Error(message), { code, statusCode });
@@ -328,7 +332,7 @@ export const verifyDriverCashHandover = async ({
   if (!distributorId || !actorAccountId) throw fail("Distributor operator context is required.", "DISTRIBUTOR_CONTEXT_REQUIRED", 403);
   const confirmed = amount(confirmedAmount, "Confirmed cash", { allowZero: true });
   const notes = clean(reviewNotes, 2000) || null;
-  return serializable(client, async (tx) => {
+  const result = await serializable(client, async (tx) => {
     const handover = await tx.deliveryCashHandover.findFirst({
       where: { id: handoverId, distributorId },
       include: { allocations: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] } },
@@ -420,10 +424,9 @@ export const verifyDriverCashHandover = async ({
           where: { orderId, eventType: "CUSTOMER_COLLECTION", status: { in: ["VERIFIED", "POSTED"] } },
           _sum: { amount: true },
         });
-        if (
-          new Prisma.Decimal(String(verifiedCollections._sum.amount || 0))
-            .gte(formatCollectionAmount(order))
-        ) {
+        const totalSettled = new Prisma.Decimal(String(verifiedCollections._sum.amount || 0))
+          .plus(await getOrderPrepaidAmount(tx, orderId));
+        if (totalSettled.gte(getOrderGrossPayableAmount(order))) {
           await tx.order.updateMany({
             where: { id: orderId, status: "Delivered", payment: false },
             data: { payment: true },
@@ -457,6 +460,8 @@ export const verifyDriverCashHandover = async ({
     });
     return toHandover(updated);
   });
+  if (!result._replayed) await invalidateCustomerStatusCaches();
+  return result;
 };
 
 export const getDistributorCashReconciliation = async ({

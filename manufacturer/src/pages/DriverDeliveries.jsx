@@ -81,6 +81,13 @@ const DriverDeliveries = () => {
   const offlineScope = useMemo(() => createDriverOfflineScope(token, driver), [token, driver]);
   const [manifests, setManifests] = useState([]);
   const [driverDrafts, setDriverDrafts] = useState([]);
+  const [cashCollections, setCashCollections] = useState([]);
+  const [selectedCashCollectionIds, setSelectedCashCollectionIds] = useState([]);
+  const [cashHandoverForm, setCashHandoverForm] = useState({ submittedAmount: "", evidenceReference: "" });
+  const [cashCollectionError, setCashCollectionError] = useState("");
+  const [cashHandoverError, setCashHandoverError] = useState("");
+  const [cashHandoverNotice, setCashHandoverNotice] = useState("");
+  const [submittingCashHandover, setSubmittingCashHandover] = useState(false);
   const [selectedManifestId, setSelectedManifestId] = useState("");
   const [selectedStopId, setSelectedStopId] = useState("");
   const [form, setForm] = useState(initialForm);
@@ -107,6 +114,8 @@ const DriverDeliveries = () => {
   const submitLock = useRef(false);
   const otpRequestLock = useRef(false);
   const syncLock = useRef(false);
+  const cashHandoverLock = useRef(false);
+  const cashHandoverRequest = useRef(null);
   const draftPersistQueue = useRef(Promise.resolve());
 
   const activateStop = useCallback((manifestId, stopId, stop) => {
@@ -193,10 +202,34 @@ const DriverDeliveries = () => {
     return recovered;
   }, [persistDraft]);
 
+  const loadCashCollections = useCallback(async () => {
+    if (!token || !navigator.onLine) {
+      setCashCollections([]);
+      setSelectedCashCollectionIds([]);
+      setCashCollectionError("Cash handover requires an online connection and current driver assignment.");
+      return false;
+    }
+    try {
+      const response = await axios.get(`${api}/cash-collections`, { headers: { token } });
+      const records = response.data.records || [];
+      setCashCollections(records);
+      setSelectedCashCollectionIds((current) => current.filter((id) => (
+        records.some((record) => record.id === id && Number(record.outstandingAmount) > 0)
+      )));
+      setCashCollectionError("");
+      return true;
+    } catch (error) {
+      setCashCollectionError(error.response?.data?.message || "Could not load COD cash awaiting handover.");
+      return false;
+    }
+  }, [token]);
+
   const loadData = useCallback(async () => {
     if (!token) {
       setManifests([]);
       setDriverDrafts([]);
+      setCashCollections([]);
+      setSelectedCashCollectionIds([]);
       selectedManifestIdRef.current = "";
       selectedStopIdRef.current = "";
       currentDraftKey.current = "";
@@ -246,6 +279,9 @@ const DriverDeliveries = () => {
     if (!navigator.onLine) {
       setIsOnline(false);
       setConnectionState("offline");
+      setCashCollections([]);
+      setSelectedCashCollectionIds([]);
+      setCashCollectionError("Cash handover requires an online connection and current driver assignment.");
       if (!cachedManifests.length) {
         setPageError("You are offline and no assigned manifest is saved on this device. Reconnect and refresh before starting delivery work.");
       } else {
@@ -262,6 +298,7 @@ const DriverDeliveries = () => {
       setManifests(nextManifests);
       setConnectionState("online");
       setActionNotice("");
+      void loadCashCollections();
       if (offlineScope) {
         try {
           await saveAssignedManifestSnapshots(offlineScope, nextManifests);
@@ -290,6 +327,8 @@ const DriverDeliveries = () => {
       if (status === 401 || status === 403) {
         setConnectionState("restricted");
         setManifests([]);
+        setCashCollections([]);
+        setSelectedCashCollectionIds([]);
         selectedManifestIdRef.current = "";
         selectedStopIdRef.current = "";
         currentDraftKey.current = "";
@@ -325,7 +364,7 @@ const DriverDeliveries = () => {
     } finally {
       setLoading(false);
     }
-  }, [activateStop, offlineScope, recoverInterruptedDrafts, restoreDraftForms, token]);
+  }, [activateStop, loadCashCollections, offlineScope, recoverInterruptedDrafts, restoreDraftForms, token]);
 
   useEffect(() => { loadData(); }, [loadData]);
   useEffect(() => { manifestsRef.current = manifests; }, [manifests]);
@@ -388,6 +427,51 @@ const DriverDeliveries = () => {
   };
 
   const selectStop = (stop) => activateStop(selectedManifestId, stop?.id || "", stop);
+
+  const submitCashHandover = async (event) => {
+    event.preventDefault();
+    if (
+      cashHandoverLock.current ||
+      !isOnline ||
+      connectionState !== "online" ||
+      !selectedCashCollectionIds.length ||
+      !cashHandoverForm.submittedAmount ||
+      !cashHandoverForm.evidenceReference.trim()
+    ) return;
+    const fingerprint = JSON.stringify({
+      collectionEventIds: [...selectedCashCollectionIds].sort(),
+      submittedAmount: cashHandoverForm.submittedAmount,
+      evidenceReference: cashHandoverForm.evidenceReference.trim(),
+    });
+    if (cashHandoverRequest.current?.fingerprint !== fingerprint) {
+      const idempotencyKey = globalThis.crypto?.randomUUID?.();
+      if (!idempotencyKey) {
+        setCashHandoverError("Secure request-key generation is unavailable. Refresh the page and try again.");
+        return;
+      }
+      cashHandoverRequest.current = { fingerprint, idempotencyKey };
+    }
+    cashHandoverLock.current = true;
+    setSubmittingCashHandover(true);
+    setCashHandoverError("");
+    setCashHandoverNotice("");
+    try {
+      const response = await axios.post(`${api}/cash-handovers`, {
+        ...JSON.parse(fingerprint),
+        idempotencyKey: cashHandoverRequest.current.idempotencyKey,
+      }, { headers: { token } });
+      setCashHandoverNotice(response.data.message || "Cash handover submitted for distributor confirmation.");
+      setCashHandoverForm({ submittedAmount: "", evidenceReference: "" });
+      setSelectedCashCollectionIds([]);
+      cashHandoverRequest.current = null;
+      await loadCashCollections();
+    } catch (error) {
+      setCashHandoverError(error.response?.data?.message || "Could not submit COD cash handover. Refresh server state before retrying.");
+    } finally {
+      cashHandoverLock.current = false;
+      setSubmittingCashHandover(false);
+    }
+  };
 
   const requestOtp = async () => {
     if (!selectedStop || requestingOtp || otpRequestLock.current || !isOnline || pageError) return;
@@ -935,6 +1019,78 @@ const DriverDeliveries = () => {
         </p>
       )}
       {pageError && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{pageError}</div>}
+
+      <section className="space-y-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 shadow-sm" aria-label="COD cash handover">
+        <div>
+          <h2 className="text-sm font-bold text-amber-950">COD cash handover to distributor</h2>
+          <p className="mt-1 text-xs leading-5 text-amber-900">
+            Select customer collections and record the cash and handover reference. This submits a driver-to-distributor handover only; the distributor must confirm receipt. It is not a company remittance.
+          </p>
+        </div>
+        {cashCollectionError && <p role="alert" className="rounded-lg border border-amber-300 bg-white p-2 text-xs text-amber-950">{cashCollectionError}</p>}
+        {cashHandoverError && <p role="alert" className="rounded-lg border border-rose-200 bg-white p-2 text-xs text-rose-800">{cashHandoverError}</p>}
+        {cashHandoverNotice && <p role="status" className="rounded-lg border border-emerald-200 bg-white p-2 text-xs text-emerald-800">{cashHandoverNotice}</p>}
+        <form onSubmit={submitCashHandover} className="space-y-3">
+          <div className="max-h-64 space-y-2 overflow-y-auto">
+            {cashCollections.filter((record) => Number(record.outstandingAmount) > 0).map((record) => (
+              <label key={record.id} className="flex items-start gap-2 rounded-lg border border-amber-200 bg-white p-3 text-xs">
+                <input
+                  type="checkbox"
+                  checked={selectedCashCollectionIds.includes(record.id)}
+                  disabled={!isOnline || submittingCashHandover}
+                  onChange={(event) => setSelectedCashCollectionIds((current) => (
+                    event.target.checked
+                      ? [...new Set([...current, record.id])]
+                      : current.filter((id) => id !== record.id)
+                  ))}
+                  className="mt-0.5"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block font-bold text-slate-900">{record.orderReference || "Customer COD"} · {currency}{record.outstandingAmount}</span>
+                  <span className="mt-1 block text-slate-600">
+                    Collected {currency}{record.actualCollectedAmount} · handed over {currency}{record.handedOverAmount} · {prettyStatus(record.collectionStatus)}
+                  </span>
+                </span>
+              </label>
+            ))}
+            {!cashCollectionError && !cashCollections.some((record) => Number(record.outstandingAmount) > 0) && (
+              <p className="rounded-lg border border-dashed border-amber-300 bg-white p-3 text-center text-xs text-slate-600">No unhanded COD collections are currently recorded.</p>
+            )}
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="text-xs font-semibold text-slate-800">
+              Cash physically handed over (NPR)
+              <input
+                type="number"
+                min="0.01"
+                step="0.01"
+                required
+                value={cashHandoverForm.submittedAmount}
+                onChange={(event) => setCashHandoverForm((current) => ({ ...current, submittedAmount: event.target.value }))}
+                className="mt-1 min-h-10 w-full rounded-lg border border-amber-300 bg-white px-3"
+              />
+            </label>
+            <label className="text-xs font-semibold text-slate-800">
+              Signed voucher / handover reference
+              <input
+                type="text"
+                maxLength={191}
+                required
+                value={cashHandoverForm.evidenceReference}
+                onChange={(event) => setCashHandoverForm((current) => ({ ...current, evidenceReference: event.target.value }))}
+                className="mt-1 min-h-10 w-full rounded-lg border border-amber-300 bg-white px-3"
+              />
+            </label>
+          </div>
+          <button
+            type="submit"
+            disabled={submittingCashHandover || !isOnline || connectionState !== "online" || !selectedCashCollectionIds.length}
+            className="min-h-11 rounded-lg bg-amber-900 px-4 text-xs font-bold text-white disabled:opacity-50"
+          >
+            {submittingCashHandover ? "Submitting handover…" : "Submit for distributor confirmation"}
+          </button>
+        </form>
+      </section>
 
       {!pageError && !manifests.length && (
         <section className="rounded-2xl border border-slate-200 bg-white px-5 py-12 text-center shadow-sm">

@@ -1,6 +1,9 @@
 import { prisma } from "../config/db.js";
 import { getPagination, paginatedResponse } from "../utils/pagination.js";
-import { calculateUserLoyalty } from "./loyaltyController.js";
+import {
+  assertLoyaltyRewardStillAvailable,
+  calculateUserLoyalty,
+} from "./loyaltyController.js";
 import { syncProductStock } from "../services/stockSyncService.js";
 import { createManufacturerCostSnapshot } from "../services/manufacturerCostSnapshot.js";
 import { accrueCollaborationSalesForOrder } from "../services/collaborationSalesService.js";
@@ -9,6 +12,7 @@ import { allocateProductionLayersForOrderItem, transitionOrderProductionAllocati
 import { createOrderIdentity } from "../utils/orderReference.js";
 import { directOrderReceiptRequiredError } from "../utils/directOrderReceiptPolicy.js";
 import { createCustomerOrderNotification } from "../services/portalNotificationService.js";
+import { invalidateCustomerStatusCaches } from "../services/storefrontRedisCache.js";
 import {
   addDecimals,
   quantizeCurrencyAmount,
@@ -216,6 +220,7 @@ export const createDirectOrder = async (req, res) => {
               applied: true,
               adminCreated: false,
               source: `Direct Hub (${directOrderType})`,
+              levelNumber: loyaltyStatus.currentLevel.levelNumber,
               levelName: loyaltyStatus.currentLevel.name,
               levelIcon: loyaltyStatus.currentLevel.badgeIcon,
               discountAmount: Number(loyaltyDiscountAmt.toString()),
@@ -307,6 +312,14 @@ export const createDirectOrder = async (req, res) => {
 
     // Create Order Record
     const order = await prisma.$transaction(async (tx) => {
+      if (loyaltyRewardApplied?.applied && loyaltyRewardApplied.userId) {
+        const currentReward = await assertLoyaltyRewardStillAvailable({
+          client: tx,
+          userId: loyaltyRewardApplied.userId,
+          rewardApplied: loyaltyRewardApplied,
+        });
+        loyaltyRewardApplied.usageBadge = currentReward.usageBadge;
+      }
       const createdOrder = await tx.order.create({
         data: {
         ...createOrderIdentity(),
@@ -374,6 +387,7 @@ export const createDirectOrder = async (req, res) => {
       }
       return finalizedOrder;
     });
+    if (loyaltyRewardApplied?.applied) await invalidateCustomerStatusCaches();
 
     // Deduct stock from Manufacturer inventory and sync product stockQuantity
     for (const item of frozenItems) {

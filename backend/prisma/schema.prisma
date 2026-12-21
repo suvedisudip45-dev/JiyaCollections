@@ -781,7 +781,8 @@ model Order {
   marketingCardOrder                 MarketingCardOrder?
   exchangeRequests                   OrderExchangeRequest[]
   adminPriceAdjustments              OrderPriceAdjustment[]
-  adminPaymentReceipt                OrderAdminPaymentReceipt?
+  adminPaymentReceipts               OrderAdminPaymentReceipt[]
+  adminPaymentApplications            OrderAdminPaymentApplication[]
   collaborationSales                 CollaborationSale[]
   manufacturerCostAllocations        ManufacturerInventoryCostAllocation[]
   serializedUnitSales                InventoryUnitSale[]
@@ -822,22 +823,44 @@ model OrderPriceAdjustment {
 
 model OrderAdminPaymentReceipt {
   id                        String    @id @default(uuid())
-  orderId                   String    @unique
+  orderId                   String
   idempotencyKey            String    @unique @db.VarChar(191)
   amount                    Decimal   @db.Decimal(20, 2)
+  receiptType               String    @default("PREPAYMENT") @db.VarChar(24) // PREPAYMENT | COD_RECEIPT
   tenderMethod              String    @db.VarChar(32) // CASH | BANK_TRANSFER | QR_PAYMENT
   externalPaymentReference  String    @db.VarChar(191)
   financialAccountId        String    @db.VarChar(191)
   cashTransactionId         String    @unique @db.VarChar(191)
   journalEntryId            String    @unique @db.VarChar(191)
-  applicationJournalEntryId String?   @unique @db.VarChar(191)
+  applicationJournalEntryId String?   @db.VarChar(191)
   accountingDocumentId      String?   @db.VarChar(191)
   receivedByAccountId       String    @db.VarChar(191)
   receivedAt                DateTime  @default(now())
   appliedAt                 DateTime?
   order                     Order     @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  applications              OrderAdminPaymentApplication[]
 
+  @@index([orderId, receivedAt])
   @@index([receivedAt])
+}
+
+model OrderAdminPaymentApplication {
+  id                     String                   @id @default(uuid())
+  orderId                String
+  receiptId              String
+  idempotencyKey         String                   @unique @db.VarChar(191)
+  amount                 Decimal                  @db.Decimal(20, 2)
+  journalEntryId         String                   @db.VarChar(191)
+  accountingDocumentId   String?                  @db.VarChar(191)
+  appliedAt              DateTime                 @default(now())
+  reversalJournalEntryId String?                 @db.VarChar(191)
+  reversalReturnId       String?                  @db.VarChar(191)
+  reversedAt             DateTime?
+  order                  Order                    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  receipt                OrderAdminPaymentReceipt @relation(fields: [receiptId], references: [id], onDelete: Restrict)
+
+  @@index([orderId, appliedAt])
+  @@index([receiptId])
 }
 
 model DistributorReview {

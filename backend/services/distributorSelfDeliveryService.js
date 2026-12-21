@@ -31,12 +31,17 @@ import {
 } from "./accountingPostingEngine.js";
 import { createCustomerOrderNotification } from "./portalNotificationService.js";
 import { assertDistributorOrderScansComplete } from "./distributorOrderScanService.js";
+import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
 import {
-  formatCollectionAmount,
   isDistributorDeliveryOtpEnabled,
   normalizeOrderCollectionAmount,
   verifyDistributorDeliveryOtp,
 } from "./distributorDeliveryOtpService.js";
+import {
+  getOrderGrossPayableAmount,
+  getOrderOutstandingAmount,
+  getOrderPrepaidAmount,
+} from "./orderPaymentBalanceService.js";
 
 const parseJSON = (val, fallback = []) => {
   if (!val) return fallback;
@@ -689,6 +694,12 @@ export const updateSelfDeliveryStatus = async ({
       const isUnpaidCod = String(order.paymentMethod || "COD").trim().toUpperCase() === "COD" && !order.payment;
       let collectionVerified = false;
       if (isUnpaidCod) {
+        const outstandingAmount = await getOrderOutstandingAmount(tx, order, {
+          includeVerifiedCustomerCollections: true,
+        });
+        if (!outstandingAmount.greaterThan(0)) {
+          throw fail("No COD balance remains for this order.", 409, "COD_BALANCE_ALREADY_SETTLED");
+        }
         let collection;
         const otpRequired = isDistributorDeliveryOtpEnabled(notificationConfig);
         if (!otpRequired && collectionConfirmed !== true) {
@@ -727,6 +738,9 @@ export const updateSelfDeliveryStatus = async ({
             paymentMethod: normalizedPaymentMethod,
           };
         }
+        if (!new Prisma.Decimal(String(collection.collectionAmount)).eq(outstandingAmount)) {
+          throw fail("COD collection must match the remaining customer balance.", 400, "INVALID_COLLECTION_AMOUNT");
+        }
         collectionVerified = otpRequired;
         const collectionIdempotencyKey = deliveryContext?.collectionIdempotencyKey ||
           `delivery-collection:${order.id}`;
@@ -738,7 +752,7 @@ export const updateSelfDeliveryStatus = async ({
             deliveryDriverId: deliveryContext?.driverId || null,
             eventType: "CUSTOMER_COLLECTION",
             amount: collection.collectionAmount,
-            expectedAmount: formatCollectionAmount(order),
+            expectedAmount: outstandingAmount,
             status: otpRequired ? "VERIFIED" : "PENDING_VERIFICATION",
             paymentMethod: collection.paymentMethod,
             idempotencyKey: collectionIdempotencyKey,
@@ -797,11 +811,9 @@ export const updateSelfDeliveryStatus = async ({
           },
           _sum: { amount: true },
         });
-        if (
-          new Prisma.Decimal(
-            String(verifiedCollections._sum.amount || 0),
-          ).gte(formatCollectionAmount(order))
-        ) {
+        const prepaidAmount = await getOrderPrepaidAmount(tx, order.id);
+        const totalSettled = new Prisma.Decimal(String(verifiedCollections._sum.amount || 0)).plus(prepaidAmount);
+        if (totalSettled.gte(getOrderGrossPayableAmount(order))) {
           orderUpdateData.payment = true;
         }
       }
@@ -875,6 +887,9 @@ export const updateSelfDeliveryStatus = async ({
     ? await execute(client)
     : await client.$transaction(execute, { isolationLevel: "Serializable" });
   if (result?.deliveryOtpError) throw result.deliveryOtpError;
+  if (!executeInTransaction && internalStatus === "delivered") {
+    await invalidateCustomerStatusCaches();
+  }
   return result;
 };
 

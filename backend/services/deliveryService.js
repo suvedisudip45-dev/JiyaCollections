@@ -28,6 +28,8 @@ import { applyGiftDeliveryTransition } from "./giftService.js";
 import { consumeDistributorOrderInventory } from "./distributorOrderInventoryService.js";
 import { accrueDistributorStockTransferEarning } from "./distributorServiceEarningService.js";
 import { pricingSnapshotAmounts } from "./checkoutPricingService.js";
+import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
+import { getOrderOutstandingAmount } from "./orderPaymentBalanceService.js";
 import { createCustomerOrderNotification } from "./portalNotificationService.js";
 
 const VALID_READY_STATES = new Set(["package_details_complete", "ready_for_pickup"]);
@@ -480,7 +482,14 @@ export const normalizePackageWeight = (value) => {
   return Number.isFinite(weight) && weight > 0 ? weight : null;
 };
 
-export const buildDeliveryInput = ({ order, assignment, manufacturer, packagingMeta = {}, itemsOverride = null }) => {
+export const buildDeliveryInput = ({
+  order,
+  assignment,
+  manufacturer,
+  packagingMeta = {},
+  itemsOverride = null,
+  outstandingCodAmount = null,
+}) => {
   const address = parseJson(order.address, {});
   const items = itemsOverride || parseJson(order.items, []);
   const origin = resolvePickupBranch(manufacturer, address, assignment);
@@ -550,7 +559,9 @@ export const buildDeliveryInput = ({ order, assignment, manufacturer, packagingM
     instruction,
     packageDescription,
     vendorReference,
-    codAmount: String(order.paymentMethod || "COD").toUpperCase() === "COD" ? itemAmount : "0",
+    codAmount: String(order.paymentMethod || "COD").toUpperCase() === "COD"
+      ? String(outstandingCodAmount ?? itemAmount)
+      : "0",
     originCandidates: origin === "KATHMANDU" ? ["TINKUNE", origin] : [origin],
   };
 };
@@ -778,7 +789,16 @@ export const prepareReadyDelivery = async ({ orderId, distributorId, manufacture
   const activeManufacturer = assignedManufacturerId ? await prisma.manufacturer.findUnique({ where: { id: assignedManufacturerId } }) : null;
   const originEntity = activeDistributor || activeManufacturer;
 
-  const input = buildDeliveryInput({ order, assignment: effectiveAssignment, manufacturer: originEntity, packagingMeta });
+  const outstandingCodAmount = String(order.paymentMethod || "COD").toUpperCase() === "COD"
+    ? (await getOrderOutstandingAmount(prisma, order)).toString()
+    : "0";
+  const input = buildDeliveryInput({
+    order,
+    assignment: effectiveAssignment,
+    manufacturer: originEntity,
+    packagingMeta,
+    outstandingCodAmount,
+  });
   const persistedAmounts = normalizeDeliveryOrderAmounts(input);
 
   logger.info("Prepared NCM delivery payload", {
@@ -896,11 +916,15 @@ export const submitDeliveryToNcm = async (deliveryId, { allowRetryAfterUnknown =
     : null;
   const assignment = await prisma.orderAssignment.findUnique({ where: { orderId: delivery.orderId } });
   const assignmentNotes = parsePackagingMeta(assignment?.notes);
+  const outstandingCodAmount = String(order.paymentMethod || "COD").toUpperCase() === "COD"
+    ? (await getOrderOutstandingAmount(prisma, order)).toString()
+    : "0";
   const input = buildDeliveryInput({
     order,
     assignment,
     manufacturer: distributor || manufacturer,
     packagingMeta: assignmentNotes,
+    outstandingCodAmount,
   });
   validateNcmDeliveryPackageDetails(input);
   const priorAttempts = await prisma.ncmRequestAttempt.findMany({
@@ -1564,6 +1588,9 @@ export const applyNcmStatus = async ({
       ncmStatus: canonicalStatus,
       ...(updated.accountingStatus ? { accountingStatus: updated.accountingStatus } : {}),
     });
+  }
+  if (results.some((entry) => entry.deliveryState === "DELIVERED" && !entry.stale)) {
+    await invalidateCustomerStatusCaches();
   }
   return results;
 };

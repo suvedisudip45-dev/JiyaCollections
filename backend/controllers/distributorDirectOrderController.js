@@ -11,11 +11,15 @@ import {
   accrueDistributorDeliveryEarning,
   accrueDistributorStockTransferEarning,
 } from "../services/distributorServiceEarningService.js";
-import { calculateUserLoyalty } from "./loyaltyController.js";
+import {
+  assertLoyaltyRewardStillAvailable,
+  calculateUserLoyalty,
+} from "./loyaltyController.js";
 import { getPagination, paginatedResponse } from "../utils/pagination.js";
 import { createOrderIdentity } from "../utils/orderReference.js";
 import { directOrderReceiptRequiredError } from "../utils/directOrderReceiptPolicy.js";
 import { createCustomerOrderNotification } from "../services/portalNotificationService.js";
+import { invalidateCustomerStatusCaches } from "../services/storefrontRedisCache.js";
 import { logger } from "../utils/logger.js";
 import {
   addDecimals,
@@ -406,6 +410,7 @@ export const createDistributorDirectOrder = async (req, res) => {
             applied: true,
             adminCreated: false,
             source: `Distributor Direct (${directOrderType})`,
+            levelNumber: loyaltyStatus.currentLevel.levelNumber,
             levelName: loyaltyStatus.currentLevel.name,
             levelIcon: loyaltyStatus.currentLevel.badgeIcon,
             discountAmount: Number(loyaltyDiscount.toString()),
@@ -475,6 +480,14 @@ export const createDistributorDirectOrder = async (req, res) => {
     }
 
     const order = await prisma.$transaction(async (tx) => {
+      if (loyaltyRewardApplied?.applied && linkedUser?.id) {
+        const currentReward = await assertLoyaltyRewardStillAvailable({
+          client: tx,
+          userId: linkedUser.id,
+          rewardApplied: loyaltyRewardApplied,
+        });
+        loyaltyRewardApplied.usageBadge = currentReward.usageBadge;
+      }
       phase = "ensure_inventory_location";
       await ensureInventoryLocation(tx, {
         kind: "DISTRIBUTOR",
@@ -648,6 +661,7 @@ export const createDistributorDirectOrder = async (req, res) => {
       });
       return { ...finalized, customerTender, salesInvoices };
     }, { isolationLevel: "Serializable" });
+    if (loyaltyRewardApplied?.applied) await invalidateCustomerStatusCaches();
 
     return res.status(201).json({
       success: true,
