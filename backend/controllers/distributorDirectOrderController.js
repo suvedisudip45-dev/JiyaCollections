@@ -91,6 +91,19 @@ const parseJSON = (value, fallback = {}) => {
 
 const errorResponse = (req, res, error, action, phase = null, context = {}) => {
   const exception = error instanceof Error ? error : new Error(String(error));
+  const validationDetail = exception.name === "PrismaClientValidationError"
+    ? exception.message.match(
+      /(?:Unknown argument|Invalid value for argument|Argument `[^`]+` (?:is missing|of type)|Expected .+ provided|Unknown field)[\s\S]*$/i,
+    )?.[0]
+    : null;
+  const exceptionMessage = validationDetail
+    ? validationDetail.slice(0, 1200)
+    : exception.name === "PrismaClientValidationError"
+      ? "Prisma rejected the query input; validation detail omitted to avoid logging echoed order data."
+      : exception.message.slice(0, 500);
+  const exceptionStack = typeof exception.stack === "string"
+    ? exception.stack.split("\n").filter((line) => /^\s+at\s/.test(line)).slice(0, 8).join("\n").slice(0, 2000)
+    : null;
   const allowedOrderTypes = new Set(["HUB_VISIT", "PHONE_ORDER"]);
   const allowedBillMedia = new Set(["PHYSICAL", "ELECTRONIC", "NONE"]);
   const requestedOrderType = String(context.directOrderType || req.body?.directOrderType || "").trim().toUpperCase();
@@ -117,11 +130,9 @@ const errorResponse = (req, res, error, action, phase = null, context = {}) => {
     databaseConstraint: error?.meta?.field_name || null,
     databaseTarget: error?.meta?.target || null,
     phase,
-    exceptionClass: exception.constructor.name,
-    exceptionMessage: exception.message.slice(0, 500),
-    exceptionStack: typeof exception.stack === "string"
-      ? exception.stack.split("\n").slice(0, 8).join("\n").slice(0, 2000)
-      : null,
+    exceptionClass: exception.name,
+    exceptionMessage,
+    exceptionStack,
   });
   const statusCode = error?.statusCode || exception.statusCode;
   return res.status(statusCode || 500).json({

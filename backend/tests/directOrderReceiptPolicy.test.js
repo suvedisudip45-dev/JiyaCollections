@@ -116,8 +116,12 @@ test("hub-sale failures log phase and bounded order context", async () => {
   const originalFindMany = prisma.product.findMany;
   const originalLoggerError = logger.error;
   let logEntry = null;
+  const validationError = new Error(
+    'Invalid `prisma.salesInvoice.upsert()` invocation:\n\n{ buyerSnapshot: {"phone":"private"} }\n\nUnknown argument `unexpectedField`. Available options are marked with ?.',
+  );
+  validationError.name = "PrismaClientValidationError";
   prisma.product.findMany = async () => {
-    throw new Error("simulated hub product lookup failure");
+    throw validationError;
   };
   logger.error = (message, metadata) => {
     logEntry = { message, metadata };
@@ -141,7 +145,8 @@ test("hub-sale failures log phase and bounded order context", async () => {
     assert.equal(logEntry.metadata.phase, "load_products");
     assert.equal(logEntry.metadata.distributorId, "distributor-1");
     assert.equal(logEntry.metadata.directOrderType, "HUB_VISIT");
-    assert.equal(logEntry.metadata.exceptionMessage, "simulated hub product lookup failure");
+    assert.match(logEntry.metadata.exceptionMessage, /Unknown argument `unexpectedField`/);
+    assert.doesNotMatch(logEntry.metadata.exceptionMessage, /private/);
   } finally {
     prisma.product.findMany = originalFindMany;
     logger.error = originalLoggerError;
