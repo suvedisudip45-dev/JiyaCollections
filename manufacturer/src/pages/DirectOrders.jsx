@@ -1012,7 +1012,9 @@ const DirectOrders = () => {
                   </span>
                   <span className="text-[10px] text-emerald-800">Prices follow the admin catalog. Eligible customer loyalty discounts are applied automatically.</span>
                   <span className="mt-1 text-[10px] text-amber-800">
-                    Walk-in tender is recorded from the distributor’s report; separate proof of customer cash is not required. Online COD reconciliation remains separate.
+                    {orderType === "HUB_VISIT"
+                      ? "Walk-in tender is recorded from the distributor’s report; separate proof of customer cash is not required. Online COD reconciliation remains separate."
+                      : "The distributor collects phone-order payment from the customer. Delivery records it as a distributor receivable for net settlement with Admin, not as company cash or a customer receivable."}
                   </span>
                 </div>
               </div>
