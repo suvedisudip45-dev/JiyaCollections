@@ -1026,8 +1026,7 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
   const saleChannel = classifySaleChannel(order);
   const isDirectDistributorSale = saleChannel === "DISTRIBUTOR_DIRECT";
   const isDirectManufacturerSale = saleChannel === "MANUFACTURER_DIRECT";
-  const isHubVisitSale = isDirectDistributorSale &&
-    String(order.directOrderType || "").toUpperCase() === "HUB_VISIT";
+  const isDistributorCollectedSale = isDirectDistributorSale;
   const isSelfFulfilledDirectSale = isDirectDistributorSale || isDirectManufacturerSale;
   const manufacturerCosts = new Map();
   let directLegacyInventoryCogs = accountingDecimal("0");
@@ -1246,7 +1245,7 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
   const collectionDistributorId = isCod && !isDirectManufacturerSale
     ? String(order.collectionDistributorId || "").trim()
     : "";
-  const tenderMappingKey = isHubVisitSale
+  const tenderMappingKey = isDistributorCollectedSale
     ? "DISTRIBUTOR_HUB_SALE_RECEIVABLE"
     : isSelfFulfilledDirectSale
       ? "CUSTOMER_RECEIVABLE_CONTROL"
@@ -1255,7 +1254,7 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
       : "CUSTOMER_RECEIVABLE_CONTROL";
 
   let customerParty = null;
-  if (order.userId && !isHubVisitSale) {
+  if (order.userId && !isDistributorCollectedSale) {
     customerParty = await ensureAccountingParty({
       partyType: "CUSTOMER",
       sourceEntityId: order.userId,
@@ -1266,7 +1265,7 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
   let collectionDistributorParty = null;
   let hubSaleDistributorParty = null;
   let ncmParty = null;
-  if (isHubVisitSale) {
+  if (isDistributorCollectedSale) {
     if (!order.distributorId) {
       throw new Error("Distributor for hub-sale receivable was not found.");
     }
@@ -1319,8 +1318,8 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
       mappingKey: tenderMappingKey,
       debit: isCod ? codReceivableAmount : grossAmount,
       credit: 0,
-      description: isHubVisitSale
-        ? `Distributor receivable for hub sale #${order.id.slice(-6)}`
+      description: isDistributorCollectedSale
+        ? `Distributor receivable for direct sale #${order.id.slice(-6)}`
         : isCod
         ? `Outstanding COD receivable for delivered Order #${order.id.slice(-6)}`
         : `Customer receivable for delivered Order #${order.id.slice(-6)}`,
@@ -1332,8 +1331,8 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
       debit: 0,
       credit: productTaxable,
       description: `Sales Revenue ex-VAT for Order #${order.id.slice(-6)}`,
-      customerId: isHubVisitSale ? null : order.userId,
-      accountingPartyId: isHubVisitSale ? null : customerParty?.id,
+      customerId: isDistributorCollectedSale ? null : order.userId,
+      accountingPartyId: isDistributorCollectedSale ? null : customerParty?.id,
     },
     {
       mappingKey: "OUTPUT_VAT_PAYABLE",
@@ -1359,7 +1358,7 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
       debit: 0,
       credit: deliveryTaxable,
       description: `Delivery Revenue ex-VAT for Order #${order.id.slice(-6)}`,
-      customerId: isHubVisitSale ? null : order.userId,
+      customerId: isDistributorCollectedSale ? null : order.userId,
     });
   }
 
@@ -1474,7 +1473,7 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
             saleSourceId,
           });
         }
-      } else if (isHubVisitSale) {
+      } else if (isDistributorCollectedSale) {
         await createAccountingDocument({
           documentType: "INVOICE",
           documentNumber: `DISTRIBUTOR-HUB-${order.id}`,
@@ -1485,7 +1484,7 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
           amount: grossAmount,
           issueDate: transactionDate,
           idempotencyKey: `DISTRIBUTOR_HUB_SALE:${order.id}`,
-          notes: `Distributor receivable for hub sale ${order.id}; customer tender is not recorded.`,
+          notes: `Distributor receivable for direct distributor sale ${order.id}; customer tender is collected by the distributor.`,
         }, { client: tx });
       } else if (tenderMappingKey === "CUSTOMER_RECEIVABLE_CONTROL") {
         if (!customerParty?.id) {

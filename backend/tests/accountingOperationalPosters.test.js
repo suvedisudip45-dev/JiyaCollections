@@ -1737,11 +1737,12 @@ test("Admin Hub cost layers stay unassigned to a legacy manufacturer on distribu
   assert.equal(journal.totalDebit.toFixed(2), journal.totalCredit.toFixed(2));
 });
 
-test("unpaid direct distributor phone sales post to customer receivables without inferring collection", async () => {
+test("unpaid direct distributor phone sales post to distributor receivables for net settlement", async () => {
   const { client, state } = createComprehensiveHarness();
   const journal = await postDeliveredOrderAccounting({
     id: "ord-distributor-phone-002",
     userId: "user-direct-002",
+    distributorId: "dist-direct-002",
     amount: 1130,
     payment: false,
     paymentMethod: "CASH",
@@ -1756,16 +1757,24 @@ test("unpaid direct distributor phone sales post to customer receivables without
     }],
   }, { client });
 
-  assert.equal(journal.lines.find((line) => line.account.accountCode === "1130").debit.toFixed(2), "1130.00");
+  const receivableLine = journal.lines.find((line) => line.account.accountCode === "1190");
+  assert.equal(receivableLine.debit.toFixed(2), "1130.00");
+  assert.equal(receivableLine.customerId, null);
+  assert.ok(receivableLine.accountingPartyId);
   assert.equal(journal.lines.some((line) => line.account.accountCode === "1110"), false);
   assert.equal(journal.lines.some((line) => line.account.accountCode === "1120"), false);
   assert.equal(journal.lines.find((line) => line.account.accountCode === "5100").debit.toFixed(2), "600.00");
   assert.equal(journal.lines.find((line) => line.account.accountCode === "1140").credit.toFixed(2), "600.00");
   assert.equal(journal.totalDebit.toFixed(2), journal.totalCredit.toFixed(2));
-  assert.equal(
-    state.documents.find((document) => document.sourceType === "DIRECT_ORDER_RECEIVABLE")?.sourceId,
-    "ord-distributor-phone-002",
-  );
+  assert.equal(state.documents.some((document) =>
+    document.sourceType === "DISTRIBUTOR_HUB_SALE" &&
+    document.sourceId === "ord-distributor-phone-002" &&
+    document.partyId === receivableLine.accountingPartyId
+  ), true);
+  assert.equal(state.documents.some((document) =>
+    document.sourceType === "DIRECT_ORDER_RECEIVABLE" &&
+    document.sourceId === "ord-distributor-phone-002"
+  ), false);
 });
 
 test("direct distributor sales fail closed when consumed legacy inventory has no auditable COGS", async () => {
