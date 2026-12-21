@@ -829,6 +829,9 @@ export const updateDistributorDirectOrderStatus = async (req, res) => {
       });
       if (!order) throw Object.assign(new Error("Order not found or unauthorized."), { statusCode: 404 });
       diagnosticDirectOrderType = order.directOrderType;
+      const deliveredAt = normalizedStatus === "Delivered" && order.status !== "Delivered"
+        ? new Date()
+        : null;
       if (normalizedStatus === "Delivered" && order.status !== "Delivered") {
         phase = "load_assignment";
         const assignment = await tx.orderAssignment.findFirst({
@@ -881,13 +884,16 @@ export const updateDistributorDirectOrderStatus = async (req, res) => {
       phase = "update_assignment_status";
       await tx.orderAssignment.updateMany({
         where: { orderId: order.id, distributorId: req.distributorId },
-        data: { status: updateData.fulfillmentStatus || order.fulfillmentStatus },
+        data: {
+          status: updateData.fulfillmentStatus || order.fulfillmentStatus,
+          ...(deliveredAt ? { deliveredAt } : {}),
+        },
       });
       if (normalizedStatus === "Delivered" && order.status !== "Delivered") {
         phase = "post_delivered_accounting";
         await postDeliveredOrderAccounting({ order: updatedOrder }, { client: tx });
         phase = "accrue_collaboration_sales";
-        await accrueCollaborationSalesForOrder({ orderId: order.id, deliveredAt: new Date(), client: tx });
+        await accrueCollaborationSalesForOrder({ orderId: order.id, deliveredAt, client: tx });
         if (order.directOrderType === "PHONE_ORDER") {
           phase = "load_delivery_earning_context";
           const [assignment, distributor] = await Promise.all([
@@ -907,7 +913,7 @@ export const updateDistributorDirectOrderStatus = async (req, res) => {
               assignmentId: assignment.id,
               orderId: order.id,
               inventoryItems: Array.isArray(updatedOrder.items) ? updatedOrder.items : [],
-              effectiveAt: new Date(),
+              effectiveAt: deliveredAt,
               client: tx,
             });
             phase = "accrue_stock_transfer_earning";
@@ -917,7 +923,7 @@ export const updateDistributorDirectOrderStatus = async (req, res) => {
               assignmentId: assignment.id,
               orderId: order.id,
               items: updatedOrder.items,
-              effectiveAt: new Date(),
+              effectiveAt: deliveredAt,
               client: tx,
             });
           }

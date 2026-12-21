@@ -1634,7 +1634,7 @@ export const postDeliveredOrderAccounting = async (orderOrParams, opts = {}) => 
         taxableAmount: productTaxable.plus(deliveryTaxable),
         vatAmount: totalVat,
         totalAmount: grossAmount,
-        taxPoint: transactionDate,
+        taxPoint,
         sellerSnapshot: {
           legalName: sellerTaxTreatment.legalName,
           panNumber: sellerTaxTreatment.panNumber,

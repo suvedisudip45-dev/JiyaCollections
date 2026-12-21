@@ -1538,6 +1538,10 @@ test("unpaid direct manufacturer COD sale recognizes customer receivable with a 
 
 test("unpaid direct distributor hub sales recognize distributor receivable and cost-layer COGS", async () => {
   const { client, state } = createComprehensiveHarness();
+  const deliveredAt = new Date("2026-12-21T08:30:00.000Z");
+  client.orderAssignment = {
+    findUnique: async () => ({ deliveredAt }),
+  };
   const invoiceUpsert = client.salesInvoice.upsert;
   let invoiceCreate = null;
   client.salesInvoice.upsert = async (args) => {
@@ -1595,6 +1599,7 @@ test("unpaid direct distributor hub sales recognize distributor receivable and c
   assert.equal(state.salesInvoices[0].vatRate.toFixed(2), "13.00");
   assert.deepEqual(invoiceCreate.order, { connect: { id: "ord-distributor-direct-001" } });
   assert.equal(invoiceCreate.orderId, undefined);
+  assert.equal(invoiceCreate.taxPoint.toISOString(), deliveredAt.toISOString());
   assert.equal(state.salesInvoices[0].taxableAmount.toFixed(2), "2000.00");
   assert.equal(state.salesInvoices[0].vatAmount.toFixed(2), "260.00");
   assert.equal(state.salesInvoices[0].totalAmount.toFixed(2), "2260.00");
