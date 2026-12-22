@@ -861,6 +861,10 @@ const FinancialStatements = ({ token }) => {
                   <span className="font-mono">(Rs {cashFlowAmount(moCf.details?.supplierPayments)})</span>
                 </div>
                 <div className="flex justify-between py-1 border-b border-slate-50 text-rose-600">
+                  <span>Customer Refund Payouts</span>
+                  <span className="font-mono">(Rs {cashFlowAmount(moCf.details?.customerRefundPayments)})</span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-slate-50 text-rose-600">
                   <span>Other Operating Cash Outflows</span>
                   <span className="font-mono">(Rs {cashFlowAmount(moCf.details?.otherOperatingOutflows)})</span>
                 </div>

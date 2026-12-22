@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildDirectCashFlowStatement } from "../services/accountingCashFlowService.js";
 
-const journal = (id, transactionDate, entries) => entries.map((entry) => ({
+const journal = (id, transactionDate, entries, sourceId = id) => entries.map((entry) => ({
   journalEntryId: id,
-  journalEntry: { transactionDate: new Date(transactionDate) },
+  journalEntry: { id, sourceId, sourceType: "TEST", transactionDate: new Date(transactionDate) },
   account: { accountCode: entry.code, accountType: entry.type || "ASSET" },
   debit: String(entry.debit ?? "0"),
   credit: String(entry.credit ?? "0"),
@@ -132,6 +132,24 @@ test("distributor COD collections and payable payouts use customer and supplier 
   assert.equal(statement.endingCash, "60.00");
   assert.equal(statement.reconciliationDifference, "0.00");
   assert.equal(statement.isReconciled, true);
+});
+
+test("customer refund payable payouts are not classified as supplier payments", () => {
+  const statement = buildDirectCashFlowStatement({
+    journalLines: journal("refund-payout", "2026-01-11T00:00:00.000Z", [
+      { code: "2110", type: "LIABILITY", debit: "3100.00" },
+      { code: "1120", credit: "3100.00" },
+    ], "customer-refund-payable"),
+    customerRefundPayableIds: ["customer-refund-payable"],
+    startDate: "2026-01-01T00:00:00.000Z",
+    endDate: "2026-01-31T23:59:59.999Z",
+  });
+
+  assert.equal(statement.details.supplierPayments, "0.00");
+  assert.equal(statement.details.customerRefundPayments, "3100.00");
+  assert.equal(statement.details.otherOperatingOutflows, "0.00");
+  assert.equal(statement.operatingActivities, "-3100.00");
+  assert.equal(statement.reconciliationDifference, "0.00");
 });
 
 test("NCM COD remittances are reported as customer collections", () => {

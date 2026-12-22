@@ -753,15 +753,79 @@ test("PAN-only delivered sale remains distinct and does not apply output VAT", a
 
 test("PAN-only sales return does not reverse output VAT", async () => {
   const { client, state } = createComprehensiveHarness();
-  state.taxRegistrationVersions = [];
+  client.salesInvoice.findFirst = async () => ({
+    id: "pan-invoice-001",
+    documentType: "PAN_BILL",
+    status: "PAPER_ISSUED",
+    billMedium: "PHYSICAL",
+    invoiceNumber: "PAN-001",
+    issueDate: new Date("2026-10-01T00:00:00.000Z"),
+    providerStatus: "NOT_CONFIGURED",
+    vatAmount: "0.00",
+    totalAmount: "1000.00",
+  });
   const journal = await postCustomerReturnAccounting({
     id: "return-pan-001",
     orderId: "order-pan-001",
     totalRefundAmount: 1000,
+    vatRefunded: 115.04,
     inspectedAt: new Date("2026-11-02T00:00:00.000Z"),
   }, { client });
 
   assert.equal(journal.lines.find((line) => line.account.accountCode === "2120"), undefined);
+  assert.equal(journal.lines.find((line) => line.account.accountCode === "4500").debit.toFixed(2), "1000.00");
+  assert.equal(journal.totalDebit.toFixed(2), journal.totalCredit.toFixed(2));
+});
+
+test("customer return reverses VAT using an actually issued original VAT invoice", async () => {
+  const { client } = createComprehensiveHarness();
+  client.salesInvoice.findFirst = async () => ({
+    id: "vat-invoice-001",
+    documentType: "VAT_TAX_INVOICE",
+    status: "PAPER_ISSUED",
+    billMedium: "PHYSICAL",
+    invoiceNumber: "VAT-001",
+    issueDate: new Date("2026-10-01T00:00:00.000Z"),
+    providerStatus: "NOT_CONFIGURED",
+    vatAmount: "13.00",
+    totalAmount: "113.00",
+  });
+  const journal = await postCustomerReturnAccounting({
+    id: "return-vat-001",
+    orderId: "order-vat-001",
+    totalRefundAmount: 113,
+    vatRefunded: 0,
+    inspectedAt: new Date("2026-11-02T00:00:00.000Z"),
+  }, { client });
+
+  assert.equal(journal.lines.find((line) => line.account.accountCode === "2120").debit.toFixed(2), "13.00");
+  assert.equal(journal.lines.find((line) => line.account.accountCode === "4500").debit.toFixed(2), "100.00");
+  assert.equal(journal.totalDebit.toFixed(2), journal.totalCredit.toFixed(2));
+});
+
+test("customer return does not reverse VAT for a VAT invoice that was never issued", async () => {
+  const { client } = createComprehensiveHarness();
+  client.salesInvoice.findFirst = async () => ({
+    id: "vat-invoice-pending-001",
+    documentType: "VAT_TAX_INVOICE",
+    status: "ELECTRONIC_PENDING",
+    billMedium: "ELECTRONIC",
+    invoiceNumber: null,
+    issueDate: null,
+    providerStatus: "PENDING",
+    vatAmount: "13.00",
+    totalAmount: "113.00",
+  });
+  const journal = await postCustomerReturnAccounting({
+    id: "return-vat-pending-001",
+    orderId: "order-vat-pending-001",
+    totalRefundAmount: 113,
+    vatRefunded: 13,
+    inspectedAt: new Date("2026-11-02T00:00:00.000Z"),
+  }, { client });
+
+  assert.equal(journal.lines.find((line) => line.account.accountCode === "2120"), undefined);
+  assert.equal(journal.lines.find((line) => line.account.accountCode === "4500").debit.toFixed(2), "113.00");
   assert.equal(journal.totalDebit.toFixed(2), journal.totalCredit.toFixed(2));
 });
 

@@ -43,7 +43,7 @@ import {
   postReturnExchangeSettlementAccounting,
   resolveReturnExchangeSettlementRate,
 } from "./returnExchangeSettlementService.js";
-import { resolveOrderTaxPoint, resolveOutputVatRatePercent } from "./sellerTaxProfileService.js";
+import { resolveCustomerReturnVatRatePercent } from "./customerReturnVatService.js";
 import {
   allocateLineValueForQuantity,
   resolveOrderLineFinancialValues,
@@ -466,11 +466,10 @@ export const createCustomerReturnRequest = async ({ orderId, customerId, adminId
       (sum, item) => sum.plus(new Prisma.Decimal(String(item.refundAmount))),
       new Prisma.Decimal(0),
     ).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
-    const taxPoint = await resolveOrderTaxPoint(order, { client: tx });
-    const vatRate = await resolveOutputVatRatePercent(taxPoint, { client: tx });
+    const vatRatePercent = await resolveCustomerReturnVatRatePercent(tx, order.id);
     const vatRefunded = calculateCustomerReturnRefundPolicy({
       productValue: totalRefundAmount,
-      vatRatePercent: vatRate,
+      vatRatePercent,
     }).vatRefunded.toNumber();
 
     let autoApproval = { shouldAutoApprove: false, reason: "Admin-created requests require independent Admin review." };
@@ -1817,15 +1816,12 @@ export const decideCustomerReturnRequest = async ({
         client: tx,
         allowAdminOverride: hasAdminReturnExchangeWindowOverride(current.items),
       });
-      const taxPoint = orderPricing
-        ? await resolveOrderTaxPoint(orderPricing, { client: tx })
-        : new Date();
-      const vatRate = await resolveOutputVatRatePercent(taxPoint, { client: tx });
+      const vatRatePercent = await resolveCustomerReturnVatRatePercent(tx, current.orderId);
       const refundPolicy = calculateCustomerReturnRefundPolicy({
         productValue: current.totalRefundAmount,
         chargeRatePercent: shippingConfig?.customerReturnChargeRate ?? 0,
         originalDeliveryFee: orderPricing?.deliveryFee ?? 0,
-        vatRatePercent: vatRate,
+        vatRatePercent,
       });
       const updated = await tx.customerReturn.updateMany({
         where: { id: returnId, lifecycleStatus: "PENDING_ADMIN_REVIEW" },

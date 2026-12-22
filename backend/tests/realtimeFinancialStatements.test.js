@@ -472,6 +472,52 @@ test("posted-ledger statement totals and balance checks use exact Decimal amount
   assert.equal(response.balanceSheet.isBalanceSheetBalanced, true);
 });
 
+test("customer refund payouts appear as sales returns, not supplier payments", async (t) => {
+  const accounts = [
+    { id: "cash", accountCode: "1120", accountType: "ASSET", normalBalance: "DEBIT" },
+    { id: "payables", accountCode: "2110", accountType: "LIABILITY", normalBalance: "CREDIT" },
+    { id: "sales", accountCode: "4100", accountType: "REVENUE", normalBalance: "CREDIT" },
+    { id: "sales-returns", accountCode: "4500", accountType: "REVENUE", normalBalance: "DEBIT" },
+  ];
+  const transactionDate = new Date("2026-11-02T10:00:00.000Z");
+  const entry = (journalEntryId, sourceType, sourceId, accountCode, debit, credit) => ({
+    accountId: accounts.find((account) => account.accountCode === accountCode).id,
+    account: accounts.find((account) => account.accountCode === accountCode),
+    debit,
+    credit,
+    journalEntry: { id: journalEntryId, sourceType, sourceId, transactionDate },
+  });
+  const lines = [
+    entry("sale", "SALES_ORDER", "order-3100", "1120", "24290.00", "0"),
+    entry("sale", "SALES_ORDER", "order-3100", "4100", "0", "24290.00"),
+    entry("return", "SALES_RETURN", "return-3100", "4500", "3100.00", "0"),
+    entry("return", "SALES_RETURN", "return-3100", "2110", "0", "3100.00"),
+    entry("refund-payout", "SUPPLIER_PAYMENT", "refund-payable-3100", "2110", "3100.00", "0"),
+    entry("refund-payout", "SUPPLIER_PAYMENT", "refund-payable-3100", "1120", "0", "3100.00"),
+  ];
+
+  replaceMethod(t, prisma.accountPayable, "findMany", async (args) => {
+    assert.equal(args.where.referenceType, "CUSTOMER_REFUND");
+    assert.deepEqual(args.where.id.in, ["refund-payable-3100"]);
+    return [{ id: "refund-payable-3100" }];
+  });
+  const { response } = await runReport(
+    t,
+    { startDate: "2026-11-02", endDate: "2026-11-02" },
+    lines,
+    accounts,
+  );
+
+  assert.equal(response.success, true);
+  assert.equal(response.incomeStatement.revenue.grossSales, "24290");
+  assert.equal(response.incomeStatement.revenue.salesReturns, "3100");
+  assert.equal(response.incomeStatement.revenue.netRevenue, "21190");
+  assert.equal(response.cashFlowStatement.details.supplierPayments, "0.00");
+  assert.equal(response.cashFlowStatement.details.customerRefundPayments, "3100.00");
+  assert.equal(response.cashFlowStatement.netCashFlow, "21190.00");
+  assert.equal(response.cashFlowStatement.reconciliationDifference, "0.00");
+});
+
 test("reversed timestamp ranges are rejected", async (t) => {
   replaceMethod(t, console, "error", () => {});
   const reversed = await runReport(t, {

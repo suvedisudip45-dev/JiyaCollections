@@ -929,6 +929,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       legacyPeriodTotals,
       legacyFiscalYearTotals,
       cashFlowJournalLines,
+      customerRefundPayableIds,
     } = await prisma.$transaction(async (tx) => {
       const makeAccountTotalsQuery = (dateFilter, legacyOnly = false) => tx.journalLine.groupBy({
         by: ["accountId"],
@@ -977,11 +978,23 @@ export const getRealtimeFinancialStatements = async (req, res) => {
               },
             },
             include: {
-              journalEntry: { select: { id: true, transactionDate: true, sourceType: true } },
+              journalEntry: { select: { id: true, sourceId: true, transactionDate: true, sourceType: true } },
               account: true,
             },
           }),
         ]);
+      const supplierPaymentPayableIds = [...new Set(cashLines
+        .filter((line) => line.journalEntry?.sourceType === "SUPPLIER_PAYMENT" && line.journalEntry?.sourceId)
+        .map((line) => line.journalEntry.sourceId))];
+      const customerRefundPayables = supplierPaymentPayableIds.length && tx.accountPayable?.findMany
+        ? await tx.accountPayable.findMany({
+          where: {
+            id: { in: supplierPaymentPayableIds },
+            referenceType: "CUSTOMER_REFUND",
+          },
+          select: { id: true },
+        })
+        : [];
       return {
         allAccounts: accounts,
         cumulativeTotals: cumulative,
@@ -991,12 +1004,14 @@ export const getRealtimeFinancialStatements = async (req, res) => {
         legacyPeriodTotals: legacyPeriod,
         legacyFiscalYearTotals: legacyFiscalYear,
         cashFlowJournalLines: cashLines,
+        customerRefundPayableIds: customerRefundPayables.map((payable) => payable.id),
       };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     const cashFlowStatement = buildDirectCashFlowStatement({
       journalLines: cashFlowJournalLines,
       startDate: start,
       endDate: end,
+      customerRefundPayableIds,
     });
 
     // Compute Net Activity per account for (1) Cumulative and (2) In-Period

@@ -32,6 +32,10 @@ import {
   resolveSellerTaxTreatment,
 } from "./sellerTaxProfileService.js";
 import {
+  findIssuedVatInvoiceForCustomerReturn,
+  resolveCustomerReturnVatRatePercent,
+} from "./customerReturnVatService.js";
+import {
   allocateExchangeSettlementOverride,
   getExchangeCustomerSettlementAmount,
 } from "./exchangeCustomerSettlement.js";
@@ -3074,7 +3078,10 @@ const recordSalesInvoiceReturnAdjustment = async ({
 }) => {
   const findInvoice = client.salesInvoice?.findFirst || client.salesInvoice?.findUnique;
   if (!orderId || !findInvoice || !client.salesInvoiceAdjustment?.upsert) return;
-  const invoice = await findInvoice({
+  const issuedVatInvoice = vat > 0
+    ? await findIssuedVatInvoiceForCustomerReturn(client, orderId)
+    : null;
+  const invoice = issuedVatInvoice || await findInvoice({
     where: { orderId },
     orderBy: [{ taxPoint: "desc" }, { createdAt: "desc" }],
     select: {
@@ -3083,9 +3090,21 @@ const recordSalesInvoiceReturnAdjustment = async ({
       totalAmount: true,
       documentType: true,
       billMedium: true,
+      invoiceNumber: true,
+      issueDate: true,
+      providerStatus: true,
     },
   });
   if (!invoice) return;
+  const statutoryBillIssued = (
+    invoice.billMedium === "PHYSICAL" &&
+    ["PAPER_ISSUED", "PAPER_BILL_TYPE_MISMATCH"].includes(invoice.status) &&
+    Boolean(invoice.invoiceNumber && invoice.issueDate)
+  ) || (
+    invoice.billMedium === "ELECTRONIC" &&
+    invoice.status === "ELECTRONIC_ISSUED" &&
+    invoice.providerStatus === "SUCCEEDED"
+  );
   const adjustmentIdempotencyKey = `CUSTOMER_RETURN:${returnId}`;
   const creditNoteNumber = `CN-${journalNumber}`;
   const adjustment = await client.salesInvoiceAdjustment.upsert({
@@ -3096,12 +3115,7 @@ const recordSalesInvoiceReturnAdjustment = async ({
       sourceId: String(returnId),
       idempotencyKey: adjustmentIdempotencyKey,
       adjustmentType: "CREDIT_NOTE",
-      status: (
-        ["PHYSICAL", "ELECTRONIC"].includes(invoice.billMedium) ||
-        ["PAPER_ISSUED", "PAPER_BILL_TYPE_MISMATCH"].includes(invoice.status)
-      )
-        ? "CREDIT_NOTE_REQUIRED"
-        : "REVERSED",
+      status: statutoryBillIssued ? "CREDIT_NOTE_REQUIRED" : "REVERSED",
       amount: new Prisma.Decimal(String(totalRefund)),
       vatAmount: new Prisma.Decimal(String(vat)),
       internalReference: journalNumber,
@@ -3111,6 +3125,7 @@ const recordSalesInvoiceReturnAdjustment = async ({
     update: {},
   });
   if (
+    statutoryBillIssued &&
     ["VAT_TAX_INVOICE", "PAN_BILL"].includes(invoice.documentType) &&
     ["PHYSICAL", "ELECTRONIC"].includes(invoice.billMedium)
   ) {
@@ -3311,24 +3326,13 @@ export const postCustomerReturnAccounting = async (returnOrParams, opts = {}) =>
       throw new Error("Customer return refund amount must be a non-negative finite amount.");
     }
 
-    let vat = returnOrParams.vatRefunded;
-    if (vat === undefined || vat === null) {
-      const sourceOrder = returnOrParams.orderId
-        ? await client.order.findUnique({
-          where: { id: returnOrParams.orderId },
-          select: { id: true, date: true, orderType: true, directOrderType: true },
-        })
-        : null;
-      const transactionDate = sourceOrder
-        ? await resolveOrderTaxPoint(sourceOrder, { client })
-        : returnOrParams.inspectedAt ?? returnOrParams.completedAt ?? new Date();
-      const vatRate = await resolveOutputVatRatePercent(transactionDate, { client });
-      const vatDivisor = new Prisma.Decimal(1).plus(vatRate.div(100));
-      vat = new Prisma.Decimal(String(totalRefund)).minus(
-        new Prisma.Decimal(String(totalRefund)).div(vatDivisor).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
-      ).toNumber();
-    }
-    vat = Number(vat);
+    const vatRatePercent = new Prisma.Decimal(
+      await resolveCustomerReturnVatRatePercent(client, returnOrParams.orderId),
+    );
+    const vatDivisor = new Prisma.Decimal(1).plus(vatRatePercent.div(100));
+    const vat = new Prisma.Decimal(String(totalRefund)).minus(
+      new Prisma.Decimal(String(totalRefund)).div(vatDivisor).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
+    ).toNumber();
     if (!Number.isFinite(vat) || vat < 0 || vat > totalRefund) {
       throw new Error("Customer return VAT adjustment must be between zero and the refund amount.");
     }

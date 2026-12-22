@@ -27,12 +27,14 @@ export const buildDirectCashFlowStatement = ({
   journalLines = [],
   startDate,
   endDate,
+  customerRefundPayableIds = [],
 } = {}) => {
   const start = new Date(startDate);
   const end = new Date(endDate);
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) {
     throw new Error("Valid cash-flow statement date boundaries are required.");
   }
+  const customerRefundPayableIdSet = new Set(customerRefundPayableIds.map(String));
 
   const journals = new Map();
   journalLines.forEach((line, index) => {
@@ -54,6 +56,7 @@ export const buildDirectCashFlowStatement = ({
     "cashReceivedFromCustomers",
     "otherOperatingInflows",
     "supplierPayments",
+    "customerRefundPayments",
     "otherOperatingOutflows",
     "investingInflows",
     "investingOutflows",
@@ -111,6 +114,10 @@ export const buildDirectCashFlowStatement = ({
         const rightId = String(right.line.id || right.index);
         return leftId < rightId ? -1 : leftId > rightId ? 1 : 0;
       });
+    const isCustomerRefundPayment = !isInflow && (
+      lines.some((line) => line.journalEntry?.sourceType === "CUSTOMER_REFUND_PAYMENT") ||
+      customerRefundPayableIdSet.has(String(lines[0]?.journalEntry?.sourceId || ""))
+    );
     const counterpartTotal = addDecimals(...counterpartAllocations.map(({ weight }) => weight));
 
     if (counterpartTotal.isZero()) {
@@ -143,6 +150,8 @@ export const buildDirectCashFlowStatement = ({
         details[detailKey] = addDecimals(details[detailKey], allocatedAmount);
       } else if (isInflow && CUSTOMER_RECEIPT_CODES.has(String(line.account?.accountCode || ""))) {
         details.cashReceivedFromCustomers = addDecimals(details.cashReceivedFromCustomers, allocatedAmount);
+      } else if (isCustomerRefundPayment) {
+        details.customerRefundPayments = addDecimals(details.customerRefundPayments, allocatedAmount);
       } else if (!isInflow && SUPPLIER_PAYABLE_CODES.has(String(line.account?.accountCode || ""))) {
         details.supplierPayments = addDecimals(details.supplierPayments, allocatedAmount);
       } else {
