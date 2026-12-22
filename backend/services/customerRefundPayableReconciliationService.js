@@ -103,7 +103,7 @@ export const buildCustomerRefundPayableReconciliation = ({
     sourceCount,
     unmatchedCount,
     isReconciled: sourceCount > 0 && unmatchedCount === 0,
-    coverageNote: "Compares only platform-funded customer return and exchange downgrade refund AP originals with their source-linked 2110 journal credits. Paid/open AP balances are shown, but payment clearing, distributor-funded refunds, legacy AP, and other 2110 sources are not reconciled here.",
+    coverageNote: "Compares platform-funded customer return and exchange downgrade refund AP originals with source-linked 2110/2140 journal credits. Paid/open AP balances are shown, but payment clearing, distributor-funded refunds, legacy AP, and other AP sources are not reconciled here.",
     sources: rows,
   };
 };

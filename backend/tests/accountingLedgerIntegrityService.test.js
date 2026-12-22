@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   BALANCE_REPORT_JOURNAL_STATUSES,
   buildGeneralLedgerBalanceReconciliation,
+  getJournalDerivedAccountBalance,
 } from "../services/accountingLedgerIntegrityService.js";
 
 test("journal-derived balance reconciliation compares every GL account using its normal balance", () => {
@@ -41,4 +42,27 @@ test("invalid account normal balances remain unresolved", () => {
   assert.equal(result.isReconciled, false);
   assert.equal(result.accounts[0].journalDerivedBalance, null);
   assert.equal(result.accounts[0].variance, null);
+});
+
+test("legacy control comparisons can use precise posted-journal balances instead of stored balances", () => {
+  const balance = getJournalDerivedAccountBalance({
+    account: { id: "ar", normalBalance: "DEBIT", currentBalance: "900.00" },
+    journalLineGroups: [{ accountId: "ar", _sum: { debit: "125.25", credit: "20.10" } }],
+  });
+
+  assert.equal(balance.toFixed(2), "105.15");
+  assert.equal(
+    getJournalDerivedAccountBalance({
+      account: { id: "missing", normalBalance: "CREDIT" },
+      journalLineGroups: [],
+    }).toFixed(2),
+    "0.00",
+  );
+  assert.equal(
+    getJournalDerivedAccountBalance({
+      account: { id: "invalid", normalBalance: "UNKNOWN" },
+      journalLineGroups: [],
+    }),
+    null,
+  );
 });

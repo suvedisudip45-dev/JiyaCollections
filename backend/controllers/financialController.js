@@ -4406,6 +4406,25 @@ const finalizeAccountPayablePayout = async (tx, payout, actorId) => {
       description: `Settlement of ${payable.title} to ${payable.payeeName}`,
     },
   });
+  let payableAccountCode = "2110";
+  if (["CUSTOMER_REFUND", "CUSTOMER_EXCHANGE_REFUND"].includes(payable.referenceType)) {
+    const journalSource = payable.referenceType === "CUSTOMER_REFUND"
+      ? { sourceType: "SALES_RETURN", sourceId: payable.referenceId }
+      : { sourceType: "ORDER_EXCHANGE", sourceId: `EXCHANGE-${payable.referenceId}` };
+    const refundJournal = await tx.journalEntry.findFirst({
+      where: {
+        ...journalSource,
+        status: "POSTED",
+      },
+      include: {
+        lines: {
+          where: { account: { is: { accountCode: { in: ["2110", "2140"] } } } },
+          include: { account: { select: { accountCode: true } } },
+        },
+      },
+    });
+    payableAccountCode = refundJournal?.lines?.[0]?.account?.accountCode || "2140";
+  }
   const journal = await postSupplierPaymentAccounting({
     payableId: payable.id,
     payeeName: payable.payeeName,
@@ -4416,6 +4435,7 @@ const finalizeAccountPayablePayout = async (tx, payout, actorId) => {
     fromAccountType: account.accountType === "CASH" ? "CASH" : "BANK",
     cashAccountId: accountingAccount.id,
     accountingPartyId: payable.accountingPartyId,
+    payableAccountCode,
     idempotencyKey: `SUPPLIER_PAYMENT:${payout.idempotencyKey}`,
     client: tx,
   });

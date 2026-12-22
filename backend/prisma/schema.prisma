@@ -3792,7 +3792,7 @@ model InventoryLedgerEntry {
   sourceLocationId      String?
   destinationLocationId String?
   quantity              Int
-  movementType          String // OPENING_BALANCE | PRODUCTION_RECEIPT | SUPPLIER_PURCHASE_RECEIPT | TRANSFER_DISPATCH | TRANSFER_RECEIPT | FULFILLMENT | RETURN | DAMAGE | LOSS | ADJUSTMENT
+  movementType          String // OPENING_BALANCE | PRODUCTION_RECEIPT | SUPPLIER_PURCHASE_RECEIPT | SUPPLIER_RETURN | TRANSFER_DISPATCH | TRANSFER_RECEIPT | FULFILLMENT | RETURN | DAMAGE | LOSS | ADJUSTMENT
   inventoryOwner        String                          @default("PLATFORM") @db.VarChar(32)
   referenceType         String?                         @db.VarChar(64)
   referenceId           String?                         @db.VarChar(191)

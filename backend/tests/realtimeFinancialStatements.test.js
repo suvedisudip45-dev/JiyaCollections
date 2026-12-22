@@ -318,6 +318,85 @@ test("balance sheet includes exchange clearing, unclassified balances, and partn
   assert.equal(response.balanceSheet.isBalanceSheetBalanced, true);
 });
 
+test("balance sheet separately presents distributor damage receivable and security deposits", async (t) => {
+  const accounts = [
+    { id: "cash", accountCode: "1110", accountType: "ASSET", normalBalance: "DEBIT" },
+    { id: "damage-receivable", accountCode: "1195", accountType: "ASSET", normalBalance: "DEBIT" },
+    { id: "security-deposit", accountCode: "2191", accountType: "LIABILITY", normalBalance: "CREDIT" },
+    { id: "capital", accountCode: "3100", accountType: "EQUITY", normalBalance: "CREDIT" },
+  ];
+  const transactionDate = new Date("2026-10-30T12:00:00.000Z");
+  const entries = [
+    { accountCode: "1110", debit: "100", credit: "0" },
+    { accountCode: "1195", debit: "25", credit: "0" },
+    { accountCode: "2191", debit: "0", credit: "25" },
+    { accountCode: "3100", debit: "0", credit: "100" },
+  ];
+  const lines = entries.map((entry) => {
+    const account = accounts.find((item) => item.accountCode === entry.accountCode);
+    return {
+      accountId: account.id,
+      account,
+      debit: entry.debit,
+      credit: entry.credit,
+      journalEntry: { transactionDate, sourceType: "TEST_BALANCE_SHEET_COVERAGE" },
+    };
+  });
+  const { response } = await runReport(
+    t,
+    { startDate: "2026-10-30", endDate: "2026-10-30", calendar: "AD" },
+    lines,
+    accounts,
+  );
+
+  assert.equal(response.balanceSheet.assets.currentAssets.distributorDamageReceivable, "25");
+  assert.equal(response.balanceSheet.liabilities.currentLiabilities.distributorSecurityDeposits, "25");
+  assert.equal(response.balanceSheet.assets.totalAssets, "125");
+  assert.equal(response.balanceSheet.totalLiabilitiesAndEquity, "125");
+  assert.equal(response.balanceSheet.isBalanceSheetBalanced, true);
+});
+
+test("balance sheet reclassifies opposite-side control balances into review lines", async (t) => {
+  const accounts = [
+    { id: "cash", accountCode: "1110", accountType: "ASSET", normalBalance: "DEBIT" },
+    { id: "distributor-cod", accountCode: "1190", accountType: "ASSET", normalBalance: "DEBIT" },
+    { id: "payables", accountCode: "2110", accountType: "LIABILITY", normalBalance: "CREDIT" },
+    { id: "capital", accountCode: "3100", accountType: "EQUITY", normalBalance: "CREDIT" },
+  ];
+  const transactionDate = new Date("2026-10-30T12:00:00.000Z");
+  const entries = [
+    { accountCode: "1110", debit: "100", credit: "0" },
+    { accountCode: "1190", debit: "0", credit: "10" },
+    { accountCode: "2110", debit: "5", credit: "0" },
+    { accountCode: "3100", debit: "0", credit: "95" },
+  ];
+  const lines = entries.map((entry) => {
+    const account = accounts.find((item) => item.accountCode === entry.accountCode);
+    return {
+      accountId: account.id,
+      account,
+      debit: entry.debit,
+      credit: entry.credit,
+      journalEntry: { transactionDate, sourceType: "TEST_CONTROL_BALANCE_RECLASSIFICATION" },
+    };
+  });
+  const { response } = await runReport(
+    t,
+    { startDate: "2026-10-30", endDate: "2026-10-30", calendar: "AD" },
+    lines,
+    accounts,
+  );
+
+  assert.equal(response.balanceSheet.assets.currentAssets.distributorCodReceivable, "0");
+  assert.equal(response.balanceSheet.assets.controlAccountDebitBalancesForReview, "5");
+  assert.equal(response.balanceSheet.liabilities.currentLiabilities.accountsPayable, "0");
+  assert.equal(response.balanceSheet.liabilities.controlAccountCreditBalancesForReview, "10");
+  assert.equal(response.balanceSheet.assets.totalAssets, "105");
+  assert.equal(response.balanceSheet.liabilities.totalLiabilities, "10");
+  assert.equal(response.balanceSheet.totalLiabilitiesAndEquity, "105");
+  assert.equal(response.balanceSheet.isBalanceSheetBalanced, true);
+});
+
 test("realtime P&L includes collaboration revenue and both omitted expense accounts", async (t) => {
   const accounts = [
     { id: "collaboration-revenue", accountCode: "4300", accountType: "REVENUE", normalBalance: "CREDIT" },
@@ -470,6 +549,52 @@ test("posted-ledger statement totals and balance checks use exact Decimal amount
   assert.equal(response.balanceSheet.assets.totalAssets, "0.3");
   assert.equal(response.balanceSheet.equity.currentFiscalYearNetProfit, "0.3");
   assert.equal(response.balanceSheet.isBalanceSheetBalanced, true);
+});
+
+test("customer refund payouts appear as sales returns, not supplier payments", async (t) => {
+  const accounts = [
+    { id: "cash", accountCode: "1120", accountType: "ASSET", normalBalance: "DEBIT" },
+    { id: "payables", accountCode: "2110", accountType: "LIABILITY", normalBalance: "CREDIT" },
+    { id: "sales", accountCode: "4100", accountType: "REVENUE", normalBalance: "CREDIT" },
+    { id: "sales-returns", accountCode: "4500", accountType: "REVENUE", normalBalance: "DEBIT" },
+  ];
+  const transactionDate = new Date("2026-11-02T10:00:00.000Z");
+  const entry = (journalEntryId, sourceType, sourceId, accountCode, debit, credit) => ({
+    accountId: accounts.find((account) => account.accountCode === accountCode).id,
+    account: accounts.find((account) => account.accountCode === accountCode),
+    debit,
+    credit,
+    journalEntry: { id: journalEntryId, sourceType, sourceId, transactionDate },
+  });
+  const lines = [
+    entry("sale", "SALES_ORDER", "order-3100", "1120", "24290.00", "0"),
+    entry("sale", "SALES_ORDER", "order-3100", "4100", "0", "24290.00"),
+    entry("return", "SALES_RETURN", "return-3100", "4500", "3100.00", "0"),
+    entry("return", "SALES_RETURN", "return-3100", "2110", "0", "3100.00"),
+    entry("refund-payout", "SUPPLIER_PAYMENT", "refund-payable-3100", "2110", "3100.00", "0"),
+    entry("refund-payout", "SUPPLIER_PAYMENT", "refund-payable-3100", "1120", "0", "3100.00"),
+  ];
+
+  replaceMethod(t, prisma.accountPayable, "findMany", async (args) => {
+    assert.equal(args.where.referenceType, "CUSTOMER_REFUND");
+    assert.deepEqual(args.where.id.in, ["refund-payable-3100"]);
+    return [{ id: "refund-payable-3100" }];
+  });
+  const { response } = await runReport(
+    t,
+    { startDate: "2026-11-02", endDate: "2026-11-02" },
+    lines,
+    accounts,
+  );
+
+  assert.equal(response.success, true);
+  assert.equal(response.incomeStatement.revenue.grossSales, "24290");
+  assert.equal(response.incomeStatement.revenue.salesReturns, "3100");
+  assert.equal(response.incomeStatement.revenue.netRevenue, "21190");
+  assert.equal(response.cashFlowStatement.details.supplierPayments, "0.00");
+  assert.equal(response.cashFlowStatement.details.customerRefundPayments, "3100.00");
+  assert.equal(response.cashFlowStatement.netCashFlow, "21190.00");
+  assert.equal(response.cashFlowStatement.reconciliationDifference, "0.00");
 });
 
 test("reversed timestamp ranges are rejected", async (t) => {

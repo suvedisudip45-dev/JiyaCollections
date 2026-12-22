@@ -8,6 +8,10 @@ const createHarness = ({ failJournal = false, failAudit = false } = {}) => {
       { id: "product-1", name: "Shirt", stockQuantity: 5 },
       { id: "product-2", name: "Jacket", stockQuantity: 3 },
     ],
+    inventoryBalances: [],
+    inventorySkus: [],
+    inventoryLocations: [],
+    inventoryMovements: [],
     accountingParties: [
       { id: "party-vendor-42", partyType: "VENDOR", status: "ACTIVE", sourceEntityId: "VENDOR-42", displayName: "Example Garments" },
     ],
@@ -31,6 +35,10 @@ const createHarness = ({ failJournal = false, failAudit = false } = {}) => {
   const createTransactionState = () => ({
     ...state,
     products: state.products.map((product) => ({ ...product })),
+    inventoryBalances: [...state.inventoryBalances],
+    inventorySkus: state.inventorySkus.map((sku) => ({ ...sku })),
+    inventoryLocations: state.inventoryLocations.map((location) => ({ ...location })),
+    inventoryMovements: [...state.inventoryMovements],
     accountingParties: state.accountingParties.map((party) => ({ ...party })),
     supplierReturns: state.supplierReturns.map((record) => ({ ...record })),
     stockLogs: [...state.stockLogs],
@@ -71,6 +79,21 @@ const createHarness = ({ failJournal = false, failAudit = false } = {}) => {
         if (!product) return { count: 0 };
         product.stockQuantity -= data.stockQuantity.decrement;
         return { count: 1 };
+      },
+    },
+    inventoryBalance: {
+      findMany: async () => working.inventoryBalances,
+    },
+    inventorySku: {
+      findMany: async ({ where }) => working.inventorySkus.filter((sku) => where.id.in.includes(sku.id)),
+    },
+    inventoryLocation: {
+      findMany: async ({ where }) => working.inventoryLocations.filter((location) => where.id.in.includes(location.id)),
+    },
+    inventoryMovement: {
+      create: async ({ data }) => {
+        working.inventoryMovements.push(data);
+        return data;
       },
     },
     stockLog: {
@@ -138,6 +161,8 @@ const createHarness = ({ failJournal = false, failAudit = false } = {}) => {
       if (failJournal) throw new Error("Injected supplier-return journal failure.");
       return data.client.journalEntry.create({ data });
     },
+    stockMovement: async (transactionClient, movement) =>
+      transactionClient.inventoryMovement.create({ data: movement }),
     writeAudit: async (_actor, event, { client: transactionClient }) => {
       if (failAudit) throw new Error("Injected supplier-return audit failure.");
       return transactionClient.systemAuditOutbox.create({ data: event });
@@ -197,6 +222,56 @@ test("supplier credit note, inventory, journal, and audit commit atomically and 
     { account: "INPUT_VAT_RECEIVABLE", debit: 0, credit: 25 },
   ]);
   assert.equal(state.audits.length, 1);
+});
+
+test("ledger-managed supplier-return stock requires the exact SKU and Admin Hub location", async () => {
+  const { state, client, dependencies } = createHarness();
+  state.inventoryBalances = [{ inventorySku: { productId: "product-1" } }];
+
+  await assert.rejects(
+    createSupplierReturn({
+      input: buildInput(),
+      client,
+      ...dependencies,
+    }),
+    (error) => error.code === "SUPPLIER_RETURN_INVENTORY_SELECTION_REQUIRED",
+  );
+  assert.equal(state.supplierReturns.length, 0);
+  assert.equal(state.products[0].stockQuantity, 5);
+});
+
+test("supplier return records an auditable ledger movement for the selected SKU and location", async () => {
+  const { state, client, dependencies } = createHarness();
+  state.inventoryBalances = [{ inventorySku: { productId: "product-1" } }];
+  state.inventorySkus = [{ id: "sku-shirt-m-black", productId: "product-1", isActive: true }];
+  state.inventoryLocations = [{
+    id: "admin-hub",
+    kind: "ADMIN_HUB",
+    inventoryOwner: "PLATFORM",
+    isActive: true,
+  }];
+  const result = await createSupplierReturn({
+    input: buildInput({
+      items: [{
+        productId: "product-1",
+        name: "Shirt",
+        quantity: 2,
+        inventorySkuId: "sku-shirt-m-black",
+        sourceLocationId: "admin-hub",
+        unitCostPrice: "100.00",
+      }],
+    }),
+    client,
+    ...dependencies,
+  });
+
+  assert.equal(state.inventoryMovements.length, 1);
+  assert.equal(state.inventoryMovements[0].movementType, "SUPPLIER_RETURN");
+  assert.equal(state.inventoryMovements[0].inventorySkuId, "sku-shirt-m-black");
+  assert.equal(state.inventoryMovements[0].sourceLocationId, "admin-hub");
+  assert.equal(state.inventoryMovements[0].quantity, 2);
+  assert.equal(result.supplierReturnRecord.items[0].inventorySkuId, "sku-shirt-m-black");
+  assert.equal(result.supplierReturnRecord.items[0].sourceLocationId, "admin-hub");
 });
 
 test("cash refund requires a mapped Treasury account and records a balanced source event", async () => {

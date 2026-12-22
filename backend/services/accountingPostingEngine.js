@@ -32,6 +32,10 @@ import {
   resolveSellerTaxTreatment,
 } from "./sellerTaxProfileService.js";
 import {
+  findIssuedVatInvoiceForCustomerReturn,
+  resolveCustomerReturnVatRatePercent,
+} from "./customerReturnVatService.js";
+import {
   allocateExchangeSettlementOverride,
   getExchangeCustomerSettlementAmount,
 } from "./exchangeCustomerSettlement.js";
@@ -1715,7 +1719,9 @@ export const postConfirmedDeliveryReturnAccounting = async ({ returnRecord, deli
     ...order,
     deliveredAt: order.deliveredAt || deliveryOrder?.deliveredAt,
   }, { client });
-  const vatRate = await resolveOutputVatRatePercent(taxPoint, { client });
+  const vatRate = new Prisma.Decimal(
+    await resolveCustomerReturnVatRatePercent(client, orderId),
+  );
   const vatDivisor = new Prisma.Decimal(1).plus(vatRate.div(100));
   const productTaxable = productGross.div(vatDivisor).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   const productVat = productGross.minus(productTaxable);
@@ -2713,9 +2719,9 @@ export const postDistributorSettlementRequestAccounting = async ({
 
 /**
  * 5. Customer Return (RMA) & Sales Reversal
- * DR Sales Returns (4500): Ex-VAT Base
- * DR Output VAT Adjustment (2120): 13% VAT
- * CR Cash/Bank (1110/1120) or Customer Refund Payable (2140) / AP (2110)
+ * DR Sales Returns (4500): Gross refund, or the ex-VAT base when VAT is reversed
+ * DR Output VAT Adjustment (2120): Issued-invoice VAT only
+ * CR Cash/Bank (1110/1120) or Customer Refund Payable (2140)
  * (If restocked): DR Merchandise Inventory (1140), CR COGS (5100)
  */
 export const buildCustomerReturnAccountingLines = ({
@@ -2740,7 +2746,7 @@ export const buildCustomerReturnAccountingLines = ({
 }) => {
   const netReturn = Number((totalRefund - vat).toFixed(2));
   const creditAccount = isPayable
-    ? "2110"
+    ? "2140"
     : refundMethod === "BANK_TRANSFER"
       ? "1120"
       : refundMethod === "CASH"
@@ -2991,8 +2997,13 @@ export const postDistributorHubSaleReturnAccounting = async ({
   }
   if (refundAmount.isZero()) return null;
 
-  const vat = new Prisma.Decimal(String(returnRecord.vatRefunded || 0))
-    .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  const vatRate = new Prisma.Decimal(
+    await resolveCustomerReturnVatRatePercent(client, returnRecord.orderId),
+  );
+  const refundDivisor = new Prisma.Decimal(1).plus(vatRate.div(100));
+  const vat = refundAmount.minus(
+    refundAmount.div(refundDivisor).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
+  ).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   if (!vat.isFinite() || vat.isNegative() || vat.greaterThan(refundAmount)) {
     throw new Error("Hub-sale return VAT credit exceeds its approved refund amount.");
   }
@@ -3074,7 +3085,10 @@ const recordSalesInvoiceReturnAdjustment = async ({
 }) => {
   const findInvoice = client.salesInvoice?.findFirst || client.salesInvoice?.findUnique;
   if (!orderId || !findInvoice || !client.salesInvoiceAdjustment?.upsert) return;
-  const invoice = await findInvoice({
+  const issuedVatInvoice = vat > 0
+    ? await findIssuedVatInvoiceForCustomerReturn(client, orderId)
+    : null;
+  const invoice = issuedVatInvoice || await findInvoice({
     where: { orderId },
     orderBy: [{ taxPoint: "desc" }, { createdAt: "desc" }],
     select: {
@@ -3083,9 +3097,21 @@ const recordSalesInvoiceReturnAdjustment = async ({
       totalAmount: true,
       documentType: true,
       billMedium: true,
+      invoiceNumber: true,
+      issueDate: true,
+      providerStatus: true,
     },
   });
   if (!invoice) return;
+  const statutoryBillIssued = (
+    invoice.billMedium === "PHYSICAL" &&
+    ["PAPER_ISSUED", "PAPER_BILL_TYPE_MISMATCH"].includes(invoice.status) &&
+    Boolean(invoice.invoiceNumber && invoice.issueDate)
+  ) || (
+    invoice.billMedium === "ELECTRONIC" &&
+    invoice.status === "ELECTRONIC_ISSUED" &&
+    invoice.providerStatus === "SUCCEEDED"
+  );
   const adjustmentIdempotencyKey = `CUSTOMER_RETURN:${returnId}`;
   const creditNoteNumber = `CN-${journalNumber}`;
   const adjustment = await client.salesInvoiceAdjustment.upsert({
@@ -3096,12 +3122,7 @@ const recordSalesInvoiceReturnAdjustment = async ({
       sourceId: String(returnId),
       idempotencyKey: adjustmentIdempotencyKey,
       adjustmentType: "CREDIT_NOTE",
-      status: (
-        ["PHYSICAL", "ELECTRONIC"].includes(invoice.billMedium) ||
-        ["PAPER_ISSUED", "PAPER_BILL_TYPE_MISMATCH"].includes(invoice.status)
-      )
-        ? "CREDIT_NOTE_REQUIRED"
-        : "REVERSED",
+      status: statutoryBillIssued ? "CREDIT_NOTE_REQUIRED" : "REVERSED",
       amount: new Prisma.Decimal(String(totalRefund)),
       vatAmount: new Prisma.Decimal(String(vat)),
       internalReference: journalNumber,
@@ -3111,6 +3132,7 @@ const recordSalesInvoiceReturnAdjustment = async ({
     update: {},
   });
   if (
+    statutoryBillIssued &&
     ["VAT_TAX_INVOICE", "PAN_BILL"].includes(invoice.documentType) &&
     ["PHYSICAL", "ELECTRONIC"].includes(invoice.billMedium)
   ) {
@@ -3311,24 +3333,13 @@ export const postCustomerReturnAccounting = async (returnOrParams, opts = {}) =>
       throw new Error("Customer return refund amount must be a non-negative finite amount.");
     }
 
-    let vat = returnOrParams.vatRefunded;
-    if (vat === undefined || vat === null) {
-      const sourceOrder = returnOrParams.orderId
-        ? await client.order.findUnique({
-          where: { id: returnOrParams.orderId },
-          select: { id: true, date: true, orderType: true, directOrderType: true },
-        })
-        : null;
-      const transactionDate = sourceOrder
-        ? await resolveOrderTaxPoint(sourceOrder, { client })
-        : returnOrParams.inspectedAt ?? returnOrParams.completedAt ?? new Date();
-      const vatRate = await resolveOutputVatRatePercent(transactionDate, { client });
-      const vatDivisor = new Prisma.Decimal(1).plus(vatRate.div(100));
-      vat = new Prisma.Decimal(String(totalRefund)).minus(
-        new Prisma.Decimal(String(totalRefund)).div(vatDivisor).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
-      ).toNumber();
-    }
-    vat = Number(vat);
+    const vatRatePercent = new Prisma.Decimal(
+      await resolveCustomerReturnVatRatePercent(client, returnOrParams.orderId),
+    );
+    const vatDivisor = new Prisma.Decimal(1).plus(vatRatePercent.div(100));
+    const vat = new Prisma.Decimal(String(totalRefund)).minus(
+      new Prisma.Decimal(String(totalRefund)).div(vatDivisor).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
+    ).toNumber();
     if (!Number.isFinite(vat) || vat < 0 || vat > totalRefund) {
       throw new Error("Customer return VAT adjustment must be between zero and the refund amount.");
     }
@@ -3938,7 +3949,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
     });
   } else if (hasGrossDecrease) {
     lines.push({
-      accountCode: "2110",
+      accountCode: "2140",
       debit: 0,
       credit: grossChange.abs(),
       description: `Customer exchange downgrade refund payable for ${customerName}`,

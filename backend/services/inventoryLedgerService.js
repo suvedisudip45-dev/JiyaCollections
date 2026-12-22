@@ -6,6 +6,7 @@ const MOVEMENT_TYPES = new Set([
   "OPENING_BALANCE",
   "PRODUCTION_RECEIPT",
   "SUPPLIER_PURCHASE_RECEIPT",
+  "SUPPLIER_RETURN",
   "TRANSFER_DISPATCH",
   "TRANSFER_RECEIPT",
   "FULFILLMENT",
@@ -19,6 +20,7 @@ const MOVEMENT_LOCATION_RULES = Object.freeze({
   OPENING_BALANCE: { source: false, destination: true },
   PRODUCTION_RECEIPT: { source: false, destination: true },
   SUPPLIER_PURCHASE_RECEIPT: { source: false, destination: true },
+  SUPPLIER_RETURN: { source: true, destination: false },
   TRANSFER_DISPATCH: { source: true, destination: true },
   TRANSFER_RECEIPT: { source: true, destination: true },
   FULFILLMENT: { source: true, destination: false },
@@ -480,6 +482,7 @@ export const applyInventoryMovement = async (tx, input) => {
 const MOVABLE_UNIT_STATUSES = ["IN_STOCK", "IN_TRANSIT", "RETURN_IN_TRANSIT", "RETURN_HOLD"];
 
 const unitStatusAfterMovement = ({ movement, destinationLocation }) => {
+  if (movement.movementType === "SUPPLIER_RETURN") return "RETURNED_TO_SUPPLIER";
   if (movement.movementType === "FULFILLMENT") {
     return ["ORDER", "DIRECT_DISTRIBUTOR_ORDER", "EXCHANGE"].includes(movement.referenceType)
       ? "SOLD"

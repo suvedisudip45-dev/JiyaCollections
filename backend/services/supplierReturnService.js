@@ -3,6 +3,7 @@ import { prisma } from "../config/db.js";
 import { createAccountingDocument } from "./accountingSubledgerService.js";
 import { postJournalEntry } from "./accountingPostingEngine.js";
 import { recordSystemAudit } from "./auditService.js";
+import { applyInventoryMovement } from "./inventoryLedgerService.js";
 import {
   addDecimals,
   multiplyDecimals,
@@ -64,10 +65,21 @@ const prepareSupplierReturn = (input) => {
       throw fail("Supplier-return quantities must be positive whole numbers.");
     }
     const unitCostPrice = parseMoney(item.unitCostPrice, `Unit cost for product ${productId}`);
+    const inventorySkuId = normalizeText(item.inventorySkuId);
+    const sourceLocationId = normalizeText(item.sourceLocationId);
+    if (Boolean(inventorySkuId) !== Boolean(sourceLocationId)) {
+      throw fail(
+        "Select both the exact inventory SKU and source location for ledger-managed stock.",
+        400,
+        "SUPPLIER_RETURN_INVENTORY_SELECTION_REQUIRED",
+      );
+    }
     return {
       productId,
       name: normalizeText(item.name) || productId,
       quantity,
+      inventorySkuId: inventorySkuId || null,
+      sourceLocationId: sourceLocationId || null,
       unitCostPrice,
       totalDebitCost: quantizeNprAmount(multiplyDecimals(unitCostPrice, String(quantity))),
     };
@@ -95,6 +107,8 @@ const prepareSupplierReturn = (input) => {
       productId: item.productId,
       name: item.name,
       quantity: item.quantity,
+      inventorySkuId: item.inventorySkuId,
+      sourceLocationId: item.sourceLocationId,
       unitCostPrice: item.unitCostPrice.toFixed(2),
       totalDebitCost: item.totalDebitCost.toFixed(2),
     })),
@@ -128,6 +142,7 @@ export const createSupplierReturn = async ({
   writeAudit = recordSystemAudit,
   documentService = createAccountingDocument,
   journalPoster = postJournalEntry,
+  stockMovement = applyInventoryMovement,
 }) => {
   const prepared = prepareSupplierReturn(input || {});
   const execute = async (tx) => {
@@ -182,6 +197,81 @@ export const createSupplierReturn = async ({
       products.set(productId, product);
     }
 
+    const ledgerBalances = await tx.inventoryBalance.findMany({
+      where: {
+        inventorySku: { productId: { in: [...quantitiesByProduct.keys()] } },
+        quantityOnHand: { gt: 0 },
+      },
+      select: {
+        inventorySku: { select: { productId: true } },
+      },
+    });
+    const ledgerManagedProductIds = new Set(
+      ledgerBalances.map((balance) => balance.inventorySku.productId),
+    );
+    const selectedSkuIds = [...new Set(prepared.items.map((item) => item.inventorySkuId).filter(Boolean))];
+    const selectedLocationIds = [...new Set(prepared.items.map((item) => item.sourceLocationId).filter(Boolean))];
+    if (selectedSkuIds.length || selectedLocationIds.length) {
+      const [selectedSkus, selectedLocations] = await Promise.all([
+        tx.inventorySku.findMany({
+          where: { id: { in: selectedSkuIds } },
+          select: { id: true, productId: true, size: true, color: true, isActive: true },
+        }),
+        tx.inventoryLocation.findMany({
+          where: { id: { in: selectedLocationIds } },
+          select: { id: true, name: true, kind: true, inventoryOwner: true, isActive: true },
+        }),
+      ]);
+      const skuById = new Map(selectedSkus.map((sku) => [sku.id, sku]));
+      const locationById = new Map(selectedLocations.map((location) => [location.id, location]));
+      for (const item of prepared.items) {
+        if (!item.inventorySkuId) {
+          if (ledgerManagedProductIds.has(item.productId)) {
+            throw fail(
+              `Select the exact SKU and source location for ${item.name}; this product has inventory-ledger stock.`,
+              409,
+              "SUPPLIER_RETURN_INVENTORY_SELECTION_REQUIRED",
+            );
+          }
+          continue;
+        }
+        const sku = skuById.get(item.inventorySkuId);
+        const location = locationById.get(item.sourceLocationId);
+        if (!sku?.isActive || sku.productId !== item.productId) {
+          throw fail(
+            "The selected supplier-return SKU is missing, inactive, or belongs to a different product.",
+            409,
+            "SUPPLIER_RETURN_SKU_INVALID",
+          );
+        }
+        if (
+          !location?.isActive ||
+          location.inventoryOwner !== "PLATFORM" ||
+          !["ADMIN_HUB", "ADMIN_HUB_PENDING_VAT"].includes(location.kind)
+        ) {
+          throw fail(
+            "Supplier returns must remove stock from an active Admin Hub inventory location.",
+            409,
+            "SUPPLIER_RETURN_LOCATION_INVALID",
+          );
+        }
+        item.size = sku.size;
+        item.color = sku.color;
+        item.sourceLocationName = location.name;
+      }
+    } else {
+      for (const [productId] of quantitiesByProduct) {
+        if (ledgerManagedProductIds.has(productId)) {
+          const product = products.get(productId);
+          throw fail(
+            `Select the exact SKU and source location for ${product.name}; this product has inventory-ledger stock.`,
+            409,
+            "SUPPLIER_RETURN_INVENTORY_SELECTION_REQUIRED",
+          );
+        }
+      }
+    }
+
     const now = new Date();
 
     let treasury = null;
@@ -215,6 +305,11 @@ export const createSupplierReturn = async ({
           productId: item.productId,
           name: item.name,
           quantity: item.quantity,
+          inventorySkuId: item.inventorySkuId,
+          sourceLocationId: item.sourceLocationId,
+          size: item.size || null,
+          color: item.color || null,
+          sourceLocationName: item.sourceLocationName || null,
           unitCostPrice: item.unitCostPrice.toFixed(2),
           totalDebitCost: item.totalDebitCost.toFixed(2),
         })),
@@ -251,6 +346,21 @@ export const createSupplierReturn = async ({
           reason: `Supplier Return / Debit Note #${supplierReturnRecord.id.slice(0, 8)} (${party.displayName})`,
           source: "supplier_return",
         },
+      });
+    }
+    for (const [index, item] of prepared.items.entries()) {
+      if (!item.inventorySkuId) continue;
+      await stockMovement(tx, {
+        inventorySkuId: item.inventorySkuId,
+        sourceLocationId: item.sourceLocationId,
+        quantity: item.quantity,
+        movementType: "SUPPLIER_RETURN",
+        referenceType: "SUPPLIER_RETURN",
+        referenceId: supplierReturnRecord.id,
+        idempotencyKey: `SUPPLIER_RETURN:${supplierReturnRecord.id}:${index}`,
+        reason: `${prepared.reason} (Supplier return ${supplierReturnRecord.id})`,
+        actorId: actorContext?.actorId || "admin",
+        actorRole: actorContext?.actorRole || actorContext?.role || "ADMIN",
       });
     }
 
