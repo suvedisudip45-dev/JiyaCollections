@@ -5,7 +5,6 @@ import {
   assertMarketingCardNotRejected,
   isMarketingCardRejected,
 } from "./marketingCardService.js";
-import { TOO_MANY_REQUESTS_MESSAGE } from "../utils/rateLimitMessage.js";
 import {
   getRewardExpiresAt,
   isMarketingBenefitClaimable,
@@ -155,19 +154,26 @@ export const getOwnStoreScanLimits = (
 
 export const assertOwnStoreScanQuota = (scanLimits, assignedOrganization) => {
   if (scanLimits.weekly.used >= scanLimits.weekly.limit) {
-    const error = new Error(TOO_MANY_REQUESTS_MESSAGE);
+    const error = new Error("You've reached the weekly Own Store scan limit for your account. Please try again next week.");
     error.code = "MARKETING_CARD_SCAN_LIMIT";
     error.details = { limit: "WEEKLY_CAMPAIGN", scanLimits };
     throw error;
   }
   if (scanLimits.campaign && scanLimits.campaign.used >= scanLimits.campaign.limit) {
-    const error = new Error(TOO_MANY_REQUESTS_MESSAGE);
+    const limit = scanLimits.campaign.limit;
+    const cardLabel = limit === 1 ? "card" : "cards";
+    const error = new Error(
+      `You've reached this campaign's scan limit for your account. You can scan up to ${limit} ${cardLabel} from this campaign.`,
+    );
     error.code = "MARKETING_CARD_SCAN_LIMIT";
     error.details = { limit: "CAMPAIGN_CUSTOMER", scanLimits };
     throw error;
   }
   if (scanLimits.organization && scanLimits.organization.used >= scanLimits.organization.limit) {
-    const error = new Error(TOO_MANY_REQUESTS_MESSAGE);
+    const organization = String(assignedOrganization || "").trim() || "this organization";
+    const error = new Error(
+      `You've reached the scan limit for cards from ${organization} in this campaign.`,
+    );
     error.code = "MARKETING_CARD_SCAN_LIMIT";
     error.details = { limit: "ORGANIZATION_CAMPAIGN", scanLimits };
     throw error;

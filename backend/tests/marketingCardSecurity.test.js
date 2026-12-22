@@ -352,7 +352,7 @@ test("Own Store scan quotas enforce weekly and per-organization thresholds", () 
   const weeklyLimit = getOwnStoreScanLimits(5, 0);
   assert.throws(() => assertOwnStoreScanQuota(weeklyLimit, "Test Organization"), (error) => {
     assert.equal(error.code, "MARKETING_CARD_SCAN_LIMIT");
-    assert.equal(error.message, "Too many requests. Please try again in a while.");
+    assert.equal(error.message, "You've reached the weekly Own Store scan limit for your account. Please try again next week.");
     assert.equal(error.details.limit, "WEEKLY_CAMPAIGN");
     return true;
   });
@@ -360,6 +360,7 @@ test("Own Store scan quotas enforce weekly and per-organization thresholds", () 
   const organizationLimit = getOwnStoreScanLimits(1, 2);
   assert.throws(() => assertOwnStoreScanQuota(organizationLimit, "Test Organization"), (error) => {
     assert.equal(error.code, "MARKETING_CARD_SCAN_LIMIT");
+    assert.equal(error.message, "You've reached the scan limit for cards from Test Organization in this campaign.");
     assert.equal(error.details.limit, "ORGANIZATION_CAMPAIGN");
     return true;
   });
@@ -418,6 +419,7 @@ test("public Own Store scans use the campaign-wide per-customer cap", () => {
     "Everyone"
   ), (error) => {
     assert.equal(error.code, "MARKETING_CARD_SCAN_LIMIT");
+    assert.equal(error.message, "You've reached this campaign's scan limit for your account. You can scan up to 1 card from this campaign.");
     assert.equal(error.details.limit, "CAMPAIGN_CUSTOMER");
     return true;
   });
