@@ -166,6 +166,7 @@ const FinancialStatements = ({ token }) => {
     salesDiscounts: rtRevenue.salesDiscounts ?? "0",
     netRevenue: rtRevenue.netRevenue ?? "0",
   };
+  const salesReturnsBalance = compareAmountToZero(plRevenue.salesReturns);
 
   const plCogs = {
     directCOGS: rtCogs.directCOGS ?? "0",
@@ -391,12 +392,22 @@ const FinancialStatements = ({ token }) => {
                     <span className="font-mono">Rs {displayAmount(plRevenue.shippingRevenue)}</span>
                   </div>
                 )}
-                {compareAmountToZero(plRevenue.salesReturns) > 0 && (
-                  <div className="flex justify-between py-1 border-b border-slate-50 text-rose-600">
-                    <span>Less: Sales Returns &amp; RMA (Account 4500)</span>
-                    <span className="font-mono">(Rs {displayAmount(plRevenue.salesReturns)})</span>
-                  </div>
-                )}
+                <div className={`flex justify-between py-1 border-b border-slate-50 ${
+                  salesReturnsBalance > 0
+                    ? "text-rose-600"
+                    : salesReturnsBalance < 0
+                      ? "text-amber-700"
+                      : "text-slate-500"
+                }`}>
+                  <span>{salesReturnsBalance < 0
+                    ? "Sales Returns Credit Balance (Review, Account 4500)"
+                    : "Less: Sales Returns & RMA (Account 4500)"}</span>
+                  <span className="font-mono">
+                    {salesReturnsBalance > 0
+                      ? `(Rs ${displayAmount(plRevenue.salesReturns)})`
+                      : `Rs ${displayAmount(absoluteAmount(plRevenue.salesReturns))}`}
+                  </span>
+                </div>
                 {compareAmountToZero(plRevenue.salesDiscounts) > 0 && (
                   <div className="flex justify-between py-1 border-b border-slate-50 text-rose-600">
                     <span>Less: Sales Discounts &amp; Vouchers (Account 4600)</span>
@@ -407,6 +418,9 @@ const FinancialStatements = ({ token }) => {
                   <span>Net Operating Revenue</span>
                   <span className="font-mono text-emerald-700 font-extrabold">Rs {displayAmount(plRevenue.netRevenue)}</span>
                 </div>
+                <p className="pt-1 text-[10px] text-slate-500">
+                  Returns and exchange price reductions use posted Account 4500 activity in this date range. Refund payments settle the refund payable and do not create a second return expense.
+                </p>
               </div>
             </div>
 
