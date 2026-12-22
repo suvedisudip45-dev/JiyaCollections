@@ -208,6 +208,37 @@ test("customer order status notifications omit order references when product nam
   assert.equal(savedNotification.message, "Your order is now dispatched.");
 });
 
+test("customer NCM delivery notification preserves explicit delivered wording", async () => {
+  let savedNotification;
+  const client = {
+    order: {
+      findUnique: async () => ({ userId: "another-customer", items: [] }),
+    },
+    user: {
+      findUnique: async () => ({ accountId: "customer-account" }),
+    },
+    portalNotification: {
+      createMany: async ({ data }) => {
+        [savedNotification] = data;
+        return { count: 1 };
+      },
+    },
+  };
+
+  await createCustomerOrderNotification(client, {
+    customerProfileId: "customer-1",
+    category: "ORDER_STATUS",
+    title: "Order delivered",
+    message: "Your order ORD-789 has been delivered.",
+    entityType: "Order",
+    entityId: "order-3",
+    dedupeKey: "NCM_ORDER_STATUS:order-3:DELIVERED",
+  });
+
+  assert.equal(savedNotification.title, "Order delivered");
+  assert.equal(savedNotification.message, "Your order ORD-789 has been delivered.");
+});
+
 test("new product announcements create one shared announcement and avoid legacy duplicates", async () => {
   let createArgs;
   const client = {
@@ -284,6 +315,56 @@ test("customer notification pages merge shared announcements with account notifi
   assert.equal(result.notifications[1].href, "/product/product-1");
   assert.equal(portalQuery.where.recipientAccountId, "account-1");
   assert.equal(announcementQuery.include.reads.where.recipientAccountId, "account-1");
+});
+
+test("customer notification feeds retain only return and exchange decisions plus NCM delivery", async () => {
+  let listWhere;
+  let countWhere;
+  const client = {
+    portalNotification: {
+      findMany: async ({ where }) => {
+        listWhere = where;
+        return [];
+      },
+      count: async ({ where }) => {
+        countWhere = where;
+        return 0;
+      },
+    },
+    storefrontAnnouncement: {
+      findMany: async () => [],
+      count: async () => 0,
+    },
+  };
+
+  await listPortalNotifications({
+    client,
+    recipientAccountId: "account-1",
+    recipientRole: "CUSTOMER",
+  });
+  await getPortalNotificationUnreadCount({
+    client,
+    recipientAccountId: "account-1",
+    recipientRole: "CUSTOMER",
+  });
+
+  assert.deepEqual(listWhere.AND, [
+    {
+      OR: [
+        { category: { notIn: ["CUSTOMER_RETURN", "CUSTOMER_EXCHANGE"] } },
+        { category: "CUSTOMER_RETURN", title: { in: ["Return request approved", "Return request declined"] } },
+        { category: "CUSTOMER_EXCHANGE", title: { in: ["Exchange request approved", "Exchange request declined"] } },
+      ],
+    },
+    {
+      OR: [
+        { NOT: { dedupeKey: { startsWith: "NCM_ORDER_STATUS:" } } },
+        { dedupeKey: { endsWith: ":DELIVERED" } },
+      ],
+    },
+  ]);
+  assert.deepEqual(countWhere.AND, listWhere.AND);
+  assert.equal(countWhere.isRead, false);
 });
 
 test("notification cursors preserve ordering when personal and shared items share a timestamp and ID", async () => {

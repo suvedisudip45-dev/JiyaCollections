@@ -219,6 +219,7 @@ test("NCM delivery commits delivered state and accounting outbox event in one tr
   };
   const order = {
     id: "order-ncm-1",
+    orderReference: "ORD-12345",
     amount: 226,
     deliveryFee: 22.6,
     items: [{ productId: "product-1", quantity: 1 }],
@@ -228,13 +229,14 @@ test("NCM delivery commits delivered state and accounting outbox event in one tr
     orderType: "ONLINE_STORE",
     userId: "customer-1",
   };
-  delivery.order.items = order.items;
+  delivery.order = order;
   let committedDeliveryState = delivery.state;
   let committedAccountingEvent = null;
   let stagedDeliveryState = null;
   let stagedAccountingEvent = null;
   let orderUpdateData = null;
   let settlementCreate = null;
+  const customerNotifications = [];
   const settlementUpdates = [];
   const stockTransferEarnings = [];
   const tx = {
@@ -251,6 +253,13 @@ test("NCM delivery commits delivered state and accounting outbox event in one tr
         orderUpdateData = data;
         Object.assign(order, data);
         return { ...order, ...data };
+      },
+    },
+    user: { findUnique: async () => ({ accountId: "customer-account" }) },
+    portalNotification: {
+      createMany: async ({ data }) => {
+        customerNotifications.push(...data);
+        return { count: data.length };
       },
     },
     customerReturn: { findFirst: async () => null },
@@ -322,6 +331,15 @@ test("NCM delivery commits delivered state and accounting outbox event in one tr
     assert.equal(committedAccountingEvent.payload.order.deliveryCharge, "22.6");
     assert.equal(orderUpdateData.status, "Delivered");
     assert.equal(orderUpdateData.payment, true);
+    assert.deepEqual(customerNotifications.map(({ title, message, dedupeKey }) => ({
+      title,
+      message,
+      dedupeKey,
+    })), [{
+      title: "Order delivered",
+      message: "Your order ORD-12345 has been delivered.",
+      dedupeKey: "NCM_ORDER_STATUS:order-ncm-1:DELIVERED",
+    }]);
     assert.equal(settlementCreate.codExpected, 248.6);
     assert.equal(settlementCreate.codCollected, 248.6);
     assert.equal(settlementCreate.settlementState, "COD_RECEIVED");

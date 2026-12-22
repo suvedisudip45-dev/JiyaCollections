@@ -1417,16 +1417,16 @@ export const applyNcmStatus = async ({
           where: { id: delivery.orderId },
           data: orderUpdateData,
         });
-        if (delivery.order?.userId) {
+        if (delivery.order?.userId && deliveryState === "DELIVERED") {
           await createCustomerOrderNotification(tx, {
             customerProfileId: delivery.order.userId,
             category: "ORDER_STATUS",
-            title: "Order delivery update",
-            message: `Your order ${delivery.order.orderReference || delivery.orderId} is now ${deliveryState.toLowerCase().replace(/_/g, " ")}.`,
+            title: "Order delivered",
+            message: `Your order ${delivery.order.orderReference || delivery.orderId} has been delivered.`,
             href: "/orders",
             entityType: "Order",
             entityId: delivery.orderId,
-            dedupeKey: `NCM_ORDER_STATUS:${delivery.orderId}:${deliveryState}`,
+            dedupeKey: `NCM_ORDER_STATUS:${delivery.orderId}:DELIVERED`,
           });
         }
         if (deliveryState === "DELIVERED" && isNewDeliveryConfirmation) {

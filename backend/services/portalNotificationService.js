@@ -18,6 +18,23 @@ const NOTIFICATION_SOURCE_ORDER = {
   PORTAL: 0,
   PRODUCT_ANNOUNCEMENT: 1,
 };
+const CUSTOMER_NOTIFICATION_VISIBILITY_FILTER = {
+  AND: [
+    {
+      OR: [
+        { category: { notIn: ["CUSTOMER_RETURN", "CUSTOMER_EXCHANGE"] } },
+        { category: "CUSTOMER_RETURN", title: { in: ["Return request approved", "Return request declined"] } },
+        { category: "CUSTOMER_EXCHANGE", title: { in: ["Exchange request approved", "Exchange request declined"] } },
+      ],
+    },
+    {
+      OR: [
+        { NOT: { dedupeKey: { startsWith: "NCM_ORDER_STATUS:" } } },
+        { dedupeKey: { endsWith: ":DELIVERED" } },
+      ],
+    },
+  ],
+};
 const PROFILE_NOTIFICATION_TARGETS = {
   user: { model: "user", role: "CUSTOMER" },
   manufacturer: { model: "manufacturer", role: "MANUFACTURER" },
@@ -265,7 +282,7 @@ export const listPortalNotifications = async ({
   const pageSize = Math.min(PORTAL_NOTIFICATION_PAGE_SIZE, Math.max(1, Number(limit) || PORTAL_NOTIFICATION_PAGE_SIZE));
   const decodedCursor = decodePortalNotificationCursor(cursor);
   const cacheKey = {
-    kind: "page",
+    kind: normalizedRole === "CUSTOMER" ? "customer-page-v2" : "page",
     recipientAccountId,
     recipientRole: normalizedRole,
     cursor: cursor || null,
@@ -280,6 +297,7 @@ export const listPortalNotifications = async ({
         recipientAccountId,
         recipientRole: normalizedRole,
         ...cursorWhereForSource(decodedCursor, "PORTAL"),
+        ...(normalizedRole === "CUSTOMER" ? CUSTOMER_NOTIFICATION_VISIBILITY_FILTER : {}),
       },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: pageSize + 1,
@@ -374,7 +392,7 @@ export const getPortalNotificationUnreadCount = async ({
     throw new Error("A valid notification recipient and workspace role are required.");
   }
   const cacheKey = {
-    kind: "unread-count",
+    kind: normalizedRole === "CUSTOMER" ? "customer-unread-count-v2" : "unread-count",
     recipientAccountId,
     recipientRole: normalizedRole,
   };
@@ -383,7 +401,12 @@ export const getPortalNotificationUnreadCount = async ({
 
   const [portalCount, announcementCount] = await Promise.all([
     client.portalNotification.count({
-      where: { recipientAccountId, recipientRole: normalizedRole, isRead: false },
+      where: {
+        recipientAccountId,
+        recipientRole: normalizedRole,
+        isRead: false,
+        ...(normalizedRole === "CUSTOMER" ? CUSTOMER_NOTIFICATION_VISIBILITY_FILTER : {}),
+      },
     }),
     normalizedRole === "CUSTOMER"
       ? client.storefrontAnnouncement.count({

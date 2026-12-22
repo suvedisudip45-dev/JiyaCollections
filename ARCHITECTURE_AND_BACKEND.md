@@ -82,12 +82,17 @@ The in-app notification inbox is independent of the outbound SMS/email worker.
 It stores recipient account and workspace role, lists the newest ten records
 first with cursor pagination, and scopes read/count/update operations to both
 values from authenticated context. Order placement, assignment, fulfillment,
-delivery, cancellation, and return/exchange changes notify relevant customers,
-assigned workspaces or drivers, and Admins where appropriate. Publishing a
-product stores one shared announcement; customer feed requests merge it with
-personal notifications, and per-customer read receipts are written when a
-customer opens an announcement or marks all notifications as read. This avoids
-creating one notification row per customer.
+and cancellation notify relevant customers, assigned workspaces or drivers, and
+Admins where appropriate. Customer return/exchange notifications are limited to
+the final approved or declined decision; request receipt, pickup, carrier
+receipt, inspection, progress, and refund-completion changes are not surfaced to
+customers. NCM order delivery is announced only after a `DELIVERED` status is
+applied through a webhook or reconciliation; intermediate carrier statuses are
+not customer notifications. Publishing a product stores one shared
+announcement; customer feed requests merge it with personal notifications, and
+per-customer read receipts are written when a customer opens an announcement or
+marks all notifications as read. This avoids creating one notification row per
+customer.
 `portal_notifications:read` and
 `portal_notifications:mark_read` are seeded for supported roles.
 

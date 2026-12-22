@@ -6,9 +6,8 @@ import {
   RefreshCw,
   Camera,
   CameraOff,
-  CheckCircle2,
+  Gift,
   Store,
-  Clock,
   ShieldCheck,
   ArrowRight,
   AlertTriangle,
@@ -18,10 +17,6 @@ import { useContext } from "react";
 import DigitalScratchCard from "../components/DigitalScratchCard";
 import SponsorAdModal from "../components/SponsorAdModal";
 import MarketingRewardVoucher from "../components/MarketingRewardVoucher";
-import {
-  formatMarketingCardExpiry,
-  formatMarketingCardTimeLeft,
-} from "../utils/marketingCardExpiry";
 
 const notifyRequestError = (error, fallback) => {
   if (error.response?.status === 401) return;
@@ -31,18 +26,29 @@ const notifyRequestError = (error, fallback) => {
 const MarketingCards = () => {
   const { backendUrl, token, navigate, platformFeatures } = useContext(ShopContext);
   const marketingCardsEnabled = platformFeatures?.marketingCardsEnabled !== false;
+  const loyaltyEnabled = platformFeatures?.loyaltyEnabled === true;
   const [cards, setCards] = useState([]);
+  const [loyalty, setLoyalty] = useState(null);
   const [loading, setLoading] = useState(Boolean(token));
+  const [loyaltyLoading, setLoyaltyLoading] = useState(Boolean(token && loyaltyEnabled));
   const [working, setWorking] = useState(false);
   const [now, setNow] = useState(() => Date.now());
-  const visibleCards = cards.filter((card) => {
-    const cardExpired = card.cardExpiresAt && new Date(card.cardExpiresAt).getTime() < now;
-    const hasUnexpiredClaimedReward = (card.benefits || []).some((benefit) => (
-      ["CLAIMED", "SUSPENDED"].includes(benefit.status) &&
-      (!benefit.rewardExpiresAt || new Date(benefit.rewardExpiresAt).getTime() >= now)
-    ));
-    return !cardExpired || hasUnexpiredClaimedReward;
-  });
+  const visibleCards = cards
+    .map((card) => ({
+      ...card,
+      benefits: (Array.isArray(card.benefits) ? card.benefits : [])
+        .filter((benefit) => String(benefit.status || "").toUpperCase() !== "REDEEMED"),
+    }))
+    .filter((card) => {
+      const cardExpired = card.cardExpiresAt && new Date(card.cardExpiresAt).getTime() < now;
+      const hasUnexpiredClaimedReward = card.benefits.some((benefit) => (
+        ["CLAIMED", "SUSPENDED"].includes(String(benefit.status || "").toUpperCase()) &&
+        (!benefit.rewardExpiresAt || new Date(benefit.rewardExpiresAt).getTime() >= now)
+      ));
+      return (!card.hasBenefit || card.benefits.length > 0) &&
+        (!cardExpired || hasUnexpiredClaimedReward);
+    });
+  const activeLoyaltyReward = loyalty?.activeReward?.isEligible ? loyalty.activeReward : null;
 
   // Verification step state
   const [step, setStep] = useState(1); // 1: Scan QR, 2: Reveal offer
@@ -80,10 +86,26 @@ const MarketingCards = () => {
     }
   }, [backendUrl, token]);
 
+  const loadLoyalty = useCallback(async () => {
+    if (!token || !loyaltyEnabled) return;
+    setLoyaltyLoading(true);
+    try {
+      const response = await axios.get(`${backendUrl}/api/loyalty/my-status`, { headers: { token } });
+      if (!response.data.success) throw new Error(response.data.message);
+      setLoyalty(response.data.loyalty || null);
+    } catch (error) {
+      notifyRequestError(error, "Unable to load your loyalty rewards.");
+    } finally {
+      setLoyaltyLoading(false);
+    }
+  }, [backendUrl, loyaltyEnabled, token]);
+
   useEffect(() => {
     if (!token) {
       setCards([]);
+      setLoyalty(null);
       setLoading(false);
+      setLoyaltyLoading(false);
       setScannerOpen(false);
       setScannerError("");
       setStep(1);
@@ -94,6 +116,15 @@ const MarketingCards = () => {
     }
     loadCards();
   }, [loadCards, token]);
+
+  useEffect(() => {
+    if (!token || !loyaltyEnabled) {
+      setLoyalty(null);
+      setLoyaltyLoading(false);
+      return;
+    }
+    loadLoyalty();
+  }, [loadLoyalty, loyaltyEnabled, token]);
 
   // Scan and validate the QR token directly; card ownership is enforced by the API.
   const submitQrToken = useCallback(
@@ -302,7 +333,10 @@ const MarketingCards = () => {
         {token && (
           <button
             type="button"
-            onClick={loadCards}
+            onClick={() => {
+              loadCards();
+              loadLoyalty();
+            }}
             className="inline-flex items-center gap-2 border border-[var(--line)] bg-[var(--paper)] px-3 py-2 text-xs font-bold text-[var(--ink)] hover:bg-slate-100 transition"
           >
             <RefreshCw size={14} /> Refresh
@@ -539,6 +573,61 @@ const MarketingCards = () => {
         />
       )}
 
+      {token && loyaltyEnabled && (
+        <section className="mt-8 space-y-4" aria-labelledby="loyalty-rewards-heading">
+          <div className="flex items-center gap-2 border-b border-[var(--line)] pb-3">
+            <Gift size={18} className="text-violet-700" />
+            <h2 id="loyalty-rewards-heading" className="text-sm font-black uppercase tracking-wider text-[var(--ink)]">
+              Loyalty Card Rewards
+            </h2>
+          </div>
+          {loyaltyLoading ? (
+            <p className="py-6 text-sm text-[var(--muted)]">Loading your loyalty rewards...</p>
+          ) : activeLoyaltyReward ? (
+            <article className="relative overflow-hidden rounded-2xl border border-violet-200 bg-gradient-to-br from-violet-50 via-white to-fuchsia-50 p-5 shadow-sm sm:p-6">
+              <div className="absolute -right-8 -top-10 h-36 w-36 rounded-full bg-violet-200/40 blur-3xl" />
+              <div className="relative flex flex-wrap items-start justify-between gap-4">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-black uppercase tracking-[0.18em] text-violet-700">
+                    {loyalty.currentLevel?.name || "Loyalty member"} reward
+                  </p>
+                  <h3 className="mt-1 text-lg font-black text-slate-900">
+                    {activeLoyaltyReward.title || loyalty.currentLevel?.rewardTitle || "Your loyalty reward"}
+                  </h3>
+                  {(activeLoyaltyReward.description || loyalty.currentLevel?.rewardDescription) && (
+                    <p className="mt-1 max-w-xl text-sm text-slate-600">
+                      {activeLoyaltyReward.description || loyalty.currentLevel.rewardDescription}
+                    </p>
+                  )}
+                </div>
+                <span className="inline-flex shrink-0 items-center rounded-full border border-violet-200 bg-white/80 px-3 py-1.5 text-xs font-extrabold text-violet-800 shadow-sm">
+                  {activeLoyaltyReward.remainingUses} use{activeLoyaltyReward.remainingUses === 1 ? "" : "s"} available
+                </span>
+              </div>
+              {Array.isArray(activeLoyaltyReward.perkTags) && activeLoyaltyReward.perkTags.length > 0 && (
+                <div className="relative mt-4 flex flex-wrap gap-2">
+                  {activeLoyaltyReward.perkTags.map((perk) => (
+                    <span
+                      key={perk}
+                      className="rounded-full border border-violet-200 bg-white/90 px-3 py-1.5 text-xs font-bold text-violet-900 shadow-sm"
+                    >
+                      {perk}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <p className="relative mt-4 border-t border-violet-100 pt-3 text-xs font-semibold text-violet-800">
+                Available to use at checkout
+              </p>
+            </article>
+          ) : (
+            <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-5 text-sm text-slate-500">
+              No active loyalty rewards right now. Available rewards will appear here.
+            </p>
+          )}
+        </section>
+      )}
+
       {/* Activated Cards Section */}
       {token && <div className="mt-12 space-y-4">
         <div className="flex items-center justify-between border-b border-[var(--line)] pb-3">
@@ -556,9 +645,9 @@ const MarketingCards = () => {
         ) : visibleCards.length === 0 ? (
           <div className="border-b border-[var(--line)] py-12 text-center">
             <CreditCard className="mx-auto mb-3 text-[var(--muted)]" size={28} />
-            <p className="text-sm font-bold text-[var(--ink)]">No activated cards yet</p>
+            <p className="text-sm font-bold text-[var(--ink)]">No active card rewards</p>
             <p className="mt-1 text-xs text-[var(--muted)]">
-              Public and organization-assigned Own Store cards do not require an order. Distributor-issued Own Store cards must be attached to your delivered order.
+              Activated cards appear here, and rewards are removed after they are used. Public and organization-assigned Own Store cards do not require an order; distributor-issued Own Store cards must be attached to your delivered order.
             </p>
           </div>
         ) : (
@@ -583,19 +672,6 @@ const MarketingCards = () => {
                     {isCardExpired ? "CARD EXPIRED" : card.status}
                   </span>
                 </div>
-
-                {card.campaign.endsAt && (
-                  <p className="text-[11px] text-slate-600">
-                    Campaign {new Date(card.campaign.endsAt).getTime() < now ? "ended" : "ends"} {formatMarketingCardExpiry(card.campaign.endsAt)}.
-                  </p>
-                )}
-                {card.cardExpiresAt && (
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                    <Clock size={14} className="flex-shrink-0" />
-                    <span>Card {isCardExpired ? "expired" : "expires"} {formatMarketingCardExpiry(card.cardExpiresAt)}</span>
-                    {!isCardExpired && <span className="font-bold">{formatMarketingCardTimeLeft(card.cardExpiresAt, now)}</span>}
-                  </div>
-                )}
 
                 {card.revealPending ? (
                   <div className="space-y-3 rounded-xl bg-slate-50 p-3.5 border border-slate-100">
@@ -624,7 +700,6 @@ const MarketingCards = () => {
                 ) : (
                   <div className="space-y-3">
                     {card.benefits.map((benefit) => {
-                      const isRedeemed = benefit.status === "REDEEMED";
                       const isClaimed = benefit.status === "CLAIMED";
                       const isSuspended = benefit.status === "SUSPENDED";
                       const isRewardExpired = benefit.rewardExpiresAt &&
@@ -643,10 +718,6 @@ const MarketingCards = () => {
                               <p className="text-[11px] font-bold uppercase text-rose-700 flex items-center gap-1">
                                 <AlertTriangle size={13} /> Reward suspended while the return request is reviewed.
                               </p>
-                            ) : isRedeemed ? (
-                              <p className="text-[11px] font-bold uppercase text-emerald-700 flex items-center gap-1">
-                                <CheckCircle2 size={13} /> Redeemed in store on {benefit.redeemedAt ? new Date(benefit.redeemedAt).toLocaleDateString() : ""}
-                              </p>
                             ) : card.campaign.isOwnStore ? (
                               <div className="space-y-2">
                                 {isClaimed && (
@@ -654,14 +725,14 @@ const MarketingCards = () => {
                                     {isRewardExpired ? "Reward expired." : "Available at checkout."}
                                   </p>
                                 )}
-                                {!isClaimed && !isSuspended && !isRedeemed && (
+                                {!isClaimed && !isSuspended && (
                                   <button
                                     type="button"
                                     disabled={working || isCardExpired || !marketingCardsEnabled}
                                     onClick={() => handleClaimReward(card.id)}
                                     className="w-full rounded-lg bg-[#d85b3f] px-3 py-2 text-xs font-bold text-white hover:bg-[#bd4c34] disabled:opacity-50"
                                   >
-                                    {working ? "Claiming..." : isCardExpired ? "Card expired" : `Claim reward${benefit.rewardValidityDays ? ` · expires in ${benefit.rewardValidityDays} days` : ""}`}
+                                    {working ? "Claiming..." : isCardExpired ? "Card expired" : "Claim reward"}
                                   </button>
                                 )}
                               </div>
@@ -674,11 +745,6 @@ const MarketingCards = () => {
                                   Take this physical card to <strong>{card.partner.name}</strong>&apos;s store. Present the card to the cashier to scan and redeem your offer.
                                 </p>
                               </div>
-                            )}
-                            {benefit.claimedAt && (
-                              <p className="text-[11px] font-semibold text-slate-600">
-                                Claimed {formatMarketingCardExpiry(benefit.claimedAt)}
-                              </p>
                             )}
                           </div>
                         </div>
