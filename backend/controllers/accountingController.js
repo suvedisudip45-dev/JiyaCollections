@@ -21,6 +21,7 @@ import { buildDirectCashFlowStatement } from "../services/accountingCashFlowServ
 import {
   BALANCE_REPORT_JOURNAL_STATUSES,
   buildGeneralLedgerBalanceReconciliation,
+  getJournalDerivedAccountBalance,
 } from "../services/accountingLedgerIntegrityService.js";
 import {
   accountingDecimal,
@@ -2116,14 +2117,20 @@ export const getSubledgerReconciliation = async (req, res) => {
       exchangeRequests: ncmExchangeRequests,
     });
 
-    const arControlBalance = accountingDecimal(arAccount?.currentBalance ?? "0");
+    const arControlBalance = getJournalDerivedAccountBalance({
+      account: arAccount,
+      journalLineGroups,
+    });
     const sumReceivables = receivables.reduce(
       (total, receivable) => addDecimals(total, receivable.remainingBalance ?? "0"),
       accountingDecimal("0"),
     );
-    const arVariance = subtractDecimals(arControlBalance, sumReceivables);
+    const arVariance = arControlBalance ? subtractDecimals(arControlBalance, sumReceivables) : null;
 
-    const apControlBalance = accountingDecimal(apAccount?.currentBalance ?? "0");
+    const apControlBalance = getJournalDerivedAccountBalance({
+      account: apAccount,
+      journalLineGroups,
+    });
     const dedicatedRefundSources = new Set(customerRefundPayableJournalLines
       .filter((line) => line.account?.accountCode === "2140")
       .map((line) => {
@@ -2141,7 +2148,7 @@ export const getSubledgerReconciliation = async (req, res) => {
         : addDecimals(total, payable.remainingBalance ?? "0"),
       accountingDecimal("0"),
     );
-    const apVariance = subtractDecimals(apControlBalance, sumPayables);
+    const apVariance = apControlBalance ? subtractDecimals(apControlBalance, sumPayables) : null;
 
     const cashAndBankReconciliation = buildTreasuryGlReconciliation(accounts);
     const partySubledgers = buildPartySubledgerReconciliation({
@@ -2199,7 +2206,7 @@ export const getSubledgerReconciliation = async (req, res) => {
       success: true,
       coverageStatus: "PARTIAL",
       coverageGaps: [
-        "Legacy AR/AP-to-control checks remain partial. The document-integrity panel checks AccountingDocument arithmetic and allocation links, but does not establish source-event completeness or map every document to a GL control.",
+        "Legacy AR/AP checks compare posted-journal-derived 1130/2110 balances with open legacy records, but remain partial: document arithmetic and allocation links do not establish source completeness or map every document to those GL controls.",
         "COD, gateway, settlement clearing, legacy delivery accruals, opening balances, and other receivable/payable sources remain incomplete or source-scoped.",
         "Marketing CPA redemption-event, journal, and bill matching is source-scoped below; historical rates, legacy settlements, payouts, and the full 2170 control remain unresolved.",
         "Party-level checks below cover only the listed NCM and distributor sources; carrier-fee accrual, bill, allocation, and remittance clearing is checked separately below, while historical and other-party documents remain incomplete.",
@@ -2210,7 +2217,7 @@ export const getSubledgerReconciliation = async (req, res) => {
       reconciliation: {
         coverageStatus: "PARTIAL",
         coverageGaps: [
-          "Legacy AR/AP-to-control checks remain partial. The document-integrity panel checks AccountingDocument arithmetic and allocation links, but does not establish source-event completeness or map every document to a GL control.",
+          "Legacy AR/AP checks compare posted-journal-derived 1130/2110 balances with open legacy records, but remain partial: document arithmetic and allocation links do not establish source completeness or map every document to those GL controls.",
           "COD, gateway, settlement clearing, legacy delivery accruals, opening balances, and other receivable/payable sources remain incomplete or source-scoped.",
           "Marketing CPA journal-to-bill matching is source-scoped below; missing accruals, legacy settlements, payouts, and the full 2170 control remain unresolved.",
           "Party-level checks below cover only the listed NCM and distributor sources; carrier-fee accrual, bill, allocation, and remittance clearing is checked separately below, while historical and other-party documents remain incomplete.",
@@ -2221,18 +2228,18 @@ export const getSubledgerReconciliation = async (req, res) => {
         accountsReceivable: {
           glControlAccount: "1130 Accounts Receivable",
           coverageStatus: "LEGACY_PARTIAL",
-          glControlBalance: arControlBalance.toString(),
+          glControlBalance: arControlBalance?.toString() ?? null,
           subledgerTotal: sumReceivables.toString(),
-          variance: arVariance.toString(),
-          isReconciled: arVariance.isZero(),
+          variance: arVariance?.toString() ?? null,
+          isReconciled: arVariance?.isZero() === true,
         },
         accountsPayable: {
           glControlAccount: "2110 Accounts Payable",
           coverageStatus: "LEGACY_PARTIAL",
-          glControlBalance: apControlBalance.toString(),
+          glControlBalance: apControlBalance?.toString() ?? null,
           subledgerTotal: sumPayables.toString(),
-          variance: apVariance.toString(),
-          isReconciled: apVariance.isZero(),
+          variance: apVariance?.toString() ?? null,
+          isReconciled: apVariance?.isZero() === true,
         },
         accountingDocumentIntegrityReconciliation,
         partySubledgers,

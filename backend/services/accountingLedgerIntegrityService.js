@@ -4,21 +4,31 @@ export const BALANCE_REPORT_JOURNAL_STATUSES = ["POSTED", "REVERSED"];
 
 const decimal = (value) => new Prisma.Decimal(String(value ?? 0));
 
+const getBalanceFromJournalGroup = (account, group) => {
+  const normalBalance = String(account?.normalBalance || "").toUpperCase();
+  if (!account || !["DEBIT", "CREDIT"].includes(normalBalance)) return null;
+
+  const debitTotal = decimal(group?._sum?.debit);
+  const creditTotal = decimal(group?._sum?.credit);
+  return normalBalance === "DEBIT"
+    ? debitTotal.minus(creditTotal)
+    : creditTotal.minus(debitTotal);
+};
+
+export const getJournalDerivedAccountBalance = ({ account, journalLineGroups = [] } = {}) =>
+  getBalanceFromJournalGroup(
+    account,
+    journalLineGroups.find((row) => row.accountId === account?.id),
+  );
+
 export const buildGeneralLedgerBalanceReconciliation = ({
   accounts = [],
   journalLineGroups = [],
 } = {}) => {
   const groupsByAccountId = new Map(journalLineGroups.map((group) => [group.accountId, group]));
   const accountRows = accounts.map((account) => {
-    const group = groupsByAccountId.get(account.id);
-    const debitTotal = decimal(group?._sum?.debit);
-    const creditTotal = decimal(group?._sum?.credit);
     const normalBalance = String(account.normalBalance || "").toUpperCase();
-    const ledgerBalance = normalBalance === "DEBIT"
-      ? debitTotal.minus(creditTotal)
-      : normalBalance === "CREDIT"
-        ? creditTotal.minus(debitTotal)
-        : null;
+    const ledgerBalance = getBalanceFromJournalGroup(account, groupsByAccountId.get(account.id));
     const storedBalance = decimal(account.currentBalance);
     const variance = ledgerBalance === null ? null : storedBalance.minus(ledgerBalance);
     const isReconciled = variance !== null && variance.abs().lessThanOrEqualTo("0.05");
