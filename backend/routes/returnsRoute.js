@@ -17,6 +17,7 @@ import {
 import {
   adminCompleteReturnRefund,
   adminAdjustCustomerReturnRefund,
+  adminSwitchNcmCustomerReturnRefundToAdmin,
   adminCreateReturnRequest,
   adminDecideReturnRequest,
   adminGetCustomerReturnOrderDetails,
@@ -152,6 +153,7 @@ returnsRouter.post("/customer/admin/:id/exception-resolution", authenticate, aut
 returnsRouter.post("/customer/admin/:id/inspection", authenticate, authorize("returns:admin_inspect"), adminInspectReturn);
 returnsRouter.post("/customer/admin/:id/refunded", authenticate, authorize("returns:admin_refund"), adminCompleteReturnRefund);
 returnsRouter.post("/customer/admin/:id/refund-amount", authenticate, authorize("returns:admin_refund"), adminAdjustCustomerReturnRefund);
+returnsRouter.post("/customer/admin/:id/refund-payer", authenticate, authorize("returns:admin_refund"), adminSwitchNcmCustomerReturnRefundToAdmin);
 returnsRouter.post("/customer/admin/:id/distributor-refund-review", authenticate, authorize("returns:admin_refund"), adminReviewDistributorCustomerRefund);
 returnsRouter.post("/customer/admin/:id/distributor-refund-adjustment-review", authenticate, authorize("returns:admin_refund"), adminReviewDistributorRefundAdjustment);
 returnsRouter.post("/customer/admin/distributor-refunds/:documentId/settle", authenticate, authorize("returns:admin_refund"), adminSettleDistributorRefundPayable);

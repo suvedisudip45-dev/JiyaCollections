@@ -21,6 +21,7 @@ const makeHarness = ({
   exchangeDocuments = [],
   returnRefundDocuments = [],
   returnRecords = [],
+  deliveryNcmCharges = {},
   existingCash = null,
   failClaim = false,
   priorBatchStatus = null,
@@ -46,6 +47,7 @@ const makeHarness = ({
       ...structuredClone(returnRefundDocuments),
     ],
     returnRecords: structuredClone(returnRecords),
+    deliveryNcmCharges: structuredClone(deliveryNcmCharges),
     cash: existingCash,
     priorBatchStatus,
     cashCreates: [],
@@ -60,6 +62,7 @@ const makeHarness = ({
       findMany: async ({ where }) => where.id.in.map((id) => ({
         id,
         orderId: `order-${state.settlements.find((settlement) => settlement.deliveryOrderId === id)?.id}`,
+        ncmDeliveryCharge: state.deliveryNcmCharges[id] ?? null,
       })),
     },
     accountingParty: {
@@ -345,6 +348,115 @@ test("NCM settlement candidates are date-filtered and paginated for manual selec
   assert.equal(result.candidates[0].returnRequestId, "return-b");
   assert.equal(result.candidates[0].returnNcmOrderId, 501);
   assert.deepEqual(result.pagination, { page: 2, limit: 1, total: 2, pages: 2 });
+});
+
+test("NCM settlement candidates use the recorded NCM delivery charge when the settlement fee is blank", async () => {
+  const result = await listNcmSettlementCandidates({
+    startDate: "2026-10-01",
+    endDate: "2026-10-02",
+  }, {
+    deliveryOrder: {
+      findMany: async () => [{
+        id: "delivery-ncm-fee",
+        orderId: "order-ncm-fee",
+        ncmOrderId: 110,
+        ncmPaymentStatus: "COMPLETED",
+        ncmReconciliationRequired: false,
+        ncmDeliveryCharge: "72.50",
+        lastSyncedAt: new Date(),
+        deliveredAt: new Date("2026-10-01T10:00:00Z"),
+      }],
+    },
+    deliveryFinancialSettlement: {
+      findMany: async () => [{
+        id: "settlement-ncm-fee",
+        deliveryOrderId: "delivery-ncm-fee",
+        settlementState: "PENDING",
+        codExpected: 1000,
+        deliveryFeeExpected: 100,
+        deliveryFeeActual: 0,
+        deliveryFeeDiscount: 0,
+      }],
+    },
+    orderExchangeRequest: { findMany: async () => [] },
+    accountingDocument: { findMany: async () => [] },
+    customerReturn: { findMany: async () => [] },
+  });
+
+  assert.equal(result.candidates[0].carrierFee, "72.50");
+  assert.equal(result.candidates[0].calculatedNetDeposit, "927.50");
+});
+
+test("NCM settlement candidates show delivered return and exchange logistics payables outside COD remittance", async () => {
+  const deliveredAt = new Date("2026-10-02T10:00:00Z");
+  const result = await listNcmSettlementCandidates({
+    startDate: "2026-10-01",
+    endDate: "2026-10-03",
+  }, {
+    deliveryOrder: { findMany: async () => [] },
+    deliveryFinancialSettlement: { findMany: async () => [] },
+    orderExchangeRequest: {
+      findMany: async ({ where }) => where.id?.in
+        ? [{
+          id: "exchange-payable",
+          orderId: "order-exchange-payable",
+          customerName: "Exchange Customer",
+          ncmReturnOrderId: 7001,
+          ncmReplacementOrderId: 7002,
+          ncmTotalCharge: "230.00",
+          ncmChargeSource: "NCM_ORDER_DETAIL",
+          returnPickupCompletedAt: deliveredAt,
+          replacementDeliveredAt: deliveredAt,
+        }]
+        : [],
+    },
+    customerReturn: {
+      findMany: async ({ where }) => where.id?.in
+        ? [{
+          id: "return-payable",
+          orderId: "order-return-payable",
+          customerName: "Return Customer",
+          ncmReturnOrderId: 7003,
+          ncmReturnPickupOrderId: 7004,
+          ncmDeliveryCharge: "85.00",
+          ncmChargeSource: "NCM_ORDER_DETAIL",
+          returnPickupCompletedAt: deliveredAt,
+        }]
+        : [],
+    },
+    accountingDocument: { findMany: async () => [] },
+    accountPayable: {
+      findMany: async () => [
+        {
+          id: "return-payable-row",
+          title: "Return logistics",
+          referenceType: "RETURN_LOGISTICS_SETTLEMENT",
+          referenceId: "return-payable",
+          totalAmount: "85.00",
+          remainingBalance: "85.00",
+          status: "UNPAID",
+        },
+        {
+          id: "exchange-payable-row",
+          title: "Exchange logistics",
+          referenceType: "EXCHANGE_LOGISTICS_SETTLEMENT",
+          referenceId: "exchange-payable",
+          totalAmount: "230.00",
+          remainingBalance: "130.00",
+          status: "PARTIALLY_PAID",
+        },
+      ],
+    },
+  });
+
+  assert.equal(result.candidates.length, 2);
+  const byType = new Map(result.candidates.map((candidate) => [candidate.candidateType, candidate]));
+  assert.equal(byType.get("RETURN_LOGISTICS_PAYABLE").ncmOrderId, 7004);
+  assert.equal(byType.get("RETURN_LOGISTICS_PAYABLE").carrierFee, "85.00");
+  assert.equal(byType.get("RETURN_LOGISTICS_PAYABLE").eligible, false);
+  assert.equal(byType.get("EXCHANGE_LOGISTICS_PAYABLE").carrierFee, "130.00");
+  assert.equal(byType.get("EXCHANGE_LOGISTICS_PAYABLE").logisticsCharge, "230.00");
+  assert.equal(byType.get("EXCHANGE_LOGISTICS_PAYABLE").eligible, false);
 });
 
 test("delivered NCM COD remains eligible when carrier payment sync is stale or pending", async () => {
@@ -836,6 +948,38 @@ test("NCM settlement confirmation supports a bulk batch of delivery and exchange
   assert.equal(result.totalCod, "1200.00");
   assert.equal(harness.state.batchCreates[0].items.create.length, 2);
   assert.equal(harness.state.settlements[0].settlementState, "SETTLED");
+});
+
+test("NCM settlement confirmation deducts the actual NCM charge when the settlement fee is blank", async () => {
+  const harness = makeHarness({
+    settlements: [{
+      ...sampleSettlements()[0],
+      codExpected: 1000,
+      codCollected: 1000,
+      deliveryFeeExpected: 100,
+      deliveryFeeActual: 0,
+      deliveryFeeDiscount: 0,
+    }],
+    deliveryNcmCharges: { "delivery-set-1": "72.50" },
+  });
+  const result = await confirmWithEvidence({
+    settlementIds: ["set-1"],
+    financialAccountId: "treasury-1",
+    actualNetDeposit: "927.50",
+    reference: "NCM-CHARGE-72-50",
+    notes: "Use the carrier-reported NCM charge.",
+    client: harness.client,
+    settlementPoster: async (settlement) => {
+      harness.state.journals.push(settlement);
+      return { id: "ncm-charge-journal" };
+    },
+    carrierFeeAccrualPoster: async () => ({ id: "ncm-charge-fee-journal" }),
+    documentAllocator: async () => ({ unallocatedAmount: "0.00" }),
+  });
+
+  assert.equal(result.totalFee, "72.50");
+  assert.equal(result.netDeposit, "927.50");
+  assert.equal(harness.state.journals[0].deliveryFeeActual, "72.50");
 });
 
 test("NCM remittance applies confirmed return refund credits against COD exactly once", async () => {

@@ -37,6 +37,7 @@ const defaultStartDate = () => {
 const formatDeliveredAt = (value) => value
   ? new Date(value).toLocaleString("en-NP", { timeZone: "Asia/Kathmandu", dateStyle: "medium", timeStyle: "short" })
   : "—";
+const isLogisticsPayable = (row) => ["RETURN_LOGISTICS_PAYABLE", "EXCHANGE_LOGISTICS_PAYABLE"].includes(row.candidateType);
 
 const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
   const { can } = usePermissions();
@@ -147,6 +148,10 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
     }
     if (row.candidateType === "STOCK_TRANSFER_FREIGHT") {
       toast.info("Stock-transfer freight is reconciled through stock-transfer freight settlement, not customer COD remittance.");
+      return;
+    }
+    if (isLogisticsPayable(row)) {
+      toast.info("Return and exchange logistics charges are separate Accounts Payable items, not COD remittance deductions.");
       return;
     }
     if (selectedRows.has(row.id)) {
@@ -376,10 +381,10 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {loading && <tr><td colSpan="7" className="px-3 py-8 text-center text-slate-500">Loading eligible NCM deliveries…</td></tr>}
-                {!loading && candidates.length === 0 && <tr><td colSpan="7" className="px-3 py-8 text-center text-slate-500">No unsettled NCM COD orders, exchange COD, or confirmed return refunds are available.</td></tr>}
+                {!loading && candidates.length === 0 && <tr><td colSpan="7" className="px-3 py-8 text-center text-slate-500">No unsettled NCM COD orders, exchange COD, confirmed return refunds, or open delivered return/exchange logistics payables are available.</td></tr>}
                 {!loading && candidates.map((row) => (
                   <tr key={row.id} className={selectedRows.has(row.id) ? "bg-indigo-50/60" : ""}>
-                    <td className="px-3 py-3"><input type="checkbox" checked={selectedRows.has(row.id)} disabled={row.candidateType === "STOCK_TRANSFER_FREIGHT" || row.eligible === false} onChange={() => toggleRow(row)} aria-label={`Select settlement item for order ${row.orderId}`} /></td>
+                    <td className="px-3 py-3"><input type="checkbox" checked={selectedRows.has(row.id)} disabled={row.candidateType === "STOCK_TRANSFER_FREIGHT" || isLogisticsPayable(row) || row.eligible === false} onChange={() => toggleRow(row)} aria-label={`Select settlement item for order ${row.orderId}`} /></td>
                     <td className="whitespace-nowrap px-3 py-3 text-xs">{formatDeliveredAt(row.deliveredAt)}</td>
                     <td className="px-3 py-3 font-mono text-xs">
                       <span>Order #{row.orderId}</span>
@@ -396,6 +401,21 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
                           <span className="mt-1 block text-slate-500">Exchange request #{row.exchangeRequestId}</span>
                           <span className="block text-slate-500">Return NCM #{row.returnNcmOrderId || "—"} · Replacement NCM #{row.replacementNcmOrderId || "—"}</span>
                           <span className="block text-slate-500">Price difference NPR {money(row.priceDifference)} · Exchange charge NPR {money(row.exchangeCharge)}</span>
+                        </>
+                      )}
+                      {row.candidateType === "RETURN_LOGISTICS_PAYABLE" && (
+                        <>
+                          <span className="ml-1 rounded bg-amber-100 px-1 py-0.5 font-sans text-[10px] text-amber-800">Return logistics payable</span>
+                          <span className="mt-1 block text-slate-500">Return request #{row.returnRequestId} · NCM waybill #{row.ncmOrderId || "—"}</span>
+                          <span className="block text-slate-500">NCM-reported charge NPR {money(row.logisticsCharge)} · Outstanding NPR {money(row.carrierFee)}</span>
+                        </>
+                      )}
+                      {row.candidateType === "EXCHANGE_LOGISTICS_PAYABLE" && (
+                        <>
+                          <span className="ml-1 rounded bg-amber-100 px-1 py-0.5 font-sans text-[10px] text-amber-800">Exchange logistics payable</span>
+                          <span className="mt-1 block text-slate-500">Exchange request #{row.exchangeRequestId}</span>
+                          <span className="block text-slate-500">Return NCM #{row.returnNcmOrderId || "—"} · Replacement NCM #{row.replacementNcmOrderId || "—"}</span>
+                          <span className="block text-slate-500">NCM-reported charge NPR {money(row.logisticsCharge)} · Outstanding NPR {money(row.carrierFee)}</span>
                         </>
                       )}
                       {row.candidateType === "DELIVERY_COD" && (
@@ -418,12 +438,14 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
                         </>
                       )}
                     </td>
-                    <td className="px-3 py-3 text-right tabular-nums">{row.candidateType === "NCM_RETURN_REFUND_OFFSET" ? "—" : `NPR ${money(row.codAmount)}`}</td>
+                    <td className="px-3 py-3 text-right tabular-nums">{row.candidateType === "NCM_RETURN_REFUND_OFFSET" || isLogisticsPayable(row) ? "—" : `NPR ${money(row.codAmount)}`}</td>
                     <td className="px-3 py-3 text-right tabular-nums">{row.candidateType === "NCM_RETURN_REFUND_OFFSET" ? "—" : `NPR ${money(row.carrierFee)}`}</td>
-                    <td className="px-3 py-3 text-right font-medium tabular-nums">NPR {money(row.calculatedNetDeposit)}</td>
+                    <td className="px-3 py-3 text-right font-medium tabular-nums">{isLogisticsPayable(row) ? "Separate payable" : `NPR ${money(row.calculatedNetDeposit)}`}</td>
                     <td className="px-3 py-3 text-xs">
                       {row.candidateType === "NCM_RETURN_REFUND_OFFSET"
                         ? "Carrier-confirmed refund credit · available for remittance offset"
+                        : isLogisticsPayable(row)
+                          ? `Separate Accounts Payable · ${row.settlementState}`
                         : row.eligible === false
                         ? "Not eligible · delivery reconciliation required"
                         : row.candidateType === "EXCHANGE_COD"

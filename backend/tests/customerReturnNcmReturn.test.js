@@ -13,6 +13,8 @@ import {
   resolveUnknownCustomerReturn,
   registerCustomerReturnNcmWaybills,
   submitApprovedNcmCustomerReturn,
+  switchNcmCustomerReturnRefundToAdmin,
+  updateCustomerReturnRecordedNcmCod,
 } from "../services/customerReturnWorkflowService.js";
 
 const replaceMethods = (replacements) => {
@@ -268,7 +270,7 @@ test("manual NCM return registration verifies both zero-COD waybills without cre
   ]);
 });
 
-test("manual Admin NCM return registration accepts portal-confirmed nonzero COD", async (t) => {
+test("manual Admin NCM return registration rejects a nonzero live COD on either label", async (t) => {
   const state = createTransaction({
     id: "return-nonzero-cod",
     orderId: "order-nonzero-cod",
@@ -287,11 +289,12 @@ test("manual Admin NCM return registration accepts portal-confirmed nonzero COD"
   const originalBaseUrl = process.env.NCM_API_BASE_URL;
   process.env.NCM_API_TOKEN = "test-ncm-token";
   process.env.NCM_API_BASE_URL = "https://ncm.test";
+  let nonzeroOrderId = 2001;
   global.fetch = async (url) => {
     const parsedUrl = new URL(String(url));
     const labelMatch = parsedUrl.pathname.match(/\/label\/(\d+)$/);
     const payload = labelMatch
-      ? { orderid: Number(labelMatch[1]), cod_charge: labelMatch[1] === "2001" ? "25" : "0" }
+      ? { orderid: Number(labelMatch[1]), cod_charge: labelMatch[1] === String(nonzeroOrderId) ? "25" : "0" }
       : [];
     return new Response(JSON.stringify(payload), {
       status: 200,
@@ -311,17 +314,19 @@ test("manual Admin NCM return registration accepts portal-confirmed nonzero COD"
     else process.env.NCM_API_BASE_URL = originalBaseUrl;
   });
 
-  const result = await registerCustomerReturnNcmWaybills({
-    returnId: "return-nonzero-cod",
-    adminId: "admin-123",
-    pickupOrderId: 2001,
-    dropoffOrderId: 2002,
-    pickupCodCharge: "25",
-    dropoffCodCharge: "0",
-    reason: "Refund pair verified in the NCM portal",
-  });
-  assert.equal(String(result.ncmReturnPickupCodCharge), "25.00");
-  assert.equal(state.stockTransferCreates.length, 1);
+  for (const orderId of [2001, 2002]) {
+    nonzeroOrderId = orderId;
+    await assert.rejects(registerCustomerReturnNcmWaybills({
+      returnId: "return-nonzero-cod",
+      adminId: "admin-123",
+      pickupOrderId: 2001,
+      dropoffOrderId: 2002,
+      pickupCodCharge: "0",
+      dropoffCodCharge: "0",
+      reason: "Refund pair verified in the NCM portal",
+    }), { code: "NCM_ADMIN_REFUND_COD_MUST_BE_ZERO" });
+  }
+  assert.equal(state.stockTransferCreates.length, 0);
 });
 
 test("NCM-funded registration stores the NCM COD pair independently from the customer refund", async (t) => {
@@ -382,6 +387,35 @@ test("NCM-funded registration stores the NCM COD pair independently from the cus
   assert.equal(result.ncmReturnDropoffCodCharge.toString(), "1850.00");
   assert.equal(String(result.approvedRefundAmount), "1700.00");
   assert.equal(state.shipments[0].ncmOrderId, "3002");
+});
+
+test("Admin-funded returns cannot record nonzero NCM COD values", async (t) => {
+  let updateCalled = false;
+  const tx = {
+    customerReturn: {
+      findUnique: async () => ({
+        id: "return-admin-cod",
+        deliveryRoute: "NCM",
+        refundPayer: "ADMIN",
+      }),
+      update: async () => {
+        updateCalled = true;
+      },
+    },
+  };
+  const restore = replaceMethods([
+    [prisma, "$transaction", async (callback) => callback(tx)],
+  ]);
+  t.after(restore);
+
+  await assert.rejects(updateCustomerReturnRecordedNcmCod({
+    returnId: "return-admin-cod",
+    pickupCodCharge: "0",
+    dropoffCodCharge: "1",
+    adminId: "admin-1",
+    reason: "Admin pays the customer",
+  }), { code: "NCM_ADMIN_REFUND_COD_MUST_BE_ZERO" });
+  assert.equal(updateCalled, false);
 });
 
 const restoreEnv = (key, value) => {
@@ -577,6 +611,7 @@ test.skip("legacy generated return-waybill payload is no longer used", () => {
     },
     handoffMethod: "BRANCH_DROPOFF",
   });
+
   assert.equal(payload.delivery_type, "Branch2Door");
   assert.equal(payload.fbranch, "KATHMANDU");
   assert.equal(payload.branch, "POKHARA");
@@ -1030,4 +1065,161 @@ test("Admin return list retains the original delivery distributor", async () => 
   } finally {
     restore();
   }
+});
+
+test("switching an unpaid NCM return to Admin verifies zero pickup COD and creates the approved customer payable", async (t) => {
+  const originalFetch = global.fetch;
+  const originalToken = process.env.NCM_API_TOKEN;
+  const originalBaseUrl = process.env.NCM_API_BASE_URL;
+  const current = {
+    id: "return-switch-1",
+    customerName: "Return Customer",
+    deliveryRoute: "NCM",
+    refundPayer: "NCM",
+    refundStatus: "PENDING",
+    lifecycleStatus: "RECEIVED_AT_WAREHOUSE",
+    distributorReceivedAt: new Date(),
+    approvedAt: new Date(),
+    approvedRefundAmount: 3100,
+    totalRefundAmount: 3500,
+    ncmReturnPickupOrderId: 781,
+    ncmReturnDropoffOrderId: 782,
+    refundPolicySnapshot: {},
+  };
+  let state = { ...current };
+  let payableCreated;
+  const tx = {
+    customerReturn: {
+      findUnique: async () => state,
+      updateMany: async ({ data }) => {
+        state = { ...state, ...data };
+        return { count: 1 };
+      },
+    },
+    accountPayable: {
+      findFirst: async () => null,
+      create: async ({ data }) => {
+        payableCreated = { id: "payable-return-1", ...data };
+        return payableCreated;
+      },
+    },
+    customerReturnEvent: { create: async ({ data }) => data },
+    systemAuditOutbox: { create: async ({ data }) => ({ id: data.id }) },
+  };
+  global.fetch = async (url) => {
+    const orderId = Number(String(url).split("/").pop());
+    return new Response(JSON.stringify({
+      orderid: orderId,
+      cod_charge: 0,
+    }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  process.env.NCM_API_TOKEN = "test-ncm-token";
+  process.env.NCM_API_BASE_URL = "https://ncm.test";
+  const restore = replaceMethods([
+    [prisma.customerReturn, "findUnique", async () => current],
+    [prisma, "$transaction", async (callback) => callback(tx)],
+  ]);
+  t.after(() => {
+    restore();
+    global.fetch = originalFetch;
+    restoreEnv("NCM_API_TOKEN", originalToken);
+    restoreEnv("NCM_API_BASE_URL", originalBaseUrl);
+  });
+
+  const result = await switchNcmCustomerReturnRefundToAdmin({
+    returnId: current.id,
+    adminId: "admin-1",
+    reason: "NCM confirms no customer refund was paid",
+  });
+
+  assert.equal(result.refundPayer, "ADMIN");
+  assert.equal(String(result.ncmReturnPickupCodCharge), "0");
+  assert.equal(String(result.ncmReturnDropoffCodCharge), "0");
+  assert.equal(String(payableCreated.totalAmount), "3100");
+  assert.equal(String(payableCreated.remainingBalance), "3100");
+  assert.equal(payableCreated.referenceType, "CUSTOMER_REFUND");
+  assert.equal(payableCreated.referenceId, current.id);
+});
+
+test("switching an NCM return rejects a nonzero live pickup COD label", async (t) => {
+  const originalFetch = global.fetch;
+  const originalToken = process.env.NCM_API_TOKEN;
+  const originalBaseUrl = process.env.NCM_API_BASE_URL;
+  const current = {
+    id: "return-switch-cod",
+    deliveryRoute: "NCM",
+    refundPayer: "NCM",
+    refundStatus: "PENDING",
+    lifecycleStatus: "RECEIVED_AT_WAREHOUSE",
+    distributorReceivedAt: new Date(),
+    approvedRefundAmount: 3100,
+    ncmReturnPickupOrderId: 791,
+    ncmReturnDropoffOrderId: 792,
+  };
+  let transactionCalled = false;
+  let nonzeroOrderId = 791;
+  global.fetch = async (url) => {
+    const orderId = Number(String(url).split("/").pop());
+    return new Response(JSON.stringify({
+      orderid: orderId,
+      cod_charge: orderId === nonzeroOrderId ? 3500 : 0,
+    }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  process.env.NCM_API_TOKEN = "test-ncm-token";
+  process.env.NCM_API_BASE_URL = "https://ncm.test";
+  const restore = replaceMethods([
+    [prisma.customerReturn, "findUnique", async () => current],
+    [prisma, "$transaction", async () => {
+      transactionCalled = true;
+      throw new Error("Transaction must not run when NCM pickup COD is nonzero");
+    }],
+  ]);
+  t.after(() => {
+    restore();
+    global.fetch = originalFetch;
+    restoreEnv("NCM_API_TOKEN", originalToken);
+    restoreEnv("NCM_API_BASE_URL", originalBaseUrl);
+  });
+
+  for (const orderId of [791, 792]) {
+    nonzeroOrderId = orderId;
+    transactionCalled = false;
+    await assert.rejects(
+      switchNcmCustomerReturnRefundToAdmin({
+        returnId: current.id,
+        adminId: "admin-1",
+        reason: "NCM confirms no refund paid",
+      }),
+      { code: "NCM_ADMIN_REFUND_COD_MUST_BE_ZERO" },
+    );
+    assert.equal(transactionCalled, false);
+  }
+});
+
+test("switching an NCM return rejects returns already inspected or accounted", async (t) => {
+  const originalFindUnique = prisma.customerReturn.findUnique;
+  const current = {
+    id: "return-switch-locked",
+    deliveryRoute: "NCM",
+    refundPayer: "NCM",
+    refundStatus: "PENDING",
+    lifecycleStatus: "RECEIVED_AT_WAREHOUSE",
+    distributorReceivedAt: new Date(),
+    inspectedAt: new Date(),
+    ncmReturnPickupOrderId: 801,
+    ncmReturnDropoffOrderId: 802,
+  };
+  prisma.customerReturn.findUnique = async () => current;
+  t.after(() => {
+    prisma.customerReturn.findUnique = originalFindUnique;
+  });
+
+  await assert.rejects(
+    switchNcmCustomerReturnRefundToAdmin({
+      returnId: current.id,
+      adminId: "admin-1",
+      reason: "NCM confirms no refund paid",
+    }),
+    { code: "RETURN_REFUND_PAYER_SWITCH_LOCKED" },
+  );
 });
