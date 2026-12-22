@@ -1719,7 +1719,9 @@ export const postConfirmedDeliveryReturnAccounting = async ({ returnRecord, deli
     ...order,
     deliveredAt: order.deliveredAt || deliveryOrder?.deliveredAt,
   }, { client });
-  const vatRate = await resolveOutputVatRatePercent(taxPoint, { client });
+  const vatRate = new Prisma.Decimal(
+    await resolveCustomerReturnVatRatePercent(client, orderId),
+  );
   const vatDivisor = new Prisma.Decimal(1).plus(vatRate.div(100));
   const productTaxable = productGross.div(vatDivisor).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   const productVat = productGross.minus(productTaxable);
@@ -2717,9 +2719,9 @@ export const postDistributorSettlementRequestAccounting = async ({
 
 /**
  * 5. Customer Return (RMA) & Sales Reversal
- * DR Sales Returns (4500): Ex-VAT Base
- * DR Output VAT Adjustment (2120): 13% VAT
- * CR Cash/Bank (1110/1120) or Customer Refund Payable (2140) / AP (2110)
+ * DR Sales Returns (4500): Gross refund, or the ex-VAT base when VAT is reversed
+ * DR Output VAT Adjustment (2120): Issued-invoice VAT only
+ * CR Cash/Bank (1110/1120) or Customer Refund Payable (2140)
  * (If restocked): DR Merchandise Inventory (1140), CR COGS (5100)
  */
 export const buildCustomerReturnAccountingLines = ({
@@ -2744,7 +2746,7 @@ export const buildCustomerReturnAccountingLines = ({
 }) => {
   const netReturn = Number((totalRefund - vat).toFixed(2));
   const creditAccount = isPayable
-    ? "2110"
+    ? "2140"
     : refundMethod === "BANK_TRANSFER"
       ? "1120"
       : refundMethod === "CASH"
@@ -2995,8 +2997,13 @@ export const postDistributorHubSaleReturnAccounting = async ({
   }
   if (refundAmount.isZero()) return null;
 
-  const vat = new Prisma.Decimal(String(returnRecord.vatRefunded || 0))
-    .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  const vatRate = new Prisma.Decimal(
+    await resolveCustomerReturnVatRatePercent(client, returnRecord.orderId),
+  );
+  const refundDivisor = new Prisma.Decimal(1).plus(vatRate.div(100));
+  const vat = refundAmount.minus(
+    refundAmount.div(refundDivisor).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
+  ).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   if (!vat.isFinite() || vat.isNegative() || vat.greaterThan(refundAmount)) {
     throw new Error("Hub-sale return VAT credit exceeds its approved refund amount.");
   }
@@ -3942,7 +3949,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
     });
   } else if (hasGrossDecrease) {
     lines.push({
-      accountCode: "2110",
+      accountCode: "2140",
       debit: 0,
       credit: grossChange.abs(),
       description: `Customer exchange downgrade refund payable for ${customerName}`,

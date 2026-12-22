@@ -1312,18 +1312,19 @@ export const getRealtimeFinancialStatements = async (req, res) => {
 
     // 2. BALANCE SHEET BREAKDOWN (Cumulative as of endDate)
     const mappedAssetCodes = new Set([
-      "1110", "1120", "1130", "1140", "1150", "1160", "1165", "1170", "1180", "1190",
+      "1110", "1120", "1130", "1140", "1150", "1160", "1165", "1170", "1180", "1190", "1195",
       "1510", "1520", "1530", "1590",
     ]);
     const mappedLiabilityCodes = new Set([
       "2110", "2120", "2130", "2140", "2150", "2160", "2170", "2180", "2185", "2186",
-      "2190", "2510",
+      "2190", "2191", "2510",
     ]);
     let cash = zero();
     let bank = zero();
     let ar = zero();
     let codReceivable = zero();
     let distributorCodReceivable = zero();
+    let distributorDamageReceivable = zero();
     let gatewayClearing = zero();
     let inventory = zero();
     let inputVat = zero();
@@ -1336,6 +1337,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
     let ap = zero();
     let manufacturerPayable = zero();
     let distributorPayable = zero();
+    let distributorSecurityDeposits = zero();
     let marketingPartnerPayable = zero();
     let carrierPayable = zero();
     let ncmVarianceSuspense = zero();
@@ -1346,6 +1348,8 @@ export const getRealtimeFinancialStatements = async (req, res) => {
     let dividendsPayable = zero();
     let bankLoans = zero();
     let otherLiabilities = zero();
+    let liabilityControlDebitBalancesForReview = zero();
+    let assetControlCreditBalancesForReview = zero();
 
     let shareCapital = zero();
     let sharePremium = zero();
@@ -1363,6 +1367,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       else if (code === "1130") ar = addDecimals(ar, cumBal);
       else if (code === "1170") codReceivable = addDecimals(codReceivable, cumBal);
       else if (code === "1190") distributorCodReceivable = addDecimals(distributorCodReceivable, cumBal);
+      else if (code === "1195") distributorDamageReceivable = addDecimals(distributorDamageReceivable, cumBal);
       else if (code === "1180") gatewayClearing = addDecimals(gatewayClearing, cumBal);
       else if (code === "1140") inventory = addDecimals(inventory, cumBal);
       else if (code === "1150") inputVat = addDecimals(inputVat, cumBal);
@@ -1373,6 +1378,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       else if (code === "2110") ap = addDecimals(ap, cumBal);
       else if (code === "2160") manufacturerPayable = addDecimals(manufacturerPayable, cumBal);
       else if (code === "2190") distributorPayable = addDecimals(distributorPayable, cumBal);
+      else if (code === "2191") distributorSecurityDeposits = addDecimals(distributorSecurityDeposits, cumBal);
       else if (code === "2170") marketingPartnerPayable = addDecimals(marketingPartnerPayable, cumBal);
       else if (code === "2180") carrierPayable = addDecimals(carrierPayable, cumBal);
       else if (code === "2185") ncmVarianceSuspense = addDecimals(ncmVarianceSuspense, cumBal);
@@ -1396,6 +1402,75 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       }
     });
 
+    const balanceOnExpectedSide = (balance) =>
+      compareDecimals(balance, "0") > 0 ? balance : zero();
+    const oppositeSideBalance = (balance) =>
+      compareDecimals(balance, "0") < 0 ? subtractDecimals("0", balance) : zero();
+    const assetControlBalances = [
+      cash,
+      bank,
+      ar,
+      codReceivable,
+      distributorCodReceivable,
+      distributorDamageReceivable,
+      gatewayClearing,
+      inventory,
+      inputVat,
+      supplierAdvances,
+      vatTaxPrepayments,
+      fixedAssetsGross,
+    ];
+    const liabilityControlBalances = [
+      ap,
+      manufacturerPayable,
+      distributorPayable,
+      distributorSecurityDeposits,
+      marketingPartnerPayable,
+      carrierPayable,
+      ncmVarianceSuspense,
+      ncmExchangeCodClearing,
+      outputVat,
+      taxPayable,
+      customerRefundsPayable,
+      dividendsPayable,
+      bankLoans,
+    ];
+    assetControlCreditBalancesForReview = addDecimals(
+      ...assetControlBalances.map(oppositeSideBalance),
+    );
+    liabilityControlDebitBalancesForReview = addDecimals(
+      ...liabilityControlBalances.map(oppositeSideBalance),
+    );
+    [
+      cash,
+      bank,
+      ar,
+      codReceivable,
+      distributorCodReceivable,
+      distributorDamageReceivable,
+      gatewayClearing,
+      inventory,
+      inputVat,
+      supplierAdvances,
+      vatTaxPrepayments,
+      fixedAssetsGross,
+    ] = assetControlBalances.map(balanceOnExpectedSide);
+    [
+      ap,
+      manufacturerPayable,
+      distributorPayable,
+      distributorSecurityDeposits,
+      marketingPartnerPayable,
+      carrierPayable,
+      ncmVarianceSuspense,
+      ncmExchangeCodClearing,
+      outputVat,
+      taxPayable,
+      customerRefundsPayable,
+      dividendsPayable,
+      bankLoans,
+    ] = liabilityControlBalances.map(balanceOnExpectedSide);
+
     const netFixedAssets = subtractDecimals(fixedAssetsGross, accumulatedDepreciation);
     const totalCurrentAssets = addDecimals(
       cash,
@@ -1403,18 +1478,25 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       ar,
       codReceivable,
       distributorCodReceivable,
+      distributorDamageReceivable,
       gatewayClearing,
       inventory,
       inputVat,
       supplierAdvances,
       vatTaxPrepayments,
     );
-    const totalAssets = addDecimals(totalCurrentAssets, netFixedAssets, otherAssets);
+    const totalAssets = addDecimals(
+      totalCurrentAssets,
+      netFixedAssets,
+      otherAssets,
+      liabilityControlDebitBalancesForReview,
+    );
 
     const totalCurrentLiabilities = addDecimals(
       ap,
       manufacturerPayable,
       distributorPayable,
+      distributorSecurityDeposits,
       marketingPartnerPayable,
       carrierPayable,
       ncmVarianceSuspense,
@@ -1429,6 +1511,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       totalCurrentLiabilities,
       totalLongTermLiabilities,
       otherLiabilities,
+      assetControlCreditBalancesForReview,
     );
 
     // Include all unclosed income-statement balances; completed closes already move earnings to equity.
@@ -1506,6 +1589,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
             accountsReceivable: ar,
             codReceivable,
             distributorCodReceivable,
+            distributorDamageReceivable,
             gatewayClearing,
             inventory,
             inputVat,
@@ -1518,6 +1602,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
             accumulatedDepreciation,
             netFixedAssets,
           },
+          controlAccountDebitBalancesForReview: liabilityControlDebitBalancesForReview,
           otherAssets,
           totalAssets,
         },
@@ -1526,6 +1611,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
             accountsPayable: ap,
             manufacturerPayable,
             distributorPayable,
+            distributorSecurityDeposits,
             marketingPartnerPayable,
             carrierPayable,
             ncmVarianceSuspense,
@@ -1540,6 +1626,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
             bankLoans,
             totalLongTermLiabilities,
           },
+          controlAccountCreditBalancesForReview: assetControlCreditBalancesForReview,
           otherLiabilities,
           totalLiabilities,
         },
@@ -1712,7 +1799,7 @@ export const getSubledgerReconciliation = async (req, res) => {
       }),
       prisma.journalLine.findMany({
         where: {
-          account: { is: { accountCode: "2110" } },
+          account: { is: { accountCode: { in: ["2110", "2140"] } } },
           journalEntry: {
             is: {
               sourceType: { in: ["SALES_RETURN", "ORDER_EXCHANGE"] },
@@ -1723,6 +1810,7 @@ export const getSubledgerReconciliation = async (req, res) => {
         select: {
           debit: true,
           credit: true,
+          account: { select: { accountCode: true } },
           journalEntry: { select: { sourceType: true, sourceId: true } },
         },
       }),
@@ -2036,8 +2124,21 @@ export const getSubledgerReconciliation = async (req, res) => {
     const arVariance = subtractDecimals(arControlBalance, sumReceivables);
 
     const apControlBalance = accountingDecimal(apAccount?.currentBalance ?? "0");
+    const dedicatedRefundSources = new Set(customerRefundPayableJournalLines
+      .filter((line) => line.account?.accountCode === "2140")
+      .map((line) => {
+        const { sourceType, sourceId } = line.journalEntry || {};
+        if (sourceType === "SALES_RETURN") return `CUSTOMER_REFUND:${sourceId}`;
+        if (sourceType === "ORDER_EXCHANGE" && String(sourceId || "").startsWith("EXCHANGE-")) {
+          return `CUSTOMER_EXCHANGE_REFUND:${String(sourceId).slice("EXCHANGE-".length)}`;
+        }
+        return null;
+      })
+      .filter(Boolean));
     const sumPayables = payables.reduce(
-      (total, payable) => addDecimals(total, payable.remainingBalance ?? "0"),
+      (total, payable) => dedicatedRefundSources.has(`${payable.referenceType}:${payable.referenceId}`)
+        ? total
+        : addDecimals(total, payable.remainingBalance ?? "0"),
       accountingDecimal("0"),
     );
     const apVariance = subtractDecimals(apControlBalance, sumPayables);

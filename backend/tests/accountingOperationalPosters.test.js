@@ -829,6 +829,21 @@ test("customer return does not reverse VAT for a VAT invoice that was never issu
   assert.equal(journal.totalDebit.toFixed(2), journal.totalCredit.toFixed(2));
 });
 
+test("customer refund payable is posted to the customer-liability control", async () => {
+  const { client } = createComprehensiveHarness();
+  const journal = await postCustomerReturnAccounting({
+    id: "return-payable-2140",
+    orderId: "order-payable-2140",
+    totalRefundAmount: 3100,
+    refundMethod: "PAYABLE",
+    inspectedAt: new Date("2026-11-02T00:00:00.000Z"),
+  }, { recordAsPayable: true, client });
+
+  assert.equal(journal.lines.find((line) => line.account.accountCode === "2140").credit.toFixed(2), "3100.00");
+  assert.equal(journal.lines.find((line) => line.account.accountCode === "2110"), undefined);
+  assert.equal(journal.totalDebit.toFixed(2), journal.totalCredit.toFixed(2));
+});
+
 test("NCM-funded return refund credits NCM COD receivable rather than Admin cash or payable", async () => {
   const { client } = createComprehensiveHarness();
   const journal = await postCustomerReturnAccounting({
@@ -1723,6 +1738,17 @@ test("delivered-sale invoice failures carry safe Prisma operation diagnostics", 
 
 test("accepted hub-sale return credits distributor receivable and reverses sales VAT", async () => {
   const { client, state } = createComprehensiveHarness();
+  client.salesInvoice.findFirst = async () => ({
+    id: "hub-vat-invoice-001",
+    documentType: "VAT_TAX_INVOICE",
+    status: "PAPER_ISSUED",
+    billMedium: "PHYSICAL",
+    invoiceNumber: "HUB-VAT-001",
+    issueDate: new Date("2026-01-01T00:00:00.000Z"),
+    providerStatus: "NOT_CONFIGURED",
+    vatAmount: "130.00",
+    totalAmount: "1130.00",
+  });
   client.order.findUnique = async () => ({
     id: "ord-hub-return-001",
     orderType: "DIRECT_DISTRIBUTOR",
@@ -2821,8 +2847,46 @@ test("NCM remittance rejects carrier fees greater than collected COD", async () 
   assert.equal(state.entries.length, 0);
 });
 
+test("hub-sale return does not reverse VAT without an issued invoice", async () => {
+  const { client } = createComprehensiveHarness();
+  client.salesInvoice.findFirst = async () => null;
+  client.order.findUnique = async () => ({
+    id: "ord-hub-return-unbilled",
+    orderType: "DIRECT_DISTRIBUTOR",
+    directOrderType: "HUB_VISIT",
+    distributorId: "dist-hub-return-unbilled",
+  });
+
+  const result = await postDistributorHubSaleReturnAccounting({
+    returnRecord: {
+      id: "return-hub-unbilled",
+      orderId: "ord-hub-return-unbilled",
+      distributorId: "dist-hub-return-unbilled",
+      approvedRefundAmount: "1130.00",
+      vatRefunded: "130.00",
+      inspectedAt: new Date("2026-01-02T00:00:00.000Z"),
+    },
+    client,
+  });
+
+  assert.equal(result.journalEntry.lines.find((line) => line.account.accountCode === "4500").debit.toFixed(2), "1130.00");
+  assert.equal(result.journalEntry.lines.some((line) => line.account.accountCode === "2120"), false);
+  assert.equal(result.journalEntry.lines.find((line) => line.account.accountCode === "1190").credit.toFixed(2), "1130.00");
+});
+
 test("confirmed delivery return reverses sales revenue, output VAT, and manufacturer AP", async () => {
   const { client, state } = createComprehensiveHarness();
+  client.salesInvoice.findFirst = async () => ({
+    id: "delivery-vat-invoice-001",
+    documentType: "VAT_TAX_INVOICE",
+    status: "PAPER_ISSUED",
+    billMedium: "PHYSICAL",
+    invoiceNumber: "DELIVERY-VAT-001",
+    issueDate: new Date("2026-01-01T00:00:00.000Z"),
+    providerStatus: "NOT_CONFIGURED",
+    vatAmount: "1300.00",
+    totalAmount: "11300.00",
+  });
   state.documents.push({
     id: "bill-return-legacy",
     partyId: "party-1",

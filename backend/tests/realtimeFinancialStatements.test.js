@@ -318,6 +318,85 @@ test("balance sheet includes exchange clearing, unclassified balances, and partn
   assert.equal(response.balanceSheet.isBalanceSheetBalanced, true);
 });
 
+test("balance sheet separately presents distributor damage receivable and security deposits", async (t) => {
+  const accounts = [
+    { id: "cash", accountCode: "1110", accountType: "ASSET", normalBalance: "DEBIT" },
+    { id: "damage-receivable", accountCode: "1195", accountType: "ASSET", normalBalance: "DEBIT" },
+    { id: "security-deposit", accountCode: "2191", accountType: "LIABILITY", normalBalance: "CREDIT" },
+    { id: "capital", accountCode: "3100", accountType: "EQUITY", normalBalance: "CREDIT" },
+  ];
+  const transactionDate = new Date("2026-10-30T12:00:00.000Z");
+  const entries = [
+    { accountCode: "1110", debit: "100", credit: "0" },
+    { accountCode: "1195", debit: "25", credit: "0" },
+    { accountCode: "2191", debit: "0", credit: "25" },
+    { accountCode: "3100", debit: "0", credit: "100" },
+  ];
+  const lines = entries.map((entry) => {
+    const account = accounts.find((item) => item.accountCode === entry.accountCode);
+    return {
+      accountId: account.id,
+      account,
+      debit: entry.debit,
+      credit: entry.credit,
+      journalEntry: { transactionDate, sourceType: "TEST_BALANCE_SHEET_COVERAGE" },
+    };
+  });
+  const { response } = await runReport(
+    t,
+    { startDate: "2026-10-30", endDate: "2026-10-30", calendar: "AD" },
+    lines,
+    accounts,
+  );
+
+  assert.equal(response.balanceSheet.assets.currentAssets.distributorDamageReceivable, "25");
+  assert.equal(response.balanceSheet.liabilities.currentLiabilities.distributorSecurityDeposits, "25");
+  assert.equal(response.balanceSheet.assets.totalAssets, "125");
+  assert.equal(response.balanceSheet.totalLiabilitiesAndEquity, "125");
+  assert.equal(response.balanceSheet.isBalanceSheetBalanced, true);
+});
+
+test("balance sheet reclassifies opposite-side control balances into review lines", async (t) => {
+  const accounts = [
+    { id: "cash", accountCode: "1110", accountType: "ASSET", normalBalance: "DEBIT" },
+    { id: "distributor-cod", accountCode: "1190", accountType: "ASSET", normalBalance: "DEBIT" },
+    { id: "payables", accountCode: "2110", accountType: "LIABILITY", normalBalance: "CREDIT" },
+    { id: "capital", accountCode: "3100", accountType: "EQUITY", normalBalance: "CREDIT" },
+  ];
+  const transactionDate = new Date("2026-10-30T12:00:00.000Z");
+  const entries = [
+    { accountCode: "1110", debit: "100", credit: "0" },
+    { accountCode: "1190", debit: "0", credit: "10" },
+    { accountCode: "2110", debit: "5", credit: "0" },
+    { accountCode: "3100", debit: "0", credit: "95" },
+  ];
+  const lines = entries.map((entry) => {
+    const account = accounts.find((item) => item.accountCode === entry.accountCode);
+    return {
+      accountId: account.id,
+      account,
+      debit: entry.debit,
+      credit: entry.credit,
+      journalEntry: { transactionDate, sourceType: "TEST_CONTROL_BALANCE_RECLASSIFICATION" },
+    };
+  });
+  const { response } = await runReport(
+    t,
+    { startDate: "2026-10-30", endDate: "2026-10-30", calendar: "AD" },
+    lines,
+    accounts,
+  );
+
+  assert.equal(response.balanceSheet.assets.currentAssets.distributorCodReceivable, "0");
+  assert.equal(response.balanceSheet.assets.controlAccountDebitBalancesForReview, "5");
+  assert.equal(response.balanceSheet.liabilities.currentLiabilities.accountsPayable, "0");
+  assert.equal(response.balanceSheet.liabilities.controlAccountCreditBalancesForReview, "10");
+  assert.equal(response.balanceSheet.assets.totalAssets, "105");
+  assert.equal(response.balanceSheet.liabilities.totalLiabilities, "10");
+  assert.equal(response.balanceSheet.totalLiabilitiesAndEquity, "105");
+  assert.equal(response.balanceSheet.isBalanceSheetBalanced, true);
+});
+
 test("realtime P&L includes collaboration revenue and both omitted expense accounts", async (t) => {
   const accounts = [
     { id: "collaboration-revenue", accountCode: "4300", accountType: "REVENUE", normalBalance: "CREDIT" },

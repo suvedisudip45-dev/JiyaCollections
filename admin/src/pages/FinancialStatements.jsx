@@ -215,6 +215,7 @@ const FinancialStatements = ({ token }) => {
     accountsReceivable: 0,
     codReceivable: 0,
     distributorCodReceivable: 0,
+    distributorDamageReceivable: 0,
     gatewayClearing: 0,
     inventory: 0,
     inputVat: 0,
@@ -230,12 +231,14 @@ const FinancialStatements = ({ token }) => {
   };
 
   const bsOtherAssets = rtBs.assets?.otherAssets ?? "0";
+  const bsControlDebitBalances = rtBs.assets?.controlAccountDebitBalancesForReview ?? "0";
   const bsTotalAssets = rtBs.assets?.totalAssets ?? "0";
 
   const bsCurrentLiab = rtBs.liabilities?.currentLiabilities || {
     accountsPayable: 0,
     manufacturerPayable: 0,
     distributorPayable: 0,
+    distributorSecurityDeposits: 0,
     marketingPartnerPayable: 0,
     carrierPayable: 0,
     outputVat: 0,
@@ -253,6 +256,7 @@ const FinancialStatements = ({ token }) => {
   };
 
   const bsTotalLiab = rtBs.liabilities?.totalLiabilities ?? "0";
+  const bsControlCreditBalances = rtBs.liabilities?.controlAccountCreditBalancesForReview ?? "0";
   const bsOtherLiabilities = rtBs.liabilities?.otherLiabilities ?? "0";
 
   const bsEquity = rtBs.equity || {
@@ -604,6 +608,10 @@ const FinancialStatements = ({ token }) => {
                     <span className="font-mono">Rs {displayAmount(bsCurrentAssets.distributorCodReceivable)}</span>
                   </div>
                   <div className="flex justify-between py-1 border-b border-slate-50">
+                    <span>Distributor Damage &amp; Loss Receivable (Account 1195)</span>
+                    <span className="font-mono">Rs {displayAmount(bsCurrentAssets.distributorDamageReceivable)}</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-slate-50">
                     <span>Wallets &amp; Payment Gateway Clearing (Account 1180)</span>
                     <span className="font-mono">Rs {displayAmount(bsCurrentAssets.gatewayClearing)}</span>
                   </div>
@@ -658,6 +666,12 @@ const FinancialStatements = ({ token }) => {
                   <span className="font-mono">Rs {displayAmount(bsOtherAssets)}</span>
                 </div>
               )}
+              {compareAmountToZero(bsControlDebitBalances) > 0 && (
+                <div className="flex justify-between py-1 border-b border-amber-100 text-amber-800">
+                  <span>Debit Balances in Liability Controls (Review)</span>
+                  <span className="font-mono">Rs {displayAmount(bsControlDebitBalances)}</span>
+                </div>
+              )}
 
               <div className="pt-4 border-t-2 border-slate-900 flex justify-between items-center font-black text-slate-900 text-sm">
                 <span>TOTAL ASSETS</span>
@@ -688,6 +702,10 @@ const FinancialStatements = ({ token }) => {
                     <span className="font-mono">Rs {displayAmount(bsCurrentLiab.distributorPayable)}</span>
                   </div>
                   <div className="flex justify-between py-1 border-b border-slate-50">
+                    <span>Distributor Security Deposits (Account 2191)</span>
+                    <span className="font-mono">Rs {displayAmount(bsCurrentLiab.distributorSecurityDeposits)}</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-slate-50">
                     <span>Marketing Partner Payable (Account 2170)</span>
                     <span className="font-mono">Rs {displayAmount(bsCurrentLiab.marketingPartnerPayable)}</span>
                   </div>
@@ -705,7 +723,7 @@ const FinancialStatements = ({ token }) => {
                   </div>
                   {compareAmountToZero(bsCurrentLiab.customerRefundsPayable) > 0 && (
                     <div className="flex justify-between py-1 border-b border-slate-50">
-                      <span>Customer RMA Payable (Account 2140)</span>
+                      <span>Customer Refunds &amp; Advances Payable (Account 2140)</span>
                       <span className="font-mono">Rs {displayAmount(bsCurrentLiab.customerRefundsPayable)}</span>
                     </div>
                   )}
@@ -746,6 +764,12 @@ const FinancialStatements = ({ token }) => {
                 <div className="flex justify-between py-1 border-b border-slate-50 text-slate-700">
                   <span>Other / Unmapped Liabilities</span>
                   <span className="font-mono">Rs {displayAmount(bsOtherLiabilities)}</span>
+                </div>
+              )}
+              {compareAmountToZero(bsControlCreditBalances) > 0 && (
+                <div className="flex justify-between py-1 border-b border-amber-100 text-amber-800">
+                  <span>Credit Balances in Asset Controls (Review)</span>
+                  <span className="font-mono">Rs {displayAmount(bsControlCreditBalances)}</span>
                 </div>
               )}
 

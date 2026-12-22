@@ -51,7 +51,14 @@ const createSupplierForm = () => ({
   depositAccountId: "",
   reason: "Defective fabric batch",
   notes: "",
-  items: [{ productId: "", name: "", quantity: 1, unitCostPrice: "" }],
+  items: [{
+    productId: "",
+    name: "",
+    quantity: 1,
+    inventorySkuId: "",
+    sourceLocationId: "",
+    unitCostPrice: "",
+  }],
 });
 
 const PAGE_SIZE = 10;
@@ -70,6 +77,9 @@ const ReturnsManagement = ({ token }) => {
   const [supplierPage, setSupplierPage] = useState(1);
   const [supplierPagination, setSupplierPagination] = useState({ page: 1, limit: PAGE_SIZE, total: 0, totalPages: 0 });
   const [supplierVendors, setSupplierVendors] = useState([]);
+  const [supplierInventoryOptions, setSupplierInventoryOptions] = useState({ ledgerManagedProductIds: [], options: [] });
+  const [supplierInventoryLoading, setSupplierInventoryLoading] = useState(false);
+  const [supplierInventoryError, setSupplierInventoryError] = useState("");
   const [products, setProducts] = useState([]);
   const [accounts, setAccounts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -333,6 +343,8 @@ const ReturnsManagement = ({ token }) => {
       ...updated[idx],
       productId: prod.id || prod._id,
       name: prod.name,
+      inventorySkuId: "",
+      sourceLocationId: "",
       unitCostPrice: "",
     };
     setSupplierForm({ ...supplierForm, items: updated });
@@ -347,7 +359,14 @@ const ReturnsManagement = ({ token }) => {
   const handleAddSupplierItem = () => {
     setSupplierForm({
       ...supplierForm,
-      items: [...supplierForm.items, { productId: "", name: "", quantity: 1, unitCostPrice: "" }],
+      items: [...supplierForm.items, {
+        productId: "",
+        name: "",
+        quantity: 1,
+        inventorySkuId: "",
+        sourceLocationId: "",
+        unitCostPrice: "",
+      }],
     });
   };
 
@@ -358,6 +377,9 @@ const ReturnsManagement = ({ token }) => {
 
   const handleSubmitSupplierReturn = async (e) => {
     e.preventDefault();
+    if (supplierInventoryLoading || supplierInventoryError) {
+      return toast.error(supplierInventoryError || "Supplier return stock options are still loading.");
+    }
     const selectedVendor = supplierVendors.find((vendor) => vendor.id === supplierForm.supplierPartyId);
     if (!selectedVendor) return toast.warn("Select a registered supplier before submitting a debit note.");
     if (!supplierForm.items[0].productId) return toast.warn("Please select at least one product");
@@ -369,6 +391,12 @@ const ReturnsManagement = ({ token }) => {
       for (const item of supplierForm.items) {
         if (compareDecimalStrings(String(item.unitCostPrice || "0"), "0") <= 0) {
           return toast.warn("Enter the supplier-invoice unit cost for every returned product.");
+        }
+        if (
+          supplierInventoryOptions.ledgerManagedProductIds.includes(item.productId) &&
+          (!item.inventorySkuId || !item.sourceLocationId)
+        ) {
+          return toast.warn(`Select the exact SKU and Admin Hub location for ${item.name}.`);
         }
       }
     } catch {
@@ -406,6 +434,30 @@ const ReturnsManagement = ({ token }) => {
       }
     } catch (err) {
       toast.error(err.response?.data?.message || err.message);
+    }
+  };
+
+  const openSupplierModal = async () => {
+    setShowSupplierModal(true);
+    setSupplierInventoryLoading(true);
+    setSupplierInventoryError("");
+    try {
+      const response = await axios.get(`${backendUrl}/api/returns/supplier/inventory-options`, {
+        headers: { token },
+      });
+      if (!response.data.success) {
+        throw new Error(response.data.message || "Supplier return stock options could not be loaded.");
+      }
+      setSupplierInventoryOptions({
+        ledgerManagedProductIds: response.data.ledgerManagedProductIds || [],
+        options: response.data.options || [],
+      });
+    } catch (error) {
+      const message = error.response?.data?.message || error.message;
+      setSupplierInventoryError(message);
+      toast.error(message);
+    } finally {
+      setSupplierInventoryLoading(false);
     }
   };
 
@@ -586,7 +638,7 @@ const ReturnsManagement = ({ token }) => {
           </button>
 
           <button
-            onClick={() => setShowSupplierModal(true)}
+            onClick={openSupplierModal}
             className="flex items-center gap-2 px-4 py-2.5 bg-slate-900 text-white text-xs font-bold rounded-xl hover:bg-slate-800 transition-colors shadow-xs"
           >
             <span>+ Supplier Return (Debit Note)</span>
@@ -1048,6 +1100,11 @@ const ReturnsManagement = ({ token }) => {
                           {items.map((it, i) => (
                             <p key={i} className="text-slate-700">
                               {it.name} <span className="text-slate-400">({it.quantity}x @ {currency}{it.unitCostPrice})</span>
+                              {it.inventorySkuId && (
+                                <span className="block text-[10px] text-slate-500">
+                                  {it.size} / {it.color} · {it.sourceLocationName || it.sourceLocationId}
+                                </span>
+                              )}
                             </p>
                           ))}
                         </td>
@@ -1284,6 +1341,14 @@ const ReturnsManagement = ({ token }) => {
             </div>
 
             <form onSubmit={handleSubmitSupplierReturn} className="space-y-4 mt-4 text-xs">
+              {supplierInventoryLoading && (
+                <p className="rounded-lg bg-slate-50 p-3 text-slate-600">Loading available Admin Hub SKUs and locations...</p>
+              )}
+              {supplierInventoryError && (
+                <p className="rounded-lg bg-rose-50 p-3 text-rose-700">
+                  Inventory options unavailable. Supplier returns are blocked until they can be verified.
+                </p>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="font-semibold text-slate-700 block mb-1">Registered Supplier *</label>
@@ -1418,6 +1483,52 @@ const ReturnsManagement = ({ token }) => {
 
                       </div>
                     </div>
+                    {item.productId && supplierInventoryOptions.ledgerManagedProductIds.includes(item.productId) && (
+                      <div>
+                        <label className="text-[10px] text-slate-500 block mb-0.5">Exact SKU and source location *</label>
+                        <select
+                          value={item.inventorySkuId && item.sourceLocationId
+                            ? `${item.inventorySkuId}|${item.sourceLocationId}`
+                            : ""}
+                          onChange={(event) => {
+                            const selectedOption = supplierInventoryOptions.options.find((option) =>
+                              `${option.inventorySkuId}|${option.sourceLocationId}` === event.target.value
+                            );
+                            const updated = [...supplierForm.items];
+                            updated[idx] = {
+                              ...updated[idx],
+                              inventorySkuId: selectedOption?.inventorySkuId || "",
+                              sourceLocationId: selectedOption?.sourceLocationId || "",
+                            };
+                            setSupplierForm({ ...supplierForm, items: updated });
+                          }}
+                          className="w-full p-2 bg-white border border-slate-200 rounded-lg outline-hidden text-xs"
+                          required
+                        >
+                          <option value="">Choose available SKU and location...</option>
+                          {supplierInventoryOptions.options
+                            .filter((option) => option.productId === item.productId)
+                            .map((option) => (
+                              <option
+                                key={`${option.inventorySkuId}|${option.sourceLocationId}`}
+                                value={`${option.inventorySkuId}|${option.sourceLocationId}`}
+                              >
+                                {option.size} / {option.color} · {option.locationName} · available {option.availableQuantity}
+                              </option>
+                            ))}
+                        </select>
+                        {!supplierInventoryOptions.options.some((option) => option.productId === item.productId) && (
+                          <p className="mt-1 text-[10px] text-rose-700">
+                            Ledger stock exists, but no unreserved Admin Hub stock is available for this product.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                    {item.productId && !supplierInventoryOptions.ledgerManagedProductIds.includes(item.productId) && (
+                      <p className="text-[10px] text-amber-700">
+                        No positive inventory-ledger balance is recorded for this product; the legacy aggregate stock flow will be used.
+                      </p>
+                    )}
                   </div>
                 ))}
               </div>

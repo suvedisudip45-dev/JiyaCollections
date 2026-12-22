@@ -291,6 +291,25 @@ test("movement contract normalizes exact integer text without mutating input", (
   assert.deepEqual(input, snapshot);
 });
 
+test("supplier-return movement removes unreserved stock from its source location", async () => {
+  const { tx, balances, entries, balanceKey } = createInventoryTransaction({ quantityOnHand: 4 });
+  const result = await applyInventoryMovement(tx, {
+    ...movement,
+    destinationLocationId: null,
+    quantity: 2,
+    movementType: "SUPPLIER_RETURN",
+    referenceType: "SUPPLIER_RETURN",
+    referenceId: "supplier-return-1",
+    idempotencyKey: "supplier-return-stock-1",
+    reason: "Return two units to supplier.",
+  });
+
+  assert.equal(result.replayed, false);
+  assert.equal(balances.get(balanceKey("factory-1", "sku-1")).quantityOnHand, 2);
+  assert.equal(entries.get("supplier-return-stock-1").movementType, "SUPPLIER_RETURN");
+  assert.equal(entries.get("supplier-return-stock-1").destinationLocationId, null);
+});
+
 test("movement replay handles conflicts and does not repeat balance effects", async () => {
   const { tx, balances, entries, balanceKey } = createInventoryTransaction({
     quantityOnHand: 10,
@@ -379,6 +398,23 @@ test("serialized units follow transfer, sale, and return ledger movements", asyn
   assert.equal(units.get("unit-1").currentLocationId, "return-hold-1");
   assert.equal(units.get("unit-1").status, "RETURN_HOLD");
   assert.equal(unitMovements.length, 3);
+
+  await applyInventoryMovement(tx, {
+    inventorySkuId: "sku-1",
+    sourceLocationId: "return-hold-1",
+    quantity: 1,
+    movementType: "SUPPLIER_RETURN",
+    referenceType: "SUPPLIER_RETURN",
+    referenceId: "supplier-return-1",
+    inventoryUnitIds: ["unit-1"],
+    idempotencyKey: "unit-supplier-return",
+    actorId: "account-1",
+    actorRole: "ADMIN",
+    reason: "Return serialized stock to supplier.",
+  });
+  assert.equal(units.get("unit-1").currentLocationId, null);
+  assert.equal(units.get("unit-1").status, "RETURNED_TO_SUPPLIER");
+  assert.equal(unitMovements.length, 4);
 });
 
 test("mocked transaction boundary reports rollback without partial balance or ledger state", async () => {

@@ -335,6 +335,60 @@ export const getSupplierReturns = async (req, res) => {
   }
 };
 
+export const getSupplierReturnInventoryOptions = async (_req, res) => {
+  try {
+    const balances = await prisma.inventoryBalance.findMany({
+      where: {
+        quantityOnHand: { gt: 0 },
+      },
+      select: {
+        quantityOnHand: true,
+        reservedQuantity: true,
+        inventorySku: {
+          select: {
+            id: true,
+            productId: true,
+            size: true,
+            color: true,
+            isActive: true,
+            product: { select: { name: true } },
+          },
+        },
+        location: { select: { id: true, name: true, kind: true, isActive: true, inventoryOwner: true } },
+      },
+    });
+    const ledgerManagedProductIds = [...new Set(
+      balances.map((balance) => balance.inventorySku.productId),
+    )];
+    const options = balances
+      .filter((balance) =>
+        balance.inventorySku.isActive &&
+        balance.location.isActive &&
+        balance.location.inventoryOwner === "PLATFORM" &&
+        ["ADMIN_HUB", "ADMIN_HUB_PENDING_VAT"].includes(balance.location.kind) &&
+        balance.quantityOnHand > balance.reservedQuantity
+      )
+      .map((balance) => ({
+        inventorySkuId: balance.inventorySku.id,
+        productId: balance.inventorySku.productId,
+        productName: balance.inventorySku.product.name,
+        size: balance.inventorySku.size,
+        color: balance.inventorySku.color,
+        sourceLocationId: balance.location.id,
+        locationName: balance.location.name,
+        locationKind: balance.location.kind,
+        availableQuantity: balance.quantityOnHand - balance.reservedQuantity,
+      }));
+    return res.json({ success: true, ledgerManagedProductIds, options });
+  } catch (error) {
+    console.error("Get Supplier Return Inventory Options Error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Supplier return inventory options could not be loaded.",
+    });
+  }
+};
+
 export const getSupplierReturnApplicableBills = async (req, res) => {
   try {
     const result = await getSupplierReturnApplicableBillsService({ supplierReturnId: req.params.id });

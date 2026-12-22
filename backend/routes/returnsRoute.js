@@ -10,6 +10,7 @@ import {
   getCustomerReturns,
   createSupplierReturn,
   getSupplierReturns,
+  getSupplierReturnInventoryOptions,
   getSupplierReturnApplicableBills,
   applySupplierReturnCredit,
   getSupplierReturnReconciliation,
@@ -161,6 +162,7 @@ returnsRouter.post("/customer/admin/distributor-refunds/:documentId/settle", aut
 // Supplier Returns (Debit Notes)
 returnsRouter.post("/supplier/create", authenticate, authorize("returns:supplier_create"), createSupplierReturn);
 returnsRouter.get("/supplier/list", authenticate, authorize("returns:supplier_read"), getSupplierReturns);
+returnsRouter.get("/supplier/inventory-options", authenticate, requireAdminRole, authorize("returns:supplier_create"), getSupplierReturnInventoryOptions);
 returnsRouter.get("/supplier/reconciliation", authenticate, requireAdminRole, authorize("finance:payables_read"), getSupplierReturnReconciliation);
 returnsRouter.get("/supplier/:id/applicable-bills", authenticate, requireAdminRole, authorize("finance:payable_settle"), getSupplierReturnApplicableBills);
 returnsRouter.post("/supplier/:id/apply-credit", authenticate, requireAdminRole, authorize("finance:payable_settle"), applySupplierReturnCredit);

@@ -2,17 +2,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildCustomerRefundPayableReconciliation } from "../services/customerRefundPayableReconciliationService.js";
 
-test("customer refund reconciliation matches return and NCM exchange refund payables to 2110 journals", () => {
+test("customer refund reconciliation matches return and NCM exchange refund payables across control accounts", () => {
   const result = buildCustomerRefundPayableReconciliation({
     journalLines: [
       {
         debit: "0",
         credit: "120.00",
+        account: { accountCode: "2140" },
         journalEntry: { sourceType: "SALES_RETURN", sourceId: "return-1" },
       },
       {
         debit: "0",
         credit: "75.00",
+        account: { accountCode: "2140" },
         journalEntry: { sourceType: "ORDER_EXCHANGE", sourceId: "EXCHANGE-exchange-1" },
       },
     ],
