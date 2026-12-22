@@ -388,7 +388,7 @@ const PayablesReceivables = ({ token }) => {
     e.preventDefault();
     if (sLoading) return;
     const amt = String(sForm.amount || "");
-    const adjustmentAmount = String(sForm.adjustmentAmount || "0");
+    const adjustmentAmount = sForm.adjustmentType === "NONE" ? "0" : String(sForm.adjustmentAmount || "0");
     if (!sForm.fromAccountId || !isPositiveDecimal(amt)) return toast.warn("Enter a valid positive amount and source account.");
     if (requiresExternalPaymentReference && !sForm.externalPaymentReference.trim()) return toast.warn("A payment instruction or voucher reference is required for this payout");
     const isEvidenceBackedPayout = ["DISTRIBUTOR_SETTLEMENT", "MARKETING_CPA_PAYABLE"].includes(showSettle.referenceType);
@@ -463,10 +463,12 @@ const PayablesReceivables = ({ token }) => {
     setSForm({ ...sForm, partial: false, amount });
   };
   const setPayableAdjustmentType = (adjustmentType) => {
-    const amount = adjustedCashDue(showSettle.remainingBalance, adjustmentType, sForm.adjustmentAmount);
+    const nextAdjustmentAmount = adjustmentType === "NONE" ? "" : sForm.adjustmentAmount;
+    const amount = adjustedCashDue(showSettle.remainingBalance, adjustmentType, nextAdjustmentAmount);
     setSForm({
       ...sForm,
       adjustmentType,
+      adjustmentAmount: nextAdjustmentAmount,
       amount: sForm.partial || amount === null ? sForm.amount : amount,
     });
   };
@@ -484,10 +486,12 @@ const PayablesReceivables = ({ token }) => {
     setCForm({ ...cForm, partial: false, amount });
   };
   const setReceivableAdjustmentType = (adjustmentType) => {
-    const amount = adjustedCashDue(showCollect.remainingBalance, adjustmentType, cForm.adjustmentAmount);
+    const nextAdjustmentAmount = adjustmentType === "NONE" ? "" : cForm.adjustmentAmount;
+    const amount = adjustedCashDue(showCollect.remainingBalance, adjustmentType, nextAdjustmentAmount);
     setCForm({
       ...cForm,
       adjustmentType,
+      adjustmentAmount: nextAdjustmentAmount,
       amount: cForm.partial || amount === null ? cForm.amount : amount,
     });
   };
@@ -526,7 +530,7 @@ const PayablesReceivables = ({ token }) => {
     e.preventDefault();
     if (cLoading) return;
     const amt = String(cForm.amount || "").trim();
-    const adjustmentAmount = String(cForm.adjustmentAmount || "0").trim();
+    const adjustmentAmount = cForm.adjustmentType === "NONE" ? "0" : String(cForm.adjustmentAmount || "0").trim();
     if (!cForm.toAccountId || !isPositiveDecimal(amt)) return toast.warn("Amount and account required");
     if (showCollect.isAccountingDocument &&
       (!cForm.tenderMethod || !String(cForm.evidenceReference || "").trim())) {
