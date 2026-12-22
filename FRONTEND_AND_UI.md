@@ -324,6 +324,7 @@ marking items read instead of polling continuously.
 The application exposes modules such as:
 
 - `/finance`, `/treasury`, `/assets`, `/partners`, `/expenses`, `/tax`
+- `/access-control/roles` and `/access-control/permissions` manage Admin roles and the permission catalog. Role permission assignment supports selecting or clearing all permissions matching the current search, or all matching permissions in an individual category; bulk selection includes only Admin-assignable permissions.
 - `/returns`, `/payables`, `/statements`, `/chart-of-accounts`
 - `/admin-goods` records supplier goods purchases, non-VAT landed costs included on the same supplier bill, upfront payment/payable splits, and pending VAT-bill review; separately billed carrier freight and a separate freight-VAT claim are not supported in this form. Recent purchase records can print one QR label per purchased unit, including goods held for VAT review; labels identify the existing product SKU and do not create or move inventory. Product descriptions and selling details remain managed in Product Catalog.
 - `/stock-transfers` reviews distributor requests and dispatches Admin Hub goods with local logistics or an active NCM origin branch. Local freight is accrued at dispatch; actual NCM freight is accrued only after confirmed delivery.
