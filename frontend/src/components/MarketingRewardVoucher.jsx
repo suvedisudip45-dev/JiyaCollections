@@ -109,9 +109,9 @@ const MarketingRewardVoucher = ({
             ? ` · max Rs ${formatAmount(benefit.maxDiscountAmount)}`
             : ""}
         </span>
-        <span className="flex shrink-0 items-center gap-1 text-slate-700">
-          <CalendarDays size={11} />
-          {expiryLabel}
+        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-black text-amber-900 ring-1 ring-amber-200">
+          <CalendarDays size={12} />
+          <span>{expiryLabel}</span>
         </span>
       </span>
       {disabledReason && (

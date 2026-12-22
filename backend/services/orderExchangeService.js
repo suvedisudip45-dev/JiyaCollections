@@ -858,16 +858,6 @@ export const createCustomerExchangeRequest = async ({
       idempotencyKey: `EXCHANGE:${created.id}:REQUESTED`,
     });
     if (actorRole === "CUSTOMER") {
-      await createCustomerOrderNotification(tx, {
-        customerProfileId: customerId,
-        category: "CUSTOMER_EXCHANGE",
-        title: "Exchange request received",
-        message: `Your exchange request for order ${orderId} was received.`,
-        href: "/orders",
-        entityType: "OrderExchangeRequest",
-        entityId: created.id,
-        dedupeKey: `CUSTOMER_EXCHANGE_REQUESTED:${created.id}`,
-      });
       await createAdminPortalNotifications(tx, {
         category: "CUSTOMER_EXCHANGE",
         title: "New customer exchange request",
@@ -3239,20 +3229,6 @@ export const applyExchangeNcmStatus = async ({
       if (error.code !== "P2002") throw error;
     });
 
-    if (exchangeStatus !== current.status) {
-      if (current.customerId) {
-        await createCustomerOrderNotification(tx, {
-          customerProfileId: current.customerId,
-          category: "CUSTOMER_EXCHANGE",
-          title: "Exchange status update",
-          message: `Your exchange request for order ${current.orderId} is now ${exchangeStatus.toLowerCase().replace(/_/g, " ")}.`,
-          href: "/orders",
-          entityType: "OrderExchangeRequest",
-          entityId: current.id,
-          dedupeKey: `CUSTOMER_EXCHANGE_STATUS:${current.id}:${exchangeStatus}`,
-        });
-      }
-    }
     if (isReturnLeg && returnReceiptConfirmed && !current.manufacturerReceivedAt) {
       const distributorId = current.distributorId || current.settlementDistributorId;
       if (distributorId) {
@@ -3369,18 +3345,6 @@ export const recordExchangeInspection = async ({ requestId, adminId, result, not
       },
       idempotencyKey: `EXCHANGE:${request.id}:INSPECTED`,
     });
-    if (request.customerId) {
-      await createCustomerOrderNotification(tx, {
-        customerProfileId: request.customerId,
-        category: "CUSTOMER_EXCHANGE",
-        title: "Exchange status update",
-        message: `Your exchange request for order ${request.orderId} is now ${nextStatus.toLowerCase()}.`,
-        href: "/orders",
-        entityType: "OrderExchangeRequest",
-        entityId: request.id,
-        dedupeKey: `CUSTOMER_EXCHANGE_STATUS:${request.id}:${nextStatus}`,
-      });
-    }
     return updated;
   }, { isolationLevel: "Serializable" });
   return record;
