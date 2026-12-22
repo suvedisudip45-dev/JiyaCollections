@@ -1160,6 +1160,12 @@ export const registerCustomerReturnNcmWaybills = async ({
     if (current.refundPayer !== "NCM" && (!recordedPickupCod || !recordedDropoffCod)) {
       throw fail("Admin-funded returns require explicit recorded COD values for both waybills; enter 0 when COD is zero.", "NCM_ADMIN_COD_REQUIRED");
     }
+    if (
+      current.refundPayer !== "NCM" &&
+      (!recordedPickupCod.isZero() || !recordedDropoffCod.isZero())
+    ) {
+      throw fail("For Admin-funded refunds, set both NCM pickup and drop-off COD to zero in the NCM portal.", "NCM_ADMIN_REFUND_COD_MUST_BE_ZERO", 409);
+    }
     const previousStatus = current.lifecycleStatus;
     const originalId = Number(current.originalNcmOrderId);
     if (!Number.isSafeInteger(originalId) || originalId <= 0 || [pickupId, dropoffId].includes(originalId)) {
@@ -1271,6 +1277,11 @@ export const registerCustomerReturnNcmWaybills = async ({
         });
       }
       const codCharge = new Prisma.Decimal(codText).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      if (registration.current.refundPayer !== "NCM" && !codCharge.isZero()) {
+        throw Object.assign(new Error("Admin-funded NCM refunds require zero COD on both the pickup and drop-off labels."), {
+          code: "NCM_ADMIN_REFUND_COD_MUST_BE_ZERO",
+        });
+      }
       codCharges[role] = codCharge;
       const recordedCodCharge = role === "pickup" ? recordedPickupCod : recordedDropoffCod;
       codCharges[role] = recordedCodCharge ?? codCharge;
@@ -2766,6 +2777,9 @@ export const updateCustomerReturnRecordedNcmCod = async ({
     const current = await tx.customerReturn.findUnique({ where: { id: returnId } });
     if (!current || current.deliveryRoute !== "NCM") throw fail("NCM return not found.", "RETURN_NOT_FOUND", 404);
     if (current.refundPayer === "NCM") throw fail("NCM-funded COD is carrier settlement data and cannot be changed as an Admin refund override.", "NCM_RETURN_COD_READ_ONLY");
+    if (!pickup.isZero() || !dropoff.isZero()) {
+      throw fail("For Admin-funded refunds, both recorded NCM pickup and drop-off COD values must stay at zero.", "NCM_ADMIN_REFUND_COD_MUST_BE_ZERO", 409);
+    }
     const updated = await tx.customerReturn.update({
       where: { id: returnId },
       data: {
@@ -2790,6 +2804,202 @@ export const updateCustomerReturnRecordedNcmCod = async ({
       idempotencyKey: `RETURN:${returnId}:RECORDED_COD:${pickup.toFixed(2)}:${dropoff.toFixed(2)}:${Date.now()}`,
     });
     return updated;
+  }, { isolationLevel: "Serializable" });
+};
+
+export const switchNcmCustomerReturnRefundToAdmin = async ({
+  returnId,
+  adminId,
+  reason,
+  actorContext,
+}) => {
+  const switchReason = String(reason || "").trim();
+  if (!returnId || switchReason.length < 5) {
+    throw fail("Enter a reason of at least five characters for switching the refund payer.", "REFUND_PAYER_SWITCH_REASON_REQUIRED");
+  }
+
+  const current = await prisma.customerReturn.findUnique({ where: { id: returnId } });
+  if (!current) throw fail("Return request not found.", "RETURN_NOT_FOUND", 404);
+  if (
+    current.deliveryRoute !== "NCM" ||
+    current.refundPayer !== "NCM" ||
+    current.refundStatus !== "PENDING" ||
+    current.lifecycleStatus !== "RECEIVED_AT_WAREHOUSE" ||
+    !current.distributorReceivedAt ||
+    current.inspectedAt ||
+    current.completedAt ||
+    current.accountingJournalEntryId ||
+    current.inventoryAccountingJournalEntryId
+  ) {
+    throw fail("Only a distributor-received, uninspected, unpaid NCM return with no posted accounting can be switched to Admin-funded.", "RETURN_REFUND_PAYER_SWITCH_LOCKED", 409);
+  }
+
+  const pickupId = Number(current.ncmReturnPickupOrderId);
+  const dropoffId = Number(current.ncmReturnDropoffOrderId || current.ncmReturnOrderId);
+  if (
+    !Number.isSafeInteger(pickupId) ||
+    pickupId <= 0 ||
+    !Number.isSafeInteger(dropoffId) ||
+    dropoffId <= 0 ||
+    pickupId === dropoffId
+  ) {
+    throw fail("Both separate NCM pickup and distributor drop-off waybills must be registered before switching the refund payer.", "NCM_RETURN_WAYBILLS_REQUIRED", 409);
+  }
+
+  const [pickupResponse, dropoffResponse] = await Promise.all([
+    getOrderLabel(pickupId),
+    getOrderLabel(dropoffId),
+  ]);
+  const labels = [
+    [pickupResponse?.data?.data || pickupResponse?.data, pickupId, "pickup"],
+    [dropoffResponse?.data?.data || dropoffResponse?.data, dropoffId, "drop-off"],
+  ];
+  const codCharges = {};
+  for (const [label, expectedId, role] of labels) {
+    if (!label || Number(label.orderid ?? label.order_id ?? label.id) !== expectedId) {
+      throw fail(`NCM did not return a valid label for the ${role} waybill ${expectedId}.`, "NCM_RETURN_WAYBILL_LABEL_INVALID", 409);
+    }
+    const codText = typeof label.cod_charge === "number" && Number.isFinite(label.cod_charge)
+      ? String(label.cod_charge)
+      : String(label.cod_charge ?? "").trim();
+    if (!/^-?\d{1,18}(?:\.\d{1,2})?$/.test(codText)) {
+      throw fail(`NCM returned an invalid COD amount for the ${role} waybill ${expectedId}.`, "NCM_RETURN_WAYBILL_COD_INVALID", 409);
+    }
+    codCharges[role] = new Prisma.Decimal(codText).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  }
+  if (!codCharges.pickup.isZero() || !codCharges["drop-off"].isZero()) {
+    throw fail("NCM's current pickup and drop-off labels must both report zero COD before switching this refund to Admin-funded.", "NCM_ADMIN_REFUND_COD_MUST_BE_ZERO", 409);
+  }
+
+  const exchangeSettlement = parseObject(current.refundPolicySnapshot).exchangeSettlement;
+  const payableAmount = new Prisma.Decimal(String(
+    exchangeSettlement?.customerPayableAmount ?? current.approvedRefundAmount ?? current.totalRefundAmount ?? 0,
+  )).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  if (!payableAmount.isFinite() || !payableAmount.isPositive()) {
+    throw fail("The approved customer refund must be greater than zero before creating an Admin payable.", "RETURN_REFUND_AMOUNT_INVALID", 409);
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const latest = await tx.customerReturn.findUnique({ where: { id: returnId } });
+    if (
+      !latest ||
+      latest.deliveryRoute !== "NCM" ||
+      latest.refundPayer !== "NCM" ||
+      latest.refundStatus !== "PENDING" ||
+      latest.lifecycleStatus !== "RECEIVED_AT_WAREHOUSE" ||
+      !latest.distributorReceivedAt ||
+      (latest.approvedRefundAmount == null ? null : String(latest.approvedRefundAmount)) !==
+        (current.approvedRefundAmount == null ? null : String(current.approvedRefundAmount)) ||
+      Number(latest.ncmReturnPickupOrderId) !== pickupId ||
+      Number(latest.ncmReturnDropoffOrderId || latest.ncmReturnOrderId) !== dropoffId ||
+      latest.inspectedAt ||
+      latest.completedAt ||
+      latest.accountingJournalEntryId ||
+      latest.inventoryAccountingJournalEntryId
+    ) {
+      throw fail("The return changed while NCM labels were being verified. Refresh and retry.", "RETURN_REFUND_PAYER_SWITCH_CONFLICT", 409);
+    }
+
+    const existingPayable = await tx.accountPayable.findFirst({
+      where: { referenceType: "CUSTOMER_REFUND", referenceId: returnId },
+    });
+    if (existingPayable && (
+      existingPayable.status !== "UNPAID" ||
+      !new Prisma.Decimal(String(existingPayable.paidAmount || 0)).isZero() ||
+      !new Prisma.Decimal(String(existingPayable.remainingBalance || 0)).greaterThan(0)
+    )) {
+      throw fail("The customer refund payable already has payment activity and cannot be reassigned.", "RETURN_REFUND_PAYER_SWITCH_PAYMENT_EXISTS", 409);
+    }
+
+    const payable = existingPayable
+      ? await tx.accountPayable.update({
+        where: { id: existingPayable.id },
+        data: {
+          totalAmount: payableAmount,
+          remainingBalance: payableAmount,
+          notes: `${existingPayable.notes || ""}\nAdmin took over this NCM return refund. ${switchReason}`.trim(),
+        },
+      })
+      : await tx.accountPayable.create({
+        data: {
+          title: `Customer Refund: RMA #${returnId.slice(0, 8)} (${latest.customerName || "Customer"})`,
+          payeeName: latest.customerName || "Customer",
+          category: "OPERATING_EXPENSE",
+          referenceType: "CUSTOMER_REFUND",
+          referenceId: returnId,
+          totalAmount: payableAmount,
+          paidAmount: 0,
+          remainingBalance: payableAmount,
+          status: "UNPAID",
+          priority: "HIGH",
+          notes: `Admin took over this NCM return refund. ${switchReason}`,
+        },
+      });
+
+    const updateResult = await tx.customerReturn.updateMany({
+      where: {
+        id: returnId,
+        deliveryRoute: "NCM",
+        refundPayer: "NCM",
+        refundStatus: "PENDING",
+        lifecycleStatus: "RECEIVED_AT_WAREHOUSE",
+        distributorReceivedAt: { not: null },
+        approvedRefundAmount: current.approvedRefundAmount,
+        inspectedAt: null,
+        completedAt: null,
+        accountingJournalEntryId: null,
+        inventoryAccountingJournalEntryId: null,
+      },
+      data: {
+        refundPayer: "ADMIN",
+        ncmReturnPickupCodCharge: codCharges.pickup,
+        ncmReturnDropoffCodCharge: codCharges["drop-off"],
+      },
+    });
+    if (updateResult.count !== 1) {
+      throw fail("The return changed while the Admin refund payable was being created. Refresh and retry.", "RETURN_REFUND_PAYER_SWITCH_CONFLICT", 409);
+    }
+
+    await addReturnEvent(tx, {
+      returnId,
+      eventType: "NCM_REFUND_PAYER_SWITCHED_TO_ADMIN",
+      fromStatus: current.lifecycleStatus,
+      toStatus: current.lifecycleStatus,
+      actorId: adminId,
+      actorRole: "ADMIN",
+      reason: switchReason,
+      metadata: {
+        previousRefundPayer: "NCM",
+        refundPayer: "ADMIN",
+        approvedCustomerRefund: payableAmount.toFixed(2),
+        pickupCod: codCharges.pickup.toFixed(2),
+        dropoffCod: codCharges["drop-off"].toFixed(2),
+        pickupWaybillId: pickupId,
+        dropoffWaybillId: dropoffId,
+        payableId: payable.id,
+      },
+      idempotencyKey: `RETURN:${returnId}:NCM_REFUND_PAYER_SWITCHED_TO_ADMIN`,
+    });
+    await recordSystemAudit(actorContext, {
+      action: "NCM_CUSTOMER_REFUND_PAYER_SWITCHED_TO_ADMIN",
+      entityType: "CustomerReturn",
+      entityId: returnId,
+      beforeState: {
+        refundPayer: "NCM",
+        pickupCod: current.ncmReturnPickupCodCharge == null ? null : String(current.ncmReturnPickupCodCharge),
+        dropoffCod: current.ncmReturnDropoffCodCharge == null ? null : String(current.ncmReturnDropoffCodCharge),
+      },
+      afterState: {
+        refundPayer: "ADMIN",
+        approvedCustomerRefund: payableAmount.toFixed(2),
+        pickupCod: codCharges.pickup.toFixed(2),
+        dropoffCod: codCharges["drop-off"].toFixed(2),
+        payableId: payable.id,
+        reason: switchReason,
+      },
+    }, { client: tx });
+
+    return tx.customerReturn.findUnique({ where: { id: returnId } });
   }, { isolationLevel: "Serializable" });
 };
 

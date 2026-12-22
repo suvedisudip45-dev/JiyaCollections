@@ -57,6 +57,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
   const [batchReconciling, setBatchReconciling] = useState(false);
   const [decisionNotes, setDecisionNotes] = useState({});
   const [refundPayers, setRefundPayers] = useState({});
+  const [refundPayerSwitchForms, setRefundPayerSwitchForms] = useState({});
   const [inspections, setInspections] = useState({});
   const [resolutions, setResolutions] = useState({});
   const [ncmWaybills, setNcmWaybills] = useState({});
@@ -189,14 +190,19 @@ const CustomerReturnRequestsPanel = ({ token }) => {
           pickupOrderId: "",
           dropoffOrderId: "",
           reason: "",
-          pickupCodCharge: "",
-          dropoffCodCharge: "",
+          pickupCodCharge: record.refundPayer === "NCM" ? "" : "0",
+          dropoffCodCharge: record.refundPayer === "NCM" ? "" : "0",
         };
         const ncmCodEdit = ncmCodEdits[record.id] || {
           pickupCodCharge: record.ncmReturnPickupCodCharge == null ? "" : String(record.ncmReturnPickupCodCharge),
           dropoffCodCharge: record.ncmReturnDropoffCodCharge == null ? "" : String(record.ncmReturnDropoffCodCharge),
           reason: "",
         };
+        const adminRecordedCodZero =
+          /^\d{1,18}(?:\.\d{1,2})?$/.test(String(ncmCodEdit.pickupCodCharge).trim()) &&
+          /^\d{1,18}(?:\.\d{1,2})?$/.test(String(ncmCodEdit.dropoffCodCharge).trim()) &&
+          Number(ncmCodEdit.pickupCodCharge) === 0 &&
+          Number(ncmCodEdit.dropoffCodCharge) === 0;
         const isNcmRoute = record.deliveryRoute === "NCM";
         const isDistributorRoute = record.deliveryRoute === "DISTRIBUTOR";
         const selectedRefundPayer = refundPayers[record.id] || "ADMIN";
@@ -245,6 +251,19 @@ const CustomerReturnRequestsPanel = ({ token }) => {
           !hasRefundPaymentEvidence &&
           !(isNcmRefund && isNcmPickupRefundComplete(record)) &&
           !["REFUND_PENDING", "REFUNDED", "COMPLETED", "REJECTED_BY_ADMIN", "CLOSED_UNFULFILLED", "DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW"].includes(record.lifecycleStatus);
+        const refundPayerSwitchReason = refundPayerSwitchForms[record.id] || "";
+        const canSwitchNcmRefundToAdmin = isNcmRoute &&
+          isNcmRefund &&
+          record.refundStatus === "PENDING" &&
+          record.lifecycleStatus === "RECEIVED_AT_WAREHOUSE" &&
+          record.distributorReceivedAt &&
+          !record.inspectedAt &&
+          !record.completedAt &&
+          !record.accountingJournalEntryId &&
+          !record.inventoryAccountingJournalEntryId &&
+          !hasRefundPaymentEvidence &&
+          record.ncmReturnPickupOrderId &&
+          (record.ncmReturnDropoffOrderId || record.ncmReturnOrderId);
         const refundAdjustmentAmountValid =
           /^\d{1,18}(?:\.\d{1,2})?$/.test(String(refundAdjustment.amount).trim()) &&
           Number(refundAdjustment.amount) >= 0;
@@ -379,7 +398,10 @@ const CustomerReturnRequestsPanel = ({ token }) => {
               )}
               {refundAmount > 0
                 && (record.refundPayer || "ADMIN") === "ADMIN"
-                && ["REFUND_PENDING", "REFUNDED"].includes(record.lifecycleStatus) && (
+                && (
+                  (isNcmRoute && record.approvedAt && record.distributorReceivedAt && record.refundStatus === "PENDING") ||
+                  ["REFUND_PENDING", "REFUNDED"].includes(record.lifecycleStatus)
+                ) && (
                   <Link
                     to={`/payables?search=${encodeURIComponent(`RMA #${record.id.slice(0, 8)}`)}`}
                     className="mt-2 inline-flex text-xs font-bold text-blue-700 underline"
@@ -402,6 +424,36 @@ const CustomerReturnRequestsPanel = ({ token }) => {
             <div className="space-y-1 text-xs text-slate-700">
               {items.map((item, index) => <p key={`${item.productId}-${index}`}>{item.name} · {item.size || "One size"}{item.color ? ` · ${item.color}` : ""} · Qty {item.quantity} · Refund estimate {money(item.refundAmount)}</p>)}
             </div>
+            {canSwitchNcmRefundToAdmin && (
+              <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3">
+                <p className="text-xs font-bold text-amber-950">NCM has not paid the customer? Switch this refund to Admin</p>
+                <p className="text-[11px] text-amber-900">
+                  The backend will verify both current NCM labels report zero COD, refresh both recorded values, and create the Admin payable for {money(refundAmount)}. Only proceed after confirming NCM has not already paid the customer.
+                </p>
+                <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+                  <input
+                    value={refundPayerSwitchReason}
+                    onChange={(event) => setRefundPayerSwitchForms({
+                      ...refundPayerSwitchForms,
+                      [record.id]: event.target.value,
+                    })}
+                    className="min-w-0 rounded-md border border-amber-300 px-3 py-2 text-xs"
+                    placeholder="Reason and confirmation NCM has not paid (required)"
+                  />
+                  <button
+                    disabled={busyId === record.id || refundPayerSwitchReason.trim().length < 5}
+                    onClick={() => {
+                      if (window.confirm(`Switch RMA-${record.id.slice(0, 8).toUpperCase()} to Admin-funded and create an unpaid customer payable for ${money(refundAmount)}?`)) {
+                        postAction(record.id, "refund-payer", { reason: refundPayerSwitchReason }, "Refund switched to Admin; customer payable created");
+                      }
+                    }}
+                    className="rounded-md bg-amber-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+                  >
+                    Verify NCM COD and switch payer
+                  </button>
+                </div>
+              </div>
+            )}
             {canAdjustRefund && (
               <div className="space-y-2 rounded-md border border-blue-200 bg-blue-50 p-3">
                 <p className="text-xs font-bold text-blue-950">Adjust approved customer refund</p>
@@ -536,17 +588,25 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                       className="min-w-0 rounded-md border border-slate-300 px-2 py-2 text-xs"
                       aria-label="Customer return refund payer"
                     >
-                      <option value="ADMIN">Admin settles refund (zero COD)</option>
-                      <option value="NCM">NCM refund waybill pair pays customer</option>
+                      <option value="ADMIN">Admin pays customer; both NCM CODs are 0</option>
+                      <option value="NCM">NCM pays customer; refund amount is adjustable</option>
                     </select>
                   )}
                   <button disabled={busyId === record.id || note.trim().length < 3 || (!isNcmRoute && !isDistributorRoute)} onClick={() => postAction(record.id, "decision", { decision: "APPROVE", reason: note, ...(isNcmRoute ? { refundPayer: selectedRefundPayer } : {}) }, isDistributorRoute ? "Return approved and assigned to the distributor" : "Return approved; register the NCM refund waybills")} className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-bold disabled:opacity-50">Approve</button>
                   <button disabled={busyId === record.id || note.trim().length < 3} onClick={() => postAction(record.id, "decision", { decision: "REJECT", reason: note }, "Return rejected")} className="px-3 py-2 rounded-md bg-rose-700 text-white text-xs font-bold disabled:opacity-50">Reject</button>
                 </div>
+                {isNcmRoute && (
+                  <p className="text-[11px] text-slate-600 sm:col-span-2">
+                    The approved customer refund amount can be adjusted after approval and before NCM confirms a successful pickup refund. Admin-funded returns require zero COD on both NCM labels.
+                  </p>
+                )}
               </div>
             )}
             {isNcmRoute && record.ncmReturnPickupOrderId && record.refundPayer !== "NCM" && (
               <div className="grid gap-2 rounded-md border border-slate-300 bg-slate-50 p-3 sm:grid-cols-[1fr_1fr_2fr_auto]">
+                <p className="text-[11px] text-slate-600 sm:col-span-4">
+                  Admin pays the customer directly, so both NCM pickup and drop-off COD values must be 0.
+                </p>
                 <input
                   type="number"
                   min="0"
@@ -554,7 +614,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                   value={ncmCodEdit.pickupCodCharge}
                   onChange={(event) => setNcmCodEdits({ ...ncmCodEdits, [record.id]: { ...ncmCodEdit, pickupCodCharge: event.target.value } })}
                   className="rounded-md border border-slate-300 px-3 py-2 text-xs"
-                  placeholder="Recorded pickup COD"
+                  placeholder="Recorded pickup COD (Admin: 0 only)"
                 />
                 <input
                   type="number"
@@ -563,7 +623,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                   value={ncmCodEdit.dropoffCodCharge}
                   onChange={(event) => setNcmCodEdits({ ...ncmCodEdits, [record.id]: { ...ncmCodEdit, dropoffCodCharge: event.target.value } })}
                   className="rounded-md border border-slate-300 px-3 py-2 text-xs"
-                  placeholder="Recorded drop-off COD"
+                  placeholder="Recorded drop-off COD (Admin: 0 only)"
                 />
                 <input
                   value={ncmCodEdit.reason}
@@ -572,7 +632,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                   placeholder="Reason for recorded COD update"
                 />
                 <button
-                  disabled={busyId === record.id || ncmCodEdit.reason.trim().length < 5}
+                  disabled={busyId === record.id || ncmCodEdit.reason.trim().length < 5 || !adminRecordedCodZero}
                   onClick={() => postAction(record.id, "ncm-cod", ncmCodEdit, "Recorded NCM COD values updated")}
                   className="rounded-md bg-slate-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
                 >
@@ -585,8 +645,8 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                 <p className="text-xs font-bold text-blue-950">Register the existing NCM refund waybills</p>
                 <p className="text-[11px] text-blue-900">
                   {isNcmRefund
-                    ? "Register the pickup and drop-off IDs created by NCM's refund flow. The backend records both label COD values; the approved refund amount is the actual amount to the customer and may differ. Successful pickup status is required before Admin can complete the NCM refund."
-                    : "Enter each NCM portal-confirmed COD value (0 is allowed). The backend records label COD values and statuses; Admin pays the approved refund separately."}
+                    ? "Register the pickup and drop-off IDs created by NCM's refund flow. NCM pays the customer; the approved refund amount remains editable before successful pickup confirmation, while both label COD values are tracked separately."
+                    : "Set both pickup and drop-off COD to 0 in the NCM portal. The backend verifies both live labels are zero; Admin then pays the approved refund separately."}
                 </p>
                 <div className="grid gap-2 sm:grid-cols-2">
                   <input
@@ -613,19 +673,21 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                     type="number"
                     min="0"
                     step="0.01"
-                    value={ncmWaybillForm.pickupCodCharge ?? ""}
+                    value={isNcmRefund ? ncmWaybillForm.pickupCodCharge ?? "" : "0"}
                     onChange={(event) => setNcmWaybills({ ...ncmWaybills, [record.id]: { ...ncmWaybillForm, pickupCodCharge: event.target.value } })}
-                    className="min-w-0 border border-blue-300 rounded-md px-3 py-2 text-xs"
-                    placeholder="Recorded pickup COD (0 or any amount)"
+                    disabled={!isNcmRefund}
+                    className="min-w-0 border border-blue-300 rounded-md px-3 py-2 text-xs disabled:bg-slate-100"
+                    placeholder={isNcmRefund ? "NCM pickup COD" : "NCM pickup COD (fixed at 0)"}
                   />
                   <input
                     type="number"
                     min="0"
                     step="0.01"
-                    value={ncmWaybillForm.dropoffCodCharge ?? ""}
+                    value={isNcmRefund ? ncmWaybillForm.dropoffCodCharge ?? "" : "0"}
                     onChange={(event) => setNcmWaybills({ ...ncmWaybills, [record.id]: { ...ncmWaybillForm, dropoffCodCharge: event.target.value } })}
-                    className="min-w-0 border border-blue-300 rounded-md px-3 py-2 text-xs"
-                    placeholder="Recorded drop-off COD (0 or any amount)"
+                    disabled={!isNcmRefund}
+                    className="min-w-0 border border-blue-300 rounded-md px-3 py-2 text-xs disabled:bg-slate-100"
+                    placeholder={isNcmRefund ? "NCM drop-off COD" : "NCM drop-off COD (fixed at 0)"}
                   />
                 </div>
                 <button
@@ -637,7 +699,10 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                     !/^\d{1,18}(?:\.\d{1,2})?$/.test(String(ncmWaybillForm.pickupCodCharge ?? "").trim()) ||
                     !/^\d{1,18}(?:\.\d{1,2})?$/.test(String(ncmWaybillForm.dropoffCodCharge ?? "").trim())
                   }
-                  onClick={() => postAction(record.id, "ncm-waybills", ncmWaybillForm, "NCM refund waybills verified and registered")}
+                  onClick={() => postAction(record.id, "ncm-waybills", {
+                    ...ncmWaybillForm,
+                    ...(isNcmRefund ? {} : { pickupCodCharge: "0", dropoffCodCharge: "0" }),
+                  }, "NCM refund waybills verified and registered")}
                   className="px-3 py-2 rounded-md bg-blue-800 text-white text-xs font-bold disabled:opacity-50"
                 >
                   Verify and register waybills

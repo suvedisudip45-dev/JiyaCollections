@@ -13,6 +13,7 @@ import {
   registerCustomerReturnNcmWaybills,
   resolveCustomerReturnException,
   resolveUnknownCustomerReturn,
+  switchNcmCustomerReturnRefundToAdmin,
   updateCustomerReturnRecordedNcmCod,
 } from "../services/customerReturnWorkflowService.js";
 import {
@@ -218,6 +219,20 @@ export const adminAdjustCustomerReturnRefund = async (req, res) => {
       amount: req.body?.amount,
       reason: req.body?.reason,
       adminId: req.adminId,
+      actorContext: actorContextFromRequest(req),
+    });
+    return res.json({ success: true, returnRecord });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+export const adminSwitchNcmCustomerReturnRefundToAdmin = async (req, res) => {
+  try {
+    const returnRecord = await switchNcmCustomerReturnRefundToAdmin({
+      returnId: req.params.id,
+      adminId: req.adminId,
+      reason: req.body?.reason,
       actorContext: actorContextFromRequest(req),
     });
     return res.json({ success: true, returnRecord });

@@ -354,11 +354,15 @@ const getSettlementCod = (settlement) => {
     : accountingDecimal(String(settlement.codExpected ?? 0));
 };
 
-const getSettlementFee = (settlement) => {
+const getSettlementFee = (settlement, ncmDeliveryCharge = null) => {
   const actual = accountingDecimal(String(settlement.deliveryFeeActual ?? 0));
   const discount = accountingDecimal(String(settlement.deliveryFeeDiscount ?? 0));
   const expected = accountingDecimal(String(settlement.deliveryFeeExpected ?? 0));
-  return actual.isZero() && discount.isZero() && expected.greaterThan(0) ? expected : actual;
+  if (!actual.isZero() || !discount.isZero()) return actual;
+  if (ncmDeliveryCharge !== null && ncmDeliveryCharge !== undefined) {
+    return accountingDecimal(String(ncmDeliveryCharge));
+  }
+  return expected.greaterThan(0) ? expected : actual;
 };
 
 export const summarizeNcmSettlementTotals = ({
@@ -433,13 +437,14 @@ export const listNcmSettlementCandidates = async ({
       ncmOrderId: true,
       ncmPaymentStatus: true,
       ncmReconciliationRequired: true,
+      ncmDeliveryCharge: true,
       lastSyncedAt: true,
       deliveredAt: true,
     },
     orderBy: [{ deliveredAt: "desc" }, { id: "desc" }],
   });
   const deliveryIds = deliveries.map(({ id }) => id);
-  const [settlements, exchangeRequests, returnRecordsByOrderId, stockShipments, returnRefundDocuments] = await Promise.all([
+  const [settlements, exchangeRequests, returnRecordsByOrderId, stockShipments, returnRefundDocuments, logisticsPayables] = await Promise.all([
     client.deliveryFinancialSettlement.findMany({
     where: {
       deliveryOrderId: { in: deliveryIds },
@@ -508,6 +513,23 @@ export const listNcmSettlementCandidates = async ({
         orderBy: [{ issueDate: "asc" }, { id: "asc" }],
       })
       : [],
+    typeof client.accountPayable?.findMany === "function"
+      ? client.accountPayable.findMany({
+        where: {
+          referenceType: { in: ["RETURN_LOGISTICS_SETTLEMENT", "EXCHANGE_LOGISTICS_SETTLEMENT"] },
+          status: { in: ["UNPAID", "PARTIALLY_PAID"] },
+          remainingBalance: { gt: 0 },
+        },
+        select: {
+          id: true,
+          referenceType: true,
+          referenceId: true,
+          totalAmount: true,
+          remainingBalance: true,
+          status: true,
+        },
+      })
+      : [],
   ]);
   const settlementsByDeliveryId = new Map(settlements.map((settlement) => [settlement.deliveryOrderId, settlement]));
   const candidates = deliveries.flatMap((delivery) => {
@@ -515,7 +537,7 @@ export const listNcmSettlementCandidates = async ({
     if (!settlement) return [];
     const returnRecord = returnRecordsByOrderId.get(delivery.orderId);
     const cod = quantizeNprAmount(getSettlementCod(settlement));
-    const fee = quantizeNprAmount(getSettlementFee(settlement));
+    const fee = quantizeNprAmount(getSettlementFee(settlement, delivery.ncmDeliveryCharge));
     const paymentStatus = String(delivery.ncmPaymentStatus || "").toUpperCase();
     const syncIsCurrent = isCurrentNcmPaymentStatus(delivery.lastSyncedAt);
     const deliveryEligible = delivery.ncmReconciliationRequired !== true;
@@ -614,6 +636,85 @@ export const listNcmSettlementCandidates = async ({
           : exchange.ncmPaymentStatus,
       priceDifference: quantizeNprAmount(accountingDecimal(String(exchange.priceDifference || 0))).toFixed(2),
       exchangeCharge: quantizeNprAmount(accountingDecimal(String(exchange.customerExchangeCharge || 0))).toFixed(2),
+    });
+  }
+  const returnPayableIds = logisticsPayables
+    .filter(({ referenceType }) => referenceType === "RETURN_LOGISTICS_SETTLEMENT")
+    .map(({ referenceId }) => referenceId)
+    .filter(Boolean);
+  const exchangePayableIds = logisticsPayables
+    .filter(({ referenceType }) => referenceType === "EXCHANGE_LOGISTICS_SETTLEMENT")
+    .map(({ referenceId }) => referenceId)
+    .filter(Boolean);
+  const [returnPayableRequests, exchangePayableRequests] = await Promise.all([
+    returnPayableIds.length && typeof client.customerReturn?.findMany === "function"
+      ? client.customerReturn.findMany({
+        where: { id: { in: returnPayableIds }, deliveryRoute: "NCM" },
+        select: {
+          id: true,
+          orderId: true,
+          ncmReturnOrderId: true,
+          ncmReturnPickupOrderId: true,
+          ncmReturnDropoffOrderId: true,
+          ncmChargeSource: true,
+          returnPickupCompletedAt: true,
+          completedAt: true,
+        },
+      })
+      : [],
+    exchangePayableIds.length && typeof client.orderExchangeRequest?.findMany === "function"
+      ? client.orderExchangeRequest.findMany({
+        where: { id: { in: exchangePayableIds }, deliveryRoute: "NCM" },
+        select: {
+          id: true,
+          orderId: true,
+          ncmReturnOrderId: true,
+          ncmReplacementOrderId: true,
+          ncmChargeSource: true,
+          returnPickupCompletedAt: true,
+          replacementDeliveredAt: true,
+          completedAt: true,
+        },
+      })
+      : [],
+  ]);
+  const returnPayableRequestsById = new Map(returnPayableRequests.map((record) => [record.id, record]));
+  const exchangePayableRequestsById = new Map(exchangePayableRequests.map((record) => [record.id, record]));
+  for (const payable of logisticsPayables) {
+    const isReturn = payable.referenceType === "RETURN_LOGISTICS_SETTLEMENT";
+    const request = isReturn
+      ? returnPayableRequestsById.get(payable.referenceId)
+      : exchangePayableRequestsById.get(payable.referenceId);
+    if (!request || request.ncmChargeSource !== "NCM_ORDER_DETAIL") continue;
+    const deliveredAt = isReturn
+      ? request.returnPickupCompletedAt || request.completedAt
+      : request.replacementDeliveredAt || request.returnPickupCompletedAt || request.completedAt;
+    if (!deliveredAt || deliveredAt < range.start || deliveredAt >= range.endExclusive) continue;
+    const outstanding = quantizeNprAmount(accountingDecimal(String(payable.remainingBalance)));
+    if (!outstanding.greaterThan(0)) continue;
+    const returnNcmOrderId = isReturn
+      ? request.ncmReturnPickupOrderId || request.ncmReturnDropoffOrderId || request.ncmReturnOrderId
+      : request.ncmReturnOrderId;
+    candidates.push({
+      id: `ncm-logistics-payable:${payable.id}`,
+      candidateType: isReturn ? "RETURN_LOGISTICS_PAYABLE" : "EXCHANGE_LOGISTICS_PAYABLE",
+      deliveryOrderId: null,
+      orderId: request.orderId,
+      returnRequestId: isReturn ? request.id : null,
+      exchangeRequestId: isReturn ? null : request.id,
+      returnNcmOrderId,
+      replacementNcmOrderId: isReturn ? null : request.ncmReplacementOrderId,
+      ncmOrderId: isReturn
+        ? returnNcmOrderId
+        : request.ncmReplacementOrderId || request.ncmReturnOrderId,
+      deliveredAt,
+      settlementState: payable.status,
+      codAmount: "0.00",
+      carrierFee: outstanding.toFixed(2),
+      logisticsCharge: quantizeNprAmount(accountingDecimal(String(payable.totalAmount))).toFixed(2),
+      calculatedNetDeposit: "0.00",
+      eligible: false,
+      ncmPaymentStatus: "SEPARATE_ACCOUNTS_PAYABLE",
     });
   }
   const returnRefundRecords = returnRefundDocuments.length && typeof client.customerReturn?.findMany === "function"
@@ -1755,11 +1856,24 @@ export const confirmNcmSettlementBatch = async ({
       if (selectionPeriod) {
         await getSelectedNcmSettlementRecords(regularIds, selectionPeriod, tx);
       }
+      const deliveryOrders = settlements.length
+        ? await tx.deliveryOrder.findMany({
+          where: { id: { in: settlements.map(({ deliveryOrderId }) => deliveryOrderId) } },
+          select: { id: true, orderId: true, ncmDeliveryCharge: true },
+        })
+        : [];
+      if (deliveryOrders.length !== settlements.length) {
+        throw fail("One or more NCM delivery orders are missing; reconcile them before remittance.", 409, "NCM_DELIVERY_LINK_MISSING");
+      }
+      const deliveryOrdersById = new Map(deliveryOrders.map((delivery) => [delivery.id, delivery]));
       let totalCod = accountingDecimal("0");
       let totalFee = accountingDecimal("0");
       for (const settlement of settlements) {
         const cod = quantizeNprAmount(getSettlementCod(settlement));
-        const fee = quantizeNprAmount(getSettlementFee(settlement));
+        const fee = quantizeNprAmount(getSettlementFee(
+          settlement,
+          deliveryOrdersById.get(settlement.deliveryOrderId)?.ncmDeliveryCharge,
+        ));
         if (cod.lessThanOrEqualTo(0) || fee.isNegative()) {
           throw fail("A selected NCM settlement has invalid COD or carrier-fee values.", 409, "INVALID_SETTLEMENT_AMOUNT");
         }
@@ -1800,13 +1914,6 @@ export const confirmNcmSettlementBatch = async ({
         sourceEntityId: "NCM",
         displayName: "Nepal Can Move (NCM)",
       }, { client: tx });
-      const deliveryOrders = await tx.deliveryOrder.findMany({
-        where: { id: { in: settlements.map(({ deliveryOrderId }) => deliveryOrderId) } },
-        select: { id: true, orderId: true },
-      });
-      if (deliveryOrders.length !== settlements.length) {
-        throw fail("One or more NCM delivery orders are missing; reconcile them before remittance.", 409, "NCM_DELIVERY_LINK_MISSING");
-      }
       const sourceIds = [
         ...deliveryOrders.map(({ orderId }) => orderId),
         ...exchangeRecords.map(({ exchange }) => `EXCHANGE-${exchange.id}`),

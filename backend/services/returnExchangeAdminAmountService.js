@@ -312,11 +312,16 @@ export const updateCustomerReturnApprovedRefund = async ({
       },
     }, { client: tx });
     const saved = await tx.customerReturn.findUnique({ where: { id: returnId } });
-    if (saved && ["PENDING_ADMIN_REVIEW", "APPROVED_BY_ADMIN", "NCM_RETURN_INITIATED"].includes(saved.lifecycleStatus)) {
+    if (saved && saved.refundPayer !== "NCM") {
       const payable = await tx.accountPayable.findFirst({
         where: { referenceType: "CUSTOMER_REFUND", referenceId: returnId, status: "UNPAID" },
+        select: { id: true, paidAmount: true, remainingBalance: true },
       });
-      if (payable) {
+      if (
+        payable &&
+        new Prisma.Decimal(String(payable.paidAmount || 0)).isZero() &&
+        new Prisma.Decimal(String(payable.remainingBalance || 0)).greaterThan(0)
+      ) {
         await tx.accountPayable.update({
           where: { id: payable.id },
           data: {

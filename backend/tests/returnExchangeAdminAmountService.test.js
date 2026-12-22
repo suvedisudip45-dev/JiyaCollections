@@ -129,6 +129,65 @@ test("NCM refund amount cannot be changed after successful pickup status", async
   assert.equal(updateAttempted, false);
 });
 
+test("Admin refund amount changes keep the open customer payable synchronized after NCM receipt", async (t) => {
+  const current = {
+    id: "return-admin-adjusted",
+    approvedAt: new Date(),
+    approvedRefundAmount: "3500.00",
+    totalRefundAmount: 3550,
+    refundStatus: "PENDING",
+    refundPayer: "ADMIN",
+    lifecycleStatus: "RECEIVED_AT_WAREHOUSE",
+    refundPolicySnapshot: {
+      returnedProductValue: "3550.00",
+      vatRatePercent: "13.00",
+    },
+  };
+  const payable = {
+    id: "payable-return-admin-adjusted",
+    status: "UNPAID",
+    paidAmount: "0.00",
+    remainingBalance: "3500.00",
+  };
+  let payableUpdate;
+  const originalTransaction = prisma.$transaction;
+  prisma.$transaction = async (callback) => callback({
+    customerReturn: {
+      findUnique: async () => current,
+      updateMany: async ({ data }) => {
+        Object.assign(current, data);
+        return { count: 1 };
+      },
+    },
+    accountPayable: {
+      findFirst: async () => payable,
+      update: async ({ data }) => {
+        payableUpdate = data;
+        Object.assign(payable, data);
+        return payable;
+      },
+    },
+    distributorCashEvent: { findFirst: async () => null },
+    journalEntry: { findFirst: async () => null },
+    customerReturnEvent: { create: async () => ({ id: "return-event" }) },
+    systemAuditOutbox: { create: async () => ({ id: "audit-event" }) },
+  });
+  t.after(() => {
+    prisma.$transaction = originalTransaction;
+  });
+
+  await updateCustomerReturnApprovedRefund({
+    returnId: current.id,
+    amount: "3100.00",
+    reason: "Reconciled actual customer refund",
+    adminId: "admin-1",
+    actorContext: { userId: "admin-1", role: "ADMIN" },
+  });
+
+  assert.equal(payableUpdate.totalAmount.toFixed(2), "3100.00");
+  assert.equal(payableUpdate.remainingBalance.toFixed(2), "3100.00");
+});
+
 test("exchange settlement adjustments preserve the approved signed bounds", () => {
   assert.equal(
     validateExchangeSettlementAmount({
