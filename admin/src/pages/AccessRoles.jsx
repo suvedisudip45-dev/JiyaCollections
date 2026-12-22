@@ -30,6 +30,7 @@ const AccessRoles = ({ token }) => {
   const [permissionPagination, setPermissionPagination] = useState(null);
   const [selectedPermissionIds, setSelectedPermissionIds] = useState([]);
   const [permissionLoading, setPermissionLoading] = useState(false);
+  const [permissionBulkLoading, setPermissionBulkLoading] = useState(false);
 
   const mayRead = can("access:roles_read");
   const actorRoleIds = useMemo(() => new Set((account?.roles || []).map((role) => role.id)), [account]);
@@ -174,6 +175,43 @@ const AccessRoles = ({ token }) => {
       : [...current, id]);
   };
 
+  const updatePermissionScope = async (group, select) => {
+    if (permissionBulkLoading) return;
+    setPermissionBulkLoading(true);
+    try {
+      const firstResponse = await axios.get(`${backendUrl}/api/admin/access/permissions`, {
+        params: { search: permissionSearch, page: 1, limit: 100 },
+        headers: { token },
+      });
+      if (!firstResponse.data.success) throw new Error(firstResponse.data.message || "Could not load permissions.");
+      const allPermissions = [...(firstResponse.data.permissions || [])];
+      const totalPages = firstResponse.data.pagination?.totalPages || 1;
+      for (let pageNumber = 2; pageNumber <= totalPages; pageNumber += 1) {
+        const response = await axios.get(`${backendUrl}/api/admin/access/permissions`, {
+          params: { search: permissionSearch, page: pageNumber, limit: 100 },
+          headers: { token },
+        });
+        if (!response.data.success) throw new Error(response.data.message || "Could not load permissions.");
+        allPermissions.push(...(response.data.permissions || []));
+      }
+
+      const scopedPermissions = allPermissions.filter((permission) => !group || permission.group === group);
+      if (select) {
+        const assignableIds = scopedPermissions
+          .filter((permission) => permission.adminAssignable)
+          .map((permission) => permission.id);
+        setSelectedPermissionIds((current) => [...new Set([...current, ...assignableIds])]);
+      } else {
+        const scopedIds = new Set(scopedPermissions.map((permission) => permission.id));
+        setSelectedPermissionIds((current) => current.filter((id) => !scopedIds.has(id)));
+      }
+    } catch (requestError) {
+      toast.error(requestError.response?.data?.message || requestError.message || "Could not update permission selection.");
+    } finally {
+      setPermissionBulkLoading(false);
+    }
+  };
+
   const groupedPermissions = permissionList.reduce((groups, permission) => {
     (groups[permission.group] ||= []).push(permission);
     return groups;
@@ -234,11 +272,11 @@ const AccessRoles = ({ token }) => {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4">
           <form onSubmit={savePermissions} className="flex max-h-[92vh] w-full max-w-3xl flex-col rounded-xl border border-slate-200 bg-white shadow-2xl">
             <header className="flex items-center justify-between border-b border-slate-200 px-5 py-4"><div><h2 className="font-bold text-slate-900">Role permissions</h2><p className="mt-0.5 text-xs text-slate-500">{dialog.role.name} · Admin portal</p></div><button type="button" aria-label="Close" onClick={() => setDialog(null)} className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100">×</button></header>
-            <div className="border-b border-slate-100 p-4"><label className="relative block"><Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input value={permissionQuery} onChange={(event) => setPermissionQuery(event.target.value)} placeholder="Search permission code or description" className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100" /></label><p className="mt-2 text-xs text-slate-500">{selectedPermissionIds.length} selected</p></div>
+            <div className="border-b border-slate-100 p-4"><label className="relative block"><Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input value={permissionQuery} onChange={(event) => setPermissionQuery(event.target.value)} placeholder="Search permission code or description" className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100" /></label><div className="mt-2 flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-slate-500">{selectedPermissionIds.length} selected</p><div className="flex items-center gap-3"><button type="button" disabled={permissionBulkLoading || permissionLoading} onClick={() => updatePermissionScope(null, true)} className="text-xs font-semibold text-emerald-700 hover:text-emerald-900 disabled:cursor-not-allowed disabled:opacity-50">{permissionBulkLoading ? "Updating..." : "Select all matching"}</button><button type="button" disabled={permissionBulkLoading || permissionLoading} onClick={() => updatePermissionScope(null, false)} className="text-xs font-semibold text-slate-500 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-50">Clear matching</button></div></div></div>
             <div className="min-h-0 flex-1 overflow-y-auto p-4">
               {permissionLoading && <p className="py-8 text-center text-sm text-slate-500">Loading permissions...</p>}
               {!permissionLoading && permissionList.length === 0 && <p className="py-8 text-center text-sm text-slate-500">No permissions match this search.</p>}
-              {!permissionLoading && Object.entries(groupedPermissions).map(([group, permissions]) => <fieldset key={group} className="mb-4"><legend className="mb-1 text-xs font-bold uppercase text-slate-500">{group}</legend><div className="divide-y divide-slate-100 rounded-lg border border-slate-200">{permissions.map((permission) => {
+              {!permissionLoading && Object.entries(groupedPermissions).map(([group, permissions]) => <fieldset key={group} className="mb-4"><legend className="mb-1 flex w-full items-center justify-between gap-2 text-xs font-bold uppercase text-slate-500"><span>{group}</span><span className="flex items-center gap-3 normal-case"><button type="button" disabled={permissionBulkLoading} onClick={() => updatePermissionScope(group, true)} className="font-semibold text-emerald-700 hover:text-emerald-900 disabled:cursor-not-allowed disabled:opacity-50">Select all</button><button type="button" disabled={permissionBulkLoading} onClick={() => updatePermissionScope(group, false)} className="font-semibold text-slate-500 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-50">Clear</button></span></legend><div className="divide-y divide-slate-100 rounded-lg border border-slate-200">{permissions.map((permission) => {
                 const selected = selectedPermissionIds.includes(permission.id);
                 return <label key={permission.id} className={`flex items-start gap-3 px-3 py-2.5 ${permission.adminAssignable || selected ? "cursor-pointer hover:bg-slate-50" : "cursor-not-allowed bg-slate-50 opacity-60"}`}><input type="checkbox" checked={selected} disabled={!permission.adminAssignable && !selected} onChange={() => togglePermission(permission.id)} className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600" /><span className="min-w-0"><span className="block font-mono text-xs font-semibold text-slate-800">{permission.code}</span><span className="mt-0.5 block text-xs text-slate-500">{permission.description || "No description"}</span></span><span className="ml-auto whitespace-nowrap text-[10px] text-slate-400">{permission.adminAssignable ? `${permission.adminRoleCount} roles` : selected ? "Remove legacy grant" : "Other portal"}</span></label>;
               })}</div></fieldset>)}
