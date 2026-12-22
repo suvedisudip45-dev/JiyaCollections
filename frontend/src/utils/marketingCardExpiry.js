@@ -12,7 +12,11 @@ export const getMarketingCardExpiry = (...values) => {
 export const formatMarketingCardExpiry = (date) => new Date(date).toLocaleString();
 
 export const formatMarketingCardTimeLeft = (date, now = Date.now()) => {
-  const remainingMinutes = Math.ceil((date.getTime() - now) / 60_000);
+  const expiry = date instanceof Date ? date : new Date(date);
+  const expiryTime = expiry.getTime();
+  if (!Number.isFinite(expiryTime)) return "Expiry unavailable";
+
+  const remainingMinutes = Math.ceil((expiryTime - now) / 60_000);
   if (remainingMinutes <= 0) return "Expired";
 
   const days = Math.floor(remainingMinutes / (24 * 60));
