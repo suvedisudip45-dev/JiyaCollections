@@ -85,6 +85,22 @@ test("Admin purchase invoice matching includes non-VAT invoices and normalizes i
     supplierVatNumber: null,
     invoiceNumber: "INV 001",
   }), false);
+  const panInvoice = {
+    supplierName: "Supplier Ltd",
+    supplierPanNumber: "987654321",
+    invoiceType: "PAN",
+    invoiceNumber: "PAN-001",
+  };
+  assert.equal(isDuplicateAdminPurchaseInvoice(panInvoice, { ...panInvoice }), true);
+  assert.equal(isDuplicateAdminPurchaseInvoice(panInvoice, {
+    ...panInvoice,
+    supplierPanNumber: "123456789",
+  }), false);
+  assert.equal(isDuplicateAdminPurchaseInvoice(panInvoice, {
+    ...panInvoice,
+    invoiceType: "VAT",
+    supplierVatNumber: "987654321",
+  }), false);
 });
 
 test("admin goods purchase without a VAT bill cannot claim line VAT", () => {
@@ -96,7 +112,49 @@ test("admin goods purchase without a VAT bill cannot claim line VAT", () => {
       invoiceEvidenceUrl: "",
       vatRate: null,
     })),
-    /VAT amounts cannot be entered/,
+    /VAT amounts can only be entered/,
+  );
+});
+
+test("admin goods PAN purchase records supplier PAN and never claims input VAT", () => {
+  const purchase = normalizeAdminGoodsPurchaseInput(basePurchase({
+    invoiceType: "PAN",
+    vatBill: false,
+    supplierVatNumber: "",
+    supplierPanNumber: "987654321",
+    invoiceNumber: "PAN-INV-001",
+    invoiceEvidenceUrl: "",
+    vatRate: null,
+    lines: [{ ...basePurchase().lines[0], grossAmount: "1000", vatAmount: "0" }],
+  }));
+
+  assert.equal(purchase.invoiceType, "PAN");
+  assert.equal(purchase.supplierVatNumber, null);
+  assert.equal(purchase.supplierPanNumber, "987654321");
+  assert.equal(purchase.vatAmount.toFixed(2), "0.00");
+  assert.equal(purchase.vatStatus, "NOT_CLAIMED");
+  assert.equal(purchase.totalAmount.toFixed(2), "1000.00");
+
+  assert.throws(
+    () => normalizeAdminGoodsPurchaseInput(basePurchase({
+      invoiceType: "PAN",
+      vatBill: false,
+      supplierVatNumber: "",
+      supplierPanNumber: "",
+      vatRate: null,
+      lines: [{ ...basePurchase().lines[0], vatAmount: "0" }],
+    })),
+    /9-digit PAN number/,
+  );
+  assert.throws(
+    () => normalizeAdminGoodsPurchaseInput(basePurchase({
+      invoiceType: "PAN",
+      vatBill: false,
+      supplierVatNumber: "",
+      supplierPanNumber: "987654321",
+      vatRate: null,
+    })),
+    /VAT amounts can only be entered for a VAT bill/,
   );
 });
 

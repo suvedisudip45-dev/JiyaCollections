@@ -2830,6 +2830,7 @@ model Manufacturer {
   settlementRequests           ManufacturerSettlementRequest[]
   stockLocations               InventoryLocation[]              @relation("ManufacturerStockLocations")
   stockTransfers               StockTransfer[]
+  distributorStockAccesses     DistributorManufacturerStockAccess[]
 
   @@index([city])
   @@index([isActive, isAvailable])
@@ -2843,6 +2844,7 @@ model Distributor {
   storeCode               String?      @unique @db.VarChar(64)
   initialStockLimit       Int          @default(0)
   maximumStockLimit       Int          @default(0)
+  allowAdminHubStockRequests Boolean @default(false)
   stockLimitUpdatedAt     DateTime?
   stockLimitUpdatedBy     String?
   settlementCycle         String       @default("WEEKLY") @db.VarChar(16) // WEEKLY | BIWEEKLY | MONTHLY
@@ -2877,6 +2879,7 @@ model Distributor {
   updatedAt               DateTime     @updatedAt
 
   stockLocations             InventoryLocation[]                    @relation("DistributorStockLocations")
+  manufacturerStockAccesses  DistributorManufacturerStockAccess[]
   serializedUnitSales        InventoryUnitSale[]
   destinationTransfers       StockTransfer[]                        @relation("TransferDestinationDistributor")
   peerSourceTransfers        StockTransfer[]                        @relation("TransferSourceDistributor")
@@ -2925,6 +2928,18 @@ model Distributor {
   damageClaims               ManufacturerDamageClaim[]
 
   @@index([status, isActive])
+}
+
+model DistributorManufacturerStockAccess {
+  distributorId      String
+  manufacturerId     String
+  grantedAt          DateTime     @default(now())
+  grantedByAccountId String?      @db.VarChar(191)
+  distributor        Distributor  @relation(fields: [distributorId], references: [id], onDelete: Cascade)
+  manufacturer       Manufacturer @relation(fields: [manufacturerId], references: [id], onDelete: Cascade)
+
+  @@id([distributorId, manufacturerId])
+  @@index([manufacturerId, distributorId])
 }
 
 model DistributorReconciliationFinding {
@@ -5153,9 +5168,11 @@ model AdminGoodsPurchase {
   idempotencyRequestHash String?                        @db.VarChar(64)
   supplierName           String                         @db.VarChar(191)
   supplierVatNumber      String?                        @db.VarChar(9)
+  supplierPanNumber      String?                        @db.VarChar(9)
   invoiceNumber          String?                        @db.VarChar(191)
   invoiceEvidenceUrl     String?                        @db.VarChar(5000)
   purchaseDate           DateTime                       @default(now())
+  invoiceType            String                         @default("NO_TAX_BILL") @db.VarChar(16)
   vatBill                Boolean                        @default(false)
   vatAmount              Decimal                        @default(0) @db.Decimal(20, 2)
   vatRate                Decimal?                       @db.Decimal(5, 2)
@@ -5183,6 +5200,7 @@ model AdminGoodsPurchase {
   @@index([purchaseDate])
   @@index([vatStatus, createdAt])
   @@index([supplierVatNumber, invoiceNumber])
+  @@index([supplierPanNumber, invoiceNumber])
 }
 
 model AdminGoodsInboundFreightBill {

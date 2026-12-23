@@ -106,16 +106,24 @@ export const normalizeAdminGoodsPurchaseInput = (input = {}) => {
       remainingLandedCost = remainingLandedCost.minus(allocated);
     });
   }
-  const vatBill = input.vatBill === true;
+  const invoiceType = String(input.invoiceType || (input.vatBill === true ? "VAT" : "NO_TAX_BILL"))
+    .trim()
+    .toUpperCase();
+  if (!["VAT", "PAN", "NO_TAX_BILL"].includes(invoiceType)) {
+    throw fail("Choose a valid supplier bill type.");
+  }
+  const vatBill = invoiceType === "VAT";
   let vatRate = null;
   let supplierVatNumber = String(input.supplierVatNumber || "").trim();
+  let supplierPanNumber = String(input.supplierPanNumber || "").trim();
   let invoiceNumber = String(input.invoiceNumber || "").trim().replace(/\s+/g, " ");
   let invoiceEvidenceUrl = String(input.invoiceEvidenceUrl || "").trim();
 
   if (!vatBill && !vatAmount.isZero()) {
-    throw fail("VAT amounts cannot be entered when the purchase is marked as having no VAT bill.");
+    throw fail("VAT amounts can only be entered for a VAT bill.");
   }
   if (vatBill) {
+    if (supplierPanNumber) throw fail("A VAT bill must use the supplier's VAT number, not a PAN number.");
     supplierVatNumber = supplierVatNumber.replace(/\s+/g, "");
     if (!/^\d{9}$/.test(supplierVatNumber)) {
       throw fail("A VAT bill requires the supplier's 9-digit VAT number.");
@@ -136,6 +144,22 @@ export const normalizeAdminGoodsPurchaseInput = (input = {}) => {
     if (expectedVat.minus(vatAmount).abs().greaterThan("0.02")) {
       throw fail("The VAT amount does not reconcile with the supplier invoice rate and taxable base.", "PURCHASE_VAT_AMOUNT_MISMATCH");
     }
+  } else if (invoiceType === "PAN") {
+    if (supplierVatNumber) throw fail("A PAN bill must use the supplier's PAN number, not a VAT number.");
+    supplierPanNumber = supplierPanNumber.replace(/\s+/g, "");
+    if (!/^\d{9}$/.test(supplierPanNumber)) {
+      throw fail("A PAN bill requires the supplier's 9-digit PAN number.");
+    }
+    if (!invoiceNumber || invoiceNumber.length > 191) {
+      throw fail("A PAN bill requires an invoice or bill reference of 191 characters or fewer.");
+    }
+    if (invoiceEvidenceUrl && (invoiceEvidenceUrl.length > 5000 || !isEvidenceUrl(invoiceEvidenceUrl))) {
+      throw fail("Bill evidence must be an HTTP or HTTPS URL.");
+    }
+  } else {
+    supplierVatNumber = "";
+    supplierPanNumber = "";
+    invoiceEvidenceUrl = "";
   }
 
   const paidAmount = decimalAmount(input.paidAmount ?? 0, "Paid amount");
@@ -152,9 +176,11 @@ export const normalizeAdminGoodsPurchaseInput = (input = {}) => {
   return {
     supplierName,
     supplierVatNumber: vatBill ? supplierVatNumber : null,
+    supplierPanNumber: invoiceType === "PAN" ? supplierPanNumber : null,
     invoiceNumber: invoiceNumber || null,
-    invoiceEvidenceUrl: vatBill ? invoiceEvidenceUrl : null,
+    invoiceEvidenceUrl: invoiceType === "NO_TAX_BILL" ? null : invoiceEvidenceUrl || null,
     purchaseDate,
+    invoiceType,
     vatBill,
     vatAmount,
     vatRate,

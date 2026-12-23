@@ -467,7 +467,7 @@ const DistributorDemandReceipt = () => {
                 )}
                 {!loading && !catalogError && catalog.length === 0 && (
                   <p className="mt-2 text-xs text-[#575757]">
-                    Active factories and Admin Hub appear here when they have unreserved stock for published product variants.
+                    No authorized source currently has available stock. Contact Admin to enable a manufacturer or Admin Hub for your distributor.
                   </p>
                 )}
               </div>
