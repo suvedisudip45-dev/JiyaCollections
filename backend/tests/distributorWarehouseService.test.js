@@ -37,7 +37,7 @@ test("short printed SKU suffix resolves to its unique active inventory SKU", asy
     productId: "product-1",
     size: "L",
     color: "Brown",
-    product: { id: "product-1", name: "Jacket", image: null, price: 100 },
+    product: { id: "product-1", name: "Jacket", image: null, price: 100, discount: 10 },
     balances: [{ quantityOnHand: 3, reservedQuantity: 1 }],
   };
   const tx = {
@@ -56,6 +56,8 @@ test("short printed SKU suffix resolves to its unique active inventory SKU", asy
   assert.equal(result.inventorySkuId, inventorySku.id);
   assert.equal(result.availableQuantity, 2);
   assert.equal(result.productName, "Jacket");
+  assert.equal(result.productDiscountPercentage, 10);
+  assert.equal(result.productDiscountedPrice, 90);
   assert.equal(result.size, "L");
   assert.equal(result.color, "Brown");
 });

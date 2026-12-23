@@ -98,6 +98,12 @@ const DirectOrders = () => {
     setCartItems(next);
   };
 
+  const getCartUnitPrice = (item, applyProductDiscount = item.applyProductDiscount) => (
+    applyProductDiscount
+      ? Number(item.productDiscountedPrice ?? item.price ?? 0)
+      : Number(item.price || 0)
+  );
+
   const fetchDirectOrders = useCallback(async () => {
     if (!token) return;
     setLoading(true);
@@ -135,6 +141,13 @@ const DirectOrders = () => {
     setBillMedium("");
     setPaperBillNumber("");
     if (nextType === "HUB_VISIT" && paymentMethod === "COD") setPaymentMethod("CASH");
+    if (nextType !== "HUB_VISIT") {
+      updateCartItems((current) => current.map((item) => ({
+        ...item,
+        applyProductDiscount: false,
+        lineTotal: Number(item.price || 0) * Number(item.quantity || 0),
+      })));
+    }
   };
 
   const handleBarcodeLookup = async (event) => {
@@ -196,7 +209,7 @@ const DirectOrders = () => {
           ...(inventoryUnitId
             ? { inventoryUnitIds: [...(next[existingIndex].inventoryUnitIds || []), inventoryUnitId] }
             : {}),
-          lineTotal: nextQuantity * Number(next[existingIndex].price || 0),
+          lineTotal: nextQuantity * getCartUnitPrice(next[existingIndex]),
           maxAvailable: available,
         };
         updateCartItems(next);
@@ -209,6 +222,9 @@ const DirectOrders = () => {
           size: sku.size,
           color: sku.color,
           price: Number(sku.price || 0),
+          productDiscountPercentage: Number(sku.productDiscountPercentage || 0),
+          productDiscountedPrice: Number(sku.productDiscountedPrice ?? sku.price ?? 0),
+          applyProductDiscount: false,
           quantity: 1,
           ...(inventoryUnitId ? { inventoryUnitIds: [inventoryUnitId] } : {}),
           lineTotal: Number(sku.price || 0),
@@ -257,7 +273,20 @@ const DirectOrders = () => {
       ...(adjustment < 0 && item.inventoryUnitIds?.length > quantity
         ? { inventoryUnitIds: item.inventoryUnitIds.slice(0, quantity) }
         : {}),
-      lineTotal: quantity * Number(item.price || 0),
+      lineTotal: quantity * getCartUnitPrice(item),
+    };
+    updateCartItems(next);
+  };
+
+  const handleToggleProductDiscount = (index, applyProductDiscount) => {
+    const current = cartItemsRef.current;
+    const item = current[index];
+    if (!item || orderType !== "HUB_VISIT") return;
+    const next = [...current];
+    next[index] = {
+      ...item,
+      applyProductDiscount,
+      lineTotal: Number(item.quantity) * getCartUnitPrice(item, applyProductDiscount),
     };
     updateCartItems(next);
   };
@@ -311,6 +340,7 @@ const DirectOrders = () => {
           size: c.size,
           color: c.color,
           quantity: c.quantity,
+          applyProductDiscount: orderType === "HUB_VISIT" && c.applyProductDiscount === true,
           price: c.price,
           ...(c.inventoryUnitIds?.length ? { inventoryUnitIds: c.inventoryUnitIds } : {}),
         })),
@@ -335,7 +365,6 @@ const DirectOrders = () => {
         setTenderReference("");
         setBillMedium("");
         setPaperBillNumber("");
-        setDiscountAmount("");
         setOrderNotes("");
         fetchDirectOrders();
       } else {
@@ -824,8 +853,21 @@ const DirectOrders = () => {
                           [{item.size} {item.color && item.color !== "Standard" ? `• ${item.color}` : ""}]
                         </span>
                         <span className="text-slate-400 text-[10px] ml-2 font-mono">
-                          {currency}{item.price} each
+                          {item.applyProductDiscount
+                            ? <><del>{currency}{item.price}</del> {currency}{getCartUnitPrice(item)} each</>
+                            : `${currency}${item.price} each`}
                         </span>
+                        {orderType === "HUB_VISIT" && Number(item.productDiscountPercentage) > 0 && (
+                          <label className="mt-1 flex items-center gap-1.5 text-[10px] font-semibold text-emerald-800">
+                            <input
+                              type="checkbox"
+                              checked={item.applyProductDiscount === true}
+                              onChange={(event) => handleToggleProductDiscount(idx, event.target.checked)}
+                            />
+                            Apply product offer ({Number(item.productDiscountPercentage)}% off · save {currency}
+                            {(Number(item.price) - Number(item.productDiscountedPrice)).toFixed(2)} per unit)
+                          </label>
+                        )}
                       </div>
                       <div className="ml-3 flex shrink-0 items-center gap-2">
                         <button
@@ -1010,7 +1052,11 @@ const DirectOrders = () => {
                   <span className="text-lg font-black text-emerald-900">
                     {currency}{totalAmount}
                   </span>
-                  <span className="text-[10px] text-emerald-800">Prices follow the admin catalog. Eligible customer loyalty discounts are applied automatically.</span>
+                  <span className="text-[10px] text-emerald-800">
+                    {orderType === "HUB_VISIT"
+                      ? "Choose whether to apply each product's Admin-configured discount; the accepted prices are saved with the sale."
+                      : "Phone orders use the Admin catalog price; product discounts are available for in-person hub sales."}
+                  </span>
                   <span className="mt-1 text-[10px] text-amber-800">
                     {orderType === "HUB_VISIT"
                       ? "Walk-in tender is recorded from the distributor’s report; separate proof of customer cash is not required. Online COD reconciliation remains separate."
@@ -1191,11 +1237,16 @@ const DirectOrders = () => {
 
               <div className="border-t border-b border-dashed border-slate-300 py-2 space-y-1">
                 {(activeReceiptOrder.items || []).map((item, i) => (
-                  <div key={i} className="flex justify-between text-[11px]">
-                    <span>
-                      {item.name} ({item.size}) × {item.quantity}
-                    </span>
-                    <span>{currency}{item.lineTotal || item.price * item.quantity}</span>
+                  <div key={i} className="space-y-0.5 text-[11px]">
+                    <div className="flex justify-between">
+                      <span>{item.name} ({item.size}) × {item.quantity}</span>
+                      <span>{currency}{item.lineTotal ?? item.price * item.quantity}</span>
+                    </div>
+                    {Number(item.discountPercentage) > 0 && (
+                      <p className="text-[9px] text-emerald-700">
+                        Product offer {Number(item.discountPercentage)}% · {currency}{item.originalUnitPrice} → {currency}{item.purchasedUnitPrice ?? item.price} per unit
+                      </p>
+                    )}
                   </div>
                 ))}
               </div>

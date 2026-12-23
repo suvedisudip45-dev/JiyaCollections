@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { resolveDistributorDirectSalePrice } from "./distributorDirectOrderPricingService.js";
 
 export const fail = (message, code = "INVALID_WAREHOUSE_REQUEST", statusCode = 400) =>
   Object.assign(new Error(message), { code, statusCode });
@@ -139,10 +140,14 @@ export const normalizeCycleCountReview = (body = {}) => {
 export const resolveDistributorBarcode = async ({ tx, distributorId, code }) => {
   const scanCode = clean(code);
   if (!scanCode) throw fail("Barcode or QR code is required.");
+  const directSalePricing = (product) => resolveDistributorDirectSalePrice({
+    price: product.price,
+    productDiscount: product.discount,
+  });
   const unitInclude = {
     inventorySku: {
       include: {
-        product: { select: { id: true, name: true, image: true, price: true } },
+        product: { select: { id: true, name: true, image: true, price: true, discount: true } },
       },
     },
     currentLocation: { select: { id: true, distributorId: true, kind: true, inventoryOwner: true, isActive: true } },
@@ -178,6 +183,7 @@ export const resolveDistributorBarcode = async ({ tx, distributorId, code }) => 
         0,
       );
     }
+    const pricing = directSalePricing(sku.product);
     return {
       inventoryUnitId: unit.id,
       unitCode: unit.unitCode,
@@ -187,13 +193,15 @@ export const resolveDistributorBarcode = async ({ tx, distributorId, code }) => 
       productName: sku.product.name,
       image: sku.product.image,
       price: sku.product.price,
+      productDiscountPercentage: Number(pricing.productDiscountPercentage),
+      productDiscountedPrice: Number(pricing.productDiscountedUnitPrice),
       size: sku.size,
       color: sku.color,
       availableQuantity,
     };
   }
   const skuInclude = {
-    product: { select: { id: true, name: true, image: true, price: true } },
+    product: { select: { id: true, name: true, image: true, price: true, discount: true } },
     balances: {
       where: {
         location: {
@@ -233,6 +241,7 @@ export const resolveDistributorBarcode = async ({ tx, distributorId, code }) => 
     (total, balance) => total + Math.max(0, Number(balance.quantityOnHand) - Number(balance.reservedQuantity)),
     0,
   );
+  const pricing = directSalePricing(sku.product);
   return {
     inventorySkuId: sku.id,
     skuCode: sku.skuCode,
@@ -240,6 +249,8 @@ export const resolveDistributorBarcode = async ({ tx, distributorId, code }) => 
     productName: sku.product.name,
     image: sku.product.image,
     price: sku.product.price,
+    productDiscountPercentage: Number(pricing.productDiscountPercentage),
+    productDiscountedPrice: Number(pricing.productDiscountedUnitPrice),
     size: sku.size,
     color: sku.color,
     availableQuantity: quantity,

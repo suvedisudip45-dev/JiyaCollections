@@ -184,7 +184,13 @@ in a Kathmandu-local daily shop summary. No separate evidence of the customer's
 cash receipt is required by this policy. This event is not included in online
 COD reconciliation, which remains limited to verified `CUSTOMER_COLLECTION`
 events and evidence-backed settlement requests. The Distributor Direct Hub
-Orders page shows per-order bill issue status, number, VAT amount, and return
+Orders page lets the distributor opt into the Admin-configured product discount
+for each eligible walk-in line; phone orders and arbitrary manual discounts are
+not eligible. The accepted per-item price and discount are saved on the sale,
+and the product-discounted merchandise total is used for the customer tender,
+sales/VAT accounting, and counter-sale commission; any separate order-level
+reward discount remains separately recorded. The page also shows per-order bill issue status,
+number, VAT amount, and return
 credit-note adjustments. Electronic bills remain pending until an IRD provider
 acknowledgement is recorded. Existing ledger-backed
 returns restock good units in sellable hub inventory, where they can serve

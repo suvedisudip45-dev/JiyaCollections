@@ -38,6 +38,7 @@ import {
   toLegacyFloatMirror,
   withOrderPricingSnapshot,
 } from "../services/checkoutPricingService.js";
+import { resolveDistributorDirectSalePrice } from "../services/distributorDirectOrderPricingService.js";
 import {
   getDistributorHubSaleDailySummary,
   getKathmanduDateKey,
@@ -216,8 +217,15 @@ const normalizeOrderLines = (items) => {
     const color = normalizeSkuOption(item?.color);
     const quantity = Number(item?.quantity);
     const inventoryUnitIds = item?.inventoryUnitIds === undefined ? [] : item.inventoryUnitIds;
+    const applyProductDiscount = item?.applyProductDiscount ?? false;
     if (!productId || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 2147483647) {
       throw Object.assign(new Error("Each order line needs a valid product and positive whole-number quantity."), { statusCode: 400 });
+    }
+    if (typeof applyProductDiscount !== "boolean") {
+      throw Object.assign(new Error("Product discount selection must be true or false."), {
+        statusCode: 400,
+        code: "INVALID_PRODUCT_DISCOUNT_SELECTION",
+      });
     }
     if (
       !Array.isArray(inventoryUnitIds) ||
@@ -237,6 +245,7 @@ const normalizeOrderLines = (items) => {
       color: color.label,
       colorKey: color.key,
       quantity,
+      applyProductDiscount,
       inventoryUnitIds: inventoryUnitIds.map((id) => id.trim()),
     };
   });
@@ -391,6 +400,13 @@ export const createDistributorDirectOrder = async (req, res) => {
       return res.status(400).json({ success: false, message: "Discount must be provided as a decimal string.", code: "INVALID_DECIMAL_INPUT" });
     }
     const lines = normalizeOrderLines(items);
+    if (!isWalkIn && lines.some((line) => line.applyProductDiscount)) {
+      return res.status(400).json({
+        success: false,
+        message: "Product discounts can only be selected for in-person hub sales.",
+        code: "PRODUCT_DISCOUNT_HUB_VISIT_ONLY",
+      });
+    }
     const productIds = [...new Set(lines.map((line) => line.productId))];
     phase = "load_products";
     const products = await prisma.product.findMany({
@@ -402,6 +418,7 @@ export const createDistributorDirectOrder = async (req, res) => {
         category: true,
         subCategory: true,
         price: true,
+        discount: true,
         costPrice: true,
         returnExchangeWindowDays: true,
       },
@@ -433,7 +450,7 @@ export const createDistributorDirectOrder = async (req, res) => {
     });
 
     let subtotal = decimalFromStoredFloat("0");
-    const frozenItems = resolvedLines.map(({ product, sku, quantity, inventoryUnitIds }) => {
+    const frozenItems = resolvedLines.map(({ product, sku, quantity, inventoryUnitIds, applyProductDiscount }) => {
       let images = [];
       if (Array.isArray(product.image)) images = product.image;
       else if (typeof product.image === "string") {
@@ -443,12 +460,18 @@ export const createDistributorDirectOrder = async (req, res) => {
           images = [product.image];
         }
       }
+      const pricing = resolveDistributorDirectSalePrice({
+        price: product.price,
+        productDiscount: product.discount,
+        applyProductDiscount,
+      });
       const line = calculatePricedLine({
-        unitPrice: decimalFromStoredFloat(product.price, "Product price").toString(),
+        unitPrice: pricing.effectiveUnitPrice,
         quantity: String(quantity),
       });
       subtotal = addDecimals(subtotal, line.lineTotal);
       const unitPrice = toLegacyFloatMirror(line.unitPrice, "Legacy direct-order unit price");
+      const catalogUnitPrice = toLegacyFloatMirror(pricing.catalogUnitPrice, "Legacy direct-order catalog unit price");
       return {
         _id: product.id,
         productId: product.id,
@@ -463,16 +486,21 @@ export const createDistributorDirectOrder = async (req, res) => {
         quantity,
         ...(inventoryUnitIds.length ? { inventoryUnitIds } : {}),
         price: unitPrice,
-        originalUnitPrice: unitPrice,
+        purchasedUnitPrice: unitPrice,
+        originalUnitPrice: catalogUnitPrice,
+        discountPercentage: Number(pricing.appliedDiscountPercentage),
+        globalProductDiscountPercentage: Number(pricing.productDiscountPercentage),
+        discountSource: pricing.discountSource,
         costPrice: toLegacyFloatMirror(decimalFromStoredFloat(product.costPrice, "Product cost price"), "Legacy cost-price snapshot"),
         lineTotal: toLegacyFloatMirror(line.lineTotal, "Legacy direct-order line total"),
         _pricingDecimal: {
           unitPrice: serializeAccountingDecimal(line.unitPrice),
-          catalogUnitPrice: serializeAccountingDecimal(line.unitPrice),
+          catalogUnitPrice: pricing.catalogUnitPrice,
           catalogPriceSource: "PRODUCT_FLOAT_COMPATIBILITY",
           quantity: serializeAccountingDecimal(line.quantity),
           lineTotal: serializeAccountingDecimal(line.lineTotal),
-          discountSource: "BASE",
+          discountPercentage: pricing.appliedDiscountPercentage,
+          discountSource: pricing.discountSource,
           discountSourceId: product.id,
         },
       };
@@ -482,7 +510,7 @@ export const createDistributorDirectOrder = async (req, res) => {
     if (requestedDiscount.greaterThan(0)) {
       return res.status(403).json({
         success: false,
-        message: "Manual distributor discounts are disabled. Product prices and promotions are controlled by Admin.",
+        message: "Manual distributor discounts are disabled. Only Admin-configured product discounts and eligible customer rewards may be selected.",
         code: "DISTRIBUTOR_DISCOUNT_NOT_ALLOWED",
       });
     }
@@ -531,6 +559,13 @@ export const createDistributorDirectOrder = async (req, res) => {
     hasNoOverDiscount(totalDiscount, subtotal, "Combined direct-order discount");
     const netBeforeRounding = subtractDecimals(subtotal, totalDiscount);
     const amount = quantizeCurrencyAmount(netBeforeRounding, "NPR");
+    if (!amount.greaterThan(0)) {
+      return res.status(400).json({
+        success: false,
+        message: "The direct-sale total must remain greater than zero after discounts.",
+        code: "DIRECT_ORDER_TOTAL_MUST_BE_POSITIVE",
+      });
+    }
     const acceptedAt = new Date();
     const pricingSnapshot = createOrderPricingSnapshotV3({
       lines: frozenItems.map((item) => ({
@@ -542,6 +577,7 @@ export const createDistributorDirectOrder = async (req, res) => {
         lineTotal: item._pricingDecimal.lineTotal,
         catalogUnitPrice: item._pricingDecimal.catalogUnitPrice,
         catalogPriceSource: item._pricingDecimal.catalogPriceSource,
+        discountPercentage: item._pricingDecimal.discountPercentage,
         discountSource: item._pricingDecimal.discountSource,
         discountSourceId: item._pricingDecimal.discountSourceId,
       })),
