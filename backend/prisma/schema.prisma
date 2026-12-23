@@ -2939,7 +2939,7 @@ model DistributorManufacturerStockAccess {
   manufacturer       Manufacturer @relation(fields: [manufacturerId], references: [id], onDelete: Cascade)
 
   @@id([distributorId, manufacturerId])
-  @@index([manufacturerId, distributorId])
+  @@index([manufacturerId, distributorId], map: "DistMfgStockAccess_mfg_dist_idx")
 }
 
 model DistributorReconciliationFinding {

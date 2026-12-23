@@ -7,7 +7,7 @@ CREATE TABLE `DistributorManufacturerStockAccess` (
     `grantedAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     `grantedByAccountId` VARCHAR(191) NULL,
     PRIMARY KEY (`distributorId`, `manufacturerId`),
-    INDEX `DistributorManufacturerStockAccess_manufacturerId_distributorId_idx` (`manufacturerId`, `distributorId`),
+    INDEX `DistMfgStockAccess_mfg_dist_idx` (`manufacturerId`, `distributorId`),
     CONSTRAINT `DistributorManufacturerStockAccess_distributorId_fkey`
         FOREIGN KEY (`distributorId`) REFERENCES `Distributor` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT `DistributorManufacturerStockAccess_manufacturerId_fkey`
