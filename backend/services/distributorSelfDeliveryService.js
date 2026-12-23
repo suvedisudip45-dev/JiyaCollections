@@ -40,6 +40,7 @@ import {
 import {
   getOrderGrossPayableAmount,
   getOrderOutstandingAmount,
+  getOrdersOutstandingAmounts,
   getOrderPrepaidAmount,
 } from "./orderPaymentBalanceService.js";
 
@@ -359,6 +360,12 @@ export const listAssignedDistributorOrders = async ({
     },
   });
   const orderMap = new Map(orders.map((o) => [o.id, o]));
+  const unpaidCodOrders = orders.filter((order) =>
+    String(order.paymentMethod || "COD").trim().toUpperCase() === "COD" && !order.payment
+  );
+  const codAmountByOrderId = await getOrdersOutstandingAmounts(client, unpaidCodOrders, {
+    includeVerifiedCustomerCollections: true,
+  });
   const hasPartialDelivery = pageAssignments.some((assignment) =>
     normalize(assignment.status) === "partially_delivered");
   const attemptRows = hasPartialDelivery && client.distributorDeliveryFulfillmentAttempt?.findMany
@@ -417,6 +424,9 @@ export const listAssignedDistributorOrders = async ({
             fulfillmentStatus: order.fulfillmentStatus,
             paymentMethod: order.paymentMethod,
             payment: order.payment,
+            codAmountDue: codAmountByOrderId.has(order.id)
+              ? codAmountByOrderId.get(order.id).toFixed(2)
+              : null,
             date: order.date ? String(order.date) : null,
             address: parseJSON(order.address, {}),
             items: orderItems,

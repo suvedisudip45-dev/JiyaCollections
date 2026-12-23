@@ -2,16 +2,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { consumeDistributorOrderInventory } from "../services/distributorOrderInventoryService.js";
 
-test("direct hub sale consumes unreserved stock and snapshots FIFO cost-layer data", async () => {
+test("distributor fulfillment preserves cost layers and bounds delivery-attempt inventory keys", async () => {
+  const locationId = "00000000-0000-4000-8000-000000000001";
+  const inventorySkuId = "00000000-0000-4000-8000-000000000002";
+  const costLayerId = "00000000-0000-4000-8000-000000000003";
   const balance = {
     id: "balance-1",
-    locationId: "location-1",
-    inventorySkuId: "sku-1",
+    locationId,
+    inventorySkuId,
     quantityOnHand: 5,
     reservedQuantity: 1,
   };
   const costLayer = {
-    id: "layer-1",
+    id: costLayerId,
     manufacturerId: "manufacturer-1",
     unitCogs: "125.50",
     unitVatAmount: "0",
@@ -21,9 +24,9 @@ test("direct hub sale consumes unreserved stock and snapshots FIFO cost-layer da
     createdAt: new Date("2026-10-01T00:00:00.000Z"),
   };
   const movements = [{
-    inventorySkuId: "sku-1",
+    inventorySkuId,
     sourceLocationId: null,
-    destinationLocationId: "location-1",
+    destinationLocationId: locationId,
     quantity: 5,
     productionCostLayerId: costLayer.id,
     productionCostLayer: costLayer,
@@ -31,8 +34,8 @@ test("direct hub sale consumes unreserved stock and snapshots FIFO cost-layer da
   const createdMovements = [];
   const units = new Map([["unit-1", {
     id: "unit-1",
-    inventorySkuId: "sku-1",
-    currentLocationId: "location-1",
+    inventorySkuId,
+    currentLocationId: locationId,
     status: "IN_STOCK",
   }]]);
   const unitSales = [];
@@ -41,7 +44,7 @@ test("direct hub sale consumes unreserved stock and snapshots FIFO cost-layer da
   const balances = new Map([[`${balance.locationId}:${balance.inventorySkuId}`, balance]]);
   const tx = {
     inventorySku: {
-      findUnique: async () => ({ id: "sku-1", productId: "product-1", isActive: true }),
+      findUnique: async () => ({ id: inventorySkuId, productId: "product-1", isActive: true }),
     },
     inventoryBalance: {
       findMany: async ({ where }) => {
@@ -125,9 +128,7 @@ test("direct hub sale consumes unreserved stock and snapshots FIFO cost-layer da
         return { count: data.length };
       },
     },
-    order: {
-      findUnique: async () => ({ distributorId: "distributor-1" }),
-    },
+    order: { findUnique: async () => ({ distributorId: "distributor-1" }) },
     orderAssignment: {
       findFirst: async () => null,
     },
@@ -146,7 +147,7 @@ test("direct hub sale consumes unreserved stock and snapshots FIFO cost-layer da
     directSale: true,
     items: [{
       productId: "product-1",
-      inventorySkuId: "sku-1",
+      inventorySkuId,
       size: "M",
       color: "Blue",
       quantity: 2,
@@ -158,7 +159,7 @@ test("direct hub sale consumes unreserved stock and snapshots FIFO cost-layer da
   assert.equal(balance.reservedQuantity, 1);
   assert.equal(createdMovements.length, 1);
   assert.equal(createdMovements[0].referenceType, "DIRECT_DISTRIBUTOR_ORDER");
-  assert.equal(createdMovements[0].productionCostLayerId, "layer-1");
+  assert.equal(createdMovements[0].productionCostLayerId, costLayerId);
   assert.deepEqual(createdMovements[0].serializedUnitIds, ["unit-1"]);
   assert.equal(units.get("unit-1").status, "SOLD");
   assert.equal(unitSales.length, 1);
@@ -166,7 +167,7 @@ test("direct hub sale consumes unreserved stock and snapshots FIFO cost-layer da
   assert.equal(unitMovements.length, 1);
   assert.deepEqual(result.accountingItems[0].productionCostAllocations, [{
     quantity: 2,
-    costLayerId: "layer-1",
+    costLayerId,
     manufacturerId: "manufacturer-1",
     manufacturerPayableRecognizedAtProduction: true,
     unitCogs: "125.50",
@@ -176,4 +177,27 @@ test("direct hub sale consumes unreserved stock and snapshots FIFO cost-layer da
     unitDeliveryCost: "12.00",
   }]);
   assert.equal(result.accountingItems[0].legacyCostQuantity, 0);
+
+  const assignmentId = "00000000-0000-4000-8000-000000000004";
+  const fulfillmentAttemptId = "00000000-0000-4000-8000-000000000005";
+  await consumeDistributorOrderInventory({
+    tx,
+    orderId: "delivered-order-1",
+    distributorId: "distributor-1",
+    assignmentId,
+    fulfillmentAttemptId,
+    actorId: "account-1",
+    items: [{
+      productId: "product-1",
+      size: "M",
+      color: "Blue",
+      quantity: 1,
+    }],
+  });
+
+  const fulfillmentKeyPrefix = `ORDER_FULFILLMENT:${assignmentId}:ATTEMPT:${fulfillmentAttemptId}:${inventorySkuId}:`;
+  assert.equal(balance.reservedQuantity, 0);
+  assert.equal(createdMovements.length, 2);
+  assert.ok(createdMovements[1].idempotencyKey.startsWith(fulfillmentKeyPrefix));
+  assert.ok(createdMovements[1].idempotencyKey.length <= 191);
 });

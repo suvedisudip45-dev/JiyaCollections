@@ -273,8 +273,8 @@ test("2. listAssignedDistributorOrders fetches orders for the distributor hub", 
   const mockOrder = {
     id: "order-1",
     userId: "user-1",
-    amount: 1500,
-    deliveryFee: 100,
+    amount: 3230,
+    deliveryFee: 50,
     loyaltyDiscount: 75,
     rewardApplied: { giftDescription: "Complimentary scarf" },
     status: "Order Placed",
@@ -289,6 +289,11 @@ test("2. listAssignedDistributorOrders fetches orders for the distributor hub", 
   stubMethod(t, prisma.orderAssignment, "findMany", async () => [mockAssignment]);
   stubMethod(t, prisma.deliveryOrder, "findMany", async () => []);
   stubMethod(t, prisma.order, "findMany", async () => [mockOrder]);
+  stubMethod(t, prisma.orderAdminPaymentReceipt, "groupBy", async () => [{
+    orderId: "order-1",
+    _sum: { amount: new Prisma.Decimal("300.00") },
+  }]);
+  stubMethod(t, prisma.distributorCashEvent, "groupBy", async () => []);
   stubMethod(t, prisma.distributorDeliveryChargeNegotiation, "findFirst", async () => ({
     deliveryCharge: 175,
     returnCharge: 50,
@@ -307,7 +312,8 @@ test("2. listAssignedDistributorOrders fetches orders for the distributor hub", 
   assert.equal(result.success, true);
   assert.equal(result.orders.length, 1);
   assert.equal(result.orders[0].orderId, "order-1");
-  assert.equal(result.orders[0].order.amount, 1500);
+  assert.equal(result.orders[0].order.amount, 3230);
+  assert.equal(result.orders[0].order.codAmountDue, "2980.00");
   assert.equal(result.orders[0].order.loyaltyDiscount, 75);
   assert.deepEqual(result.orders[0].order.rewardApplied, { giftDescription: "Complimentary scarf" });
   assert.equal(result.orders[0].expectedDeliveryCharge, 175);
@@ -326,7 +332,7 @@ test("self-delivery listing excludes NCM assignments and legacy NCM bookings", a
   stubMethod(t, prisma.distributorDeliveryChargeNegotiation, "findFirst", async () => null);
   stubMethod(t, prisma.order, "findMany", async ({ where }) => {
     loadedOrderIds = where.id.in;
-    return [{ id: "order-self", amount: 1000, address: "{}", items: "[]" }];
+    return [{ id: "order-self", amount: 1000, paymentMethod: "CARD", payment: true, address: "{}", items: "[]" }];
   });
 
   const result = await listAssignedDistributorOrders({ distributorId: "dist-1" });

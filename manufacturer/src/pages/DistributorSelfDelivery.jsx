@@ -1714,6 +1714,8 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
               {filteredOrders.map((orderRef) => {
                 const currentStatus = String(orderRef.status || "").toLowerCase().replaceAll(" ", "_");
                 const order = orderRef.order || {};
+                const isUnpaidCod = String(order.paymentMethod || "COD").trim().toUpperCase() === "COD" && !order.payment;
+                const displayAmount = isUnpaidCod ? order.codAmountDue : order.amount;
                 const address = order.address || {};
                 const items = Array.isArray(order.items) ? order.items : [];
                 const firstImage = items.find((item) => item?.image)?.image;
@@ -1762,7 +1764,9 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
                         {order.payment ? "Paid" : String(order.paymentMethod || "COD").toUpperCase() === "COD" ? "COD due" : `Unpaid · ${order.paymentMethod || "Unknown"}`}
                       </span>
                       <p className="mt-1 font-semibold text-[#171717]">
-                        {currency}{Number(order.amount || 0).toLocaleString()}
+                        {displayAmount != null && Number.isFinite(Number(displayAmount))
+                          ? `${currency}${Number(displayAmount).toLocaleString()}`
+                          : "COD amount unavailable"}
                       </p>
                     </td>
                     <td className="px-4 py-3">

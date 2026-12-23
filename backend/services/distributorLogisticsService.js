@@ -10,6 +10,7 @@ import {
 } from "./stockTransferService.js";
 import { buildRoadRouteSuggestion, ROUTE_PROVENANCE } from "./roadRoutingService.js";
 import { createPortalNotificationForProfile } from "./portalNotificationService.js";
+import { getOrdersOutstandingAmounts } from "./orderPaymentBalanceService.js";
 
 const fail = (message, code = "INVALID_LOGISTICS_REQUEST", statusCode = 400) =>
   Object.assign(new Error(message), { code, statusCode });
@@ -816,12 +817,26 @@ export const listRouteManifests = async ({ distributorId, driverId = null, statu
         orderReference: true,
         amount: true,
         deliveryFee: true,
+        locationPricingSnapshot: true,
         paymentMethod: true,
         payment: true,
       },
     })
     : [];
-  const ordersById = new Map(orders.map((order) => [order.id, order]));
+  const unpaidCodOrders = orders.filter((order) =>
+    String(order.paymentMethod || "COD").trim().toUpperCase() === "COD" && !order.payment
+  );
+  const codAmountByOrderId = await getOrdersOutstandingAmounts(client, unpaidCodOrders, {
+    includeVerifiedCustomerCollections: true,
+  });
+  const ordersById = new Map(orders.map((order) => {
+    const responseOrder = { ...order };
+    delete responseOrder.locationPricingSnapshot;
+    if (codAmountByOrderId.has(order.id)) {
+      responseOrder.codAmountDue = codAmountByOrderId.get(order.id).toFixed(2);
+    }
+    return [order.id, responseOrder];
+  }));
   return manifests.map((manifest) => ({
     ...manifest,
     stops: manifest.stops.map((stop) => ({ ...stop, order: ordersById.get(stop.orderId) || null })),
@@ -912,6 +927,7 @@ export const listDriverAssignedManifests = async ({ driverId, distributorId, cli
         items: true,
         amount: true,
         deliveryFee: true,
+        locationPricingSnapshot: true,
         paymentMethod: true,
         payment: true,
         address: true,
@@ -920,6 +936,15 @@ export const listDriverAssignedManifests = async ({ driverId, distributorId, cli
     })
     : [];
   const ordersById = new Map(orders.map((order) => [order.id, order]));
+  const unpaidCodOrders = orders.filter((order) =>
+    String(order.paymentMethod || "COD").trim().toUpperCase() === "COD" && !order.payment
+  );
+  const codAmountByOrderId = await getOrdersOutstandingAmounts(client, unpaidCodOrders, {
+    includeVerifiedCustomerCollections: true,
+  });
+  for (const order of unpaidCodOrders) {
+    order.codAmountDue = codAmountByOrderId.get(order.id).toFixed(2);
+  }
 
   return manifests.map((manifest) => ({
     id: manifest.id,
@@ -967,7 +992,7 @@ export const listDriverAssignedManifests = async ({ driverId, distributorId, cli
               size: item.size || "",
               quantity: Number(item.quantity || item.qty || 0),
             })),
-            codAmountDue: codDue ? Number(order.amount || 0) + Number(order.deliveryFee || 0) : 0,
+            codAmountDue: codDue ? order.codAmountDue : "0.00",
             codPaymentRequired: Boolean(codDue),
             paymentMethod: String(order.paymentMethod || "COD").toUpperCase(),
           } : null,
