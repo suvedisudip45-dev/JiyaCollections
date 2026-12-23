@@ -4,7 +4,9 @@ import { decryptNotificationText } from "../utils/secureNotificationPayload.js";
 import {
   formatCollectionAmount,
   issueDistributorDeliveryOtp,
+  issueDistributorExchangeDeliveryOtp,
   verifyDistributorDeliveryOtp,
+  verifyDistributorExchangeDeliveryOtp,
 } from "../services/distributorDeliveryOtpService.js";
 import { createOrderPricingSnapshot } from "../services/checkoutPricingService.js";
 
@@ -16,7 +18,7 @@ const notificationConfig = {
   retry: { maxAttempts: 5 },
 };
 
-const createHarness = ({ activeChallenge = null, order = null } = {}) => {
+const createHarness = ({ activeChallenge = null, order = null, exchangeRequest = null } = {}) => {
   const state = {
     challenge: activeChallenge,
     notification: null,
@@ -33,6 +35,9 @@ const createHarness = ({ activeChallenge = null, order = null } = {}) => {
         deliveryType: "SELF_DELIVERY",
         status: "on_the_way",
       }),
+    },
+    orderExchangeRequest: {
+      findFirst: async () => exchangeRequest,
     },
     deliveryOrder: { findUnique: async () => null },
     order: {
@@ -63,12 +68,14 @@ const createHarness = ({ activeChallenge = null, order = null } = {}) => {
           !state.challenge ||
           state.challenge.id !== where.id ||
           state.challenge.status !== where.status ||
-          state.challenge.activeOrderKey !== where.activeOrderKey ||
+          (where.activeOrderKey !== undefined && state.challenge.activeOrderKey !== where.activeOrderKey) ||
+          (where.activeExchangeKey !== undefined && state.challenge.activeExchangeKey !== where.activeExchangeKey) ||
           (where.attemptCount !== undefined && state.challenge.attemptCount !== where.attemptCount)
         ) return { count: 0 };
         if (data.attemptCount?.increment) state.challenge.attemptCount += data.attemptCount.increment;
         if (data.status) state.challenge.status = data.status;
         if ("activeOrderKey" in data) state.challenge.activeOrderKey = data.activeOrderKey;
+        if ("activeExchangeKey" in data) state.challenge.activeExchangeKey = data.activeExchangeKey;
         if (data.verifiedAt) state.challenge.verifiedAt = data.verifiedAt;
         return { count: 1 };
       },
@@ -352,4 +359,158 @@ test("failed delivery OTP attempts are committed and become locked at the limit"
     if (previousSecret === undefined) delete process.env.OTP_SERVER_SECRET;
     else process.env.OTP_SERVER_SECRET = previousSecret;
   }
+});
+
+test("exchange handoff OTP is encrypted, exchange-scoped, and consumed for delivery verification", async () => {
+  const exchangeRequest = {
+    id: "exchange-1",
+    orderId: "order-1",
+    distributorId: "distributor-1",
+    customerPhone: "9800000000",
+    status: "IN_PROGRESS",
+    replacementStatus: "DISPATCHED",
+    replacementStockConsumedAt: new Date("2026-01-01T00:00:00.000Z"),
+    replacementDeliveredAt: null,
+    completedAt: null,
+  };
+  const harness = createHarness({ exchangeRequest });
+  const env = { SELF_DELIVERY_OTP_ENABLED: "false", OTP_SERVER_SECRET: secret };
+  const now = new Date("2026-01-01T00:00:00.000Z");
+  const result = await issueDistributorExchangeDeliveryOtp({
+    exchangeRequestId: exchangeRequest.id,
+    distributorId: "distributor-1",
+    client: harness.client,
+    env,
+    notificationConfig,
+    otpConfig: { length: 6, expiryMinutes: 5 },
+    otpGenerator: () => "654321",
+    now,
+  });
+
+  assert.equal(result.codeLength, 6);
+  assert.equal(harness.state.challenge.exchangeRequestId, exchangeRequest.id);
+  assert.equal(harness.state.challenge.activeExchangeKey, "exchange-1:ACTIVE");
+  assert.equal(harness.state.notification.notificationType, "DISTRIBUTOR_DELIVERY_OTP");
+  const message = decryptNotificationText(harness.state.notification.payload.secureContent, secret);
+  assert.match(message, /654321/);
+  assert.doesNotMatch(JSON.stringify(harness.state.notification.payload), /654321/);
+
+  const verified = await verifyDistributorExchangeDeliveryOtp({
+    tx: harness.tx,
+    exchangeRequest,
+    distributorId: "distributor-1",
+    code: "654321",
+    env,
+    now: new Date("2026-01-01T00:01:00.000Z"),
+  });
+  assert.equal(verified.verified, true);
+  assert.equal(harness.state.challenge.status, "VERIFIED");
+  assert.equal(harness.state.challenge.activeExchangeKey, null);
+});
+
+test("exchange handoff OTP fails closed when secure SMS is unavailable and rejects another exchange's code", async () => {
+  const exchangeRequest = {
+    id: "exchange-1",
+    orderId: "order-1",
+    distributorId: "distributor-1",
+    customerPhone: "9800000000",
+    status: "IN_PROGRESS",
+    replacementStatus: "DISPATCHED",
+    replacementStockConsumedAt: new Date("2026-01-01T00:00:00.000Z"),
+    replacementDeliveredAt: null,
+    completedAt: null,
+  };
+  const harness = createHarness({
+    exchangeRequest,
+    activeChallenge: {
+      id: "exchange-challenge",
+      exchangeRequestId: exchangeRequest.id,
+      orderId: exchangeRequest.orderId,
+      distributorId: exchangeRequest.distributorId,
+      status: "PENDING",
+      activeExchangeKey: "exchange-1:ACTIVE",
+      codeHash: "0".repeat(64),
+      attemptCount: 0,
+      maxAttempts: 5,
+      expiresAt: new Date("2026-01-01T00:05:00.000Z"),
+    },
+  });
+  await assert.rejects(issueDistributorExchangeDeliveryOtp({
+    exchangeRequestId: exchangeRequest.id,
+    distributorId: "distributor-1",
+    client: harness.client,
+    env: { OTP_SERVER_SECRET: secret },
+    notificationConfig: { enabled: false, sms: { enabled: false } },
+    otpConfig: { length: 6, expiryMinutes: 5 },
+  }), { code: "EXCHANGE_OTP_UNAVAILABLE" });
+
+  const verification = await verifyDistributorExchangeDeliveryOtp({
+    tx: harness.tx,
+    exchangeRequest: { ...exchangeRequest, id: "exchange-other" },
+    distributorId: "distributor-1",
+    code: "654321",
+    env: { OTP_SERVER_SECRET: secret, SELF_DELIVERY_OTP_ENABLED: "false" },
+    now: new Date("2026-01-01T00:01:00.000Z"),
+  });
+  assert.equal(verification.error.code, "EXCHANGE_OTP_REQUIRED");
+});
+
+test("exchange handoff OTP expires and locks after the configured number of attempts", async () => {
+  const exchangeRequest = {
+    id: "exchange-1",
+    orderId: "order-1",
+    distributorId: "distributor-1",
+  };
+  const env = { OTP_SERVER_SECRET: secret, SELF_DELIVERY_OTP_ENABLED: "false" };
+  const now = new Date("2026-01-01T00:01:00.000Z");
+  const expiredHarness = createHarness({
+    activeChallenge: {
+      id: "expired-exchange-challenge",
+      exchangeRequestId: exchangeRequest.id,
+      orderId: exchangeRequest.orderId,
+      distributorId: exchangeRequest.distributorId,
+      status: "PENDING",
+      activeExchangeKey: "exchange-1:ACTIVE",
+      codeHash: "0".repeat(64),
+      attemptCount: 0,
+      maxAttempts: 5,
+      expiresAt: new Date("2026-01-01T00:00:00.000Z"),
+    },
+  });
+  const expired = await verifyDistributorExchangeDeliveryOtp({
+    tx: expiredHarness.tx,
+    exchangeRequest,
+    distributorId: "distributor-1",
+    code: "123456",
+    env,
+    now,
+  });
+  assert.equal(expired.error.code, "EXCHANGE_OTP_EXPIRED");
+  assert.equal(expiredHarness.state.challenge.status, "EXPIRED");
+
+  const lockedHarness = createHarness({
+    activeChallenge: {
+      id: "maxed-exchange-challenge",
+      exchangeRequestId: exchangeRequest.id,
+      orderId: exchangeRequest.orderId,
+      distributorId: exchangeRequest.distributorId,
+      status: "PENDING",
+      activeExchangeKey: "exchange-1:ACTIVE",
+      codeHash: "0".repeat(64),
+      attemptCount: 4,
+      maxAttempts: 5,
+      expiresAt: new Date("2026-01-01T00:05:00.000Z"),
+    },
+  });
+  const locked = await verifyDistributorExchangeDeliveryOtp({
+    tx: lockedHarness.tx,
+    exchangeRequest,
+    distributorId: "distributor-1",
+    code: "123456",
+    env,
+    now,
+  });
+  assert.equal(locked.error.code, "EXCHANGE_OTP_LOCKED");
+  assert.equal(lockedHarness.state.challenge.attemptCount, 5);
+  assert.equal(lockedHarness.state.challenge.activeExchangeKey, null);
 });

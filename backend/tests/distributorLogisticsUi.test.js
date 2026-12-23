@@ -333,11 +333,21 @@ test("COD order payment is confirmed only after the full customer collection is 
             deliveryFee: "0.00",
             locationPricingSnapshot: null,
           }),
+          findUnique: async () => ({
+            id: `order-${confirmedAmount}`,
+            checkoutGroupId: null,
+            status: "Delivered",
+            payment: orderPaid,
+            amount: "50.00",
+            paymentMethod: "COD",
+            locationPricingSnapshot: null,
+          }),
           updateMany: async ({ data }) => {
             orderPaid = data.payment;
             return { count: 1 };
           },
         },
+        purchaseRewardOutcome: { findMany: async () => [] },
         systemAuditOutbox: { create: async () => ({ id: "audit-1" }) },
       };
       const client = { $transaction: (operation) => operation(tx) };

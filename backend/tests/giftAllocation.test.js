@@ -804,6 +804,10 @@ test("checkout reserves a pending card or loyalty gift entitlement", async () =>
   assert.deepEqual(pendingWhere.OR[0], { sourceType: "LOYALTY" });
   assert.equal(pendingWhere.OR[1].sourceType, "CARD");
   assert.equal(pendingWhere.OR[1].marketingBenefitRedemption.is.status, "CLAIMED");
+  const eligibleCardWhere = pendingWhere.OR[1].marketingBenefitRedemption.is.card.is;
+  assert.deepEqual(eligibleCardWhere.campaign, { is: { isOwnStore: true } });
+  assert.ok(eligibleCardWhere.OR.some((condition) => condition.isPublic === true));
+  assert.ok(eligibleCardWhere.OR.some((condition) => condition.assignedOrganization?.not === ""));
   assert.deepEqual(pendingWhere.OR[1].marketingBenefitRedemption.is.OR[0], { rewardExpiresAt: null });
   assert.ok(pendingWhere.OR[1].marketingBenefitRedemption.is.OR[1].rewardExpiresAt.gte instanceof Date);
   assert.equal(calls.find(([type]) => type === "reserve")[1].data.checkoutGroupId, "checkout-1");
@@ -898,6 +902,45 @@ test("a suspended Own Store card gift cannot be marked delivered", async () => {
 
   assert.equal(result.updated, false);
   assert.match(result.reason, /suspended/);
+  assert.equal(stockUpdates, 0);
+});
+
+test("a previously assigned gift from an unassigned Own Store card cannot be delivered", async () => {
+  let stockUpdates = 0;
+  const client = {
+    order: {
+      findUnique: async () => ({
+        id: "order-1",
+        manufacturerId: "manufacturer-1",
+        distributorId: null,
+        assignedGiftId: "gift-1",
+        assignedGiftInventoryId: "gift-inventory-1",
+        assignedDistributorGiftInventoryId: null,
+        giftStatus: "RESERVED",
+      }),
+    },
+    giftRewardEntitlement: {
+      findUnique: async () => ({
+        sourceType: "CARD",
+        marketingBenefitRedemption: {
+          status: "CLAIMED",
+          customerId: "customer-1",
+          card: { campaign: { isOwnStore: true } },
+        },
+      }),
+    },
+    manufacturerGiftInventory: {
+      updateMany: async () => {
+        stockUpdates += 1;
+        return { count: 1 };
+      },
+    },
+  };
+
+  const result = await applyGiftDeliveryTransition(client, "order-1");
+
+  assert.equal(result.updated, false);
+  assert.match(result.reason, /no longer eligible/);
   assert.equal(stockUpdates, 0);
 });
 
@@ -1654,6 +1697,7 @@ test("claiming a card gift creates a pending exact-value entitlement for the cus
         physicalStatus: "AVAILABLE",
         hasBenefit: true,
         exchangeLockRequestId: null,
+        isPublic: true,
         campaign: { isOwnStore: true, cardExpiresAt: null },
         customerLinks: [{ id: "link-1", status: "ACTIVE", activatedAt: new Date() }],
         benefit: { id: "benefit-1", benefitType: "GIFT", value: 500, status: "ACTIVE", rewardValidityDays: 5 },
@@ -1691,6 +1735,7 @@ test("an already-claimed reward remains claimable after card and campaign expiry
         physicalStatus: "AVAILABLE",
         hasBenefit: true,
         exchangeLockRequestId: null,
+        isPublic: true,
         campaign: {
           isOwnStore: true,
           cardExpiresAt: new Date(Date.now() - 24 * 60 * 60 * 1000),
@@ -1727,6 +1772,7 @@ test("claiming an Own Store voucher makes it available for checkout without crea
         physicalStatus: "AVAILABLE",
         hasBenefit: true,
         exchangeLockRequestId: null,
+        isPublic: true,
         campaign: { isOwnStore: true, cardExpiresAt: null },
         customerLinks: [{ id: "link-1", status: "ACTIVE", activatedAt: new Date() }],
         benefit: { id: "benefit-voucher", benefitType: "VOUCHER", value: 500, status: "ACTIVE" },
@@ -1762,6 +1808,7 @@ test("card reward claims reject zero-value vouchers and discounts above 100 perc
           physicalStatus: "AVAILABLE",
           hasBenefit: true,
           exchangeLockRequestId: null,
+          isPublic: true,
           campaign: { isOwnStore: true, cardExpiresAt: null },
           customerLinks: [{ id: "link-1", status: "ACTIVE", activatedAt: new Date() }],
           benefit: { id: "benefit-invalid", ...benefit, status: "ACTIVE" },
@@ -1812,6 +1859,43 @@ test("an assigned but unscanned card cannot create a gift entitlement", async ()
   await assert.rejects(
     claimCustomerReward({ customerId: "customer-1", cardId: "card-1", client }),
     /scan and verify this card/i
+  );
+  assert.equal(redemptionCreated, false);
+  assert.equal(entitlementCreated, false);
+});
+
+test("an unassigned Own Store card cannot create a reward entitlement after a scan link exists", async () => {
+  let redemptionCreated = false;
+  let entitlementCreated = false;
+  const tx = {
+    marketingCard: {
+      findUnique: async () => ({
+        id: "unassigned-card",
+        physicalStatus: "GENERATED",
+        hasBenefit: true,
+        exchangeLockRequestId: null,
+        campaign: { isOwnStore: true, cardExpiresAt: null },
+        customerLinks: [{ id: "link-1", customerId: "customer-1", status: "LINKED" }],
+        benefit: { id: "benefit-1", benefitType: "GIFT", value: 200, status: "ACTIVE" },
+      }),
+    },
+    marketingBenefitRedemption: {
+      findUnique: async () => null,
+      create: async () => { redemptionCreated = true; },
+    },
+    giftRewardEntitlement: {
+      upsert: async () => { entitlementCreated = true; },
+    },
+    marketingCardEvent: { create: async () => ({}) },
+  };
+
+  await assert.rejects(
+    claimCustomerReward({
+      customerId: "customer-1",
+      cardId: "unassigned-card",
+      client: { $transaction: async (callback) => callback(tx) },
+    }),
+    (error) => error.code === "MARKETING_CARD_NOT_ELIGIBLE",
   );
   assert.equal(redemptionCreated, false);
   assert.equal(entitlementCreated, false);

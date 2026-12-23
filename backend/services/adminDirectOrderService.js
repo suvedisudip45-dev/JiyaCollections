@@ -1,6 +1,7 @@
 import { prisma } from "../config/db.js";
 import { directOrderReceiptRequiredError } from "../utils/directOrderReceiptPolicy.js";
 import { createCustomerOrderNotification } from "./portalNotificationService.js";
+import { preparePurchaseRewardOutcomesForCheckout } from "./purchaseRewardService.js";
 
 export const validateOrderStock = (items, dbProducts) => {
   const requestedByProduct = new Map();
@@ -160,6 +161,7 @@ export const createAdminDirectOrderWithStock = async ({
   orderData,
   items,
   source = "Social Media",
+  customerTierName = "",
 }) => {
   const receiptDeclarationError = directOrderReceiptRequiredError(orderData?.payment);
   if (receiptDeclarationError) throw receiptDeclarationError;
@@ -191,6 +193,11 @@ export const createAdminDirectOrderWithStock = async ({
       : orderData.items;
     const order = await tx.order.create({ data: { ...orderData, items: orderItems } });
     if (order.userId && !String(order.userId).startsWith("GUEST_")) {
+      await preparePurchaseRewardOutcomesForCheckout({
+        client: tx,
+        orders: [order],
+        customerTierName,
+      });
       await createCustomerOrderNotification(tx, {
         customerProfileId: order.userId,
         category: "ORDER_PLACED",

@@ -49,6 +49,22 @@ test("legacy announcement fields normalize to the multi-message list", async () 
   assert.deepEqual(content.announcements, ["Free delivery", "New season arrivals"]);
 });
 
+test("public storefront content returns the configured Privacy Policy without changing the terms version", async () => {
+  const privacyPolicy = {
+    title: "Customer Privacy",
+    content: "Custom privacy content.\n\nContact us for requests.",
+  };
+  const termsAndConditions = DEFAULT_STOREFRONT_CONTENT.termsAndConditions;
+  const content = await getStorefrontContent({
+    storefrontContentConfig: {
+      findUnique: async () => ({ privacyPolicy, termsAndConditions }),
+    },
+  });
+
+  assert.deepEqual(content.privacyPolicy, privacyPolicy);
+  assert.equal(content.termsVersion, getTermsAndConditionsVersion(termsAndConditions));
+});
+
 test("legacy announcement fields remain accepted when saving storefront content", async () => {
   const content = { ...DEFAULT_STOREFRONT_CONTENT };
   delete content.announcements;
@@ -64,6 +80,47 @@ test("legacy announcement fields remain accepted when saving storefront content"
   const saved = await updateStorefrontContent(content, client);
 
   assert.deepEqual(saved.announcements, ["Free delivery", "New season arrivals"]);
+});
+
+test("storefront content saves editable Privacy Policy text", async () => {
+  const privacyPolicy = {
+    title: "Updated Privacy Policy",
+    content: "Updated section\n\nUpdated policy text.",
+  };
+  const client = {
+    storefrontContentConfig: {
+      findUnique: async () => ({
+        storeName: "Haven",
+        privacyPolicy: DEFAULT_STOREFRONT_CONTENT.privacyPolicy,
+      }),
+      upsert: async ({ create }) => create,
+    },
+  };
+
+  const saved = await updateStorefrontContent({
+    ...DEFAULT_STOREFRONT_CONTENT,
+    privacyPolicy,
+  }, client);
+
+  assert.deepEqual(saved.privacyPolicy, privacyPolicy);
+});
+
+test("storefront content rejects blank or oversized Privacy Policy text", async () => {
+  const client = {
+    storefrontContentConfig: {
+      findUnique: async () => null,
+    },
+  };
+
+  for (const content of ["   ", "x".repeat(30001)]) {
+    await assert.rejects(
+      updateStorefrontContent({
+        ...DEFAULT_STOREFRONT_CONTENT,
+        privacyPolicy: { ...DEFAULT_STOREFRONT_CONTENT.privacyPolicy, content },
+      }, client),
+      { code: "INVALID_STOREFRONT_CONTENT", status: 400 },
+    );
+  }
 });
 
 test("storefront content update saves announcements and benefit cards", async () => {

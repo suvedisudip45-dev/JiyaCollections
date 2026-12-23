@@ -22,6 +22,7 @@ import {
   assertDistributorOrderScansComplete,
   includeScannedUnitIds,
 } from "./distributorOrderScanService.js";
+import { verifyDistributorExchangeDeliveryOtp } from "./distributorDeliveryOtpService.js";
 
 const parseArray = (value) => {
   if (Array.isArray(value)) return value;
@@ -110,6 +111,7 @@ export const processDistributorExchange = async ({
   action,
   inspectedItems,
   notes,
+  deliveryOtpCode,
   accrueServiceCharge = accrueDistributorServiceCharge,
   postExchangeAccounting = postOrderExchangeAccounting,
   postExchangeCod = postNcmExchangeCodReceivable,
@@ -117,6 +119,7 @@ export const processDistributorExchange = async ({
   postLogisticsAccounting = postReturnExchangeSettlementAccounting,
   fetchOrder = getOrder,
   extractCharge = extractNcmDeliveryCharge,
+  verifyDeliveryOtp = verifyDistributorExchangeDeliveryOtp,
 }) => {
   const normalizedAction = String(action || "").trim().toUpperCase();
   if (!requestId || !distributorId || !actorId || !["RECEIVE_AND_INSPECT", "DISPATCH", "DELIVER", "SYNC_PAYMENT_STATUS"].includes(normalizedAction)) {
@@ -498,6 +501,13 @@ export const processDistributorExchange = async ({
         );
       }
     }
+    const handoffVerification = await verifyDeliveryOtp({
+      tx,
+      exchangeRequest: request,
+      distributorId,
+      code: deliveryOtpCode,
+    });
+    if (handoffVerification.error) throw handoffVerification.error;
     const now = new Date();
     const updated = await tx.orderExchangeRequest.update({
       where: { id: request.id },
@@ -562,7 +572,10 @@ export const processDistributorExchange = async ({
       toStatus: updated.status,
       actorId,
       reason: "Replacement delivered to the customer by the distributor.",
-      metadata: { replacementItems: parseArray(request.replacementItems) },
+      metadata: {
+        replacementItems: parseArray(request.replacementItems),
+        customerHandoffOtpVerified: true,
+      },
     });
     return updated;
   }, { isolationLevel: "Serializable" });

@@ -5,6 +5,10 @@ import {
   assertLoyaltyRewardStillAvailable,
   calculateUserLoyalty,
 } from "./loyaltyController.js";
+import {
+  preparePurchaseRewardOutcomesForCheckout,
+  resolvePurchaseRewardOutcomesForOrder,
+} from "../services/purchaseRewardService.js";
 import { getPlatformFeatures } from "../services/platformFeatureService.js";
 import { postSalesOrderAccounting } from "../services/accountingPostingEngine.js";
 import { recordDeliveredOrderCashReceipt } from "../services/orderPaymentAccountingService.js";
@@ -33,7 +37,10 @@ import {
 import { resolveLocationProductPrices } from "../services/locationPricingService.js";
 import { getAddressProvince } from "../services/deliveryLocationService.js";
 import { campaignMatchesOrder } from "../services/marketingCardService.js";
-import { redeemClaimedMarketingReward } from "../services/marketingCardCustomerService.js";
+import {
+  isCardOrderEligible,
+  redeemClaimedMarketingReward,
+} from "../services/marketingCardCustomerService.js";
 import { calculateMarketingCardDiscount } from "../services/marketingCardReward.js";
 import {
   allocateOrderLineAdjustments,
@@ -902,6 +909,7 @@ const placeOrder = async (req, res) => {
             include: {
               customerLinks: { where: { customerId: userId, status: "ACTIVE" }, take: 1 },
               campaign: true,
+              orderLink: { include: { order: true } },
             },
           },
         },
@@ -916,6 +924,7 @@ const placeOrder = async (req, res) => {
       if (
         !redemption ||
         !campaign?.isOwnStore ||
+        !isCardOrderEligible(redemption.card, userId) ||
         redemption.card.physicalStatus === "CANCELLED" ||
         !redemption.card.customerLinks.length ||
         !["DISCOUNT", "VOUCHER"].includes(benefit.benefitType) ||
@@ -1247,6 +1256,13 @@ const placeOrder = async (req, res) => {
         });
         createdOrders.push(order);
       }
+      const loyaltyAtPurchase = await calculateUserLoyalty(userId, { client: tx });
+      await preparePurchaseRewardOutcomesForCheckout({
+        client: tx,
+        orders: createdOrders,
+        customerTierName: loyaltyAtPurchase?.currentLevel?.name || "",
+      });
+      await resolvePurchaseRewardOutcomesForOrder(tx, createdOrders[0].id);
       let preferredGiftEntitlementId;
       if (rewardApplied?.source === "LOYALTY" && Number(rewardApplied.giftAmount) > 0) {
         const entitlement = await createPendingGiftEntitlement({
@@ -2198,6 +2214,9 @@ const adminCreateOrder = async (req, res) => {
       })
     );
 
+    const adminOrderLoyaltyStatus = orderUserId && customerDecision.loyaltyEligible
+      ? await calculateUserLoyalty(orderUserId)
+      : null;
     const newOrder = await createAdminDirectOrderWithStock({
       orderData: {
         ...createOrderIdentity(),
@@ -2230,6 +2249,7 @@ const adminCreateOrder = async (req, res) => {
       },
       items: frozenItemsSnapshot,
       source: resolvedClient.source || "Social Media",
+      customerTierName: adminOrderLoyaltyStatus?.currentLevel?.name || "",
     });
 
     const allocation = await allocateOrderToDistributor(newOrder.id, "ADMIN", req);

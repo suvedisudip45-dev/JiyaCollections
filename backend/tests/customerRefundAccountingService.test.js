@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { postAdminCustomerRefundAccounting } from "../services/customerRefundAccountingService.js";
+import {
+  cancelUnpaidCustomerRefundPayable,
+  postAdminCustomerRefundAccounting,
+} from "../services/customerRefundAccountingService.js";
 
 test("Admin customer refund creates a customer payable and posts matching accounting", async () => {
   const calls = [];
@@ -124,4 +127,70 @@ test("zero-value return does not create a customer refund payable", async () => 
   assert.equal(payableLookupCount, 0);
   assert.equal(result.payable, null);
   assert.equal(result.journalEntry, null);
+});
+
+test("distributor-funded return atomically cancels only an unpaid Admin refund payable", async () => {
+  let updateArgs;
+  const client = {
+    accountPayable: {
+      findFirst: async () => ({
+        id: "payable-legacy",
+        status: "UNPAID",
+        paidAmount: "0.00",
+        creditAppliedAmount: "0.00",
+        notes: "Original refund",
+      }),
+      updateMany: async (args) => {
+        updateArgs = args;
+        return { count: 1 };
+      },
+    },
+  };
+
+  assert.equal(await cancelUnpaidCustomerRefundPayable({
+    client,
+    returnId: "return-legacy",
+    reason: "Refund payer approved as distributor.",
+  }), true);
+  assert.equal(updateArgs.where.id, "payable-legacy");
+  assert.equal(updateArgs.where.status, "UNPAID");
+  assert.equal(updateArgs.data.status, "CANCELLED");
+  assert.equal(updateArgs.data.remainingBalance.toString(), "0");
+  assert.match(updateArgs.data.notes, /Refund payer approved as distributor/);
+});
+
+test("distributor-funded return cannot silently cancel a settled Admin refund payable", async () => {
+  const client = {
+    accountPayable: {
+      findFirst: async () => ({
+        id: "payable-settled",
+        status: "PARTIALLY_PAID",
+        paidAmount: "25.00",
+        creditAppliedAmount: "0.00",
+      }),
+      updateMany: async () => assert.fail("A settled payable must not be cancelled."),
+    },
+  };
+  await assert.rejects(
+    cancelUnpaidCustomerRefundPayable({ client, returnId: "return-settled" }),
+    { code: "RETURN_REFUND_PAYABLE_ALREADY_SETTLED" },
+  );
+});
+
+test("a cancelled Admin payable with prior payment still requires reconciliation", async () => {
+  const client = {
+    accountPayable: {
+      findFirst: async () => ({
+        id: "payable-cancelled-after-payment",
+        status: "CANCELLED",
+        paidAmount: "20.00",
+        creditAppliedAmount: "0.00",
+      }),
+      updateMany: async () => assert.fail("A previously paid payable must not be changed."),
+    },
+  };
+  await assert.rejects(
+    cancelUnpaidCustomerRefundPayable({ client, returnId: "return-paid-cancelled" }),
+    { code: "RETURN_REFUND_PAYABLE_ALREADY_SETTLED" },
+  );
 });

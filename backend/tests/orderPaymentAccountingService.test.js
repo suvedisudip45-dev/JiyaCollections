@@ -57,6 +57,7 @@ const createHarness = ({
         },
       }),
     },
+    purchaseRewardOutcome: { findMany: async () => [] },
   });
   const client = {
     $transaction: async (callback) => {

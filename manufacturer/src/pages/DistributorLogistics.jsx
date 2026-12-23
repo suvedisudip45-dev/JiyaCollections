@@ -107,6 +107,10 @@ const DistributorLogistics = () => {
   const selectedStop = selectedManifest?.stops?.find((stop) => stop.id === selectedStopId) || null;
   const isUnpaidCod = String(selectedStop?.order?.paymentMethod || "").toUpperCase() === "COD" &&
     selectedStop?.order?.payment === false;
+  const codAmountDue = selectedStop?.order?.codAmountDue;
+  const codAmountLabel = codAmountDue != null && codAmountDue !== "" && Number.isFinite(Number(codAmountDue))
+    ? `${currency}${Number(codAmountDue).toLocaleString()}`
+    : "COD amount unavailable";
 
   useEffect(() => {
     if (!selectedManifest?.stops?.some((stop) => stop.id === selectedStopId)) {
@@ -487,8 +491,9 @@ const DistributorLogistics = () => {
                         {selectedStop.order && (
                           <p className="mt-1 text-xs font-semibold text-slate-700">
                             {isUnpaidCod ? "COD due" : `Payment: ${selectedStop.order.payment ? "paid" : "unpaid"}`}
-                            {" · "}{currency}{Number(selectedStop.order.amount || 0).toLocaleString()}
-                            {Number(selectedStop.order.deliveryFee || 0) > 0 && ` + delivery ${currency}${Number(selectedStop.order.deliveryFee).toLocaleString()}`}
+                            {" · "}{isUnpaidCod
+                              ? codAmountLabel
+                              : `${currency}${Number(selectedStop.order.amount || 0).toLocaleString()}${Number(selectedStop.order.deliveryFee || 0) > 0 ? ` + delivery ${currency}${Number(selectedStop.order.deliveryFee).toLocaleString()}` : ""}`}
                           </p>
                         )}
                       </div>
@@ -549,7 +554,9 @@ const DistributorLogistics = () => {
                           )}
                           {isUnpaidCod && form.outcome === "DELIVERED" && (
                             <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3">
-                              <p className="text-xs font-bold text-amber-950">Cash on delivery: collect {currency}{(Number(selectedStop.order.amount || 0) + Number(selectedStop.order.deliveryFee || 0)).toLocaleString()} before confirming handoff.</p>
+                              <p className="text-xs font-bold text-amber-950">{codAmountDue != null && Number.isFinite(Number(codAmountDue))
+                                ? `Cash on delivery: collect ${codAmountLabel} before confirming handoff.`
+                                : "COD due is unavailable. Refresh the manifest before confirming collection."}</p>
                               <button type="button" disabled={requestingOtp || selectedManifest.status !== "IN_TRANSIT"} onClick={requestOtp} className="rounded-lg border border-amber-400 bg-white px-3 py-2 text-xs font-bold text-amber-950 disabled:opacity-50">
                                 {requestingOtp ? "Requesting…" : "Request customer verification code"}
                               </button>

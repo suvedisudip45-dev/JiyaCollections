@@ -9,6 +9,7 @@ import {
   decimalFromStoredFloat,
   pricingSnapshotAmounts,
 } from "./checkoutPricingService.js";
+import { isCardOrderEligible } from "./marketingCardEligibility.js";
 
 const parseObject = (value, fallback = {}) => {
   if (value && typeof value === "object") return value;
@@ -96,6 +97,17 @@ const giftEntitlementSourceFilter = (sourceTypes, { requireUnexpiredCardReward =
   if (!sourceTypes.includes("CARD")) return {};
   const cardRedemption = {
     status: "CLAIMED",
+    card: {
+      is: {
+        campaign: { is: { isOwnStore: true } },
+        OR: [
+          { isPublic: true },
+          { assignedOrganization: { not: "" } },
+          { assignedPartnerId: { not: null } },
+          { assignedDistributorId: { not: null } },
+        ],
+      },
+    },
     ...(requireUnexpiredCardReward
       ? { OR: [{ rewardExpiresAt: null }, { rewardExpiresAt: { gte: now } }] }
       : {}),
@@ -1860,14 +1872,31 @@ export const applyGiftDeliveryTransition = async (client, orderId, expectedManuf
     where: { orderId },
     select: {
       sourceType: true,
-      marketingBenefitRedemption: { select: { status: true } },
+      marketingBenefitRedemption: {
+        select: {
+          status: true,
+          customerId: true,
+          card: {
+            include: {
+              campaign: true,
+              orderLink: { include: { order: true } },
+            },
+          },
+        },
+      },
     },
   });
   if (
     entitlement?.sourceType === "CARD" &&
-    entitlement.marketingBenefitRedemption?.status !== "CLAIMED"
+    (
+      entitlement.marketingBenefitRedemption?.status !== "CLAIMED" ||
+      !isCardOrderEligible(
+        entitlement.marketingBenefitRedemption.card,
+        entitlement.marketingBenefitRedemption.customerId
+      )
+    )
   ) {
-    return { order, updated: false, reason: "marketing card reward is suspended or no longer claimable" };
+    return { order, updated: false, reason: "marketing card reward is suspended or no longer eligible" };
   }
 
   const assignment = order.assignedDistributorGiftInventoryId

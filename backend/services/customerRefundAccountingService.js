@@ -5,6 +5,52 @@ import { postCustomerReturnAccounting } from "./accountingPostingEngine.js";
 
 const fail = (message, code) => Object.assign(new Error(message), { code, statusCode: 409 });
 
+export const cancelUnpaidCustomerRefundPayable = async ({
+  client,
+  returnId,
+  reason,
+} = {}) => {
+  if (!client?.accountPayable || !returnId) {
+    throw fail("A transaction and return ID are required to cancel a customer refund payable.", "RETURN_REFUND_CONTEXT_REQUIRED");
+  }
+  const payable = await client.accountPayable.findFirst({
+    where: { referenceType: "CUSTOMER_REFUND", referenceId: returnId },
+  });
+  if (!payable) return false;
+
+  const paidAmount = new Prisma.Decimal(String(payable.paidAmount || 0));
+  const creditAppliedAmount = new Prisma.Decimal(String(payable.creditAppliedAmount || 0));
+  if (payable.status === "CANCELLED" && paidAmount.isZero() && creditAppliedAmount.isZero()) return false;
+  if (
+    payable.status !== "UNPAID" ||
+    !paidAmount.isZero() ||
+    !creditAppliedAmount.isZero()
+  ) {
+    throw fail(
+      "The Admin customer-refund payable has already been settled or applied. Reconcile it before assigning this refund to the distributor.",
+      "RETURN_REFUND_PAYABLE_ALREADY_SETTLED",
+    );
+  }
+
+  const updated = await client.accountPayable.updateMany({
+    where: {
+      id: payable.id,
+      status: "UNPAID",
+      paidAmount: new Prisma.Decimal(0),
+      creditAppliedAmount: new Prisma.Decimal(0),
+    },
+    data: {
+      status: "CANCELLED",
+      remainingBalance: new Prisma.Decimal(0),
+      notes: [payable.notes, reason].filter(Boolean).join("\n"),
+    },
+  });
+  if (updated.count !== 1) {
+    throw fail("The Admin customer-refund payable changed concurrently. Refresh and reconcile it.", "RETURN_REFUND_PAYABLE_CONFLICT");
+  }
+  return true;
+};
+
 export const ensureNcmReturnRefundSubledgerDocuments = async ({
   client,
   returnRecord,

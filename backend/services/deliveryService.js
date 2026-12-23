@@ -31,6 +31,7 @@ import { pricingSnapshotAmounts } from "./checkoutPricingService.js";
 import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
 import { getOrderOutstandingAmount } from "./orderPaymentBalanceService.js";
 import { createCustomerOrderNotification } from "./portalNotificationService.js";
+import { resolvePurchaseRewardOutcomesForOrder } from "./purchaseRewardService.js";
 
 const VALID_READY_STATES = new Set(["package_details_complete", "ready_for_pickup"]);
 const MAX_NCM_WEBHOOK_ORDER_IDS = 100;
@@ -1430,6 +1431,7 @@ export const applyNcmStatus = async ({
           });
         }
         if (deliveryState === "DELIVERED" && isNewDeliveryConfirmation) {
+          await resolvePurchaseRewardOutcomesForOrder(tx, delivery.orderId);
           await applyGiftDeliveryTransition(tx, delivery.orderId);
           await accrueCollaborationSalesForOrder({ orderId: delivery.orderId, deliveredAt: new Date(), client: tx });
           if (delivery.distributorId) {

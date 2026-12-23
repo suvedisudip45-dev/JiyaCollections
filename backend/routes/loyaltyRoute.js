@@ -11,6 +11,7 @@ import {
 } from "../controllers/loyaltyController.js";
 import { authenticate, authorize, setDistributorContext } from "../middleware/unifiedAuth.js";
 import requirePlatformFeature from "../middleware/requirePlatformFeature.js";
+import { getMyPurchaseRewards } from "../controllers/purchaseRewardController.js";
 
 const loyaltyRouter = express.Router();
 
@@ -19,6 +20,7 @@ loyaltyRouter.get("/levels", getAllLevels);
 
 // ── Customer loyalty status ──────────────────────────────────────────────────
 loyaltyRouter.get("/my-status", authenticate, authorize("customer:loyalty_read"), requirePlatformFeature("loyaltyEnabled"), getUserLoyaltyStatus);
+loyaltyRouter.get("/my-purchase-rewards", authenticate, authorize("customer:order_read"), getMyPurchaseRewards);
 
 // ── Admin level configuration ────────────────────────────────────────────────
 loyaltyRouter.post("/level", authenticate, authorize("loyalty:level_manage"), createOrUpdateLevel);

@@ -4,6 +4,7 @@ import { syncProductStock } from "./stockSyncService.js";
 import { transitionOrderProductionAllocations } from "./manufacturerProductionService.js";
 import { releaseGiftRewardOnOrderCancellation } from "./giftService.js";
 import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
+import { reconcilePurchaseRewardsForOrderChange } from "./purchaseRewardService.js";
 import {
   createAdminPortalNotifications,
   createCustomerOrderNotification,
@@ -243,6 +244,7 @@ const cancelOrderBeforeHandoff = async ({
     if (changed.count !== 1) {
       throw cancelledError("The order changed while cancellation was being processed. Refresh and try again.", "CANCELLATION_CONFLICT", 409);
     }
+    await reconcilePurchaseRewardsForOrderChange(tx, order.id);
     await releaseGiftRewardOnOrderCancellation(tx, order.id);
 
     const itemLines = aggregateOrderItems(order.items);

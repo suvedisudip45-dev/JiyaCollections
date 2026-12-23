@@ -4,6 +4,7 @@ import axios from "axios";
 import { clearAuthTokens } from "./auth/tokenStorage";
 import { PermissionsProvider, usePermissions } from "./auth/PermissionsContext";
 import Navbar from "./components/Navbar";
+import CookieConsent from "./components/CookieConsent";
 import Sidebar from "./components/Sidebar";
 import Breadcrumbs from "./components/Breadcrumbs";
 import { Routes, Route, Navigate, useNavigate } from "react-router-dom";
@@ -192,6 +193,7 @@ const App = () => {
       <BrandingProvider>
         <div className="admin-shell min-h-screen bg-surface-base">
           <ToastContainer />
+          <CookieConsent />
           {
             isCheckingSession?(
         <div className = "min-h-[70vh] flex items-center justify-center text-sm text-slate-500" > Checking session...</div>

@@ -8,6 +8,7 @@ import StorefrontCollections from "./pages/StorefrontCollections";
 import ComboBundle from "./pages/ComboBundle";
 import ComboBundleDirectory from "./components/ComboBundleDirectory";
 import About from "./pages/About";
+import LegalPolicyPage from "./pages/LegalPolicyPage";
 import Contact from "./pages/Contact";
 import Product from "./pages/Product";
 import Cart from "./pages/Cart";
@@ -18,6 +19,7 @@ import Profile from "./pages/Profile";
 import Navbar from "./components/Navbar";
 import Breadcrumbs from "./components/Breadcrumbs";
 import Footer from "./components/Footer";
+import CookieConsent from "./components/CookieConsent";
 import SearchBar from "./components/SearchBar";
 import CustomerContactRequired from "./components/CustomerContactRequired";
 import { ToastContainer, toast } from "react-toastify";
@@ -90,6 +92,8 @@ const App = () => {
         <Route path="/combo-bundles" element={<ComboBundleDirectory />} />
         <Route path="/combo-bundles/:slug" element={<ComboBundle />} />
         <Route path="/about" element={<About />} />
+        <Route path="/terms-and-conditions" element={<LegalPolicyPage />} />
+        <Route path="/privacy-policy" element={<LegalPolicyPage />} />
         <Route path="/contact" element={<Contact />} />
         <Route path="/product/:productId" element={<Product />} />
         <Route path="/cart" element={<Cart />} />
@@ -104,6 +108,7 @@ const App = () => {
         </Routes>
       </main>
       <Footer />
+      <CookieConsent />
     </div>
   );
 };

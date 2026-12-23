@@ -11,6 +11,7 @@ import {
 import { requiresMfa } from "../security/mfaPolicy.js";
 import {
   listDriverAssignedManifests as loadDriverManifests,
+  listRouteManifests as loadDistributorRouteManifests,
   completeRouteStop,
   syncOfflineDeliveryDraft,
 } from "../services/distributorLogisticsService.js";
@@ -399,10 +400,15 @@ test("driver manifests are scoped to active assignment, distributor, and self-de
           deliveryFee: 50,
           paymentMethod: "COD",
           payment: false,
+          locationPricingSnapshot: null,
           address: { city: "Kathmandu" },
         }];
       },
     },
+    orderAdminPaymentReceipt: {
+      groupBy: async () => [{ orderId: "order-1", _sum: { amount: "300.00" } }],
+    },
+    distributorCashEvent: { groupBy: async () => [] },
   };
   const manifests = await loadDriverManifests({
     driverId: "driver-1",
@@ -416,8 +422,43 @@ test("driver manifests are scoped to active assignment, distributor, and self-de
   assert.deepEqual(orderQuery.where.id.in, ["order-1"]);
   assert.equal(manifests[0].stops.length, 1);
   assert.equal(manifests[0].stops[0].order.orderId, "order-1");
-  assert.equal(manifests[0].stops[0].order.codAmountDue, 1050);
+  assert.equal(manifests[0].stops[0].order.codAmountDue, "750.00");
   assert.equal(Object.hasOwn(manifests[0].stops[0].order.items[0], "price"), false);
+});
+
+test("distributor route-stop COD amount reflects Admin-recorded partial payments", async () => {
+  const manifest = {
+    id: "manifest-1",
+    stops: [{
+      id: "stop-1",
+      orderId: "order-1",
+      stopSequence: 1,
+      proof: null,
+    }],
+  };
+  const client = {
+    deliveryRouteManifest: { findMany: async () => [manifest] },
+    orderAssignment: { findMany: async () => [{ orderId: "order-1" }] },
+    order: {
+      findMany: async () => [{
+        id: "order-1",
+        amount: 3230,
+        deliveryFee: 50,
+        locationPricingSnapshot: null,
+        paymentMethod: "COD",
+        payment: false,
+      }],
+    },
+    orderAdminPaymentReceipt: {
+      groupBy: async () => [{ orderId: "order-1", _sum: { amount: "300.00" } }],
+    },
+    distributorCashEvent: { groupBy: async () => [] },
+  };
+
+  const [result] = await loadDistributorRouteManifests({ distributorId: "dist-1", client });
+
+  assert.equal(result.stops[0].order.codAmountDue, "2980.00");
+  assert.equal(Object.hasOwn(result.stops[0].order, "locationPricingSnapshot"), false);
 });
 
 test("navigation preserves saved address data and encodes it for maps", () => {

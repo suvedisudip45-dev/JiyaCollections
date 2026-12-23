@@ -116,6 +116,23 @@ export const DEFAULT_STOREFRONT_CONTENT = Object.freeze({
       },
     ],
   },
+  privacyPolicy: {
+    title: "Privacy Policy",
+    content: [
+      "Information we collect",
+      "When you create an account or place an order, we collect the details you provide, such as your name, email address, phone number, delivery address, and order information. If you choose Google sign-in and grant the requested permissions, we receive your Google account name and email address and any additional profile details you authorize, such as your phone number or gender.",
+      "How we use information",
+      "We use this information to create and secure your account, process payments and orders, arrange delivery, provide customer support, prevent fraud, and meet legal obligations. Google profile information is used only for sign-in and the account details you choose to provide; it is not sold or used for advertising.",
+      "When information is shared",
+      "We share only information needed to operate the service with Google for authentication, payment providers to process transactions, delivery providers to fulfill orders, and service providers that host and secure our systems. We may also disclose information when required by law or to protect customers and the service.",
+      "Retention and security",
+      "We keep account and transaction information for as long as needed to provide the service and comply with legal, accounting, and security obligations. We use reasonable safeguards to protect personal information, but no internet transmission or storage system can be guaranteed to be completely secure.",
+      "Cookies and browser storage",
+      "We use necessary browser storage for sign-in, security, cart, and core portal functions, and to remember your consent choice. Each portal stores its choice on your device for up to 180 days; choices do not automatically transfer between portals. Optional analytics and marketing technologies remain disabled unless you enable them in Cookie settings. You can change your choice at any time using the Cookie settings control.",
+      "Your choices",
+      "You may ask us to correct or delete personal information associated with your account, subject to records we must retain by law. You may decline optional Google profile permissions and provide those details directly where needed. Contact us using the email or phone number shown on this website to make a privacy request.",
+    ].join("\n\n"),
+  },
   benefits: [
     {
       image: "",
@@ -219,6 +236,9 @@ const normalizeContent = (config) => {
     termsAndConditions: config?.termsAndConditions && typeof config.termsAndConditions === "object"
       ? { ...DEFAULT_STOREFRONT_CONTENT.termsAndConditions, ...config.termsAndConditions }
       : DEFAULT_STOREFRONT_CONTENT.termsAndConditions,
+    privacyPolicy: config?.privacyPolicy && typeof config.privacyPolicy === "object"
+      ? { ...DEFAULT_STOREFRONT_CONTENT.privacyPolicy, ...config.privacyPolicy }
+      : DEFAULT_STOREFRONT_CONTENT.privacyPolicy,
     benefits: Array.isArray(config?.benefits) && config.benefits.length === 3
       ? config.benefits
       : DEFAULT_STOREFRONT_CONTENT.benefits,
@@ -275,6 +295,7 @@ export const getStorefrontContent = async (client = prisma) => {
       benefits: true,
       aboutPage: true,
       termsAndConditions: true,
+      privacyPolicy: true,
     },
   });
   const content = normalizeContent(config);
@@ -283,6 +304,7 @@ export const getStorefrontContent = async (client = prisma) => {
     [DEFAULT_STOREFRONT_CONTENT.storeName, ...LEGACY_STOREFRONT_NAMES],
     content.storeName,
   );
+  content.privacyPolicy = normalizePrivacyPolicy(content.privacyPolicy);
   return {
     ...content,
     termsVersion: getTermsAndConditionsVersion(content.termsAndConditions),
@@ -388,7 +410,7 @@ export const updateStorefrontContent = async (content, client = prisma) => {
     .filter(Boolean);
   const existing = await client.storefrontContentConfig.findUnique({
     where: { id: "default" },
-    select: { storeName: true },
+    select: { storeName: true, privacyPolicy: true },
   });
   const storeName = requireText(
     content.storeName ?? existing?.storeName ?? DEFAULT_STOREFRONT_CONTENT.storeName,
@@ -403,6 +425,9 @@ export const updateStorefrontContent = async (content, client = prisma) => {
     [previousStoreName, DEFAULT_STOREFRONT_CONTENT.storeName, ...LEGACY_STOREFRONT_NAMES],
     storeName,
   );
+  const privacyPolicy = normalizePrivacyPolicy(
+    content.privacyPolicy ?? existing?.privacyPolicy ?? DEFAULT_STOREFRONT_CONTENT.privacyPolicy
+  );
   const data = {
     storeName,
     announcementPrimary: announcements[0] ?? "",
@@ -416,6 +441,7 @@ export const updateStorefrontContent = async (content, client = prisma) => {
     contactEmail: requireText(content.contactEmail, "Contact email", 254),
     aboutPage: normalizeAboutPage(content.aboutPage),
     termsAndConditions: normalizeTermsAndConditions(termsAndConditions),
+    privacyPolicy,
     benefits: content.benefits.map((benefit, index) => {
       if (!benefit || typeof benefit !== "object") {
         const error = new Error(`Benefit card ${index + 1} is invalid.`);
@@ -475,6 +501,7 @@ export const updateStorefrontContent = async (content, client = prisma) => {
       benefits: true,
       aboutPage: true,
       termsAndConditions: true,
+      privacyPolicy: true,
     },
   });
   return normalizeContent(saved);
@@ -561,6 +588,19 @@ const normalizeTermsAndConditions = (terms) => {
         description: requireText(condition.description, `Terms & Conditions item ${index + 1} description`, 10000, false, true),
       };
     }),
+  };
+};
+
+const normalizePrivacyPolicy = (policy) => {
+  if (!policy || typeof policy !== "object") {
+    const error = new Error("Privacy Policy content is required.");
+    error.status = 400;
+    error.code = "INVALID_STOREFRONT_CONTENT";
+    throw error;
+  }
+  return {
+    title: requireText(policy.title, "Privacy Policy title", 120, false),
+    content: requireText(policy.content, "Privacy Policy content", 30000, false, true),
   };
 };
 

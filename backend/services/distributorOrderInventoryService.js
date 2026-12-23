@@ -1,8 +1,21 @@
+import { createHash } from "node:crypto";
 import { applyInventoryMovement } from "./inventoryLedgerService.js";
 import { syncProductStock } from "./stockSyncService.js";
 
+const MAX_INVENTORY_IDEMPOTENCY_KEY_LENGTH = 191;
 const normalizeSkuKey = (value) => String(value || "Standard").trim().replace(/\s+/g, " ").toLowerCase();
 const skuKeyFor = (productId, sizeKey, colorKey) => JSON.stringify([productId, sizeKey, colorKey]);
+
+const normalizeMovementIdempotencyKey = (key, fulfillmentKeyPrefix) => {
+  if (key.length <= MAX_INVENTORY_IDEMPOTENCY_KEY_LENGTH) return key;
+
+  const digestLength = MAX_INVENTORY_IDEMPOTENCY_KEY_LENGTH - fulfillmentKeyPrefix.length;
+  if (digestLength < 32) {
+    throw new Error("Fulfillment movement idempotency prefix exceeds the supported length.");
+  }
+
+  return `${fulfillmentKeyPrefix}${createHash("sha256").update(key).digest("hex").slice(0, digestLength)}`;
+};
 
 const applyDistributorCostAllocationsToItems = (items, allocationsBySku) => {
   const pending = new Map([...allocationsBySku.entries()].map(([key, allocations]) => [
@@ -289,6 +302,9 @@ export const consumeDistributorOrderInventory = async ({
       for (const movement of fulfillmentMovements) {
         const unitIdsForMovement = (selectedUnitIdsByLocation.get(balance.locationId) || [])
           .splice(0, movement.quantity);
+        const movementIdempotencyKey = movement.productionCostLayerId
+          ? `${idempotencyKey}:${movement.productionCostLayerId}`
+          : `${idempotencyKey}:uncosted`;
         await applyInventoryMovement(tx, {
             inventorySkuId: sku.id,
             sourceLocationId: balance.locationId,
@@ -300,9 +316,7 @@ export const consumeDistributorOrderInventory = async ({
             referenceId: orderId,
             productionCostLayerId: movement.productionCostLayerId,
             inventoryUnitIds: unitIdsForMovement,
-            idempotencyKey: movement.productionCostLayerId
-              ? `${idempotencyKey}:${movement.productionCostLayerId}`
-              : `${idempotencyKey}:uncosted`,
+            idempotencyKey: normalizeMovementIdempotencyKey(movementIdempotencyKey, fulfillmentKeyPrefix),
             actorId,
             actorRole,
             reason: directSale

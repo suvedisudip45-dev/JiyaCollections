@@ -20,6 +20,7 @@ import {
 } from "../services/orderExchangeService.js";
 import { updateCustomerExchangeSettlementAmount } from "../services/returnExchangeAdminAmountService.js";
 import { processDistributorExchange } from "../services/distributorExchangeService.js";
+import { issueDistributorExchangeDeliveryOtp } from "../services/distributorDeliveryOtpService.js";
 import {
   reviewDistributorExchangePaymentEvidence,
   submitDistributorExchangePaymentEvidence,
@@ -76,8 +77,23 @@ export const distributorProcessExchangeRequest = async (req, res) => {
       action: req.body.action,
       inspectedItems: req.body.items,
       notes: req.body.notes,
+      deliveryOtpCode: req.body.deliveryOtpCode,
     });
     return res.json({ success: true, request });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+export const distributorRequestExchangeDeliveryOtp = async (req, res) => {
+  try {
+    const result = await issueDistributorExchangeDeliveryOtp({
+      exchangeRequestId: req.params.id,
+      distributorId: req.distributorId,
+      actorId: req.auth?.accountId || req.auth?.userId,
+      requestIp: req.ip,
+    });
+    return res.json(result);
   } catch (error) {
     return sendError(res, error);
   }

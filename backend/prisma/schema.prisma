@@ -453,6 +453,7 @@ model User {
   marketingCardLinks          MarketingCardCustomer[]      @relation("MarketingCardCustomerUser")
   marketingBenefitRedemptions MarketingBenefitRedemption[]
   giftRewardEntitlements      GiftRewardEntitlement[]
+  purchaseRewardOutcomes     PurchaseRewardOutcome[]
   orderExchangeRequests       OrderExchangeRequest[]
   distributorReviews          DistributorReview[]
   termsAcceptances            CustomerTermsAcceptance[]
@@ -790,6 +791,7 @@ model Order {
   assignedGiftInventory              ManufacturerGiftInventory?              @relation("GiftInventoryOrders", fields: [assignedGiftInventoryId], references: [id], onDelete: SetNull)
   assignedDistributorGiftInventory   DistributorGiftInventory?               @relation("DistributorGiftInventoryOrders", fields: [assignedDistributorGiftInventoryId], references: [id], onDelete: SetNull)
   giftRewardEntitlement              GiftRewardEntitlement?
+  purchaseRewardOutcomes             PurchaseRewardOutcome[]
   distributor                        Distributor?                            @relation("DistributorDirectOrders", fields: [distributorId], references: [id], onDelete: SetNull)
   salesInvoices                      SalesInvoice[]
 
@@ -969,6 +971,7 @@ model StorefrontContentConfig {
   benefits              Json
   aboutPage             Json?
   termsAndConditions    Json?
+  privacyPolicy         Json?
   updatedAt             DateTime @updatedAt
 }
 
@@ -1235,6 +1238,75 @@ model GiftRewardEntitlement {
   @@index([checkoutGroupId, status])
   @@index([giftId])
   @@index([distributorGiftInventoryId])
+}
+
+model PurchaseRewardCampaign {
+  id                       String                   @id @default(uuid()) @db.VarChar(36)
+  name                     String                   @db.VarChar(160)
+  description              String?                  @db.Text
+  terms                    String?                  @db.Text
+  triggerType              String                   @db.VarChar(32) // ORDER_VALUE | PRODUCT_PURCHASE | LOYALTY_TIER
+  minimumSpend             Decimal                  @default(0) @db.Decimal(20, 2)
+  productIds               Json                     @default("[]")
+  minimumProductQuantity   Int                      @default(1)
+  loyaltyTierName          String?                  @db.VarChar(120)
+  rewardMode               String                   @db.VarChar(16) // GUARANTEED | CHANCE
+  winProbabilityBps        Int?
+  rewardTitle              String                   @db.VarChar(160)
+  rewardDescription        String?                  @db.Text
+  startsAt                 DateTime
+  endsAt                   DateTime
+  isActive                 Boolean                  @default(true)
+  maxAwards                Int?
+  awardsReserved           Int                      @default(0)
+  createdAt                DateTime                 @default(now())
+  updatedAt                DateTime                 @updatedAt
+  vouchers                 PurchaseRewardVoucher[]
+  outcomes                 PurchaseRewardOutcome[]
+
+  @@index([isActive, startsAt, endsAt])
+  @@index([triggerType, isActive])
+}
+
+model PurchaseRewardVoucher {
+  id                 String                  @id @default(uuid()) @db.VarChar(36)
+  campaignId         String                  @db.VarChar(36)
+  encryptedCode      Json
+  fingerprint        String                  @unique @db.Char(64)
+  status             String                  @default("AVAILABLE") @db.VarChar(16) // AVAILABLE | RESERVED | ISSUED | REVOKED
+  assignedOutcomeId  String?                 @unique @db.VarChar(36)
+  expiresAt          DateTime?
+  assignedAt         DateTime?
+  createdAt          DateTime                @default(now())
+  campaign           PurchaseRewardCampaign  @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  outcome            PurchaseRewardOutcome?  @relation("PurchaseRewardOutcomeVoucher", fields: [assignedOutcomeId], references: [id], onDelete: SetNull)
+
+  @@index([campaignId, status, createdAt])
+  @@index([expiresAt, status])
+}
+
+model PurchaseRewardOutcome {
+  id             String                  @id @default(uuid()) @db.VarChar(36)
+  campaignId     String                  @db.VarChar(36)
+  orderId        String
+  checkoutKey    String                  @db.VarChar(191)
+  customerId     String
+  status         String                  @default("PENDING_DELIVERY") @db.VarChar(24) // PENDING_DELIVERY | ISSUED | NO_WIN | REVOKED
+  isWinner       Boolean
+  snapshot       Json
+  qualifiedAt    DateTime
+  resolvedAt     DateTime?
+  revokedAt      DateTime?
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+  campaign       PurchaseRewardCampaign  @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  order          Order                   @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  customer       User                    @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  voucher        PurchaseRewardVoucher?  @relation("PurchaseRewardOutcomeVoucher")
+
+  @@unique([campaignId, checkoutKey])
+  @@index([customerId, status, createdAt])
+  @@index([orderId, status])
 }
 
 model CustomerLetterImage {
@@ -1802,6 +1874,7 @@ model OrderExchangeRequest {
   manufacturer                     Manufacturer?              @relation(fields: [manufacturerId], references: [id], onDelete: SetNull)
   card                             MarketingCard?             @relation(fields: [cardId], references: [id], onDelete: SetNull)
   events                           OrderExchangeEvent[]
+  deliveryOtpChallenges            DeliveryOtpChallenge[]
   ncmAttempts                      ReturnExchangeNcmAttempt[]
   ncmStatusHistory                 NcmStatusHistory[]
   distributorCashEvents            DistributorCashEvent[]
@@ -3035,30 +3108,34 @@ model OfflineDeliverySyncDraft {
 }
 
 model DeliveryOtpChallenge {
-  id                         String        @id @default(uuid())
+  id                         String                @id @default(uuid())
   orderId                    String
   distributorId              String
-  activeOrderKey             String?       @unique @db.VarChar(191)
-  notificationId             String?       @unique @db.VarChar(191)
-  idempotencyKey             String        @unique @db.VarChar(191)
-  codeHash                   String        @db.VarChar(255)
-  collectionAmount           Decimal       @db.Decimal(20, 2)
-  deliveryAttemptRequestHash String?       @db.Char(64)
-  status                     String        @default("PENDING") @db.VarChar(24) // PENDING | VERIFIED | EXPIRED | LOCKED | SUPERSEDED
-  attemptCount               Int           @default(0)
-  maxAttempts                Int           @default(5)
+  activeOrderKey             String?               @unique @db.VarChar(191)
+  exchangeRequestId          String?
+  activeExchangeKey          String?               @unique @db.VarChar(191)
+  notificationId             String?               @unique @db.VarChar(191)
+  idempotencyKey             String                @unique @db.VarChar(191)
+  codeHash                   String                @db.VarChar(255)
+  collectionAmount           Decimal               @db.Decimal(20, 2)
+  deliveryAttemptRequestHash String?               @db.Char(64)
+  status                     String                @default("PENDING") @db.VarChar(24) // PENDING | VERIFIED | EXPIRED | LOCKED | SUPERSEDED
+  attemptCount               Int                   @default(0)
+  maxAttempts                Int                   @default(5)
   expiresAt                  DateTime
-  lastSentAt                 DateTime      @default(now())
+  lastSentAt                 DateTime              @default(now())
   verifiedAt                 DateTime?
   createdByAccountId         String?
-  requestIp                  String?       @db.VarChar(64)
-  createdAt                  DateTime      @default(now())
-  updatedAt                  DateTime      @updatedAt
-  order                      Order         @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  distributor                Distributor   @relation(fields: [distributorId], references: [id], onDelete: Restrict)
-  notification               Notification? @relation(fields: [notificationId], references: [id], onDelete: SetNull)
+  requestIp                  String?               @db.VarChar(64)
+  createdAt                  DateTime              @default(now())
+  updatedAt                  DateTime              @updatedAt
+  order                      Order                 @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  exchangeRequest            OrderExchangeRequest? @relation(fields: [exchangeRequestId], references: [id], onDelete: Restrict)
+  distributor                Distributor           @relation(fields: [distributorId], references: [id], onDelete: Restrict)
+  notification               Notification?         @relation(fields: [notificationId], references: [id], onDelete: SetNull)
 
   @@index([orderId, status, createdAt])
+  @@index([exchangeRequestId, status, createdAt])
   @@index([distributorId, status, createdAt])
   @@index([status, expiresAt])
 }

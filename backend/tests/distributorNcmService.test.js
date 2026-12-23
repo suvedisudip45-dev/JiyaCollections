@@ -5,6 +5,7 @@ import {
   canReapplyNcmSubmission,
   distributorNcmDeliveryWhere,
   holdDistributorOrderForDelivery,
+  listDistributorNcmOrders,
   normalizeDistributorNcmStatusFilter,
 } from "../services/distributorNcmService.js";
 
@@ -97,6 +98,109 @@ test("holding a packed distributor order stores selected delivery and on-hold st
     assignmentId: "assignment-1",
     deliveryType: "SELF_DELIVERY",
     client,
+  });
+
+  test("NCM order list shows outstanding COD after Admin-recorded partial payments", async () => {
+    const assignment = {
+      id: "assignment-1",
+      orderId: "order-1",
+      status: "on_hold",
+      deliveryType: "NCM",
+      notes: JSON.stringify({ deliveryOnHold: true }),
+      assignedAt: new Date("2026-12-01T00:00:00Z"),
+    };
+    const client = {
+      orderAssignment: {
+        findMany: async () => [assignment],
+        count: async () => 1,
+      },
+      deliveryOrder: {
+        findMany: async () => [],
+        count: async () => 0,
+      },
+      order: {
+        findMany: async () => [{
+          id: "order-1",
+          amount: 3230,
+          deliveryFee: 50,
+          locationPricingSnapshot: null,
+          paymentMethod: "COD",
+          payment: false,
+          address: { district: "Kathmandu", city: "Kathmandu", province: "Bagmati" },
+          items: [],
+        }],
+      },
+      orderAdminPaymentReceipt: {
+        groupBy: async () => [{ orderId: "order-1", _sum: { amount: "300.00" } }],
+      },
+      distributorCashEvent: { groupBy: async () => [] },
+      distributor: {
+        findUnique: async () => ({ city: "Kathmandu", province: "Bagmati", district: "Kathmandu", locations: [] }),
+      },
+    };
+
+    const result = await listDistributorNcmOrders({
+      distributorId: "distributor-1",
+      type: "ON_HOLD",
+      client,
+    });
+
+    assert.equal(result.orders.length, 1);
+    assert.equal(result.orders[0].order.amount, 3230);
+    assert.equal(result.orders[0].order.codAmountDue, "2980.00");
+  });
+
+  test("booked NCM order list shows the carrier's current COD amount", async () => {
+    const assignment = {
+      id: "assignment-1",
+      orderId: "order-1",
+      status: "on_hold",
+      deliveryType: "NCM",
+      notes: JSON.stringify({ deliveryOnHold: true }),
+      assignedAt: new Date("2026-12-01T00:00:00Z"),
+    };
+    const client = {
+      orderAssignment: {
+        findMany: async () => [assignment],
+        count: async () => 1,
+      },
+      deliveryOrder: {
+        findMany: async () => [{
+          orderId: "order-1",
+          ncmOrderId: "NCM-100",
+          codAmount: "2980.00",
+          state: "NCM_CREATED",
+        }],
+        count: async () => 1,
+      },
+      order: {
+        findMany: async () => [{
+          id: "order-1",
+          amount: 3230,
+          deliveryFee: 50,
+          locationPricingSnapshot: null,
+          paymentMethod: "COD",
+          payment: false,
+          address: { district: "Kathmandu", city: "Kathmandu", province: "Bagmati" },
+          items: [],
+        }],
+      },
+      orderAdminPaymentReceipt: {
+        groupBy: async () => [{ orderId: "order-1", _sum: { amount: "300.00" } }],
+      },
+      distributorCashEvent: { groupBy: async () => [] },
+      distributor: {
+        findUnique: async () => ({ city: "Kathmandu", province: "Bagmati", district: "Kathmandu", locations: [] }),
+      },
+    };
+
+    const result = await listDistributorNcmOrders({
+      distributorId: "distributor-1",
+      type: "ALL",
+      client,
+    });
+
+    assert.equal(result.orders[0].order.codAmountDue, "2980.00");
   });
 
   test("switching a dispatched self-delivery order to NCM requires hub-return confirmation", async () => {
