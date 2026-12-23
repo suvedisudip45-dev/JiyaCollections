@@ -371,6 +371,8 @@ const NcmDeliveries = () => {
                 const held = record.status === "on_hold";
                 const canChooseDeliveryType = held || delivery?.canReapply;
                 const selectedDeliveryType = getSelectedDeliveryType(record, deliveryTypes);
+                const isUnpaidCod = String(order.paymentMethod || "COD").trim().toUpperCase() === "COD" && !order.payment;
+                const displayAmount = isUnpaidCod ? order.codAmountDue : order.amount;
                 const status = held
                   ? "On hold"
                   : delivery?.displayStatus || delivery?.ncmStatus ||
@@ -412,7 +414,11 @@ const NcmDeliveries = () => {
                       <span className={`rounded-full px-2 py-1 text-[10px] font-bold ${order.payment ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>
                         {order.payment ? "Paid" : `Unpaid · ${order.paymentMethod || "COD"}`}
                       </span>
-                      <p className="mt-1 text-slate-500">{currency}{Number(order.amount || 0).toLocaleString()}</p>
+                      <p className="mt-1 text-slate-500">
+                        {displayAmount != null && Number.isFinite(Number(displayAmount))
+                          ? `${currency}${Number(displayAmount).toLocaleString()}`
+                          : "COD amount unavailable"}
+                      </p>
                     </td>
                     <td className="px-4 py-3">
                       {canChooseDeliveryType ? (

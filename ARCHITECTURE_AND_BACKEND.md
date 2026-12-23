@@ -563,6 +563,8 @@ Distributor self-delivery lists, route stops, and driver manifests show the rema
 
 The distributor NCM desk provides on-hold, failed NCM, active booked, delivered, and all-NCM views, with order details, product image, payment/delivery state, creation time, and any likely-delivery date found in persisted NCM event payloads. The Booked view excludes delivered orders; Failed NCM contains failed submissions without an NCM order ID. It does not infer an ETA when the carrier has not provided one. Its list and bulk-book routes require authenticated distributor context and `distributor:assignments_read`.
 
+The NCM order list shows the outstanding COD balance after Admin-recorded prepayments for held or retryable orders, and the persisted carrier COD for booked waybills. NCM booking calculates the outstanding balance, while Admin-recorded partial payments on an existing waybill update both the carrier COD and the local delivery record before the receipt is committed.
+
 Admins can submit package details from Order Assignments and request NCM
 delivery for a distributor-assigned order. The request uses the assigned hub's
 pickup branch and the standard NCM order-creation contract. For distributor

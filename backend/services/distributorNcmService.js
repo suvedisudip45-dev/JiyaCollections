@@ -4,6 +4,7 @@ import { getPagination, paginatedResponse } from "../utils/pagination.js";
 import { prepareReadyDelivery, submitDeliveryToNcm } from "./deliveryService.js";
 import { isDistributorLocalDeliveryEligible } from "./deliveryLocationService.js";
 import { isSameDistrict } from "./shippingRateService.js";
+import { getOrdersOutstandingAmounts } from "./orderPaymentBalanceService.js";
 
 const parseNotes = (value) => {
   if (!value) return {};
@@ -424,6 +425,12 @@ export const listDistributorNcmOrders = async ({
   ]);
   const orderMap = new Map(orders.map((order) => [order.id, order]));
   const deliveryMap = new Map(deliveries.map((delivery) => [delivery.orderId, delivery]));
+  const unpaidCodOrders = orders.filter((order) =>
+    String(order.paymentMethod || "COD").trim().toUpperCase() === "COD" && !order.payment
+  );
+  const outstandingCodByOrderId = await getOrdersOutstandingAmounts(client, unpaidCodOrders, {
+    includeVerifiedCustomerCollections: true,
+  });
   const distributor = await client.distributor.findUnique({
     where: { id: distributorId },
     select: {
@@ -439,6 +446,12 @@ export const listDistributorNcmOrders = async ({
     const delivery = deliveryMap.get(assignment.orderId) || null;
     const items = parseNotes(order?.items);
     const address = parseNotes(order?.address);
+    const unpaidCodDue = outstandingCodByOrderId.get(assignment.orderId);
+    const codAmountDue = unpaidCodDue
+      ? delivery?.ncmOrderId != null && delivery.codAmount != null
+        ? String(delivery.codAmount)
+        : unpaidCodDue.toFixed(2)
+      : null;
     return {
       assignmentId: assignment.id,
       orderId: assignment.orderId,
@@ -457,6 +470,7 @@ export const listDistributorNcmOrders = async ({
         fulfillmentStatus: order.fulfillmentStatus,
         paymentMethod: order.paymentMethod,
         payment: Boolean(order.payment),
+        codAmountDue,
         date: order.date == null ? null : Number(order.date),
         createdAt: order.createdAt,
         address,
