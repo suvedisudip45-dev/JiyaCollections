@@ -1338,6 +1338,34 @@ textarea:focus-visible {
   border-color: var(--accent);
 }
 
+[data-theme="dark"] .cookie-consent-dialog {
+  background-color: #1b1d19 !important;
+  border-color: #464940 !important;
+  color: #f2efe8 !important;
+}
+
+[data-theme="dark"] .cookie-consent-dialog .cookie-consent-close,
+[data-theme="dark"] .cookie-consent-dialog .cookie-consent-description {
+  color: #f2efe8 !important;
+}
+
+[data-theme="dark"] .cookie-consent-dialog .cookie-consent-description button {
+  color: #e16d52;
+}
+
+[data-theme="dark"] .cookie-consent-dialog .cookie-consent-description button:hover {
+  color: #ef8066;
+}
+
+[data-theme="dark"] .marketing-card-scan-button {
+  background-color: #e16d52 !important;
+  color: #171916 !important;
+}
+
+[data-theme="dark"] .marketing-card-scan-button:hover:not(:disabled) {
+  background-color: #ef8066 !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
