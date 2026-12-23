@@ -145,7 +145,6 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
   const [returnOrder, setReturnOrder] = useState(null);
   const [returnRequestId, setReturnRequestId] = useState("");
   const [returnReason, setReturnReason] = useState("");
-  const [refundPayer, setRefundPayer] = useState("");
   const [returnItems, setReturnItems] = useState([]);
   const returnItemsRef = useRef([]);
   const [returnEvidenceFile, setReturnEvidenceFile] = useState(null);
@@ -172,6 +171,10 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
   const [exchangeInspectionItems, setExchangeInspectionItems] = useState([]);
   const [exchangeInspectionNotes, setExchangeInspectionNotes] = useState("");
   const [submittingExchange, setSubmittingExchange] = useState(false);
+  const [exchangeDeliveryOtpRequest, setExchangeDeliveryOtpRequest] = useState(null);
+  const [exchangeDeliveryOtpCode, setExchangeDeliveryOtpCode] = useState("");
+  const [exchangeDeliveryOtpLength, setExchangeDeliveryOtpLength] = useState(6);
+  const [requestingExchangeDeliveryOtp, setRequestingExchangeDeliveryOtp] = useState(false);
   const [ncmExchangePackageForms, setNcmExchangePackageForms] = useState({});
   const [submittingNcmExchangeId, setSubmittingNcmExchangeId] = useState(null);
   const [expandedReturnId, setExpandedReturnId] = useState(null);
@@ -457,7 +460,6 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
     setReturnEvidenceFile(null);
     setReturnRequestId(approvedReturn?.id || "");
     setReturnReason(approvedReturn?.reason || "Customer Return Request");
-    setRefundPayer(isHubSaleOrder(orderRef.order) ? "DISTRIBUTOR" : "");
     setDamageType("DELIVERY_DAMAGE");
     setDamageNotes("");
     const items = (approvedReturn?.items || orderRef.order?.items || []).map((item) => ({
@@ -503,7 +505,6 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
     try {
       const formData = new FormData();
       formData.append("returnRequestId", returnRequestId);
-      formData.append("refundPayer", refundPayer);
       formData.append("reason", returnReason);
       formData.append("damageType", damageType);
       if (damageNotes) formData.append("damageNotes", damageNotes);
@@ -523,7 +524,6 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
       toast.success(response.data.message || "Customer return and QA recorded successfully.");
       setReturnOrder(null);
       setReturnRequestId("");
-      setRefundPayer("");
       setReturnEvidenceFile(null);
       await loadOrders();
     } catch (error) {
@@ -616,7 +616,7 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
     })));
   };
 
-  const handleExchangeAction = async (request, action, items, notes) => {
+  const handleExchangeAction = async (request, action, items, notes, additionalData = {}) => {
     if (action === "DISPATCH" && !scanProgressByContext[`EXCHANGE_REPLACEMENT:${request.id}`]?.complete) {
       toast.error("Scan every approved replacement unit before dispatch.");
       return;
@@ -625,7 +625,7 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
     try {
       const response = await axios.post(
         `${backendUrl}/api/returns/exchange/distributor/${request.id}/process`,
-        { action, items, notes },
+        { action, items, notes, ...additionalData },
         { headers: { token } }
       );
       toast.success(response.data.message || (
@@ -633,6 +633,10 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
           action === "DISPATCH" ? "Replacement dispatched." :
             action === "SYNC_PAYMENT_STATUS" ? "NCM replacement payment status refreshed." : "Replacement marked delivered."
       ));
+      if (action === "DELIVER" && request.deliveryRoute !== "NCM") {
+        setExchangeDeliveryOtpRequest(null);
+        setExchangeDeliveryOtpCode("");
+      }
       setExchangeToInspect(null);
       await loadOrders();
     } catch (error) {
@@ -641,6 +645,37 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
       setUpdatingId(null);
       setSubmittingExchange(false);
     }
+  };
+
+  const requestExchangeDeliveryOtp = async (request) => {
+    if (requestingExchangeDeliveryOtp) return;
+    setRequestingExchangeDeliveryOtp(true);
+    try {
+      const response = await axios.post(
+        `${backendUrl}/api/returns/exchange/distributor/${request.id}/delivery-otp`,
+        {},
+        { headers: { token } },
+      );
+      setExchangeDeliveryOtpRequest(request);
+      setExchangeDeliveryOtpCode("");
+      setExchangeDeliveryOtpLength(Number(response.data.codeLength || 6));
+      toast.success(response.data.message || "Customer handoff code requested.");
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Could not request the customer handoff code.");
+    } finally {
+      setRequestingExchangeDeliveryOtp(false);
+    }
+  };
+
+  const submitExchangeDeliveryConfirmation = async (event, request) => {
+    event.preventDefault();
+    if (exchangeDeliveryOtpCode.length !== exchangeDeliveryOtpLength) {
+      toast.error("Enter the complete customer handoff code.");
+      return;
+    }
+    await handleExchangeAction(request, "DELIVER", undefined, undefined, {
+      deliveryOtpCode: exchangeDeliveryOtpCode,
+    });
   };
 
   const submitExchangeInspection = async (event) => {
@@ -1084,7 +1119,7 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
                 {request.lifecycleStatus === "DISTRIBUTOR_RETURN_PENDING" && (
                   <>
                     <p className="mt-2 text-[11px] font-semibold text-indigo-900">
-                      Admin-approved customer refund: {currency}{Number(request.approvedRefundAmount || 0).toFixed(2)}. Choose who pays during inspection.
+                      Admin-approved customer refund: {currency}{Number(request.approvedRefundAmount || 0).toFixed(2)}. Refund payer: {isHubSaleReturn(request, orders) ? "selling distributor" : request.refundPayer === "DISTRIBUTOR" ? "distributor" : "Admin"}.
                     </p>
                     <button type="button" onClick={() => openApprovedReturn(request)} className="mt-3 rounded-lg bg-rose-700 px-3 py-2 text-[10px] font-bold text-white hover:bg-rose-800">
                       Receive & inspect
@@ -1501,14 +1536,57 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
                   </>
                 )}
                 {request.replacementStatus === "DISPATCHED" && !isNcmExchange && (
-                  <button
-                    type="button"
-                    onClick={() => handleExchangeAction(request, "DELIVER")}
-                    disabled={updatingId === request.id}
-                    className="mt-3 rounded-lg bg-emerald-700 px-3 py-2 text-[10px] font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
-                  >
-                    {updatingId === request.id ? "Updating..." : "Mark replacement delivered"}
-                  </button>
+                  exchangeDeliveryOtpRequest?.id === request.id ? (
+                    <form onSubmit={(event) => submitExchangeDeliveryConfirmation(event, request)} className="mt-3 space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
+                      <p className="text-[10px] leading-4 text-emerald-950">
+                        Enter the verification code sent to the customer. Do not mark the replacement delivered until the customer confirms receipt.
+                      </p>
+                      <OtpInput
+                        id={`exchange-delivery-otp-${request.id}`}
+                        label="Customer exchange handoff code"
+                        value={exchangeDeliveryOtpCode}
+                        onChange={setExchangeDeliveryOtpCode}
+                        length={exchangeDeliveryOtpLength}
+                        theme="light"
+                      />
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="submit"
+                          disabled={updatingId === request.id || exchangeDeliveryOtpCode.length !== exchangeDeliveryOtpLength}
+                          className="rounded-lg bg-emerald-700 px-3 py-2 text-[10px] font-bold text-white disabled:opacity-50"
+                        >
+                          {updatingId === request.id ? "Verifying..." : "Verify & mark delivered"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => requestExchangeDeliveryOtp(request)}
+                          disabled={requestingExchangeDeliveryOtp}
+                          className="rounded-lg border border-emerald-300 px-3 py-2 text-[10px] font-bold text-emerald-900 disabled:opacity-50"
+                        >
+                          {requestingExchangeDeliveryOtp ? "Requesting..." : "Send a new code"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExchangeDeliveryOtpRequest(null);
+                            setExchangeDeliveryOtpCode("");
+                          }}
+                          className="rounded-lg border border-slate-300 px-3 py-2 text-[10px] font-bold text-slate-700"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => requestExchangeDeliveryOtp(request)}
+                      disabled={requestingExchangeDeliveryOtp || updatingId === request.id}
+                      className="mt-3 rounded-lg bg-emerald-700 px-3 py-2 text-[10px] font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                    >
+                      {requestingExchangeDeliveryOtp ? "Requesting code..." : "Request customer handoff code"}
+                    </button>
+                  )
                 )}
                 {isNcmExchange && request.replacementStatus === "DELIVERED" && !request.replacementDeliveredAt && (
                   <button
@@ -2130,22 +2208,9 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
                     You refund the customer directly. Once the return is accepted, the company reduces your hub-sale receivable and reverses all earnings on that sale. No separate reimbursement is posted.
                   </p>
                 ) : (
-                  <>
-                    <label className="mt-2 block font-bold text-indigo-950">Who will pay the customer?</label>
-                    <select
-                      value={refundPayer}
-                      onChange={(event) => setRefundPayer(event.target.value)}
-                      required
-                      className="mt-1 w-full rounded-lg border border-indigo-200 bg-white p-2"
-                    >
-                      <option value="">Choose one payer</option>
-                      <option value="ADMIN">Admin pays the customer</option>
-                      <option value="DISTRIBUTOR">I pay the customer; Admin reimburses me after verification</option>
-                    </select>
-                    <p className="mt-1 text-[10px] text-indigo-800">
-                      The payer is locked when you submit. A refund amount change must be requested and approved by Admin before you pay.
+                  <p className="mt-2 text-[10px] leading-5 text-indigo-900">
+                    Refund payer: {customerReturnRequests.find((request) => request.id === returnRequestId)?.refundPayer === "DISTRIBUTOR" ? "you, the assigned distributor" : "Admin"}. Admin locked the payer when approving this return. A refund amount change must be requested and approved before payment.
                     </p>
-                  </>
                 )}
               </div>
 

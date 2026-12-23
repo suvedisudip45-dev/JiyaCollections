@@ -62,6 +62,7 @@ import {
   distributorListExchangeRequests,
   distributorSubmitExchangePaymentEvidence,
   adminReviewExchangePaymentEvidence,
+  distributorRequestExchangeDeliveryOtp,
   adminVerifyExchangeNcmReplacement,
 } from "../controllers/orderExchangeController.js";
 import {
@@ -97,6 +98,7 @@ const requireAdminRole = (req, res, next) => {
 returnsRouter.post("/exchange/customer", authenticate, authorize("exchange:customer_request"), customerCreateExchangeRequest);
 returnsRouter.get("/exchange/customer", authenticate, authorize("exchange:customer_read"), customerListExchangeRequests);
 returnsRouter.get("/exchange/distributor", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorListExchangeRequests);
+returnsRouter.post("/exchange/distributor/:id/delivery-otp", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorRequestExchangeDeliveryOtp);
 returnsRouter.post("/exchange/distributor/:id/process", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorProcessExchangeRequest);
 returnsRouter.post("/exchange/distributor/:id/submit-ncm", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorSubmitNcmExchange);
 returnsRouter.post("/exchange/distributor/:id/payment-evidence", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, ...secureEvidenceUpload("evidence"), distributorSubmitExchangePaymentEvidence);

@@ -17,6 +17,7 @@ import {
 } from "./ncmClient.js";
 import { syncProductStock } from "./stockSyncService.js";
 import {
+  cancelUnpaidCustomerRefundPayable,
   postAdminCustomerRefundAccounting,
   reconcileNcmReturnRefundSubledgerFromJournal,
 } from "./customerRefundAccountingService.js";
@@ -63,7 +64,10 @@ import {
   lockAndGetOrderReturnExchangeClaims,
 } from "./returnExchangeClaims.js";
 import { recordNcmStatusHistory } from "./ncmStatusHistoryService.js";
-import { assertHubSaleReturnWithinWindow } from "./distributorHubSaleReturnPolicy.js";
+import {
+  assertHubSaleReturnWithinWindow,
+  isDistributorHubSale,
+} from "./distributorHubSaleReturnPolicy.js";
 import {
   assertCustomerReturnExchangeWindowOpen,
   hasAdminReturnExchangeWindowOverride,
@@ -1775,6 +1779,7 @@ export const decideCustomerReturnRequest = async ({
             },
           })
         : null;
+      const isHubSale = isDistributorHubSale(orderPricing);
       const route = resolveReturnExchangeRoute({
         assignment,
         deliveryOrder,
@@ -1793,12 +1798,18 @@ export const decideCustomerReturnRequest = async ({
       if (route.route === "DISTRIBUTOR" && current.distributorId !== route.distributorId) {
         throw fail("This return is not assigned to the current distributor. Review the order assignment.", "RETURN_DISTRIBUTOR_MISMATCH", 409);
       }
-      const selectedRefundPayer = String(refundPayer || "ADMIN").trim().toUpperCase();
+      const defaultRefundPayer = route?.route === "DISTRIBUTOR" && isHubSale
+        ? "DISTRIBUTOR"
+        : "ADMIN";
+      const selectedRefundPayer = String(refundPayer || defaultRefundPayer).trim().toUpperCase();
       if (route.route === "NCM" && !["ADMIN", "NCM"].includes(selectedRefundPayer)) {
         throw fail("Choose Admin settlement or NCM refund settlement for this return.", "INVALID_RETURN_REFUND_PAYER", 400);
       }
-      if (route.route !== "NCM" && refundPayer && selectedRefundPayer !== "ADMIN") {
-        throw fail("NCM refund settlement can only be selected for an NCM-delivered return.", "INVALID_RETURN_REFUND_PAYER", 400);
+      if (route.route === "DISTRIBUTOR" && !["ADMIN", "DISTRIBUTOR"].includes(selectedRefundPayer)) {
+        throw fail("Choose Admin or the assigned distributor to pay this return refund.", "INVALID_RETURN_REFUND_PAYER", 400);
+      }
+      if (isHubSale && selectedRefundPayer !== "DISTRIBUTOR") {
+        throw fail("Hub-sale refunds must be paid by the selling distributor.", "HUB_SALE_DISTRIBUTOR_REFUND_REQUIRED", 409);
       }
       if (route.route === "NCM") {
         if (!distributorId) {
@@ -1835,7 +1846,7 @@ export const decideCustomerReturnRequest = async ({
           refundPolicySnapshot: refundPolicy.snapshot,
           approvedRefundAmount: refundPolicy.approvedRefundAmount,
           vatRefunded: refundPolicy.vatRefunded.toNumber(),
-          ...(route.route === "NCM" ? { refundPayer: selectedRefundPayer } : {}),
+          refundPayer: selectedRefundPayer,
           ...(route.route === "NCM" ? { ncmChargePayer: "MERCHANT" } : {}),
           logisticsSettlementAmount: resolveReturnExchangeSettlementRate(shippingConfig, route.route, "RETURN"),
           deliveryRoute: route.route,
@@ -1854,12 +1865,18 @@ export const decideCustomerReturnRequest = async ({
         metadata: {
           deliveryRoute: route.route,
           distributorId,
-          ...(route.route === "NCM" ? { refundPayer: selectedRefundPayer } : {}),
+          refundPayer: selectedRefundPayer,
           refundPolicy: refundPolicy.snapshot,
         },
         idempotencyKey: `RETURN:${returnId}:${approvedStatus}`,
       });
-      if (selectedRefundPayer !== "NCM" && refundPolicy.approvedRefundAmount.greaterThan(0)) {
+      if (selectedRefundPayer === "DISTRIBUTOR") {
+        await cancelUnpaidCustomerRefundPayable({
+          client: tx,
+          returnId,
+          reason: "Cancelled because Admin approved this as a distributor-funded return.",
+        });
+      } else if (selectedRefundPayer === "ADMIN" && refundPolicy.approvedRefundAmount.greaterThan(0)) {
         const existingPayable = await tx.accountPayable.findFirst({
           where: { referenceType: "CUSTOMER_REFUND", referenceId: returnId },
           select: { id: true },
@@ -1901,7 +1918,7 @@ export const decideCustomerReturnRequest = async ({
           deliveryRoute: route.route,
           distributorId,
           approvedRefundAmount: refundPolicy.approvedRefundAmount.toFixed(2),
-          ...(route.route === "NCM" ? { refundPayer: selectedRefundPayer } : {}),
+          refundPayer: selectedRefundPayer,
           ...(route.route === "NCM" ? { chargePayer: "MERCHANT" } : {}),
         },
       }, { client: tx });

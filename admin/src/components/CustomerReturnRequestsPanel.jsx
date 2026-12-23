@@ -205,7 +205,10 @@ const CustomerReturnRequestsPanel = ({ token }) => {
           Number(ncmCodEdit.dropoffCodCharge) === 0;
         const isNcmRoute = record.deliveryRoute === "NCM";
         const isDistributorRoute = record.deliveryRoute === "DISTRIBUTOR";
-        const selectedRefundPayer = refundPayers[record.id] || "ADMIN";
+        const isHubSaleReturn = isDistributorRoute &&
+          record.order?.orderType === "DIRECT_DISTRIBUTOR" &&
+          String(record.order?.directOrderType || "").toUpperCase() === "HUB_VISIT";
+        const selectedRefundPayer = refundPayers[record.id] || (isHubSaleReturn ? "DISTRIBUTOR" : "ADMIN");
         const isNcmRefund = record.refundPayer === "NCM";
         const refundAmount = Number(record.approvedRefundAmount ?? record.totalRefundAmount ?? 0);
         const pickupCod = record.ncmReturnPickupCodCharge == null ? null : Number(record.ncmReturnPickupCodCharge);
@@ -592,7 +595,23 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                       <option value="NCM">NCM pays customer; refund amount is adjustable</option>
                     </select>
                   )}
-                  <button disabled={busyId === record.id || note.trim().length < 3 || (!isNcmRoute && !isDistributorRoute)} onClick={() => postAction(record.id, "decision", { decision: "APPROVE", reason: note, ...(isNcmRoute ? { refundPayer: selectedRefundPayer } : {}) }, isDistributorRoute ? "Return approved and assigned to the distributor" : "Return approved; register the NCM refund waybills")} className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-bold disabled:opacity-50">Approve</button>
+                  {isDistributorRoute && !isHubSaleReturn && (
+                    <select
+                      value={selectedRefundPayer}
+                      onChange={(event) => setRefundPayers({ ...refundPayers, [record.id]: event.target.value })}
+                      className="min-w-0 rounded-md border border-slate-300 px-2 py-2 text-xs"
+                      aria-label="Customer return refund payer"
+                    >
+                      <option value="ADMIN">Admin pays the customer</option>
+                      <option value="DISTRIBUTOR">Distributor pays and submits evidence for reimbursement</option>
+                    </select>
+                  )}
+                  {isHubSaleReturn && (
+                    <span className="self-center text-[11px] font-semibold text-slate-600">
+                      Hub-sale returns are funded by the selling distributor.
+                    </span>
+                  )}
+                  <button disabled={busyId === record.id || note.trim().length < 3 || (!isNcmRoute && !isDistributorRoute)} onClick={() => postAction(record.id, "decision", { decision: "APPROVE", reason: note, ...(isNcmRoute || isDistributorRoute ? { refundPayer: selectedRefundPayer } : {}) }, isDistributorRoute ? "Return approved and assigned to the distributor" : "Return approved; register the NCM refund waybills")} className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-bold disabled:opacity-50">Approve</button>
                   <button disabled={busyId === record.id || note.trim().length < 3} onClick={() => postAction(record.id, "decision", { decision: "REJECT", reason: note }, "Return rejected")} className="px-3 py-2 rounded-md bg-rose-700 text-white text-xs font-bold disabled:opacity-50">Reject</button>
                 </div>
                 {isNcmRoute && (

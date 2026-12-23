@@ -904,6 +904,9 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
   let inventoryAccountingRecord;
   let refundAccountingRecord;
   let logisticsSettlementRequest;
+  let approvedReturnPayer = "ADMIN";
+  let existingRefundPayable = null;
+  const cancelledRefundPayables = [];
   const updatedCustomerReturn = {
     id: "return-1",
     approvedRefundAmount: "3400.00",
@@ -916,6 +919,7 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
     totalRefundAmount: 3400,
     approvedRefundAmount: "3400.00",
     refundPolicySnapshot: { version: 1, ratePercent: "0.00" },
+    refundPayer: approvedReturnPayer,
     vatRefunded: 253.1,
     items: JSON.stringify([
       { productId: "prod-1", size: "M", color: "Black", quantity: 1 },
@@ -987,6 +991,13 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
         updateMany: async () => ({ count: 1 }),
         findMany: async () => [],
         update: async ({ data }) => Object.assign(updatedCustomerReturn, data),
+      },
+      accountPayable: {
+        findFirst: async () => existingRefundPayable,
+        updateMany: async ({ where, data }) => {
+          cancelledRefundPayables.push({ where, data });
+          return { count: 1 };
+        },
       },
       marketingCardOrder: { findUnique: async () => null },
       distributor: { findUnique: async () => ({ id: "dist-1", name: "Distributor One" }) },
@@ -1082,6 +1093,14 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
 
   delete updatedCustomerReturn.accountingJournalEntryId;
   delete updatedCustomerReturn.taxCreditNoteNumber;
+  approvedReturnPayer = "DISTRIBUTOR";
+  existingRefundPayable = {
+    id: "legacy-refund-payable",
+    status: "UNPAID",
+    paidAmount: "0.00",
+    creditAppliedAmount: "0.00",
+    notes: null,
+  };
   const distributorFundedReturn = await processSelfDeliveryReturn({
     distributorId: "dist-1",
     assignmentIdOrOrderId: "assign-1",
@@ -1103,10 +1122,14 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
   assert.equal(distributorFundedReturn.customerReturn.refundPayer, "DISTRIBUTOR");
   assert.equal(distributorFundedReturn.customerReturn.refundMethod, "PENDING");
   assert.equal(distributorFundedReturn.customerReturn.accountingJournalEntryId, undefined);
+  assert.equal(cancelledRefundPayables.length, 1);
+  assert.equal(cancelledRefundPayables[0].where.id, "legacy-refund-payable");
+  assert.equal(cancelledRefundPayables[0].data.status, "CANCELLED");
 
   mockOrder.orderType = "DIRECT_DISTRIBUTOR";
   mockOrder.directOrderType = "HUB_VISIT";
   mockOrder.distributorId = "dist-1";
+  existingRefundPayable = null;
   const serviceChargesBeforeHubReturn = serviceCharges.length;
   let hubReturnAccountingRecord;
   let reversedHubReturn;
@@ -1195,6 +1218,41 @@ test("self-delivery return QA requires an admin-approved return request", async 
     }),
     { code: "RETURN_ADMIN_APPROVAL_REQUIRED" },
   );
+});
+
+test("distributor cannot change the refund payer selected by Admin during return inspection", async (t) => {
+  stubMethod(t, prisma.orderAssignment, "findFirst", async () => ({
+    id: "assign-1",
+    orderId: "order-1",
+    distributorId: "dist-1",
+    deliveryType: "SELF_DELIVERY",
+    status: "delivered",
+  }));
+  stubMethod(t, prisma.deliveryOrder, "findUnique", async () => null);
+  stubMethod(t, prisma.customerReturn, "findFirst", async () => ({
+    id: "return-1",
+    orderId: "order-1",
+    distributorId: "dist-1",
+    deliveryRoute: "DISTRIBUTOR",
+    lifecycleStatus: "DISTRIBUTOR_RETURN_PENDING",
+    refundPayer: "ADMIN",
+    items: [{ productId: "prod-1", size: "M", color: "Black", quantity: 1 }],
+  }));
+  stubMethod(t, prisma.order, "findUnique", async () => ({
+    id: "order-1",
+    orderType: "ONLINE_STORE",
+    items: [{ productId: "prod-1", size: "M", color: "Black", quantity: 1 }],
+  }));
+
+  await assert.rejects(processSelfDeliveryReturn({
+    distributorId: "dist-1",
+    assignmentIdOrOrderId: "assign-1",
+    returnRequestId: "return-1",
+    items: [{ productId: "prod-1", size: "M", color: "Black", quantity: 1, condition: "GOOD" }],
+    reason: "Customer requested return",
+    refundPayer: "DISTRIBUTOR",
+    inspectionEvidenceUrl: "https://res.cloudinary.com/demo/return-photo.png",
+  }), { code: "RETURN_REFUND_PAYER_MISMATCH" });
 });
 
 test("5. Rate Card Engine records and resolves negotiated rates", async (t) => {

@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { createNotificationInTransaction } from "../notifications/notificationService.js";
 import { loadNotificationConfig } from "../notifications/config.js";
@@ -68,6 +69,11 @@ export const normalizeOrderCollectionAmount = (order, amount) => {
 const buildCodeHash = ({ code, orderId, distributorId, collectionAmount, secret }) => crypto
   .createHmac("sha256", secret)
   .update(`${orderId}|${distributorId}|${collectionAmount}|${code}`, "utf8")
+  .digest("hex");
+
+const buildExchangeCodeHash = ({ code, exchangeRequestId, orderId, distributorId, secret }) => crypto
+  .createHmac("sha256", secret)
+  .update(`EXCHANGE|${exchangeRequestId}|${orderId}|${distributorId}|${code}`, "utf8")
   .digest("hex");
 
 const isCodUnpaidOrder = (order) => (
@@ -318,6 +324,247 @@ export const issueDistributorDeliveryOtp = async ({
     }
     throw error;
   }
+};
+
+const getDistributorExchangeDeliveryRequest = async ({
+  tx,
+  exchangeRequestId,
+  distributorId,
+  requireCustomerPhone = true,
+}) => {
+  const request = await tx.orderExchangeRequest.findFirst({
+    where: {
+      id: exchangeRequestId,
+      distributorId,
+      deliveryRoute: "DISTRIBUTOR",
+    },
+    select: {
+      id: true,
+      orderId: true,
+      distributorId: true,
+      customerPhone: true,
+      status: true,
+      replacementStatus: true,
+      replacementStockConsumedAt: true,
+      replacementDeliveredAt: true,
+      completedAt: true,
+    },
+  });
+  if (!request) throw fail("Approved exchange request not found for this distributor.", 404, "EXCHANGE_NOT_FOUND");
+  if (
+    request.status !== "IN_PROGRESS" ||
+    request.replacementStatus !== "DISPATCHED" ||
+    !request.replacementStockConsumedAt ||
+    request.replacementDeliveredAt ||
+    request.completedAt
+  ) {
+    throw fail("Dispatch the replacement before requesting customer handoff verification.", 409, "EXCHANGE_REPLACEMENT_NOT_DISPATCHED");
+  }
+  const assignment = await tx.orderAssignment.findFirst({
+    where: { orderId: request.orderId, distributorId },
+    select: { id: true, deliveryType: true },
+  });
+  if (!assignment) throw fail("The original distributor assignment is missing for this exchange.", 409, "EXCHANGE_ASSIGNMENT_MISSING");
+  if (String(assignment.deliveryType || "SELF_DELIVERY").toUpperCase() !== "SELF_DELIVERY") {
+    throw fail("Customer handoff codes are available only for distributor self-delivery.", 409, "NOT_SELF_DELIVERY");
+  }
+  const phone = String(request.customerPhone || "").trim();
+  if (requireCustomerPhone && (!phone || phone.length > 40)) {
+    throw fail("The customer phone number is missing or invalid; place the exchange on hold and contact support.", 409, "CUSTOMER_PHONE_UNAVAILABLE");
+  }
+  return { request, phone };
+};
+
+export const issueDistributorExchangeDeliveryOtp = async ({
+  exchangeRequestId,
+  distributorId,
+  actorId = null,
+  requestIp = null,
+  client = prisma,
+  env = process.env,
+  notificationConfig = loadNotificationConfig(env),
+  otpConfig = loadOtpConfig(env),
+  otpGenerator = generateSecureOtp,
+  now = new Date(),
+} = {}) => {
+  if (!exchangeRequestId || !distributorId) {
+    throw fail("Exchange request and distributor IDs are required.", 400, "EXCHANGE_OTP_CONTEXT_REQUIRED");
+  }
+  if (!notificationConfig?.enabled || !notificationConfig?.sms?.enabled) {
+    throw fail("Secure exchange handoff verification is unavailable. Configure the notification worker and secure SMS before completing distributor exchanges.", 503, "EXCHANGE_OTP_UNAVAILABLE");
+  }
+  const secret = String(env.OTP_SERVER_SECRET || "");
+  if (secret.length < 32) {
+    throw fail("Secure exchange handoff verification is not configured.", 503, "EXCHANGE_OTP_UNAVAILABLE");
+  }
+
+  const code = otpGenerator(otpConfig.length);
+  const activeExchangeKey = `${exchangeRequestId}:ACTIVE`;
+  try {
+    return await client.$transaction(async (tx) => {
+      const { request, phone } = await getDistributorExchangeDeliveryRequest({
+        tx,
+        exchangeRequestId,
+        distributorId,
+      });
+      const active = await tx.deliveryOtpChallenge.findUnique({
+        where: { activeExchangeKey },
+        select: { id: true, status: true, lastSentAt: true },
+      });
+      if (active && now.getTime() - new Date(active.lastSentAt).getTime() < RESEND_COOLDOWN_MS) {
+        throw fail(TOO_MANY_REQUESTS_MESSAGE, 429, "EXCHANGE_OTP_COOLDOWN");
+      }
+      if (active) {
+        await tx.deliveryOtpChallenge.update({
+          where: { id: active.id },
+          data: { status: "SUPERSEDED", activeExchangeKey: null },
+        });
+      }
+
+      const challengeId = crypto.randomUUID();
+      const notification = await createNotificationInTransaction({
+        notificationType: "DISTRIBUTOR_DELIVERY_OTP",
+        channel: "SMS",
+        recipientAddress: phone,
+        idempotencyKey: `exchange-delivery-otp:${challengeId}`,
+        template: "DISTRIBUTOR_DELIVERY_OTP",
+        payload: {
+          secureContent: encryptNotificationText(
+            `Your exchange replacement handoff verification code is ${code}. Share it only with the distributor when you receive the replacement. This code expires shortly.`,
+          ),
+        },
+      }, { tx, config: notificationConfig });
+      await tx.deliveryOtpChallenge.create({
+        data: {
+          id: challengeId,
+          orderId: request.orderId,
+          distributorId,
+          exchangeRequestId,
+          activeExchangeKey,
+          notificationId: notification.id,
+          idempotencyKey: `exchange-delivery-otp:${exchangeRequestId}:${challengeId}`,
+          codeHash: buildExchangeCodeHash({
+            code,
+            exchangeRequestId,
+            orderId: request.orderId,
+            distributorId,
+            secret,
+          }),
+          collectionAmount: new Prisma.Decimal(0),
+          status: "PENDING",
+          attemptCount: 0,
+          maxAttempts: MAX_ATTEMPTS,
+          expiresAt: new Date(now.getTime() + otpConfig.expiryMinutes * 60_000),
+          lastSentAt: now,
+          createdByAccountId: actorId,
+          requestIp: requestIp ? String(requestIp).slice(0, 64) : null,
+        },
+      });
+      return {
+        success: true,
+        message: "Customer exchange handoff code queued securely.",
+        expiresInSeconds: otpConfig.expiryMinutes * 60,
+        codeLength: otpConfig.length,
+        notificationStatus: notification.status,
+      };
+    }, { isolationLevel: "Serializable" });
+  } catch (error) {
+    if (error?.code === "P2002") {
+      throw fail("An exchange handoff code request is already being processed. Retry shortly.", 409, "EXCHANGE_OTP_REQUEST_CONFLICT");
+    }
+    throw error;
+  }
+};
+
+export const verifyDistributorExchangeDeliveryOtp = async ({
+  tx,
+  exchangeRequest,
+  distributorId,
+  code,
+  env = process.env,
+  now = new Date(),
+} = {}) => {
+  if (!tx || !exchangeRequest?.id || !exchangeRequest?.orderId || !distributorId) {
+    throw fail("Exchange delivery verification context is incomplete.", 500, "EXCHANGE_OTP_CONTEXT_REQUIRED");
+  }
+  const activeExchangeKey = `${exchangeRequest.id}:ACTIVE`;
+  const challenge = await tx.deliveryOtpChallenge.findUnique({
+    where: { activeExchangeKey },
+  });
+  if (
+    !challenge ||
+    challenge.exchangeRequestId !== exchangeRequest.id ||
+    challenge.orderId !== exchangeRequest.orderId ||
+    challenge.distributorId !== distributorId ||
+    challenge.status !== "PENDING"
+  ) {
+    return { error: fail("Request a new customer handoff code before completing this exchange.", 409, "EXCHANGE_OTP_REQUIRED") };
+  }
+  if (challenge.expiresAt <= now) {
+    await tx.deliveryOtpChallenge.updateMany({
+      where: { id: challenge.id, status: "PENDING", activeExchangeKey },
+      data: { status: "EXPIRED", activeExchangeKey: null },
+    });
+    return { error: fail("The customer handoff code has expired. Request a new code.", 409, "EXCHANGE_OTP_EXPIRED") };
+  }
+  if (challenge.attemptCount >= challenge.maxAttempts) {
+    await tx.deliveryOtpChallenge.updateMany({
+      where: { id: challenge.id, status: "PENDING", activeExchangeKey },
+      data: { status: "LOCKED", activeExchangeKey: null },
+    });
+    return { error: fail(TOO_MANY_REQUESTS_MESSAGE, 429, "EXCHANGE_OTP_LOCKED") };
+  }
+
+  const secret = String(env.OTP_SERVER_SECRET || "");
+  if (secret.length < 32) {
+    throw fail("Secure exchange handoff verification is not configured.", 503, "EXCHANGE_OTP_UNAVAILABLE");
+  }
+  const expectedHash = buildExchangeCodeHash({
+    code: String(code || "").trim(),
+    exchangeRequestId: exchangeRequest.id,
+    orderId: exchangeRequest.orderId,
+    distributorId,
+    secret,
+  });
+  const expected = Buffer.from(challenge.codeHash, "hex");
+  const actual = Buffer.from(expectedHash, "hex");
+  const matches = expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+  if (!matches) {
+    const nextAttemptCount = challenge.attemptCount + 1;
+    const locked = nextAttemptCount >= challenge.maxAttempts;
+    const updated = await tx.deliveryOtpChallenge.updateMany({
+      where: {
+        id: challenge.id,
+        status: "PENDING",
+        activeExchangeKey,
+        attemptCount: challenge.attemptCount,
+        expiresAt: { gt: now },
+      },
+      data: {
+        attemptCount: { increment: 1 },
+        ...(locked ? { status: "LOCKED", activeExchangeKey: null } : {}),
+      },
+    });
+    return {
+      error: updated.count === 1
+        ? fail(locked ? TOO_MANY_REQUESTS_MESSAGE : "The customer handoff code is invalid.", locked ? 429 : 400, locked ? "EXCHANGE_OTP_LOCKED" : "INVALID_EXCHANGE_OTP")
+        : fail("Exchange handoff verification changed concurrently. Request a new code and retry.", 409, "EXCHANGE_OTP_CONFLICT"),
+    };
+  }
+  const verified = await tx.deliveryOtpChallenge.updateMany({
+    where: {
+      id: challenge.id,
+      status: "PENDING",
+      activeExchangeKey,
+      attemptCount: challenge.attemptCount,
+      expiresAt: { gt: now },
+    },
+    data: { status: "VERIFIED", verifiedAt: now, activeExchangeKey: null },
+  });
+  if (verified.count !== 1) {
+    return { error: fail("Exchange handoff verification changed concurrently. Request a new code and retry.", 409, "EXCHANGE_OTP_CONFLICT") };
+  }
+  return { verified: true };
 };
 
 export const verifyDistributorDeliveryOtp = async ({

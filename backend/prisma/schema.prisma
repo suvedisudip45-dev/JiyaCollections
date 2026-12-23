@@ -1803,6 +1803,7 @@ model OrderExchangeRequest {
   manufacturer                     Manufacturer?              @relation(fields: [manufacturerId], references: [id], onDelete: SetNull)
   card                             MarketingCard?             @relation(fields: [cardId], references: [id], onDelete: SetNull)
   events                           OrderExchangeEvent[]
+  deliveryOtpChallenges            DeliveryOtpChallenge[]
   ncmAttempts                      ReturnExchangeNcmAttempt[]
   ncmStatusHistory                 NcmStatusHistory[]
   distributorCashEvents            DistributorCashEvent[]
@@ -3036,30 +3037,34 @@ model OfflineDeliverySyncDraft {
 }
 
 model DeliveryOtpChallenge {
-  id                         String        @id @default(uuid())
+  id                         String                @id @default(uuid())
   orderId                    String
   distributorId              String
-  activeOrderKey             String?       @unique @db.VarChar(191)
-  notificationId             String?       @unique @db.VarChar(191)
-  idempotencyKey             String        @unique @db.VarChar(191)
-  codeHash                   String        @db.VarChar(255)
-  collectionAmount           Decimal       @db.Decimal(20, 2)
-  deliveryAttemptRequestHash String?       @db.Char(64)
-  status                     String        @default("PENDING") @db.VarChar(24) // PENDING | VERIFIED | EXPIRED | LOCKED | SUPERSEDED
-  attemptCount               Int           @default(0)
-  maxAttempts                Int           @default(5)
+  activeOrderKey             String?               @unique @db.VarChar(191)
+  exchangeRequestId          String?
+  activeExchangeKey          String?               @unique @db.VarChar(191)
+  notificationId             String?               @unique @db.VarChar(191)
+  idempotencyKey             String                @unique @db.VarChar(191)
+  codeHash                   String                @db.VarChar(255)
+  collectionAmount           Decimal               @db.Decimal(20, 2)
+  deliveryAttemptRequestHash String?               @db.Char(64)
+  status                     String                @default("PENDING") @db.VarChar(24) // PENDING | VERIFIED | EXPIRED | LOCKED | SUPERSEDED
+  attemptCount               Int                   @default(0)
+  maxAttempts                Int                   @default(5)
   expiresAt                  DateTime
-  lastSentAt                 DateTime      @default(now())
+  lastSentAt                 DateTime              @default(now())
   verifiedAt                 DateTime?
   createdByAccountId         String?
-  requestIp                  String?       @db.VarChar(64)
-  createdAt                  DateTime      @default(now())
-  updatedAt                  DateTime      @updatedAt
-  order                      Order         @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  distributor                Distributor   @relation(fields: [distributorId], references: [id], onDelete: Restrict)
-  notification               Notification? @relation(fields: [notificationId], references: [id], onDelete: SetNull)
+  requestIp                  String?               @db.VarChar(64)
+  createdAt                  DateTime              @default(now())
+  updatedAt                  DateTime              @updatedAt
+  order                      Order                 @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  exchangeRequest            OrderExchangeRequest? @relation(fields: [exchangeRequestId], references: [id], onDelete: Restrict)
+  distributor                Distributor           @relation(fields: [distributorId], references: [id], onDelete: Restrict)
+  notification               Notification?         @relation(fields: [notificationId], references: [id], onDelete: SetNull)
 
   @@index([orderId, status, createdAt])
+  @@index([exchangeRequestId, status, createdAt])
   @@index([distributorId, status, createdAt])
   @@index([status, expiresAt])
 }

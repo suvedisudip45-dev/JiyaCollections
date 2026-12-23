@@ -347,20 +347,23 @@ and audit event atomically.
 
 Admin return approval snapshots the configured customer return charge
 percentage against returned product value; the original delivery fee is not
-refunded. A distributor receives and inspects a self-delivery return, uploads
-a JPG/PNG photo of the returned goods, and explicitly chooses whether Admin or
-the distributor will pay the customer. The selected payer is locked for that
-return. In the Admin-funded lane, inspection creates the customer
-`CUSTOMER_REFUND` payable and matching sales/VAT journal; Admin settles it
-through Accounts Payable before confirming completion. In the distributor-funded
-lane, no customer payable is created at inspection. The distributor sees the
-approved amount and submits any proposed adjustment for Admin review before
-paying. Admin approval updates the approved amount and VAT snapshot; rejection
-leaves the original amount active. The distributor then pays exactly the
-approved amount and submits JPG/PNG evidence for Admin verification. Verification
-creates a distributor payable under control 2190, which is settled or offset
-through the existing distributor settlement workflow rather than paying the
-customer again. A refund cannot be posted to both payer sides.
+refunded. For distributor-routed returns, Admin selects and locks the refund
+payer at approval; Hub Visit returns are always funded by the selling
+distributor. The distributor receives and inspects the return and uploads a
+JPG/PNG photo, but cannot override the approved payer. Admin-funded approval
+creates the customer `CUSTOMER_REFUND` payable, and inspection posts its
+matching sales/VAT journal; Admin settles that payable before confirming
+completion. Distributor-funded returns create no Admin customer payable. The
+distributor sees the approved amount and submits any proposed adjustment for
+Admin review before paying. Admin approval updates the amount and VAT snapshot;
+rejection leaves the original amount active. The distributor then pays exactly
+the approved amount and submits JPG/PNG evidence for Admin verification.
+Verification creates a distributor payable under control 2190, which is settled
+or offset through the existing distributor settlement workflow rather than
+paying the customer again. An unpaid legacy Admin refund payable is cancelled
+when the distributor is selected; a previously paid or applied payable blocks
+the change and requires reconciliation. A refund cannot be posted to both
+payer sides.
 refunded customers are not paid twice. Admins can also post a unified
 distributor settlement from the distributor Finance detail on any day. It
 offsets the lower gross balance first (FIFO against open documents),
@@ -1094,8 +1097,8 @@ transfer flow:
        Accepted production cost-layer provenance is carried from a stock-transfer receipt into distributor inventory and attached to these fulfillment movements. At delivery, both self-delivery and NCM accounting debit account 5100 for the exact consumed accepted unit COGS and credit inventory; only legacy version-1 delivery/other per-unit cost is posted separately as overhead. New version-2 batch other cost is already included in unit COGS. Production approval alone does not recognize a sale's COGS. Previously received legacy stock without layer IDs remains uncosted by this provenance path.
      - Customer return requests remain pending until Admin approval. For NCM-delivered returns, approval creates a separate zero-COD NCM waybill to the original distributor; carrier statuses are reconciled against that new waybill, not the original delivery. On the warehouse-arrival milestone, the assigned distributor is notified and records receipt and inspection from its dashboard. Good units are restocked to the distributor hub ledger; damaged units are quarantined and discrepancies are recorded. Admin finalizes the refund/accounting after that inspection without duplicating inventory receipt. Known NCM rejections can be retried; unknown outcomes require Admin confirmation in NCM before resolution. Approved self-delivery returns are routed to the original distributor hub for receipt and QA. The distributor endpoint rejects returns without the matching approved request. Partial returns leave the original order and assignment in their delivered state; they are marked `Returned` only after cumulative completed returns cover every purchased variant quantity.
      - Exchanges follow the same delivery-route rule. For NCM-delivered exchanges, Admin approval is only the decision: the assigned distributor submits the NCM return/replacement waybills with replacement weight, description, and delivery instructions. Admin reconciles carrier status and customer settlement; exception retry requests notify the distributor without creating waybills. The distributor receives portal notifications, then inspects returned units after Admin confirms carrier arrival; good units are restocked to its hub ledger and damaged units are quarantined with discrepancies. NCM delivers the replacement; the distributor does not manually dispatch it. For self-delivery exchanges, the original distributor receives/inspects the return and dispatches/delivers the reserved replacement.
-     - Admin-approved self-delivery exchanges are listed for the original distributor hub and reserve replacement stock from its platform-owned inventory ledger. The distributor must receive and inspect the returned items before dispatching the replacement; dispatched stock is consumed from its reservation and the exchange is closed only after the distributor confirms delivery.
-     - `POST /api/distributor/orders/:id/return`: Conducts customer return QA and requires `refundPayer` (`ADMIN` or `DISTRIBUTOR`). Restockable items increment good stock with `RETURN` ledger entries; damaged items move to the distributor's `DAMAGED` location with `DAMAGE` ledger entries and open `InventoryDiscrepancy` records. Inspection posts the cost journal immediately and idempotently: restockable cost debits inventory (1140), while defective cost debits damaged/scrap loss (5500); both credit sold COGS (5100). Inspection is blocked if the original unit cost is absent or invalid. The journal ID is recorded separately from the refund journal. Admin-funded returns create a customer payable; distributor-funded returns do not.
+     - Admin-approved self-delivery exchanges are listed for the original distributor hub and reserve replacement stock from its platform-owned inventory ledger. The distributor must receive and inspect the returned items before dispatching the replacement; dispatched stock is consumed from its reservation. To complete the customer handoff, the distributor requests a short-lived SMS OTP and submits the customer's code with the delivery confirmation. Completion fails closed if secure OTP/SMS delivery is unavailable.
+     - `POST /api/distributor/orders/:id/return`: Conducts customer return QA; the refund payer is fixed by Admin approval and cannot be supplied or changed by the distributor. Restockable items increment good stock with `RETURN` ledger entries; damaged items move to the distributor's `DAMAGED` location with `DAMAGE` ledger entries and open `InventoryDiscrepancy` records. Inspection posts the cost journal immediately and idempotently: restockable cost debits inventory (1140), while defective cost debits damaged/scrap loss (5500); both credit sold COGS (5100). Inspection is blocked if the original unit cost is absent or invalid. The journal ID is recorded separately from the refund journal. Admin-funded approval creates the customer payable; distributor-funded returns do not.
      - `POST /api/returns/customer/distributor/:id/refund-adjustment`: Requests an amount change for a distributor-funded return. Payment stays blocked until Admin reviews the request at `POST /api/returns/customer/admin/:id/distributor-refund-adjustment-review`.
      - `POST /api/returns/customer/distributor/:id/refund-payment`: Submits evidence that the distributor paid exactly the final Admin-approved amount. Admin verifies or rejects evidence at `POST /api/returns/customer/admin/:id/distributor-refund-review`; verification creates the distributor payable for later settlement/reimbursement.
      - Admin Shipping Rate Settings include separate company-paid settlement rates for NCM and distributor returns and exchanges. The selected rate is fixed on admin approval. On completion, distributor logistics charges are recorded as source-linked bills in the distributor accounting balance; NCM charges remain in Accounts Payable and use a reported carrier charge when available, otherwise the configured rate estimate. NCM return charges assigned to the customer do not accrue as company payables. These amounts do not affect customer shipping charges.
@@ -1146,7 +1149,8 @@ Relevant endpoints:
 | `POST /api/distributor/orders/:id/return` | Distributor | `distributor:assignments_read` | Process QA and inventory movements for an admin-approved self-delivery return request. |
 | `GET /api/returns/customer/manufacturer` | Distributor | `distributor:delivery_return` | List admin-approved return requests assigned to this distributor hub. |
 | `GET /api/returns/exchange/distributor` | Distributor | `distributor:delivery_return` | List admin-approved self-delivery exchange requests assigned to this distributor hub. |
-| `POST /api/returns/exchange/distributor/:id/process` | Distributor | `distributor:delivery_return` | Receive and inspect the approved return, dispatch reserved replacement inventory, or confirm replacement delivery. |
+| `POST /api/returns/exchange/distributor/:id/delivery-otp` | Distributor | `distributor:delivery_return` | Queue an exchange-scoped customer handoff OTP after replacement dispatch; requires secure SMS configuration. |
+| `POST /api/returns/exchange/distributor/:id/process` | Distributor | `distributor:delivery_return` | Receive and inspect the approved return, dispatch reserved replacement inventory, or confirm replacement delivery with the customer's OTP. |
 | `POST /api/returns/exchange/distributor/:id/submit-ncm` | Distributor | `distributor:delivery_return` | Submit approved NCM return/replacement waybills with replacement package weight, description, and delivery instructions. |
 | `POST /api/returns/exchange/distributor/:id/payment-evidence` | Distributor | `distributor:delivery_return` | Submit exact-amount collection/refund evidence for an NCM or self-delivery exchange price difference. |
 | `POST /api/returns/exchange/admin/:id/payment-review` | Admin | `exchange:admin_review` | Verify or reject distributor-submitted exchange price-difference evidence. |

@@ -641,6 +641,7 @@ test("completed distributor exchange accrues its configured settlement into dist
     action: "DELIVER",
     postExchangeAccounting: async () => ({ id: "exchange-journal-1" }),
     accrueServiceCharge: async (charge) => serviceCharges.push(charge),
+    verifyDeliveryOtp: async () => ({ verified: true }),
   });
 
   assert.equal(result.status, "COMPLETED");
@@ -649,6 +650,40 @@ test("completed distributor exchange accrues its configured settlement into dist
   assert.equal(serviceCharges[0].chargeAmount, 50);
   assert.equal(serviceCharges[0].sourceId, "exchange-1");
   assert.equal(serviceCharges[0].assignmentId, "assignment-1");
+});
+
+test("self-delivery exchange cannot complete without a customer handoff code", async (t) => {
+  let exchangeUpdated = false;
+  const request = {
+    id: "exchange-no-otp",
+    orderId: "order-1",
+    distributorId: "dist-1",
+    deliveryRoute: "DISTRIBUTOR",
+    status: "IN_PROGRESS",
+    replacementStatus: "DISPATCHED",
+    replacementStockConsumedAt: new Date(),
+    replacementDeliveredAt: null,
+    completedAt: null,
+  };
+  const tx = {
+    orderExchangeRequest: {
+      findFirst: async () => request,
+      update: async () => {
+        exchangeUpdated = true;
+        return request;
+      },
+    },
+    deliveryOtpChallenge: { findUnique: async () => null },
+  };
+  stubMethod(t, prisma, "$transaction", (callback) => callback(tx));
+
+  await assert.rejects(processDistributorExchange({
+    requestId: request.id,
+    distributorId: "dist-1",
+    actorId: "account-1",
+    action: "DELIVER",
+  }), { code: "EXCHANGE_OTP_REQUIRED" });
+  assert.equal(exchangeUpdated, false);
 });
 
 test("self-delivery exchange cannot be marked delivered before Admin verifies exact price-difference evidence", async (t) => {

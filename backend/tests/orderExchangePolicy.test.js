@@ -2156,6 +2156,8 @@ test("return and exchange claim reads serialize on the order row", async () => {
   assert.match(calls[0].sql, /FOR UPDATE/i);
   assert.equal(calls[0].orderId, "order-1");
   assert.equal(calls.length, 3);
+  assert.ok(calls[1].where.OR[0].lifecycleStatus.in.includes("DISTRIBUTOR_REFUND_REVIEW"));
+  assert.ok(calls[1].where.OR[0].lifecycleStatus.in.includes("DISTRIBUTOR_REFUND_ADJUSTMENT_REVIEW"));
   assert.deepEqual(claims.map(({ items }) => items[0].productId), ["p1", "p2"]);
 });
 
@@ -2401,7 +2403,7 @@ test("admin approval routes a manufacturer-less self-delivery exchange to its di
   assert.equal(updateData.logisticsSettlementAmount, 29);
 });
 
-test("admin approval routes a self-delivery return to the original distributor without NCM", async (t) => {
+test("admin approval locks the return payer and creates an Admin payable only for Admin-funded refunds", async (t) => {
   const current = {
     id: "return-1",
     orderId: "order-1",
@@ -2411,6 +2413,15 @@ test("admin approval routes a self-delivery return to the original distributor w
     totalRefundAmount: 1000,
   };
   let updateData;
+  let payableCreateCount = 0;
+  let legacyPayable = {
+    id: "legacy-customer-refund",
+    status: "UNPAID",
+    paidAmount: "0.00",
+    creditAppliedAmount: "0.00",
+    notes: null,
+  };
+  let payableCancellationCount = 0;
   stubMethod(t, prisma.customerReturn, "findUnique", async () => ({ ...current, ...updateData }));
 
   stubMethod(t, prisma, "$transaction", (callback) => callback({
@@ -2422,8 +2433,16 @@ test("admin approval routes a self-delivery return to the original distributor w
       findFirst: async () => ({ distributorReturnSettlementRate: 17 }),
     },
     accountPayable: {
-      findFirst: async () => null,
-      create: async () => ({ id: "customer-refund-payable-1" }),
+      findFirst: async () => legacyPayable,
+      updateMany: async () => {
+        payableCancellationCount += 1;
+        return { count: 1 };
+      },
+      create: async ({ data }) => {
+        payableCreateCount += 1;
+        return { id: "customer-refund-payable-1", ...data };
+      },
+      update: async ({ data }) => data,
     },
     customerReturn: {
       findUnique: async () => current,
@@ -2457,15 +2476,32 @@ test("admin approval routes a self-delivery return to the original distributor w
     decision: "APPROVE",
     reason: "Approved after review",
     chargePayer: "CUSTOMER",
+    refundPayer: "DISTRIBUTOR",
   });
 
   assert.equal(result.lifecycleStatus, "DISTRIBUTOR_RETURN_PENDING");
   assert.equal(updateData.deliveryRoute, "DISTRIBUTOR");
   assert.equal(updateData.distributorId, "dist-1");
+  assert.equal(updateData.refundPayer, "DISTRIBUTOR");
   assert.equal(Object.hasOwn(updateData, "ncmChargePayer"), false);
   assert.equal(updateData.logisticsSettlementAmount, 17);
   assert.equal(updateData.approvedRefundAmount.toFixed(2), "1000.00");
   assert.equal(updateData.refundPolicySnapshot.originalDeliveryFeeRefunded, "0.00");
+  assert.equal(payableCreateCount, 0);
+  assert.equal(payableCancellationCount, 1);
+
+  updateData = null;
+  legacyPayable = null;
+  await decideCustomerReturnRequest({
+    returnId: current.id,
+    adminId: "admin-1",
+    decision: "APPROVE",
+    reason: "Admin will pay this return",
+    chargePayer: "CUSTOMER",
+    refundPayer: "ADMIN",
+  });
+  assert.equal(updateData.refundPayer, "ADMIN");
+  assert.equal(payableCreateCount, 1);
 });
 
 test("admin approval routes a Hub Visit return to the selling distributor", async (t) => {
@@ -2500,7 +2536,7 @@ test("admin approval routes a Hub Visit return to the selling distributor", asyn
     },
     accountPayable: {
       findFirst: async () => null,
-      create: async () => ({ id: "customer-refund-payable-2" }),
+      create: async () => assert.fail("A Hub Visit return must not create an Admin refund payable."),
     },
     customerReturn: {
       findUnique: async () => current,
@@ -2530,6 +2566,7 @@ test("admin approval routes a Hub Visit return to the selling distributor", asyn
   assert.equal(result.lifecycleStatus, "DISTRIBUTOR_RETURN_PENDING");
   assert.equal(updateData.deliveryRoute, "DISTRIBUTOR");
   assert.equal(updateData.distributorId, "dist-1");
+  assert.equal(updateData.refundPayer, "DISTRIBUTOR");
   assert.equal(updateData.logisticsSettlementAmount, 17);
 });
 

@@ -8,7 +8,10 @@ import { recordDistributorDeliveryAttempt } from "./distributorDeliveryAttemptSe
 import { isDistributorLocalDeliveryEligible } from "./deliveryLocationService.js";
 import { resolveActiveRateCard } from "./distributorRateCardService.js";
 import { cancelUnfulfilledMarketingCardGiftForReturn } from "./giftService.js";
-import { postAdminCustomerRefundAccounting } from "./customerRefundAccountingService.js";
+import {
+  cancelUnpaidCustomerRefundPayable,
+  postAdminCustomerRefundAccounting,
+} from "./customerRefundAccountingService.js";
 import {
   accrueDistributorDeliveryEarning,
   accrueDistributorStockTransferEarning,
@@ -1022,10 +1025,6 @@ export const processSelfDeliveryReturn = async ({
   if (!approvedReturn) {
     throw fail("This return request is not approved for this distributor or has already been processed.", 409, "RETURN_NOT_APPROVED_FOR_DISTRIBUTOR");
   }
-  const refundPayer = String(requestedRefundPayer || "").trim().toUpperCase();
-  if (!["ADMIN", "DISTRIBUTOR"].includes(refundPayer)) {
-    throw fail("Choose whether Admin or the distributor will pay the customer refund.", 400, "RETURN_REFUND_PAYER_REQUIRED");
-  }
   if (typeof inspectionEvidenceUrl !== "string" || !/^https:\/\//i.test(inspectionEvidenceUrl)) {
     throw fail("A JPG or PNG return-goods evidence image is required.", 400, "RETURN_EVIDENCE_REQUIRED");
   }
@@ -1035,6 +1034,17 @@ export const processSelfDeliveryReturn = async ({
   });
   if (!order) throw fail("Order not found.", 404);
   const isHubSale = isDistributorHubSale(order);
+  const approvedRefundPayer = String(
+    isHubSale ? "DISTRIBUTOR" : approvedReturn.refundPayer || "ADMIN",
+  ).trim().toUpperCase();
+  const requestedPayer = String(requestedRefundPayer || "").trim().toUpperCase();
+  if (!["ADMIN", "DISTRIBUTOR"].includes(approvedRefundPayer)) {
+    throw fail("The approved return has an invalid refund payer. Contact Admin.", 409, "RETURN_REFUND_PAYER_INVALID");
+  }
+  if (requestedPayer && requestedPayer !== approvedRefundPayer) {
+    throw fail("The refund payer is locked by Admin approval and cannot be changed during inspection.", 409, "RETURN_REFUND_PAYER_MISMATCH");
+  }
+  const refundPayer = approvedRefundPayer;
   if (isHubSale && refundPayer !== "DISTRIBUTOR") {
     throw fail(
       "For hub-sale returns the distributor refunds the customer; the company reduces the distributor receivable without a separate reimbursement.",
@@ -1082,6 +1092,13 @@ export const processSelfDeliveryReturn = async ({
     });
     if (claimedReturn.count !== 1) {
       throw fail("This approved return is already being processed or is no longer available.", 409, "RETURN_PROCESSING_CONFLICT");
+    }
+    if (refundPayer === "DISTRIBUTOR") {
+      await cancelUnpaidCustomerRefundPayable({
+        client: tx,
+        returnId: approvedReturn.id,
+        reason: "Cancelled because the approved return is distributor-funded.",
+      });
     }
     const receivedAt = new Date();
     const policyOrder = isHubSale
