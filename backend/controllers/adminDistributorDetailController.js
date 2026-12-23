@@ -5,6 +5,7 @@ import { getDistributorUnifiedSettlementPosition } from "../services/distributor
 import { buildDistributorSettlementPositionReport } from "../services/distributorSettlementPositionReportingService.js";
 import { resolveActiveRateCard } from "../services/distributorRateCardService.js";
 import { getDistributorEarningReconciliationReport } from "../services/distributorEarningReconciliationReportService.js";
+import { recordSystemAudit } from "../services/auditService.js";
 import {
   evaluateDistributorGrowth,
   listDistributorGrowthRecommendations,
@@ -686,6 +687,152 @@ export const getAdminDistributorProfile = async (req, res) => {
     return res.json({ success: true, distributor });
   } catch (error) {
     return sendError(res, error, "getAdminDistributorProfile");
+  }
+};
+
+export const getAdminDistributorStockSourceAccess = async (req, res) => {
+  try {
+    const [distributor, manufacturers] = await Promise.all([
+      prisma.distributor.findUnique({
+        where: { id: req.params.id },
+        select: {
+          id: true,
+          name: true,
+          allowAdminHubStockRequests: true,
+          manufacturerStockAccesses: { select: { manufacturerId: true } },
+        },
+      }),
+      prisma.manufacturer.findMany({
+        orderBy: [{ name: "asc" }, { id: "asc" }],
+        select: { id: true, name: true, city: true, isActive: true },
+      }),
+    ]);
+    if (!distributor) {
+      return res.status(404).json({ success: false, message: "Distributor profile not found." });
+    }
+
+    return res.json({
+      success: true,
+      distributor: { id: distributor.id, name: distributor.name },
+      manufacturers,
+      access: {
+        manufacturerIds: distributor.manufacturerStockAccesses.map(({ manufacturerId }) => manufacturerId),
+        allowAdminHubStockRequests: distributor.allowAdminHubStockRequests,
+      },
+    });
+  } catch (error) {
+    return sendError(res, error, "getAdminDistributorStockSourceAccess");
+  }
+};
+
+export const updateAdminDistributorStockSourceAccess = async (req, res) => {
+  try {
+    const manufacturerIds = req.body?.manufacturerIds;
+    const allowAdminHubStockRequests = req.body?.allowAdminHubStockRequests;
+    if (
+      !Array.isArray(manufacturerIds) ||
+      manufacturerIds.length > 5000 ||
+      manufacturerIds.some((id) => typeof id !== "string" || !id.trim() || id.length > 191) ||
+      typeof allowAdminHubStockRequests !== "boolean"
+    ) {
+      return res.status(400).json({
+        success: false,
+        code: "INVALID_STOCK_SOURCE_ACCESS",
+        message: "Select valid manufacturer sources and specify whether Admin Hub requests are allowed.",
+      });
+    }
+    const normalizedManufacturerIds = manufacturerIds.map((id) => id.trim()).sort();
+    if (new Set(normalizedManufacturerIds).size !== normalizedManufacturerIds.length) {
+      return res.status(400).json({
+        success: false,
+        code: "DUPLICATE_MANUFACTURER_SOURCE",
+        message: "A manufacturer source cannot be selected more than once.",
+      });
+    }
+    const distributorId = req.params.id;
+    const access = await prisma.$transaction(async (tx) => {
+      const distributor = await tx.distributor.findUnique({
+        where: { id: distributorId },
+        select: {
+          id: true,
+          allowAdminHubStockRequests: true,
+          manufacturerStockAccesses: { select: { manufacturerId: true } },
+        },
+      });
+      if (!distributor) {
+        throw Object.assign(new Error("Distributor profile not found."), { statusCode: 404 });
+      }
+
+      const validManufacturers = normalizedManufacturerIds.length
+        ? await tx.manufacturer.findMany({
+            where: { id: { in: normalizedManufacturerIds } },
+            select: { id: true },
+          })
+        : [];
+      if (validManufacturers.length !== normalizedManufacturerIds.length) {
+        throw Object.assign(new Error("One or more selected manufacturers do not exist."), {
+          statusCode: 400,
+          code: "INVALID_MANUFACTURER_SOURCE",
+        });
+      }
+
+      const previousManufacturerIds = distributor.manufacturerStockAccesses
+        .map(({ manufacturerId }) => manufacturerId)
+        .sort();
+      const changed = distributor.allowAdminHubStockRequests !== allowAdminHubStockRequests ||
+        previousManufacturerIds.length !== normalizedManufacturerIds.length ||
+        previousManufacturerIds.some((id, index) => id !== normalizedManufacturerIds[index]);
+
+      if (changed) {
+        await tx.distributorManufacturerStockAccess.deleteMany({ where: { distributorId } });
+        if (normalizedManufacturerIds.length) {
+          await tx.distributorManufacturerStockAccess.createMany({
+            data: normalizedManufacturerIds.map((manufacturerId) => ({
+              distributorId,
+              manufacturerId,
+              grantedByAccountId: req.auth?.accountId || null,
+            })),
+          });
+        }
+        await tx.distributor.update({
+          where: { id: distributorId },
+          data: { allowAdminHubStockRequests },
+        });
+        await recordSystemAudit({
+          actorId: req.auth?.accountId || null,
+          actorRole: "ADMIN",
+          portalSource: "ADMIN",
+          ipAddress: req.ip || null,
+          userAgent: req.headers["user-agent"] || null,
+          correlationId: req.correlationId || null,
+        }, {
+          action: "DISTRIBUTOR_STOCK_SOURCE_ACCESS_UPDATED",
+          entityType: "Distributor",
+          entityId: distributorId,
+          beforeState: {
+            manufacturerIds: previousManufacturerIds,
+            allowAdminHubStockRequests: distributor.allowAdminHubStockRequests,
+          },
+          afterState: {
+            manufacturerIds: normalizedManufacturerIds,
+            allowAdminHubStockRequests,
+          },
+        }, { client: tx });
+      }
+
+      return {
+        manufacturerIds: normalizedManufacturerIds,
+        allowAdminHubStockRequests,
+      };
+    }, { isolationLevel: "Serializable" });
+
+    return res.json({
+      success: true,
+      message: "Distributor stock source access updated.",
+      access,
+    });
+  } catch (error) {
+    return sendError(res, error, "updateAdminDistributorStockSourceAccess");
   }
 };
 

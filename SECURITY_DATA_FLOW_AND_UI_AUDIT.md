@@ -84,6 +84,14 @@ Admin product reports require the ADMIN role and `product:sales_analytics_read`.
 5. RBAC seeding requires `ADMIN_EMAIL` to identify the designated owner account: only that active Admin receives the built-in broad `ADMIN` role. Other Admin accounts retain custom Admin role mappings, while any mapping to the built-in full role is deactivated and audited. Review role assignments and back up existing data before running the updated seed in a deployed environment.
 6. Admin account creation, profile updates, role assignment, and activation/deactivation are restricted by the access-management service to the account matching `ADMIN_EMAIL`. The Admin UI hides these controls for other Admins; server-side checks remain authoritative.
 
+Distributor replenishment source access is an explicit allowlist. Admin changes
+through `/api/admin/distributors/:id/stock-source-access` require the Admin role
+and `transfer:admin_review`, and are written with a `SystemAuditOutbox` event.
+Manufacturer grants are stored per distributor; Admin Hub access defaults to
+false. The distributor catalog filters unauthorized sources, while request
+creation and editing independently recheck the grant on the server. Hiding a
+source in the portal is not the security boundary.
+
 ### Portal notification inbox
 
 The separate `/api/portal-notifications` API authenticates every request and

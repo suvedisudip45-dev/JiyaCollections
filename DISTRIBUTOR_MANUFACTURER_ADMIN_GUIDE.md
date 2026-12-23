@@ -100,9 +100,11 @@ issued, who may issue it, and which numbering/retention rules apply.
 
 The Admin portal has a separate `/distributors` searchable directory and a
 dedicated `/distributors/:distributorId` profile. The directory is server
-paginated. The detail route loads Profile, Finance, Inventory, Stock transfers,
-Hub sales, Orders & delivery, Returns, Exchanges, and Login history as separate
-on-demand sections. Hub sales lists direct distributor sales and links each
+paginated. The detail route loads Profile, Stock request access, Finance, Inventory,
+Stock transfers, Hub sales, Orders & delivery, Returns, Exchanges, and Login
+history as separate on-demand sections. Stock request access lets an Admin
+allow specific manufacturers and/or Admin Hub for replenishment; all sources
+remain blocked until explicitly granted. Hub sales lists direct distributor sales and links each
 sale to customer contact/address, product lines and serialized unit codes,
 tender events, each invoice's bill issue status/medium/number/VAT amount, and
 related return/exchange records. Return details include VAT reversed and the
@@ -763,6 +765,8 @@ filter for direct carrier tracking and return-request review.
 3. Admin reviews an application using
    `PATCH /api/distributor/admin/applications/:id/review`.
 4. Transfer operations require a valid active distributor context.
+5. Admin grants the distributor permission for each manufacturer or Admin Hub
+   in the distributor detail page's **Stock request access** section.
 
 ### Admin Hub purchase and distributor custody flow
 
@@ -804,7 +808,12 @@ Purchasing an unpublished product is allowed, but it cannot be requested for
 transfer until it is published. Invoice references are checked against prior
 Admin goods and gift purchases regardless of their VAT-review status.
 
-Distributors can request available Admin Hub SKUs through the same
+Distributors can request available Admin Hub SKUs only when Admin has enabled
+Admin Hub in that distributor's Stock request access settings. Manufacturer
+sources are independently allowlisted for each distributor. The request catalog
+and creation/edit APIs enforce these grants server-side; unselected sources
+remain inaccessible even if a client submits their IDs directly. Authorized
+distributors can request available Admin Hub SKUs through the same
 `GET /api/stock-transfers/catalog` and `POST /api/stock-transfers/requests`
 workflow used for factory stock. Admin may adjust requested SKU quantities
 before approving. Approved Admin Hub requests skip manufacturer preparation
@@ -977,6 +986,8 @@ authentication and the permission shown.
 | Method and path | Actor | Permission | Action |
 |---|---|---|---|
 | `GET /stock-transfers/catalog` | Distributor | `transfer:distributor_request` | Read available factory stock grouped by manufacturer plus Admin Hub stock when available. |
+| `GET /admin/distributors/:id/stock-source-access` | Admin | `transfer:admin_review` | Read the manufacturer allowlist and Admin Hub grant for one distributor. |
+| `PUT /admin/distributors/:id/stock-source-access` | Admin | `transfer:admin_review` | Replace that distributor's manufacturer allowlist and Admin Hub grant; changes are audited. |
 | `GET /stock-transfers/manufacturer/catalog` | Manufacturer | `transfer:manufacturer_read` | Read available factory SKUs for adding lines to an editable transfer. |
 | `GET /stock-transfers/admin/catalog?manufacturerId=:id` | Admin | `transfer:admin_review` | Read available factory SKUs for a manufacturer or Admin Hub SKUs (`manufacturerId=ADMIN_HUB`) when editing a transfer. |
 | `POST /stock-transfers/requests` | Distributor | `transfer:distributor_request` | Create bulk stock request. |
@@ -999,7 +1010,9 @@ authentication and the permission shown.
 | `POST /stock-transfers/admin/:id/ncm-booking` | Admin | `transfer:admin_review` | Book approved Admin Hub goods through the shared NCM booking integration. |
 | `GET /stock-transfers/admin/discrepancies` | Admin | `transfer:admin_read` | Review damage/loss discrepancy alerts; supports status, distributorId, page, and limit filters. |
 
-The distributor request screen presents the selected manufacturer's available
+The distributor request screen presents only Admin-authorized sources. With no
+source authorization, no manufacturer or Admin Hub appears and request creation
+is rejected by the backend. The selected manufacturer's available
 stock as product cards with the product name, featured image, variant count, and
 available unit total. Selecting a product reveals its in-stock size/color SKUs
 and remaining quantities; distributors can add variants from multiple products
@@ -1012,9 +1025,9 @@ availability checks and approval workflow are unchanged.
 | `PATCH /stock-transfers/admin/:id/review` | Admin | `transfer:admin_review` | Approve/reject and set per-line approved quantities. |
 | `PATCH /stock-transfers/admin/shipments/:shipmentId/ncm-resolution` | Admin | `transfer:admin_review` | Resolve supported uncertain NCM booking outcomes. |
 | `GET /admin-goods/catalog` | Admin | `product:list_admin` | List published products and active variants for purchase entry. |
-| `GET /admin-goods/purchases` | Admin | `finance:payables_read` | Read bounded purchase history, VAT status, and payable/payment details. |
+| `GET /admin-goods/purchases` | Admin | `finance:payables_read` | Read bounded purchase history, VAT/PAN invoice type, tax status, and payable/payment details. |
 | `GET /admin-goods/treasury-accounts` | Admin | `finance:treasury_read` | List active NPR asset accounts eligible for upfront payment. |
-| `POST /admin-goods/purchases` | Admin | `finance:payable_create` and `transfer:admin_review` | Record goods receipt, inventory cost, upfront Treasury payment, supplier payable, and journal atomically. |
+| `POST /admin-goods/purchases` | Admin | `finance:payable_create` and `transfer:admin_review` | Record VAT, PAN, or no-tax-invoice goods receipt, inventory cost, upfront Treasury payment, supplier payable, and journal atomically. |
 | `PATCH /admin-goods/purchases/:id/vat-review` | Admin | `finance:tax_configure` | Approve or reject supplier VAT evidence and release held stock. |
 | `GET /admin/inventory-ledger` | Admin | `ADMIN` role and `inventory:ledger_read` | Read ledger entries. |
 | `GET /admin/inventory-ledger/options` | Admin | `ADMIN` role and `inventory:ledger_read` | Read ledger filters/options. |
@@ -1299,8 +1312,11 @@ lots; acquisition cost remains separate from the catalog reward value.
 The purchase journal debits inventory 1140, credits the selected Treasury
 account for amounts paid, and credits AP 2110 for the outstanding balance.
 Eligible inbound freight/customs is capitalized into the lots. A supplier VAT
-bill requires supplier identity, invoice reference, evidence URL, and matching
-invoice math. These lots remain unavailable for transfer while VAT is pending.
+bill requires supplier VAT identity, invoice reference, evidence URL, and
+matching invoice math. These lots remain unavailable for transfer while VAT is
+pending. A PAN bill records the supplier's PAN and invoice reference without
+claiming input VAT; purchases without a VAT/PAN bill remain available through
+the existing no-tax-invoice option.
 Approval reclassifies input VAT to 1150 and reduces lot cost; rejection leaves
 VAT in inventory cost and does not claim input VAT. Gift purchase payables are
 settled against their source bill.

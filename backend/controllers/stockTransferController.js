@@ -13,6 +13,11 @@ import {
 } from "../services/accountingPostingEngine.js";
 import { createAccountingDocument } from "../services/accountingSubledgerService.js";
 import {
+  ADMIN_HUB_STOCK_SOURCE_ID,
+  assertDistributorStockSourceAccess,
+  getDistributorStockSourceAccess,
+} from "../services/distributorStockSourceAccessService.js";
+import {
   createAdminPortalNotifications,
   createPortalNotificationForProfile,
 } from "../services/portalNotificationService.js";
@@ -929,21 +934,29 @@ const completedLineQuantities = (transfer) => transfer.lines.flatMap((line) =>
 export const getStockTransferCatalog = async (req, res) => {
   try {
     await ensureActiveDistributor(prisma, req.distributorId);
-    const balances = await prisma.inventoryBalance.findMany({
-      where: {
-        quantityOnHand: { gt: 0 },
-        location: { kind: "FACTORY", isActive: true, manufacturer: { isActive: true } },
-        inventorySku: { isActive: true, product: { published: true, deletedAt: null } },
-      },
-      select: {
-        quantityOnHand: true,
-        reservedQuantity: true,
-        location: { select: { manufacturerId: true, manufacturer: { select: { id: true, name: true, city: true } } } },
-        inventorySku: { select: { id: true, size: true, color: true, product: { select: { id: true, name: true, image: true } } } },
-      },
-      orderBy: [{ location: { manufacturer: { name: "asc" } } }, { inventorySku: { product: { name: "asc" } } }],
-      take: 5000,
-    });
+    const sourceAccess = await getDistributorStockSourceAccess(prisma, req.distributorId);
+    const balances = sourceAccess.manufacturerIds.length
+      ? await prisma.inventoryBalance.findMany({
+          where: {
+            quantityOnHand: { gt: 0 },
+            location: {
+              kind: "FACTORY",
+              isActive: true,
+              manufacturerId: { in: sourceAccess.manufacturerIds },
+              manufacturer: { isActive: true },
+            },
+            inventorySku: { isActive: true, product: { published: true, deletedAt: null } },
+          },
+          select: {
+            quantityOnHand: true,
+            reservedQuantity: true,
+            location: { select: { manufacturerId: true, manufacturer: { select: { id: true, name: true, city: true } } } },
+            inventorySku: { select: { id: true, size: true, color: true, product: { select: { id: true, name: true, image: true } } } },
+          },
+          orderBy: [{ location: { manufacturer: { name: "asc" } } }, { inventorySku: { product: { name: "asc" } } }],
+          take: 5000,
+        })
+      : [];
     const manufacturers = new Map();
     const adminHubStock = [];
     for (const balance of balances) {
@@ -962,10 +975,12 @@ export const getStockTransferCatalog = async (req, res) => {
         availableQuantity,
       });
     }
-    const adminHubLocation = await prisma.inventoryLocation.findFirst({
-      where: { kind: "ADMIN_HUB", inventoryOwner: "PLATFORM", isActive: true },
-      select: { id: true },
-    });
+    const adminHubLocation = sourceAccess.allowAdminHubStockRequests
+      ? await prisma.inventoryLocation.findFirst({
+          where: { kind: "ADMIN_HUB", inventoryOwner: "PLATFORM", isActive: true },
+          select: { id: true },
+        })
+      : null;
     if (adminHubLocation) {
       const adminBalances = await prisma.inventoryBalance.findMany({
         where: {
@@ -1113,6 +1128,7 @@ export const createStockTransferRequest = async (req, res) => {
     const transfer = await prisma.$transaction(async (tx) => {
       await assertStockTransferRequestSchema(tx);
       await ensureActiveDistributor(tx, req.distributorId);
+      await assertDistributorStockSourceAccess(tx, req.distributorId, manufacturerId);
       const requestedLines = await resolveStockRequestLines(tx, req.body?.lines);
       const manufacturer = fromAdminHub ? null : await tx.manufacturer.findFirst({
         where: { id: manufacturerId, isActive: true },
@@ -1229,6 +1245,15 @@ export const editStockTransferRequest = async (req, res) => {
       const isManufacturer = req.manufacturerId === current.manufacturerId;
       if (!isAdmin && !isDistributor && !isManufacturer) {
         throw fail("Stock transfer request not found.", "TRANSFER_NOT_FOUND", 404);
+      }
+      if (isDistributor && ["FACTORY_TO_DISTRIBUTOR", "ADMIN_TO_DISTRIBUTOR"].includes(current.transferKind)) {
+        await assertDistributorStockSourceAccess(
+          tx,
+          req.distributorId,
+          current.transferKind === "ADMIN_TO_DISTRIBUTOR"
+            ? ADMIN_HUB_STOCK_SOURCE_ID
+            : current.manufacturerId,
+        );
       }
       if (!isStockTransferEditable(current)) {
         throw fail("This request can no longer be edited after preparation checks pass or shipment preparation begins.", "TRANSFER_STATE_CONFLICT", 409);

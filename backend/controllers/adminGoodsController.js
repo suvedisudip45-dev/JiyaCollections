@@ -44,14 +44,24 @@ const purchaseInclude = {
   inboundFreightBills: { orderBy: [{ billDate: "desc" }, { createdAt: "desc" }] },
 };
 
-const supplierPartyKey = (supplierName, supplierVatNumber) => crypto
-  .createHash("sha256")
-  .update(`${String(supplierVatNumber || "").trim()}|${String(supplierName || "").trim().toLowerCase()}`)
-  .digest("hex");
+const supplierPartyKey = (supplierName, supplierVatNumber, supplierPanNumber) => {
+  const identity = supplierVatNumber
+    ? String(supplierVatNumber).trim()
+    : supplierPanNumber
+      ? `PAN:${String(supplierPanNumber).trim()}`
+      : "";
+  return crypto
+    .createHash("sha256")
+    .update(`${identity}|${String(supplierName || "").trim().toLowerCase()}`)
+    .digest("hex");
+};
 
 const purchaseRequestHash = (purchase) => crypto.createHash("sha256").update(JSON.stringify({
   supplierName: purchase.supplierName,
   supplierVatNumber: purchase.supplierVatNumber,
+  ...(purchase.invoiceType === "PAN"
+    ? { supplierPanNumber: purchase.supplierPanNumber, invoiceType: purchase.invoiceType }
+    : {}),
   invoiceNumber: purchase.invoiceNumber,
   invoiceEvidenceUrl: purchase.invoiceEvidenceUrl,
   purchaseDate: purchase.purchaseDate.toISOString(),
@@ -210,7 +220,7 @@ export const createAdminGoodsPurchase = async (req, res) => {
         const [goodsInvoices, giftInvoices] = await Promise.all([
           tx.adminGoodsPurchase.findMany({
             where: { invoiceNumber: normalized.invoiceNumber },
-            select: { id: true, invoiceNumber: true, supplierName: true, supplierVatNumber: true },
+            select: { id: true, invoiceNumber: true, supplierName: true, supplierVatNumber: true, supplierPanNumber: true, invoiceType: true },
           }),
           tx.adminGiftPurchase.findMany({
             where: { invoiceNumber: normalized.invoiceNumber },
@@ -320,9 +330,11 @@ export const createAdminGoodsPurchase = async (req, res) => {
           idempotencyRequestHash: requestHash,
           supplierName: normalized.supplierName,
           supplierVatNumber: normalized.supplierVatNumber,
+          supplierPanNumber: normalized.supplierPanNumber,
           invoiceNumber: normalized.invoiceNumber,
           invoiceEvidenceUrl: normalized.invoiceEvidenceUrl,
           purchaseDate: normalized.purchaseDate,
+          invoiceType: normalized.invoiceType,
           vatBill: normalized.vatBill,
           vatAmount: normalized.vatAmount,
           vatRate: normalized.vatRate,
@@ -419,7 +431,7 @@ export const createAdminGoodsPurchase = async (req, res) => {
 
       const supplierParty = await ensureAccountingParty({
         partyType: "VENDOR",
-        sourceEntityId: supplierPartyKey(normalized.supplierName, normalized.supplierVatNumber),
+        sourceEntityId: supplierPartyKey(normalized.supplierName, normalized.supplierVatNumber, normalized.supplierPanNumber),
         displayName: normalized.supplierName,
         legalName: normalized.supplierName,
       }, { client: tx });
@@ -465,8 +477,8 @@ export const createAdminGoodsPurchase = async (req, res) => {
         documentType: "BILL",
         documentNumber: `AGP-${purchase.id.replace(/-/g, "").slice(0, 24).toUpperCase()}`,
         partyId: supplierParty.id,
-        partyTaxIdType: normalized.vatBill ? "VAT" : null,
-        partyTaxIdNumber: normalized.supplierVatNumber,
+        partyTaxIdType: normalized.invoiceType === "NO_TAX_BILL" ? null : normalized.invoiceType,
+        partyTaxIdNumber: normalized.supplierVatNumber || normalized.supplierPanNumber,
         side: "PAYABLE",
         sourceType: "ADMIN_GOODS_PURCHASE",
         sourceId: purchase.id,
@@ -590,7 +602,7 @@ export const reviewAdminGoodsPurchaseVat = async (req, res) => {
         const [goodsInvoices, giftInvoices] = await Promise.all([
           tx.adminGoodsPurchase.findMany({
             where: { invoiceNumber: current.invoiceNumber, id: { not: current.id } },
-            select: { id: true, invoiceNumber: true, supplierName: true, supplierVatNumber: true },
+            select: { id: true, invoiceNumber: true, supplierName: true, supplierVatNumber: true, supplierPanNumber: true, invoiceType: true },
           }),
           tx.adminGiftPurchase.findMany({
             where: { invoiceNumber: current.invoiceNumber },

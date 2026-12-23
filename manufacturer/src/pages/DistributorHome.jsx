@@ -420,7 +420,7 @@ const DistributorHome = () => {
           )}
           {!loading && !catalogError && catalog.length === 0 && (
             <span className="mt-2 block text-xs text-slate-500">
-              Active factories and Admin Hub appear here when they have unreserved stock for published product variants.
+              No authorized source currently has available stock. Contact Admin to enable a manufacturer or Admin Hub for your distributor.
             </span>
           )}
         </label>

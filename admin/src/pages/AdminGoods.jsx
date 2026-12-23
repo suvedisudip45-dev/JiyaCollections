@@ -31,8 +31,9 @@ const AdminGoods = ({ token }) => {
   const [supplierName, setSupplierName] = useState("");
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [purchaseDate, setPurchaseDate] = useState(new Date().toISOString().slice(0, 10));
-  const [vatBill, setVatBill] = useState(false);
+  const [invoiceType, setInvoiceType] = useState("NO_TAX_BILL");
   const [supplierVatNumber, setSupplierVatNumber] = useState("");
+  const [supplierPanNumber, setSupplierPanNumber] = useState("");
   const [invoiceEvidenceUrl, setInvoiceEvidenceUrl] = useState("");
   const [vatRate, setVatRate] = useState("");
   const [landedCostAmount, setLandedCostAmount] = useState("0");
@@ -46,6 +47,7 @@ const AdminGoods = ({ token }) => {
   const [printingPurchase, setPrintingPurchase] = useState(null);
   const purchaseIdempotencyKey = useRef("");
 
+  const vatBill = invoiceType === "VAT";
   const selectedProduct = products.find((product) => product.id === draftLine.productId);
   const selectedVariant = selectedProduct?.variants.find((variant) => (
     `${variant.size}|${variant.color}` === draftLine.variantKey
@@ -64,6 +66,14 @@ const AdminGoods = ({ token }) => {
   const remainingPayable = compareDecimalStrings(totalPurchaseCost, paidForCalculation) > 0
     ? subtractDecimalStrings(totalPurchaseCost, paidForCalculation)
     : "0";
+
+  const changeInvoiceType = (nextInvoiceType) => {
+    setInvoiceType(nextInvoiceType);
+    if (nextInvoiceType !== "VAT") {
+      setDraftLine((current) => ({ ...current, vatAmount: "" }));
+      setLines((current) => current.map((line) => ({ ...line, vatAmount: "0" })));
+    }
+  };
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -145,6 +155,10 @@ const AdminGoods = ({ token }) => {
       toast.error("A VAT bill requires its supplier VAT number, invoice reference, evidence URL, rate, and line VAT amounts.");
       return;
     }
+    if (invoiceType === "PAN" && (!supplierPanNumber || !invoiceNumber)) {
+      toast.error("A PAN bill requires the supplier PAN number and invoice or bill reference.");
+      return;
+    }
     setSaving(true);
     if (!purchaseIdempotencyKey.current) purchaseIdempotencyKey.current = requestKey();
     try {
@@ -152,8 +166,10 @@ const AdminGoods = ({ token }) => {
         supplierName: supplierName.trim(),
         invoiceNumber: invoiceNumber.trim(),
         purchaseDate,
+        invoiceType,
         vatBill,
-        supplierVatNumber: supplierVatNumber.trim(),
+        supplierVatNumber: vatBill ? supplierVatNumber.trim() : "",
+        supplierPanNumber: invoiceType === "PAN" ? supplierPanNumber.trim() : "",
         invoiceEvidenceUrl: invoiceEvidenceUrl.trim(),
         vatRate: vatBill ? vatRate : null,
         landedCostAmount: landedCost,
@@ -173,12 +189,15 @@ const AdminGoods = ({ token }) => {
       });
       toast.success(vatBill
         ? "Goods received into Admin Hub VAT review hold. Verify the supplier invoice to release stock."
-        : "Goods received into Admin Hub and purchase accounting posted.");
+        : invoiceType === "PAN"
+          ? "PAN-bill goods received into Admin Hub and purchase accounting posted."
+          : "Goods received into Admin Hub and purchase accounting posted.");
       setSupplierName("");
       setInvoiceNumber("");
       setPurchaseDate(new Date().toISOString().slice(0, 10));
-      setVatBill(false);
+      setInvoiceType("NO_TAX_BILL");
       setSupplierVatNumber("");
+      setSupplierPanNumber("");
       setInvoiceEvidenceUrl("");
       setVatRate("");
       setLandedCostAmount("0");
@@ -322,9 +341,34 @@ const AdminGoods = ({ token }) => {
           </label>
           <label className="text-sm font-medium text-slate-700">
             Invoice / bill reference
-            <input value={invoiceNumber} onChange={(event) => setInvoiceNumber(event.target.value)} maxLength={191} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2" />
+            <input value={invoiceNumber} onChange={(event) => setInvoiceNumber(event.target.value)} maxLength={191} required={invoiceType !== "NO_TAX_BILL"} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2" />
           </label>
         </div>
+
+        <section className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+          <div className="mb-3">
+            <h3 className="text-sm font-semibold text-slate-900">Supplier bill type</h3>
+            <p className="mt-1 text-xs text-slate-600">Choose what the supplier issued so tax documents and input VAT are recorded correctly.</p>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-3">
+            {[
+              ["VAT", "VAT invoice", "Input VAT requires review before it is claimed."],
+              ["PAN", "PAN bill", "Record supplier PAN; no input VAT is claimed."],
+              ["NO_TAX_BILL", "No VAT/PAN bill", "Record a purchase without a tax invoice."],
+            ].map(([value, label, description]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={invoiceType === value}
+                onClick={() => changeInvoiceType(value)}
+                className={`rounded-lg border p-3 text-left transition ${invoiceType === value ? "border-indigo-700 bg-indigo-50 ring-1 ring-indigo-700" : "border-slate-200 bg-white hover:border-slate-400"}`}
+              >
+                <span className="block text-sm font-semibold text-slate-900">{label}</span>
+                <span className="mt-1 block text-xs text-slate-600">{description}</span>
+              </button>
+            ))}
+          </div>
+        </section>
 
         <fieldset className="space-y-3 rounded-lg border border-slate-200 p-4">
           <legend className="px-1 text-sm font-semibold text-slate-800">Goods and COGS</legend>
@@ -362,7 +406,7 @@ const AdminGoods = ({ token }) => {
               <input type="number" min="0" step="0.01" value={draftLine.vatAmount} onChange={(event) => setDraftLine((current) => ({ ...current, vatAmount: event.target.value }))} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
             </label>
           )}
-          <p className="text-xs text-slate-500">Gross and VAT totals are calculated as quantity × per-unit amount.</p>
+          <p className="text-xs text-slate-500">Enter the supplier&apos;s gross unit amount. For VAT invoices, enter the VAT portion per unit separately; totals are quantity × per-unit amount.</p>
           <button type="button" onClick={addLine} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Add variant</button>
           {lines.length > 0 && (
             <div className="overflow-x-auto">
@@ -384,13 +428,6 @@ const AdminGoods = ({ token }) => {
           )}
         </fieldset>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
-            <input type="checkbox" checked={vatBill} onChange={(event) => setVatBill(event.target.checked)} />
-            Supplier issued a VAT bill
-          </label>
-          {vatBill && <p className="text-xs text-amber-800">Input VAT is not claimed until the invoice is verified; stock remains in VAT review hold meanwhile.</p>}
-        </div>
         {vatBill && (
           <div className="grid gap-3 md:grid-cols-3">
             <label className="text-sm font-medium text-slate-700">Supplier VAT number
@@ -401,6 +438,16 @@ const AdminGoods = ({ token }) => {
             </label>
             <label className="text-sm font-medium text-slate-700 md:col-span-3">Invoice evidence URL
               <input type="url" value={invoiceEvidenceUrl} onChange={(event) => setInvoiceEvidenceUrl(event.target.value)} required className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2" />
+            </label>
+          </div>
+        )}
+        {invoiceType === "PAN" && (
+          <div className="grid gap-3 md:grid-cols-2">
+            <label className="text-sm font-medium text-slate-700">Supplier PAN number
+              <input inputMode="numeric" pattern="[0-9]{9}" maxLength={9} value={supplierPanNumber} onChange={(event) => setSupplierPanNumber(event.target.value)} required className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2" />
+            </label>
+            <label className="text-sm font-medium text-slate-700">Bill evidence URL <span className="font-normal text-slate-500">(optional)</span>
+              <input type="url" value={invoiceEvidenceUrl} onChange={(event) => setInvoiceEvidenceUrl(event.target.value)} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2" />
             </label>
           </div>
         )}
@@ -442,13 +489,33 @@ const AdminGoods = ({ token }) => {
               <div>
                 <h3 className="font-semibold text-slate-900">{purchase.supplierName} · {purchase.invoiceNumber || purchase.id.slice(-8)}</h3>
                 <p className="mt-1 text-xs text-slate-500">{new Date(purchase.purchaseDate).toLocaleDateString()} · {purchase.lines.length} SKU lines · {purchase.stockLocation?.kind?.replaceAll("_", " ")}</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {purchase.invoiceType === "VAT" ? "VAT invoice" : purchase.invoiceType === "PAN" ? "PAN bill" : "No VAT/PAN bill"}
+                  {purchase.supplierVatNumber && ` · Supplier VAT ${purchase.supplierVatNumber}`}
+                  {purchase.supplierPanNumber && ` · Supplier PAN ${purchase.supplierPanNumber}`}
+                </p>
                 <p className="mt-1 text-sm text-slate-700">Goods Rs {money(purchase.grossAmount)} · landed Rs {money(purchase.landedCostAmount)} · total Rs {money(Number(purchase.grossAmount) + Number(purchase.landedCostAmount))} · paid Rs {money(purchase.paidAmount)} · payable Rs {money(purchase.payableAmount)}</p>
                 {purchase.journalEntryId && <p className="text-xs text-slate-500">Journal: {purchase.journalEntryId}</p>}
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${purchase.vatStatus === "PENDING_REVIEW" ? "bg-amber-100 text-amber-900" : purchase.vatStatus === "VERIFIED" ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-700"}`}>
-                  VAT {purchase.vatStatus.replaceAll("_", " ")}
+                <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">
+                  {purchase.invoiceType === "VAT" ? "VAT invoice" : purchase.invoiceType === "PAN" ? "PAN · no input VAT" : "No tax invoice"}
                 </span>
+                {purchase.invoiceType === "VAT" && (
+                  <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${purchase.vatStatus === "PENDING_REVIEW" ? "bg-amber-100 text-amber-900" : purchase.vatStatus === "VERIFIED" ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-700"}`}>
+                    Input VAT {purchase.vatStatus.replaceAll("_", " ")}
+                  </span>
+                )}
+                {purchase.invoiceType === "PAN" && (
+                  <span className="rounded-full bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-800">
+                    Supplier PAN {purchase.supplierPanNumber}
+                  </span>
+                )}
+                {purchase.invoiceType === "NO_TAX_BILL" && (
+                  <span className="rounded-full bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-600">
+                    VAT not claimed
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={() => setPrintingPurchase(purchase)}

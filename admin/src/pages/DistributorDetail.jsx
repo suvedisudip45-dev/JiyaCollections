@@ -6,6 +6,7 @@ import { backendUrl } from "../App";
 import { toast } from "react-toastify";
 import { usePermissions } from "../auth/PermissionsContext";
 import DistributorProfileSection from "../components/distributor-details/DistributorProfileSection";
+import DistributorStockSourceAccessSection from "../components/distributor-details/DistributorStockSourceAccessSection";
 import DistributorDamageLossCasesSection from "../components/distributor-details/DistributorDamageLossCasesSection";
 import {
   AdminDistributorStoreSaleSection,
@@ -25,6 +26,7 @@ import {
 
 const tabs = [
   ["profile", "Profile", "distributor:admin_detail"],
+  ["stock-access", "Stock request access", "transfer:admin_review"],
   ["hub-sales", "Hub sales", "distributor:admin_detail"],
   ["finance", "Finance", "distributor:admin_finance_read"],
   ["inventory", "Inventory", "distributor:admin_inventory_read"],
@@ -107,6 +109,7 @@ const DistributorDetail = ({ token }) => {
       </nav>
 
       {activeTab === "profile" && <DistributorProfileSection distributor={distributor} token={token} onUpdated={loadProfile} />}
+      {activeTab === "stock-access" && <DistributorStockSourceAccessSection distributorId={distributorId} token={token} />}
       {activeTab === "hub-sales" && <DistributorHubSalesSection distributorId={distributorId} token={token} />}
       {activeTab === "finance" && <DistributorFinanceSection distributorId={distributorId} token={token} />}
       {activeTab === "inventory" && <>

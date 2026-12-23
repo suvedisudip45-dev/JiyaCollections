@@ -26,6 +26,7 @@ import { buildCategoryImagePayload } from "../utils/categoryImageSelections";
 import { getSizeChartValidationError, transliterateText } from "../utils/transliteration";
 
 const Add = ({ token }) => {
+  const sizeOptions = ["XS", "S", "M", "L", "XL", "XXL", "3XL", "Free Size"];
   // Gallery images (up to 8 gallery images supported)
   const [image1, setImage1] = useState(false);
   const [image2, setImage2] = useState(false);
@@ -68,9 +69,9 @@ const Add = ({ token }) => {
   // Variety builder state
   const [variants, setVariants] = useState([]); // [{ size, color, quantity: 0 }]
   const [colorImageFiles, setColorImageFiles] = useState({}); // { normalizedColor: { color, file, preview } }
-  const [variantSize, setVariantSize] = useState("");
-  const [variantColor, setVariantColor] = useState("");
-  const [variantImageFile, setVariantImageFile] = useState(null);
+  const [selectedMatrixSizes, setSelectedMatrixSizes] = useState([]);
+  const [selectedMatrixColors, setSelectedMatrixColors] = useState([]);
+  const [customMatrixColor, setCustomMatrixColor] = useState("");
   const [published, setPublished] = useState(true);
 
   const [customCategory, setCustomCategory] = useState("");
@@ -90,6 +91,12 @@ const Add = ({ token }) => {
   useEffect(() => () => {
     Object.values(galleryPreviewUrls.current).forEach((url) => URL.revokeObjectURL(url));
   }, []);
+
+  useEffect(() => () => {
+    Object.values(colorImageFiles).forEach(({ preview }) => {
+      if (preview) URL.revokeObjectURL(preview);
+    });
+  }, [colorImageFiles]);
 
   const setCustomSubCategoryMode = (isCustom) => {
     isCustomSubCategoryRef.current = isCustom;
@@ -201,65 +208,84 @@ const Add = ({ token }) => {
     }
   };
 
-  // Add a size/color stock variant and optionally set its shared color image
-  const handleAddVariety = () => {
-    const size = variantSize.trim();
-    const color = variantColor.trim();
-    if (!size) {
-      toast.error("Please select a size for the variety.");
-      return;
-    }
-    if (!color) {
-      toast.error("Please select or type a color for the variety.");
-      return;
-    }
+  const toggleMatrixSize = (size) => {
+    setSelectedMatrixSizes((current) => current.includes(size)
+      ? current.filter((value) => value !== size)
+      : [...current, size]);
+  };
 
-    const exists = variants.some(
-      (v) => v.size.toLowerCase() === size.toLowerCase() && v.color.toLowerCase() === color.toLowerCase()
-    );
+  const toggleMatrixColor = (color) => {
+    setSelectedMatrixColors((current) => current.some((value) => value.toLowerCase() === color.toLowerCase())
+      ? current.filter((value) => value.toLowerCase() !== color.toLowerCase())
+      : [...current, color]);
+  };
+
+  const addCustomMatrixColor = () => {
+    const color = customMatrixColor.trim();
+    if (!color) return;
+    if (selectedMatrixColors.some((value) => value.toLowerCase() === color.toLowerCase())) {
+      toast.warning("This color is already selected.");
+      return;
+    }
+    setSelectedMatrixColors((current) => [...current, color]);
+    setCustomMatrixColor("");
+  };
+
+  const toggleMatrixVariant = (size, color) => {
+    const exists = variants.some((variant) => (
+      variant.size.toLowerCase() === size.toLowerCase() &&
+      variant.color.toLowerCase() === color.toLowerCase()
+    ));
     if (exists) {
-      toast.warning("This size and color variety already exists.");
+      setVariants((current) => current.filter((variant) => !(
+        variant.size.toLowerCase() === size.toLowerCase() &&
+        variant.color.toLowerCase() === color.toLowerCase()
+      )));
       return;
     }
-
-    const colorKey = color.toLowerCase();
-    if (variantImageFile) {
-      setColorImageFiles((prev) => ({
-        ...prev,
-        [colorKey]: {
-          color,
-          file: variantImageFile,
-          preview: URL.createObjectURL(variantImageFile),
-        },
-      }));
-    }
-
-    const newVariant = {
+    setVariants((current) => [...current, {
       size,
       color,
       quantity: 0,
       isFeatured: false,
-    };
+    }]);
+  };
 
-    setVariants([...variants, newVariant]);
-    setVariantImageFile(null);
-    toast.success(`Added variety: ${size} / ${color}`);
+  const addAllMatrixVariants = () => {
+    if (!selectedMatrixSizes.length || !selectedMatrixColors.length) return;
+    setVariants((current) => {
+      const currentKeys = new Set(current.map((variant) => (
+        `${variant.size.toLowerCase()}|${variant.color.toLowerCase()}`
+      )));
+      const additions = [];
+      selectedMatrixSizes.forEach((size) => {
+        selectedMatrixColors.forEach((color) => {
+          const key = `${size.toLowerCase()}|${color.toLowerCase()}`;
+          if (currentKeys.has(key)) return;
+          currentKeys.add(key);
+          additions.push({ size, color, quantity: 0, isFeatured: false });
+        });
+      });
+      return [...current, ...additions];
+    });
+  };
+
+  const setColorImage = (color, file) => {
+    if (!file) return;
+    const preview = URL.createObjectURL(file);
+    setColorImageFiles((current) => ({
+      ...current,
+      [color.toLowerCase()]: {
+        color,
+        file,
+        preview,
+      },
+    }));
   };
 
   const handleRemoveVariety = (index) => {
-    const target = variants[index];
     const newVariants = variants.filter((_, i) => i !== index);
     setVariants(newVariants);
-
-    // If no more variants use this color, remove the color image
-    const remainingWithColor = newVariants.some(
-      (v) => v.color.toLowerCase() === target.color.toLowerCase()
-    );
-    if (!remainingWithColor) {
-      const newColorImages = { ...colorImageFiles };
-      delete newColorImages[target.color.toLowerCase()];
-      setColorImageFiles(newColorImages);
-    }
   };
 
   const handleUpdateVarietyStock = (index, qty) => {
@@ -384,12 +410,15 @@ const Add = ({ token }) => {
       formData.append("variants", JSON.stringify(variantsMetadata));
 
       // Color Images
-      const colorImagesMetadata = Object.values(colorImageFiles).map((entry, index) => ({
+      const variantColorKeys = new Set(variants.map((variant) => variant.color.trim().toLowerCase()));
+      const activeColorImages = Object.values(colorImageFiles)
+        .filter((entry) => variantColorKeys.has(entry.color.trim().toLowerCase()));
+      const colorImagesMetadata = activeColorImages.map((entry, index) => ({
         color: entry.color,
         fileIndex: index,
       }));
       formData.append("colorImages", JSON.stringify(colorImagesMetadata));
-      Object.values(colorImageFiles).forEach((entry, index) => {
+      activeColorImages.forEach((entry, index) => {
         formData.append(`colorImage_${index}`, entry.file);
       });
 
@@ -437,9 +466,9 @@ const Add = ({ token }) => {
         setSelectedCollectionIds([]);
         setVariants([]);
         setColorImageFiles({});
-        setVariantSize("");
-        setVariantColor("");
-        setVariantImageFile(null);
+        setSelectedMatrixSizes([]);
+        setSelectedMatrixColors([]);
+        setCustomMatrixColor("");
         setFeaturedGalleryIndex(0);
         setSelectedCategories(categoriesList.length > 0 ? [categoriesList[0].name] : ["Men"]);
         setCustomCategory("");
@@ -968,70 +997,150 @@ const Add = ({ token }) => {
           </div>
         </div>
 
-        {/* Variety Builder Form */}
-        <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
-          <p className="text-xs font-bold text-slate-800 uppercase tracking-wider">Add a Variety:</p>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600 mb-1">Garment Size</label>
-              <select
-                value={variantSize}
-                onChange={(e) => setVariantSize(e.target.value)}
-                className="w-full bg-white border border-slate-300 px-3 py-2 rounded-xl text-xs font-bold focus:outline-none"
-              >
-                <option value="">-- Choose Size --</option>
-                {["XS", "S", "M", "L", "XL", "XXL", "3XL", "Free Size"].map((sz) => (
-                  <option key={sz} value={sz}>{sz}</option>
-                ))}
-              </select>
+        <div className="grid gap-4 rounded-2xl border border-slate-200 bg-slate-50 p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+          <fieldset className="space-y-3">
+            <legend className="text-xs font-bold uppercase tracking-wider text-slate-800">1. Choose sizes</legend>
+            <div className="flex flex-wrap gap-2">
+              {sizeOptions.map((size) => (
+                <label key={size} className={`cursor-pointer rounded-lg border px-3 py-2 text-xs font-semibold transition ${selectedMatrixSizes.includes(size) ? "border-indigo-700 bg-indigo-50 text-indigo-800" : "border-slate-200 bg-white text-slate-600 hover:border-slate-400"}`}>
+                  <input
+                    type="checkbox"
+                    checked={selectedMatrixSizes.includes(size)}
+                    onChange={() => toggleMatrixSize(size)}
+                    className="sr-only"
+                  />
+                  {size}
+                </label>
+              ))}
             </div>
+          </fieldset>
 
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600 mb-1">Garment Color</label>
-              {colorsList.length > 0 ? (
-                <select
-                  value={variantColor}
-                  onChange={(e) => setVariantColor(e.target.value)}
-                  className="w-full bg-white border border-slate-300 px-3 py-2 rounded-xl text-xs font-bold focus:outline-none"
-                >
-                  <option value="">-- Choose Color --</option>
-                  {colorsList.map((c) => (
-                    <option key={c.id} value={c.name}>{c.name}</option>
-                  ))}
-                </select>
-              ) : (
+          <fieldset className="space-y-3">
+            <legend className="text-xs font-bold uppercase tracking-wider text-slate-800">2. Choose colors</legend>
+            {colorsList.length > 0 ? (
+              <div className="flex flex-wrap gap-2">
+                {colorsList.map((color) => (
+                  <label key={color.id} className={`cursor-pointer rounded-lg border px-3 py-2 text-xs font-semibold transition ${selectedMatrixColors.some((selected) => selected.toLowerCase() === color.name.toLowerCase()) ? "border-indigo-700 bg-indigo-50 text-indigo-800" : "border-slate-200 bg-white text-slate-600 hover:border-slate-400"}`}>
+                    <input
+                      type="checkbox"
+                      checked={selectedMatrixColors.some((selected) => selected.toLowerCase() === color.name.toLowerCase())}
+                      onChange={() => toggleMatrixColor(color.name)}
+                      className="sr-only"
+                    />
+                    {color.name}
+                  </label>
+                ))}
+              </div>
+            ) : (
+              <div className="flex gap-2">
                 <input
                   type="text"
-                  placeholder="e.g. Navy Blue"
-                  value={variantColor}
-                  onChange={(e) => setVariantColor(e.target.value)}
-                  className="w-full bg-white border border-slate-300 px-3 py-2 rounded-xl text-xs font-bold focus:outline-none"
+                  value={customMatrixColor}
+                  onChange={(event) => setCustomMatrixColor(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      addCustomMatrixColor();
+                    }
+                  }}
+                  placeholder="Enter a color, e.g. Navy Blue"
+                  className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
                 />
-              )}
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600 mb-1">Color Photo</label>
-              <input
-                type="file"
-                accept="image/jpeg,.jfif,image/png,image/webp,image/avif,.avif"
-                onChange={(e) => setVariantImageFile(e.target.files[0] || null)}
-                className="w-full text-[10px] text-slate-500 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-[10px] file:font-bold file:bg-slate-900 file:text-white cursor-pointer"
-              />
-            </div>
-          </div>
-
-          <div className="flex justify-end pt-1">
-            <button
-              type="button"
-              onClick={handleAddVariety}
-              className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800 transition-all cursor-pointer shadow-xs"
-            >
-              + Add Size &amp; Color Variety
-            </button>
-          </div>
+                <button type="button" onClick={addCustomMatrixColor} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+                  Add color
+                </button>
+              </div>
+            )}
+            {selectedMatrixColors.length > 0 && (
+              <p className="text-[11px] text-slate-500">{selectedMatrixColors.length} color{selectedMatrixColors.length === 1 ? "" : "s"} selected</p>
+            )}
+          </fieldset>
         </div>
+
+        {selectedMatrixSizes.length > 0 && selectedMatrixColors.length > 0 ? (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-slate-600">Choose individual cells or add every size/color combination at once.</p>
+              <button type="button" onClick={addAllMatrixVariants} className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800">
+                Add all {selectedMatrixSizes.length * selectedMatrixColors.length} combinations
+              </button>
+            </div>
+            <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full min-w-[560px] text-left text-xs">
+                <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
+                  <tr>
+                    <th scope="col" className="px-4 py-3">Size / color</th>
+                    {selectedMatrixColors.map((color) => <th scope="col" key={color} className="px-4 py-3">{color}</th>)}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {selectedMatrixSizes.map((size) => (
+                    <tr key={size}>
+                      <th scope="row" className="px-4 py-3 font-semibold text-slate-800">{size}</th>
+                      {selectedMatrixColors.map((color) => {
+                        const isSelected = variants.some((variant) => (
+                          variant.size.toLowerCase() === size.toLowerCase() &&
+                          variant.color.toLowerCase() === color.toLowerCase()
+                        ));
+                        return (
+                          <td key={`${size}-${color}`} className="px-4 py-3">
+                            <label className="inline-flex cursor-pointer items-center gap-2 text-slate-700">
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => toggleMatrixVariant(size, color)}
+                                className="h-4 w-4 rounded accent-indigo-700"
+                                aria-label={`${isSelected ? "Remove" : "Add"} ${size} / ${color}`}
+                              />
+                              {isSelected ? "Included" : "Add variant"}
+                            </label>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
+          <p className="rounded-xl border border-dashed border-slate-300 bg-white p-5 text-center text-xs text-slate-500">
+            Select at least one size and one color to build the variant matrix.
+          </p>
+        )}
+
+        {selectedMatrixColors.length > 0 && (
+          <div className="space-y-2">
+            <p className="text-xs font-semibold text-slate-700">Optional color photos</p>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {selectedMatrixColors.map((color) => {
+                const colorImage = colorImageFiles[color.toLowerCase()];
+                return (
+                  <label key={color} className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3">
+                    {colorImage?.preview ? (
+                      <img src={colorImage.preview} alt={`${color} variant`} className="h-10 w-10 rounded-lg border border-slate-200 object-cover" />
+                    ) : (
+                      <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-[9px] font-semibold text-slate-500">PHOTO</span>
+                    )}
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-xs font-semibold text-slate-800">{color}</span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,.jfif,image/png,image/webp,image/avif,.avif"
+                        onChange={(event) => setColorImage(color, event.target.files?.[0] || null)}
+                        className="mt-1 block w-full text-[10px] text-slate-500"
+                      />
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        <p className="rounded-lg bg-indigo-50 px-3 py-2 text-[11px] text-indigo-900">
+          {variants.length} variant{variants.length === 1 ? "" : "s"} configured. Variants start at zero stock; receive inventory through the purchase or stock-transfer workflows.
+        </p>
 
         {/* List of Configured Varieties */}
         {variants.length > 0 && (
