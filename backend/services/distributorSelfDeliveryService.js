@@ -33,7 +33,10 @@ import {
   postDistributorReturnInventoryAccounting,
 } from "./accountingPostingEngine.js";
 import { createCustomerOrderNotification } from "./portalNotificationService.js";
-import { assertDistributorOrderScansComplete } from "./distributorOrderScanService.js";
+import {
+  assertDistributorOrderScansComplete,
+  includeScannedOrderPickUnitIds,
+} from "./distributorOrderScanService.js";
 import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
 import { resolvePurchaseRewardOutcomesForOrder } from "./purchaseRewardService.js";
 import {
@@ -789,12 +792,18 @@ export const updateSelfDeliveryStatus = async ({
         select: { id: true, name: true },
       });
       if (!distributor) throw fail("Distributor profile not found.", 404, "DISTRIBUTOR_NOT_FOUND");
+      const orderItemsWithScannedUnits = await includeScannedOrderPickUnitIds({
+        tx,
+        distributorId,
+        assignmentId: assignment.id,
+        items: parseJSON(order.items, []),
+      });
       const inventoryConsumption = await consumeDistributorOrderInventory({
         tx,
         orderId: order.id,
         distributorId,
         assignmentId: assignment.id,
-        items: parseJSON(order.items, []),
+        items: orderItemsWithScannedUnits,
         actorId: actorContext.actorId || distributorId,
       });
       orderUpdateData.items = inventoryConsumption.accountingItems;

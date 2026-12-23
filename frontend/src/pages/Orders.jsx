@@ -46,7 +46,20 @@ const parseOrderItems = (items) => {
     : [];
 };
 
-const getCustomerPaymentDisplay = (order, currency, hasDeliveryOccurred) => {
+const getCustomerPaymentDisplay = (order, currency, hasDeliveryOccurred, returnRequests = []) => {
+  const hasCompletedRefund = returnRequests.some((request) =>
+    String(request.orderId || "") === String(order.id || order._id || "") &&
+    String(request.refundStatus || "").toUpperCase() === "COMPLETED"
+  );
+  if (hasCompletedRefund) {
+    return {
+      label: "Refunded",
+      detail: "Return refund completed",
+      paid: false,
+      refunded: true,
+    };
+  }
+
   const isCod = /cod|cash/i.test(String(order.paymentMethod || ""));
   const amountDue = `${currency}${Number(order.amount || 0).toLocaleString()}`;
   const isDeliveredNcmCod = isCod &&
@@ -58,6 +71,14 @@ const getCustomerPaymentDisplay = (order, currency, hasDeliveryOccurred) => {
       label: "Paid",
       detail: isDeliveredNcmCod && !order.payment ? "Collected by the courier" : "Payment received",
       paid: true,
+    };
+  }
+  const isSelfDelivery = String(order.distributorDelivery?.deliveryType || "").toUpperCase() === "SELF_DELIVERY";
+  if (isCod && isSelfDelivery && order.distributorCollectionStatus === "PENDING_VERIFICATION") {
+    return {
+      label: "Collection pending verification",
+      detail: "The distributor reported collection; cash handover is awaiting verification.",
+      paid: false,
     };
   }
   if (isCod && hasDeliveryOccurred) {
@@ -1124,7 +1145,7 @@ const Orders = () => {
                     const hasDeliveryOccurred = Boolean(deliveredAt) ||
                       String(order.status || "").toLowerCase() === "delivered" ||
                       String(order.distributorDelivery?.status || "").toLowerCase() === "delivered";
-                    const paymentDisplay = getCustomerPaymentDisplay(order, currency, hasDeliveryOccurred);
+                    const paymentDisplay = getCustomerPaymentDisplay(order, currency, hasDeliveryOccurred, returnRequests);
 
                     return (
                       <tr key={order.id} className="align-top hover:bg-slate-50/70">
@@ -1133,7 +1154,7 @@ const Orders = () => {
                         <td className="max-w-56 px-4 py-4"><p className="line-clamp-2 font-semibold text-slate-800">{productNames[0] || "Order items"}</p>{productNames.length > 1 && <p className="mt-1 text-[10px] text-slate-500">+{productNames.length - 1} more product{productNames.length === 2 ? "" : "s"}</p>}{order.assignedGift && <p className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700"><Gift className="h-3 w-3" /> Gift included: {order.assignedGift.name}</p>}</td>
                         <td className="whitespace-nowrap px-4 py-4"><span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-bold ${statusBadge.bg}`}><span className={`h-1.5 w-1.5 rounded-full ${statusBadge.dot}`} />{statusBadge.label}</span></td>
                         <td className="whitespace-nowrap px-4 py-4 text-right font-bold text-slate-900">{currency}{Number(order.amount || 0).toLocaleString()}</td>
-                        <td className="whitespace-nowrap px-4 py-4"><span className={`font-semibold ${paymentDisplay.paid ? "text-emerald-700" : "text-amber-700"}`}>{paymentDisplay.label}</span><span className="mt-0.5 block text-[10px] text-slate-500">{paymentDisplay.detail}</span></td>
+                        <td className="whitespace-nowrap px-4 py-4"><span className={`font-semibold ${paymentDisplay.refunded ? "text-purple-700" : paymentDisplay.paid ? "text-emerald-700" : "text-amber-700"}`}>{paymentDisplay.label}</span><span className="mt-0.5 block text-[10px] text-slate-500">{paymentDisplay.detail}</span></td>
                         <td className="whitespace-nowrap px-4 py-4 text-slate-600">{deliveredAt ? new Date(deliveredAt).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }) : "—"}</td>
                         <td className="px-4 py-4">
                           <button type="button" onClick={() => setInvoiceOrder(order)} className="rounded-lg bg-slate-900 px-3 py-1.5 text-[10px] font-bold text-white hover:bg-slate-700">View</button>

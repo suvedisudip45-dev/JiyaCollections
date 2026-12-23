@@ -24,7 +24,11 @@ import {
 import { isSuccessfulNcmCustomerReturnPickupStatus } from "./ncmCustomerReturnRefundStatus.js";
 import { applyCollaborationReturnAdjustments } from "./collaborationSalesService.js";
 import { recordSystemAudit } from "./auditService.js";
-import { getOriginalDeliveryDistributorId, resolveReturnExchangeRoute } from "./returnExchangeRouting.js";
+import {
+  getOriginalDeliveryDistributorId,
+  isOrderDeliveredForReturnExchange,
+  resolveReturnExchangeRoute,
+} from "./returnExchangeRouting.js";
 import {
   restoreMarketingCardRewardAfterReturnRejection,
   suspendMarketingCardRewardForReturn,
@@ -324,10 +328,10 @@ const getOrderForRequest = async ({ orderId, customerId }) => {
     include: { deliveryOrder: true },
   });
   if (!order) throw fail("Delivered order not found.", "ORDER_NOT_FOUND", 404);
-  if (normalize(order.status) !== "delivered" && order.deliveryOrder?.state !== "DELIVERED") {
+  const assignment = await prisma.orderAssignment.findUnique({ where: { orderId: order.id } });
+  if (!isOrderDeliveredForReturnExchange({ order, assignment })) {
     throw fail("Returns can only be requested for delivered orders.", "ORDER_NOT_DELIVERED", 409);
   }
-  const assignment = await prisma.orderAssignment.findUnique({ where: { orderId: order.id } });
   const delivery = resolveReturnExchangeRoute({
     assignment,
     deliveryOrder: order.deliveryOrder,
@@ -634,6 +638,19 @@ export const listAdminCustomerReturns = async ({ skip = 0, take = 30, status, or
         amount: true,
         date: true,
         address: true,
+        serializedUnitSales: {
+          orderBy: { soldAt: "asc" },
+          select: {
+            id: true,
+            exchangeRequestId: true,
+            inventoryUnit: {
+              select: {
+                unitCode: true,
+                inventorySku: { select: { id: true, productId: true, size: true, color: true } },
+              },
+            },
+          },
+        },
         deliveryOrder: { select: { distributorId: true } },
       },
     }) : [],

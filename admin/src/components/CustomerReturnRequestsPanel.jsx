@@ -5,6 +5,7 @@ import { toast } from "react-toastify";
 import { Link } from "react-router-dom";
 import { backendUrl, currency } from "../App";
 import Pagination from "./Pagination";
+import { getSerializedUnitCodesForItem } from "../utils/serializedUnitCodes";
 
 const PAGE_SIZE = 10;
 const money = (value) => `${currency}${Number(value || 0).toLocaleString("en-NP")}`;
@@ -425,7 +426,15 @@ const CustomerReturnRequestsPanel = ({ token }) => {
               )}
             </div>
             <div className="space-y-1 text-xs text-slate-700">
-              {items.map((item, index) => <p key={`${item.productId}-${index}`}>{item.name} · {item.size || "One size"}{item.color ? ` · ${item.color}` : ""} · Qty {item.quantity} · Refund estimate {money(item.refundAmount)}</p>)}
+              {items.map((item, index) => {
+                const unitCodes = getSerializedUnitCodesForItem(record.order?.serializedUnitSales, item);
+                return (
+                  <p key={`${item.productId}-${index}`}>
+                    {item.name} · {item.size || "One size"}{item.color ? ` · ${item.color}` : ""} · Qty {item.quantity} · Refund estimate {money(item.refundAmount)}
+                    {unitCodes.length > 0 && ` · Unit code(s): ${unitCodes.join(", ")}`}
+                  </p>
+                );
+              })}
             </div>
             {canSwitchNcmRefundToAdmin && (
               <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3">

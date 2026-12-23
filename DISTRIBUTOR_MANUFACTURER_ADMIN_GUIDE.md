@@ -208,6 +208,15 @@ the only operations that move stock or post refund/accounting effects. The QR
 for newly serialized stock identifies one unique physical unit; legacy stock
 continues to use its SKU code.
 
+For serialized online orders, final fulfillment carries the active order-pick
+unit scans into inventory consumption, preserving the sold unit-to-order link
+needed for later return/exchange QR validation. A confirmed delivered
+distributor assignment qualifies for return/exchange even if the parent order
+or delivery record status is still behind. Distributor order details show sold
+unit codes; Admin order and return/exchange details show the relevant sold
+codes, including replacement codes on exchange requests. Distributor return
+request details do not display unit codes.
+
 The Inventory section supports a separate distributor-stock-return
 authorization workflow. `GET /:id/stock-returns` lists requests;
 `GET /:id/stock-returns/:returnId/audit-report` returns the complete return

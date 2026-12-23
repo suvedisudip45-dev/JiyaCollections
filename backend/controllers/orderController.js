@@ -346,6 +346,7 @@ const buildOrderListItem = (order) => {
     assignedDistributorId: order.assignedDistributorId || order.distributorId || null,
     distributorAssignment: order.distributorAssignment || null,
     distributorDelivery: order.distributorDelivery || null,
+    distributorCollectionStatus: order.distributorCollectionStatus || null,
     totalItems: Array.isArray(parsedItems) ? parsedItems.reduce((sum, item) => sum + Number(item.quantity || 1), 0) : 0,
   };
 };
@@ -1537,6 +1538,21 @@ const allOrders = async (req, res) => {
         orderBy: [{ updatedAt: "desc" }, { date: "desc" }],
         include: {
           assignedGift: true,
+          serializedUnitSales: {
+            orderBy: { soldAt: "asc" },
+            select: {
+              id: true,
+              soldAt: true,
+              exchangeRequestId: true,
+              inventoryUnit: {
+                select: {
+                  id: true,
+                  unitCode: true,
+                  inventorySku: { select: { id: true, productId: true, size: true, color: true } },
+                },
+              },
+            },
+          },
           deliveryOrder: {
             select: {
               id: true,
@@ -1596,7 +1612,24 @@ const allAdminOrders = async (req, res) => {
       prisma.order.findMany({
         where,
         orderBy: [{ updatedAt: "desc" }, { date: "desc" }],
-        include: { deliveryOrder: { select: { id: true, ncmOrderId: true, state: true, ncmStatus: true, vendorReference: true, originBranchName: true, destinationBranchName: true, pickedUpAt: true, deliveredAt: true } } },
+        include: {
+          deliveryOrder: { select: { id: true, ncmOrderId: true, state: true, ncmStatus: true, vendorReference: true, originBranchName: true, destinationBranchName: true, pickedUpAt: true, deliveredAt: true } },
+          serializedUnitSales: {
+            orderBy: { soldAt: "asc" },
+            select: {
+              id: true,
+              soldAt: true,
+              exchangeRequestId: true,
+              inventoryUnit: {
+                select: {
+                  id: true,
+                  unitCode: true,
+                  inventorySku: { select: { id: true, productId: true, size: true, color: true } },
+                },
+              },
+            },
+          },
+        },
         skip: pagination.skip,
         take: pagination.limit,
       }),
@@ -1656,7 +1689,7 @@ const userOrders = async (req, res) => {
         .filter(Boolean)
         .map(String)
     )))];
-    const [assignments, productsWithReturnPolicy] = await Promise.all([
+    const [assignments, productsWithReturnPolicy, customerCollectionEvents] = await Promise.all([
       rawOrders.length
         ? prisma.orderAssignment.findMany({
           where: { orderId: { in: rawOrders.map((item) => item.id) } },
@@ -1680,8 +1713,26 @@ const userOrders = async (req, res) => {
           select: { id: true, returnExchangeWindowDays: true },
         })
         : Promise.resolve([]),
+      rawOrders.length
+        ? prisma.distributorCashEvent.findMany({
+          where: {
+            orderId: { in: rawOrders.map((item) => item.id) },
+            eventType: "CUSTOMER_COLLECTION",
+            status: { in: ["PENDING_VERIFICATION", "VERIFIED", "POSTED"] },
+          },
+          select: { orderId: true, status: true },
+        })
+        : Promise.resolve([]),
     ]);
     const assignmentByOrderId = new Map(assignments.map((assignment) => [assignment.orderId, assignment]));
+    const collectionStatusByOrderId = new Map();
+    for (const event of customerCollectionEvents) {
+      if (!event.orderId) continue;
+      const currentStatus = collectionStatusByOrderId.get(event.orderId);
+      if (event.status === "PENDING_VERIFICATION" || !currentStatus) {
+        collectionStatusByOrderId.set(event.orderId, event.status);
+      }
+    }
     const returnWindowByProductId = new Map(productsWithReturnPolicy.map((product) => [
       product.id,
       product.returnExchangeWindowDays,
@@ -1699,6 +1750,7 @@ const userOrders = async (req, res) => {
       return buildOrderListItem({
         ...item,
         items: pricedOrderItems,
+        distributorCollectionStatus: collectionStatusByOrderId.get(item.id) || null,
         assignedDistributorId: item.distributorId || assignment?.distributorId || null,
         distributorAssignment: assignment?.distributorId
           ? {

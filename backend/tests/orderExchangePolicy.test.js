@@ -6,7 +6,11 @@ import { isBeforeNcmHandoff } from "../services/orderCancellationService.js";
 import { calculateCustomerReturnRefundPolicy, createCustomerReturnRequest, decideCustomerReturnRequest, nextCustomerReturnNcmState, resolveCustomerReturnNcmState, returnItemsFromOrder } from "../services/customerReturnWorkflowService.js";
 import { applyExchangeNcmStatus, buildExchangeNcmReturnComment, calculateExchangeCancellationSettlement, createAdminExchangeRequest, decideCustomerExchangeRequest, dispatchExchangeOriginalItemToCustomer, isExchangeReturnReceiptConfirmed, listAdminExchangeRequests, mapExchangeNcmStatus, normalizeNcmExchangeCodAmount, reconcileCustomerExchange, recordExchangeReplacementRecovery, registerNcmExchangeWaybills, requestHashFor, resolveCustomerExchangeException, snapshotReplacementItems, snapshotRequestedItems, submitApprovedExchange, submitDistributorApprovedExchange, toAdminExchangeRequestDto } from "../services/orderExchangeService.js";
 import { assertCustomerReturnExchangeWindowOpen, snapshotReturnExchangeWindow } from "../services/productReturnExchangeWindow.js";
-import { getOriginalDeliveryDistributorId, resolveReturnExchangeRoute } from "../services/returnExchangeRouting.js";
+import {
+  getOriginalDeliveryDistributorId,
+  isOrderDeliveredForReturnExchange,
+  resolveReturnExchangeRoute,
+} from "../services/returnExchangeRouting.js";
 import { lockAndGetOrderReturnExchangeClaims } from "../services/returnExchangeClaims.js";
 import { canAutomaticallyCreateNcmExchange, compareNcmReplacementItems } from "../services/ncmExchangeReplacementVerification.js";
 import {
@@ -75,6 +79,17 @@ test("return and exchange routing follows the completed delivery channel", () =>
     assignment: { distributorId: null, deliveryType: "SELF_DELIVERY" },
     deliveryOrder: null,
   }), null);
+});
+
+test("return and exchange eligibility accepts a distributor-confirmed delivered assignment", () => {
+  assert.equal(isOrderDeliveredForReturnExchange({
+    order: { status: "In Transit" },
+    assignment: { status: "delivered", deliveredAt: new Date() },
+  }), true);
+  assert.equal(isOrderDeliveredForReturnExchange({
+    order: { status: "In Transit" },
+    assignment: { status: "on_the_way", deliveredAt: null },
+  }), false);
 });
 
 test("Admin can create an exchange for a guest Hub Visit sale using its recorded contact", async (t) => {

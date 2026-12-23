@@ -48,6 +48,21 @@ const isCampaignCardAttachable = (card) => {
     (!campaign.cardExpiresAt || new Date(campaign.cardExpiresAt).getTime() >= now);
 };
 
+const getSoldUnitCodes = (order, item) => {
+  const normalize = (value) => String(value || "").trim().toLowerCase();
+  const productId = String(item.productId || item._id || item.id || "");
+  return (order.serializedUnitSales || [])
+    .filter((sale) => {
+      const sku = sale.inventoryUnit?.inventorySku;
+      return sku &&
+        String(sku.productId || "") === productId &&
+        normalize(sku.size) === normalize(item.size) &&
+        normalize(sku.color) === normalize(item.color);
+    })
+    .map((sale) => sale.inventoryUnit?.unitCode)
+    .filter(Boolean);
+};
+
 const OrderDetail = () => {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -1141,6 +1156,11 @@ const OrderDetail = () => {
                         <span>Size {item.size || "Standard"}</span>
                         <span>Qty {item.quantity || 1}</span>
                       </div>
+                      {getSoldUnitCodes(order, item).length > 0 && (
+                        <p className="mt-1 break-all font-mono text-[10px] text-slate-600">
+                          Unit code(s): {getSoldUnitCodes(order, item).join(", ")}
+                        </p>
+                      )}
                     </div>
                   </div>
                   <div className="shrink-0 text-right">

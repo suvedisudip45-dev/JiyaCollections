@@ -555,21 +555,47 @@ export const assertDistributorOrderScansComplete = async ({
   return progress;
 };
 
-export const includeScannedUnitIds = (progress, items) => items.map((item) => {
-  const productId = String(item.productId || item._id || item.id || "").trim();
-  const line = progress.lines.find((candidate) =>
-    candidate.productId === productId &&
-    normalize(candidate.size) === normalize(item.size) &&
-    normalize(candidate.color) === normalize(item.color)
-  );
-  if (!line) return item;
-  const condition = String(item.condition || "").trim().toUpperCase();
-  const inventoryUnitIds = progress.scans
-    .filter((scan) =>
-      scan.inventorySkuId === line.inventorySkuId &&
-      String(scan.condition || "").toUpperCase() === condition &&
-      scan.inventoryUnitId
-    )
-    .map((scan) => scan.inventoryUnitId);
-  return inventoryUnitIds.length ? { ...item, inventoryUnitIds } : item;
-});
+export const includeScannedUnitIds = (progress, items) => {
+  const scannedUnitIdsByKey = new Map();
+  for (const scan of progress.scans) {
+    if (!scan.inventoryUnitId) continue;
+    const key = `${scan.inventorySkuId}:${String(scan.condition || "").toUpperCase()}`;
+    const unitIds = scannedUnitIdsByKey.get(key) || [];
+    unitIds.push(scan.inventoryUnitId);
+    scannedUnitIdsByKey.set(key, unitIds);
+  }
+
+  return items.map((item) => {
+    const productId = String(item.productId || item._id || item.id || "").trim();
+    const line = progress.lines.find((candidate) =>
+      candidate.productId === productId &&
+      normalize(candidate.size) === normalize(item.size) &&
+      normalize(candidate.color) === normalize(item.color)
+    );
+    if (!line) return item;
+    const condition = String(item.condition || "").trim().toUpperCase();
+    const scanKey = `${line.inventorySkuId}:${condition}`;
+    const availableUnitIds = scannedUnitIdsByKey.get(scanKey) || [];
+    const quantity = Math.max(0, Number(item.quantity || 0));
+    const inventoryUnitIds = availableUnitIds.splice(0, quantity);
+    const itemWithoutPreviousUnitIds = { ...item };
+    delete itemWithoutPreviousUnitIds.inventoryUnitIds;
+    return inventoryUnitIds.length
+      ? { ...itemWithoutPreviousUnitIds, inventoryUnitIds }
+      : itemWithoutPreviousUnitIds;
+  });
+};
+
+export const includeScannedOrderPickUnitIds = async ({ tx, distributorId, assignmentId, items }) => {
+  const context = {
+    contextType: "ORDER_PICK",
+    contextId: assignmentId,
+    referenceType: "ORDER_PICK",
+    referenceId: assignmentId,
+    operation: "PICK",
+  };
+  const events = await getEvents(tx, context, distributorId);
+  const expectedItems = await resolveExpectedItems(tx, items);
+  const progress = buildProgress({ context, expectedItems, events });
+  return includeScannedUnitIds(progress, items);
+};

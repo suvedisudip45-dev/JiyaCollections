@@ -26,6 +26,7 @@ import { applyExchangeNcmStatus } from "./orderExchangeService.js";
 import { applyCustomerReturnNcmStatus } from "./customerReturnWorkflowService.js";
 import { applyGiftDeliveryTransition } from "./giftService.js";
 import { consumeDistributorOrderInventory } from "./distributorOrderInventoryService.js";
+import { includeScannedOrderPickUnitIds } from "./distributorOrderScanService.js";
 import { accrueDistributorStockTransferEarning } from "./distributorServiceEarningService.js";
 import { pricingSnapshotAmounts } from "./checkoutPricingService.js";
 import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
@@ -1550,12 +1551,18 @@ export const applyNcmStatus = async ({
           select: { id: true, distributorId: true },
         });
         if (assignment?.distributorId) {
+          const orderItemsWithScannedUnits = await includeScannedOrderPickUnitIds({
+            tx,
+            distributorId: assignment.distributorId,
+            assignmentId: assignment.id,
+            items: parseJson(fullOrder.items, []),
+          });
           const inventoryConsumption = await consumeDistributorOrderInventory({
             tx,
             orderId: fullOrder.id,
             distributorId: assignment.distributorId,
             assignmentId: assignment.id,
-            items: parseJson(fullOrder.items, []),
+            items: orderItemsWithScannedUnits,
             actorId: actorId || "SYSTEM",
             actorRole: actorRole || "SYSTEM",
           });

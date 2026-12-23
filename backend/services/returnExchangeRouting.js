@@ -1,5 +1,11 @@
 const normalize = (value) => String(value || "").trim().toUpperCase();
 
+export const isOrderDeliveredForReturnExchange = ({ order, assignment } = {}) => (
+  normalize(order?.status) === "DELIVERED" ||
+  normalize(order?.deliveryOrder?.state) === "DELIVERED" ||
+  normalize(assignment?.status) === "DELIVERED"
+);
+
 export const resolveReturnExchangeRoute = ({ assignment, deliveryOrder, order } = {}) => {
   const assignmentDeliveryType = normalize(assignment?.deliveryType);
   const deliveryType = normalize(deliveryOrder?.deliveryType);

@@ -3,6 +3,8 @@ import test from "node:test";
 import {
   assertDistributorOrderScansComplete,
   getDistributorOrderScanProgress,
+  includeScannedOrderPickUnitIds,
+  includeScannedUnitIds,
   recordDistributorOrderScan,
 } from "../services/distributorOrderScanService.js";
 
@@ -173,6 +175,86 @@ test("order scans reject unrequested variants and can void an accidental scan", 
   });
   assert.equal(undone.scannedQuantity, 0);
   assert.equal(undone.complete, false);
+});
+
+test("serialized order-pick scans are carried into fulfillment unit selections and voids are excluded", async () => {
+  const tx = makeTransaction({ quantity: 1 });
+  tx.units.push({
+    id: "unit-1",
+    unitCode: "UNIT:product-shirt:unit-1",
+    inventorySkuId: "sku-small-red",
+    status: "IN_STOCK",
+    currentLocation: null,
+    inventorySku: {
+      id: "sku-small-red",
+      skuCode: "SHIRT-S-RED",
+      productId: "product-shirt",
+      size: "S",
+      color: "Red",
+      product: { id: "product-shirt", name: "Shirt", image: [], price: 100 },
+    },
+  });
+  const items = [{
+    productId: "product-shirt",
+    inventorySkuId: "sku-small-red",
+    name: "Shirt",
+    size: "S",
+    color: "Red",
+    quantity: 1,
+  }];
+  const scanned = await recordScan(tx, "pick-unit-scan", "UNIT:product-shirt:unit-1");
+  assert.deepEqual(
+    await includeScannedOrderPickUnitIds({
+      tx,
+      distributorId: "distributor-1",
+      assignmentId: "assignment-1",
+      items,
+    }),
+    [{ ...items[0], inventoryUnitIds: ["unit-1"] }],
+  );
+
+  await recordDistributorOrderScan({
+    tx,
+    distributorId: "distributor-1",
+    actorId: "account-1",
+    contextType: "ORDER_PICK",
+    contextId: "assignment-1",
+    action: "UNDO",
+    scanId: scanned.scans[0].id,
+  });
+  assert.deepEqual(
+    await includeScannedOrderPickUnitIds({
+      tx,
+      distributorId: "distributor-1",
+      assignmentId: "assignment-1",
+      items: [{ ...items[0], inventoryUnitIds: ["unit-1"] }],
+    }),
+    [items[0]],
+  );
+});
+
+test("serialized scan IDs are consumed once across repeated item lines for the same variant", () => {
+  const progress = {
+    lines: [{
+      productId: "product-shirt",
+      inventorySkuId: "sku-small-red",
+      size: "S",
+      color: "Red",
+    }],
+    scans: [
+      { inventorySkuId: "sku-small-red", inventoryUnitId: "unit-1" },
+      { inventorySkuId: "sku-small-red", inventoryUnitId: "unit-2" },
+    ],
+  };
+  const items = [
+    { productId: "product-shirt", inventorySkuId: "sku-small-red", size: "S", color: "Red", quantity: 1 },
+    { productId: "product-shirt", inventorySkuId: "sku-small-red", size: "S", color: "Red", quantity: 1 },
+  ];
+
+  assert.deepEqual(includeScannedUnitIds(progress, items), [
+    { ...items[0], inventoryUnitIds: ["unit-1"] },
+    { ...items[1], inventoryUnitIds: ["unit-2"] },
+  ]);
 });
 
 test("return inspection quantities and conditions must match order-bound scans", async () => {
