@@ -4,6 +4,7 @@ import { accountingDecimal } from "./accountingDecimal.js";
 import { pricingSnapshotAmounts } from "./checkoutPricingService.js";
 import { getOrderOutstandingAmount, getOrderPrepaidAmount } from "./orderPaymentBalanceService.js";
 import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
+import { resolvePurchaseRewardOutcomesForOrder } from "./purchaseRewardService.js";
 
 const accountingFailure = (message, code) => Object.assign(new Error(message), { code });
 
@@ -95,6 +96,7 @@ export const recordDeliveredOrderCashReceipt = async (
       where: { id: orderId },
       data: { payment: true },
     });
+    await resolvePurchaseRewardOutcomesForOrder(tx, orderId);
     await postOrderCustomerPaymentAccounting(updatedOrder, { client: tx, postAccounting });
     return updatedOrder;
   };

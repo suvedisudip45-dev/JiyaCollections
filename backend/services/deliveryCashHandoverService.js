@@ -7,6 +7,7 @@ import {
 } from "./orderPaymentBalanceService.js";
 import { getDistributorCashPosition } from "./distributorCashSettlementService.js";
 import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
+import { resolvePurchaseRewardOutcomesForOrder } from "./purchaseRewardService.js";
 
 const fail = (message, code = "DELIVERY_CASH_HANDOVER_ERROR", statusCode = 400) =>
   Object.assign(new Error(message), { code, statusCode });
@@ -432,6 +433,7 @@ export const verifyDriverCashHandover = async ({
             data: { payment: true },
           });
         }
+        await resolvePurchaseRewardOutcomesForOrder(tx, orderId);
       }
     }
 

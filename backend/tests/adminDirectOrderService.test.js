@@ -17,6 +17,7 @@ const createHarness = ({ failStockLog = false } = {}) => {
     stockLogs: [],
   };
   let transactionCount = 0;
+  let rewardCampaignReads = 0;
   const client = {
     $transaction: async (callback, options) => {
       transactionCount += 1;
@@ -40,11 +41,19 @@ const createHarness = ({ failStockLog = false } = {}) => {
             return order;
           },
         },
+        user: { findUnique: async () => ({ accountId: "account-1" }) },
+        portalNotification: { createMany: async () => ({ count: 1 }) },
         stockLog: {
           create: async ({ data }) => {
             if (failStockLog) throw new Error("Stock audit write failed.");
             transactionState.stockLogs.push(data);
             return data;
+          },
+        },
+        purchaseRewardCampaign: {
+          findMany: async () => {
+            rewardCampaignReads += 1;
+            return [];
           },
         },
       };
@@ -53,7 +62,12 @@ const createHarness = ({ failStockLog = false } = {}) => {
       return result;
     },
   };
-  return { client, state, getTransactionCount: () => transactionCount };
+  return {
+    client,
+    state,
+    getTransactionCount: () => transactionCount,
+    getRewardCampaignReads: () => rewardCampaignReads,
+  };
 };
 
 test("Admin direct order commits order, stock deduction, and stock audit together", async () => {
@@ -76,6 +90,24 @@ test("Admin direct order commits order, stock deduction, and stock audit togethe
   assert.equal(state.stockLogs[0].orderId, "order-1");
   assert.equal(state.stockLogs[0].changeQty, -2);
   assert.equal(order.items[0].returnExchangeWindowDays, 15);
+});
+
+test("Admin direct orders prepare rewards for linked customers in the order transaction", async () => {
+  const { client, getRewardCampaignReads } = createHarness();
+
+  await createAdminDirectOrderWithStock({
+    client,
+    orderData: {
+      userId: "customer-1",
+      payment: false,
+      date: BigInt(Date.now()),
+      items: [{ productId: "product-1", quantity: 1 }],
+    },
+    items: [{ productId: "product-1", quantity: 1 }],
+    customerTierName: "Silver",
+  });
+
+  assert.equal(getRewardCampaignReads(), 1);
 });
 
 test("Admin direct order rolls back order and stock when stock audit creation fails", async () => {

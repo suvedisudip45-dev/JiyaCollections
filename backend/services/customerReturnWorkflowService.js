@@ -31,6 +31,7 @@ import {
 } from "./marketingCardRewardSuspensionService.js";
 import { cancelUnfulfilledMarketingCardGiftForReturn } from "./giftService.js";
 import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
+import { reconcilePurchaseRewardsForOrderChange } from "./purchaseRewardService.js";
 import {
   NCM_DISTRIBUTOR_PICKUP_SELECT,
 } from "./ncmReturnPickupService.js";
@@ -3179,6 +3180,7 @@ export const markCustomerReturnRefunded = async ({ returnId, adminId, actorConte
           fulfillmentStatus: "returned",
         },
       });
+      await reconcilePurchaseRewardsForOrderChange(tx, current.orderId);
     }
     await addReturnEvent(tx, {
       returnId,

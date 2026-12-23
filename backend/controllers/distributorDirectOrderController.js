@@ -15,6 +15,10 @@ import {
   assertLoyaltyRewardStillAvailable,
   calculateUserLoyalty,
 } from "./loyaltyController.js";
+import {
+  preparePurchaseRewardOutcomesForCheckout,
+  resolvePurchaseRewardOutcomesForOrder,
+} from "../services/purchaseRewardService.js";
 import { getPagination, paginatedResponse } from "../utils/pagination.js";
 import { createOrderIdentity } from "../utils/orderReference.js";
 import { directOrderReceiptRequiredError } from "../utils/directOrderReceiptPolicy.js";
@@ -516,12 +520,14 @@ export const createDistributorDirectOrder = async (req, res) => {
     }
 
     let linkedUser = null;
+    let linkedCustomerTierName = "";
     let loyaltyRewardApplied = null;
     let loyaltyDiscount = decimalFromStoredFloat("0");
     phase = "load_customer";
     linkedUser = await prisma.user.findFirst({ where: { phone: String(customerPhone).trim() } });
     if (linkedUser) {
       const loyaltyStatus = await calculateUserLoyalty(linkedUser.id);
+      linkedCustomerTierName = loyaltyStatus?.currentLevel?.name || "";
       if (loyaltyStatus) {
         const reward = loyaltyStatus.activeReward;
         if (reward?.isEligible && applyLoyaltyDiscount) {
@@ -768,6 +774,14 @@ export const createDistributorDirectOrder = async (req, res) => {
             },
           }, { client: tx });
         }
+      }
+      if (linkedUser?.id) {
+        await preparePurchaseRewardOutcomesForCheckout({
+          client: tx,
+          orders: [finalized],
+          customerTierName: linkedCustomerTierName,
+        });
+        await resolvePurchaseRewardOutcomesForOrder(tx, created.id);
       }
       if (!isWalkIn && linkedUser?.id) {
         phase = "create_customer_notification";

@@ -120,6 +120,8 @@ const Profile = () => {
   const [savingProfile, setSavingProfile] = useState(false);
   const [savingPassword, setSavingPassword] = useState(false);
   const [loyalty, setLoyalty] = useState(null);
+  const [purchaseRewards, setPurchaseRewards] = useState([]);
+  const [purchaseRewardsError, setPurchaseRewardsError] = useState("");
 
   const [profile, setProfile] = useState({
     firstName: "",
@@ -153,11 +155,19 @@ const Profile = () => {
       }
       try {
         setLoading(true);
-        const [profRes, loyRes] = await Promise.all([
+        const rewardRequest = axios.get(`${backendUrl}/api/loyalty/my-purchase-rewards`, { headers: { token } })
+          .catch((error) => ({
+            data: {
+              success: false,
+              message: error.response?.data?.message || "Unable to load your purchase rewards.",
+            },
+          }));
+        const [profRes, loyRes, rewardRes] = await Promise.all([
           axios.get(`${backendUrl}/api/user/profile`, { headers: { token } }),
           platformFeatures?.loyaltyEnabled
             ? axios.get(`${backendUrl}/api/loyalty/my-status`, { headers: { token } })
             : Promise.resolve({ data: { success: false } }),
+          rewardRequest,
         ]);
 
         if (profRes.data.success && profRes.data.user) {
@@ -189,6 +199,13 @@ const Profile = () => {
 
         if (loyRes.data.success && loyRes.data.loyalty) {
           setLoyalty(loyRes.data.loyalty);
+        }
+        if (rewardRes.data.success) {
+          setPurchaseRewards(rewardRes.data.rewards || []);
+          setPurchaseRewardsError("");
+        } else {
+          setPurchaseRewards([]);
+          setPurchaseRewardsError(rewardRes.data.message || "Unable to load your purchase rewards.");
         }
       } catch (err) {
         if (err.response?.status !== 401) {
@@ -678,6 +695,50 @@ const Profile = () => {
           );
         })()}
 
+        <section className="overflow-hidden rounded-2xl border border-amber-200 bg-white shadow-sm">
+          <div className="border-b border-amber-100 bg-amber-50 px-5 py-4">
+            <h3 className="text-sm font-bold text-gray-900">My purchase rewards</h3>
+            <p className="mt-1 text-xs text-gray-600">Digital rewards are shown after your order is delivered and payment is confirmed.</p>
+          </div>
+          {purchaseRewardsError ? (
+            <p role="alert" className="px-5 py-4 text-sm text-rose-700">{purchaseRewardsError}</p>
+          ) : purchaseRewards.length ? (
+            <div className="divide-y divide-gray-100">
+              {purchaseRewards.map((reward) => (
+                <article key={reward.id} className="space-y-2 px-5 py-4">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <h4 className="text-sm font-bold text-gray-900">{reward.rewardTitle}</h4>
+                      <p className="mt-0.5 text-xs text-gray-500">{reward.campaignName}</p>
+                    </div>
+                    {reward.resolvedAt && <time className="text-xs text-gray-500">{new Date(reward.resolvedAt).toLocaleDateString()}</time>}
+                  </div>
+                  {reward.rewardDescription && <p className="text-sm text-gray-700">{reward.rewardDescription}</p>}
+                  <div className="flex flex-wrap items-center gap-2 rounded-lg bg-gray-50 p-3">
+                    <code className="min-w-0 flex-1 break-all text-sm font-bold tracking-wide text-gray-900">{reward.code}</code>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(reward.code);
+                          toast.success("Reward code copied.");
+                        } catch {
+                          toast.error("Could not copy the reward code.");
+                        }
+                      }}
+                      className="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-100"
+                    >
+                      Copy code
+                    </button>
+                  </div>
+                  {reward.terms && <p className="whitespace-pre-wrap text-xs leading-5 text-gray-500">{reward.terms}</p>}
+                </article>
+              ))}
+            </div>
+          ) : (
+            <p className="px-5 py-4 text-sm text-gray-500">No digital purchase rewards have been issued yet.</p>
+          )}
+        </section>
 
         {/* ── Personal Information Card ─────────────────────────────────── */}
         <div className="bg-white border border-gray-200 rounded-2xl shadow-sm overflow-hidden">

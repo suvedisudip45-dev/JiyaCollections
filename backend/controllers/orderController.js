@@ -5,6 +5,10 @@ import {
   assertLoyaltyRewardStillAvailable,
   calculateUserLoyalty,
 } from "./loyaltyController.js";
+import {
+  preparePurchaseRewardOutcomesForCheckout,
+  resolvePurchaseRewardOutcomesForOrder,
+} from "../services/purchaseRewardService.js";
 import { getPlatformFeatures } from "../services/platformFeatureService.js";
 import { postSalesOrderAccounting } from "../services/accountingPostingEngine.js";
 import { recordDeliveredOrderCashReceipt } from "../services/orderPaymentAccountingService.js";
@@ -1252,6 +1256,13 @@ const placeOrder = async (req, res) => {
         });
         createdOrders.push(order);
       }
+      const loyaltyAtPurchase = await calculateUserLoyalty(userId, { client: tx });
+      await preparePurchaseRewardOutcomesForCheckout({
+        client: tx,
+        orders: createdOrders,
+        customerTierName: loyaltyAtPurchase?.currentLevel?.name || "",
+      });
+      await resolvePurchaseRewardOutcomesForOrder(tx, createdOrders[0].id);
       let preferredGiftEntitlementId;
       if (rewardApplied?.source === "LOYALTY" && Number(rewardApplied.giftAmount) > 0) {
         const entitlement = await createPendingGiftEntitlement({
@@ -2203,6 +2214,9 @@ const adminCreateOrder = async (req, res) => {
       })
     );
 
+    const adminOrderLoyaltyStatus = orderUserId && customerDecision.loyaltyEligible
+      ? await calculateUserLoyalty(orderUserId)
+      : null;
     const newOrder = await createAdminDirectOrderWithStock({
       orderData: {
         ...createOrderIdentity(),
@@ -2235,6 +2249,7 @@ const adminCreateOrder = async (req, res) => {
       },
       items: frozenItemsSnapshot,
       source: resolvedClient.source || "Social Media",
+      customerTierName: adminOrderLoyaltyStatus?.currentLevel?.name || "",
     });
 
     const allocation = await allocateOrderToDistributor(newOrder.id, "ADMIN", req);

@@ -65,6 +65,7 @@ const installCancellationMock = (t, {
         },
         update: async () => finalOrder,
       },
+      purchaseRewardOutcome: { findMany: async () => [] },
       orderAssignment: {
         findUnique: async () => assignment,
         updateMany: async ({ where, data }) => {

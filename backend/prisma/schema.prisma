@@ -453,6 +453,7 @@ model User {
   marketingCardLinks          MarketingCardCustomer[]      @relation("MarketingCardCustomerUser")
   marketingBenefitRedemptions MarketingBenefitRedemption[]
   giftRewardEntitlements      GiftRewardEntitlement[]
+  purchaseRewardOutcomes     PurchaseRewardOutcome[]
   orderExchangeRequests       OrderExchangeRequest[]
   distributorReviews          DistributorReview[]
   termsAcceptances            CustomerTermsAcceptance[]
@@ -790,6 +791,7 @@ model Order {
   assignedGiftInventory              ManufacturerGiftInventory?              @relation("GiftInventoryOrders", fields: [assignedGiftInventoryId], references: [id], onDelete: SetNull)
   assignedDistributorGiftInventory   DistributorGiftInventory?               @relation("DistributorGiftInventoryOrders", fields: [assignedDistributorGiftInventoryId], references: [id], onDelete: SetNull)
   giftRewardEntitlement              GiftRewardEntitlement?
+  purchaseRewardOutcomes             PurchaseRewardOutcome[]
   distributor                        Distributor?                            @relation("DistributorDirectOrders", fields: [distributorId], references: [id], onDelete: SetNull)
   salesInvoices                      SalesInvoice[]
 
@@ -1236,6 +1238,75 @@ model GiftRewardEntitlement {
   @@index([checkoutGroupId, status])
   @@index([giftId])
   @@index([distributorGiftInventoryId])
+}
+
+model PurchaseRewardCampaign {
+  id                       String                   @id @default(uuid()) @db.VarChar(36)
+  name                     String                   @db.VarChar(160)
+  description              String?                  @db.Text
+  terms                    String?                  @db.Text
+  triggerType              String                   @db.VarChar(32) // ORDER_VALUE | PRODUCT_PURCHASE | LOYALTY_TIER
+  minimumSpend             Decimal                  @default(0) @db.Decimal(20, 2)
+  productIds               Json                     @default("[]")
+  minimumProductQuantity   Int                      @default(1)
+  loyaltyTierName          String?                  @db.VarChar(120)
+  rewardMode               String                   @db.VarChar(16) // GUARANTEED | CHANCE
+  winProbabilityBps        Int?
+  rewardTitle              String                   @db.VarChar(160)
+  rewardDescription        String?                  @db.Text
+  startsAt                 DateTime
+  endsAt                   DateTime
+  isActive                 Boolean                  @default(true)
+  maxAwards                Int?
+  awardsReserved           Int                      @default(0)
+  createdAt                DateTime                 @default(now())
+  updatedAt                DateTime                 @updatedAt
+  vouchers                 PurchaseRewardVoucher[]
+  outcomes                 PurchaseRewardOutcome[]
+
+  @@index([isActive, startsAt, endsAt])
+  @@index([triggerType, isActive])
+}
+
+model PurchaseRewardVoucher {
+  id                 String                  @id @default(uuid()) @db.VarChar(36)
+  campaignId         String                  @db.VarChar(36)
+  encryptedCode      Json
+  fingerprint        String                  @unique @db.Char(64)
+  status             String                  @default("AVAILABLE") @db.VarChar(16) // AVAILABLE | RESERVED | ISSUED | REVOKED
+  assignedOutcomeId  String?                 @unique @db.VarChar(36)
+  expiresAt          DateTime?
+  assignedAt         DateTime?
+  createdAt          DateTime                @default(now())
+  campaign           PurchaseRewardCampaign  @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  outcome            PurchaseRewardOutcome?  @relation("PurchaseRewardOutcomeVoucher", fields: [assignedOutcomeId], references: [id], onDelete: SetNull)
+
+  @@index([campaignId, status, createdAt])
+  @@index([expiresAt, status])
+}
+
+model PurchaseRewardOutcome {
+  id             String                  @id @default(uuid()) @db.VarChar(36)
+  campaignId     String                  @db.VarChar(36)
+  orderId        String
+  checkoutKey    String                  @db.VarChar(191)
+  customerId     String
+  status         String                  @default("PENDING_DELIVERY") @db.VarChar(24) // PENDING_DELIVERY | ISSUED | NO_WIN | REVOKED
+  isWinner       Boolean
+  snapshot       Json
+  qualifiedAt    DateTime
+  resolvedAt     DateTime?
+  revokedAt      DateTime?
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+  campaign       PurchaseRewardCampaign  @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  order          Order                   @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  customer       User                    @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  voucher        PurchaseRewardVoucher?  @relation("PurchaseRewardOutcomeVoucher")
+
+  @@unique([campaignId, checkoutKey])
+  @@index([customerId, status, createdAt])
+  @@index([orderId, status])
 }
 
 model CustomerLetterImage {

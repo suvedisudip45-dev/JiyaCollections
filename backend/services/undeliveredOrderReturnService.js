@@ -4,6 +4,7 @@ import {
   ensureInventoryLocation,
 } from "./inventoryLedgerService.js";
 import { syncProductStock } from "./stockSyncService.js";
+import { reconcilePurchaseRewardsForOrderChange } from "./purchaseRewardService.js";
 
 const fail = (message, code = "UNDELIVERED_RETURN_ERROR", statusCode = 400) =>
   Object.assign(new Error(message), { code, statusCode });
@@ -313,6 +314,7 @@ export const confirmUndeliveredOrderPhysicalReturn = async ({
       where: { id: orderId },
       data: { status: "Returned", fulfillmentStatus: "returned" },
     });
+    await reconcilePurchaseRewardsForOrderChange(tx, orderId);
     await Promise.all([...affectedProductIds].map((productId) =>
       syncProductStock(productId, { client: tx, throwOnError: true })
     ));

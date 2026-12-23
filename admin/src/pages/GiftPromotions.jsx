@@ -4,6 +4,7 @@ import { toast } from "react-toastify";
 import { Archive, Gift, LoaderCircle, Plus, RefreshCw, Send, Sparkles, Trash2, Pencil } from "lucide-react";
 import { backendUrl, currency } from "../App";
 import { usePermissions } from "../auth/PermissionsContext";
+import PurchaseRewardCampaigns from "../components/PurchaseRewardCampaigns";
 
 const initialGift = { id: "", name: "", priceValue: "", category: "GENERAL", description: "", isActive: true };
 const initialTier = { id: "", tierName: "", minSpendThreshold: "", giftTargetValue: "", description: "", isActive: true };
@@ -23,6 +24,7 @@ const createInitialPurchaseForm = () => ({
 const createRequestKey = () => globalThis.crypto?.randomUUID?.() || `gift-purchase-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const tabs = [
   { id: "catalog", label: "Gift catalog" },
+  { id: "rewards", label: "Scheduled rewards" },
   { id: "budgets", label: "Order value rules" },
   { id: "purchases", label: "Purchases & Admin stock" },
   { id: "distribution", label: "Hub stock" },
@@ -377,6 +379,8 @@ const GiftPromotions = ({ token }) => {
   };
 
   const tabContent = () => {
+    if (activeTab === "rewards") return <PurchaseRewardCampaigns token={token} />;
+
     if (activeTab === "catalog") return (
       <div className="grid gap-6 xl:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)]">
         <form onSubmit={saveGift} className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
@@ -513,7 +517,7 @@ const GiftPromotions = ({ token }) => {
   return (
     <div className="mx-auto w-full max-w-7xl space-y-5 pb-10">
       <header className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-end">
-        <div><p className="text-[11px] font-bold uppercase text-emerald-800">Customer retention</p><h1 className="mt-1 text-2xl font-black text-slate-950">Gift promotions</h1><p className="mt-1 max-w-2xl text-sm text-slate-600">Manage gift products, order-value rules, and distributor stock distribution.</p></div>
+        <div><p className="text-[11px] font-bold uppercase text-emerald-800">Customer retention</p><h1 className="mt-1 text-2xl font-black text-slate-950">Gift promotions</h1><p className="mt-1 max-w-2xl text-sm text-slate-600">Manage scheduled digital rewards, gift products, order-value rules, and distributor stock distribution.</p></div>
         <button type="button" onClick={fetchData} disabled={loading} title="Refresh promotion data" className="inline-flex min-h-10 items-center justify-center gap-2 self-start rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 sm:self-auto"><RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} /> Refresh</button>
       </header>
       <div role="tablist" aria-label="Gift promotion sections" className="flex gap-1 overflow-x-auto border-b border-slate-200">

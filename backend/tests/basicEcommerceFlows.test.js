@@ -96,6 +96,7 @@ test("Customer order cancellation restores redeemed marketing card benefit to CL
         findMany: async () => [fakeOrder],
         updateMany: async () => ({ count: 1 }),
       },
+      purchaseRewardOutcome: { findMany: async () => [] },
       journalEntry: { findFirst: async () => null },
       accountingDocument: { findFirst: async () => null },
       cashTransaction: { findFirst: async () => null },
@@ -187,7 +188,9 @@ test("markCustomerReturnRefunded updates the linked Order status to 'Returned'",
           }
           return { count: 1 };
         },
+        findUnique: async () => ({ id: testOrderId, checkoutGroupId: null, status: "Returned", items: [] }),
       },
+      purchaseRewardOutcome: { findMany: async () => [] },
       user: { findUnique: async () => ({ accountId: null }) },
       customerReturnEvent: {
         create: async () => ({ id: "ev-1" }),

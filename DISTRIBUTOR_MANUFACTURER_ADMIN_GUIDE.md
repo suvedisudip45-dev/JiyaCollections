@@ -1358,6 +1358,8 @@ unreserved, and it remains visible in stock and movement history.
 | `POST /admin/gifts/stock/:inventoryId/cancel` | Admin | `loyalty:level_manage` | Cancel a pending, unreserved distribution with a required reason. |
 | `GET /admin/gifts/orders` | Admin | `loyalty:level_manage` | Review eligible un-packed gift assignments. |
 | `GET /admin/gifts/orders/:orderId/options`, `PUT /admin/gifts/orders/:orderId/gift` | Admin | `loyalty:level_manage` | Replace an assigned gift with same-value accepted stock before packing. |
+| `GET/POST /admin/gifts/reward-campaigns` | Admin | `loyalty:level_manage` | List and edit scheduled digital reward campaigns; newly created campaigns remain drafts. |
+| `POST /admin/gifts/reward-campaigns/:campaignId/codes` | Admin | `loyalty:level_manage` | Import up to 1,000 unique one-time voucher codes per request; stored encrypted and never echoed back. |
 | `GET /distributor/gifts/inbound` | Distributor | `distributor:hub_gifts_read` | View allocations awaiting/recorded by distributor. |
 | `POST /distributor/gifts/:id/respond` | Distributor | `distributor:hub_gift_record` | Accept with counted received quantity or reject allocation. |
 | `GET /distributor/gifts/order-options/:orderId` | Distributor | `distributor:assignment_status_update` | Read gift eligibility and assignment state for an own order. |

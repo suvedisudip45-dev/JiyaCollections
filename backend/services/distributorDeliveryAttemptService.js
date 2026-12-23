@@ -6,6 +6,7 @@ import { enqueueDeliveredSaleAccounting } from "./accountingOutboxService.js";
 import { consumeDistributorOrderInventory } from "./distributorOrderInventoryService.js";
 import { createCustomerOrderNotification } from "./portalNotificationService.js";
 import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
+import { resolvePurchaseRewardOutcomesForOrder } from "./purchaseRewardService.js";
 import {
   accrueDistributorDeliveryEarning,
   accrueDistributorStockTransferEarning,
@@ -324,6 +325,7 @@ export const recordDistributorDeliveryAttempt = async ({
       }
     }
     const updatedOrder = await tx.order.update({ where: { id: order.id }, data: orderUpdateData });
+    await resolvePurchaseRewardOutcomesForOrder(tx, order.id);
     const attemptOrder = makeAttemptOrder(order, accountingItems, quote, now, isCod, distributorId, advanceAmount);
     const accountingEvent = await enqueueSale(
       { order: attemptOrder, fulfillmentAttempt: attempt },

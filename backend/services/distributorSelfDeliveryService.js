@@ -35,6 +35,7 @@ import {
 import { createCustomerOrderNotification } from "./portalNotificationService.js";
 import { assertDistributorOrderScansComplete } from "./distributorOrderScanService.js";
 import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
+import { resolvePurchaseRewardOutcomesForOrder } from "./purchaseRewardService.js";
 import {
   isDistributorDeliveryOtpEnabled,
   normalizeOrderCollectionAmount,
@@ -858,6 +859,7 @@ export const updateSelfDeliveryStatus = async ({
       where: { id: order.id },
       data: orderUpdateData,
     });
+    await resolvePurchaseRewardOutcomesForOrder(tx, order.id);
     if (order.userId) {
       await createCustomerOrderNotification(tx, {
         customerProfileId: order.userId,

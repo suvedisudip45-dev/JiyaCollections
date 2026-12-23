@@ -28,6 +28,11 @@ import {
   reviewAdminGiftPurchaseVat,
   writeOffAdminGiftInventory,
 } from "../controllers/adminGiftInventoryController.js";
+import {
+  addAdminPurchaseRewardCodes,
+  listAdminPurchaseRewardCampaigns,
+  saveAdminPurchaseRewardCampaign,
+} from "../controllers/purchaseRewardController.js";
 
 const adminGiftRouter = express.Router();
 const distributorGiftRouter = express.Router();
@@ -60,6 +65,9 @@ adminGiftRouter.put("/orders/:orderId/gift", authenticate, authorize("loyalty:le
 adminGiftRouter.get("/tiers", authenticate, authorize("loyalty:level_manage"), getTierConfigs);
 adminGiftRouter.post("/tiers", authenticate, authorize("loyalty:level_manage"), saveTierConfig);
 adminGiftRouter.delete("/tiers/:id", authenticate, authorize("loyalty:level_manage"), archiveTierConfig);
+adminGiftRouter.get("/reward-campaigns", authenticate, authorize("loyalty:level_manage"), listAdminPurchaseRewardCampaigns);
+adminGiftRouter.post("/reward-campaigns", authenticate, authorize("loyalty:level_manage"), saveAdminPurchaseRewardCampaign);
+adminGiftRouter.post("/reward-campaigns/:campaignId/codes", authenticate, authorize("loyalty:level_manage"), addAdminPurchaseRewardCodes);
 adminGiftRouter.post("/assign-distributor", authenticate, requireAdminRole, authorize("loyalty:level_manage"), createDistributorGiftDistribution);
 adminGiftRouter.post("/returned/:orderId", authenticate, authorize("returns:admin_review"), markGiftReturned);
 
