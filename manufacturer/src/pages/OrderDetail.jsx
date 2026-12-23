@@ -31,6 +31,7 @@ import { useManufacturer } from "../context/ManufacturerContext";
 import StatusBadge from "../components/StatusBadge";
 import FulfillmentProgressStepper from "../components/FulfillmentProgressStepper";
 import FulfillmentChecklistModal from "../components/FulfillmentChecklistModal";
+import { getSerializedUnitCodesByItems } from "../utils/serializedUnitCodes";
 
 const QRCodeScannerModal = React.lazy(() => import("../components/QRCodeScannerModal"));
 
@@ -46,21 +47,6 @@ const isCampaignCardAttachable = (card) => {
   return campaign?.status === "ACTIVE" &&
     (!campaign.endsAt || new Date(campaign.endsAt).getTime() >= now) &&
     (!campaign.cardExpiresAt || new Date(campaign.cardExpiresAt).getTime() >= now);
-};
-
-const getSoldUnitCodes = (order, item) => {
-  const normalize = (value) => String(value || "").trim().toLowerCase();
-  const productId = String(item.productId || item._id || item.id || "");
-  return (order.serializedUnitSales || [])
-    .filter((sale) => {
-      const sku = sale.inventoryUnit?.inventorySku;
-      return sku &&
-        String(sku.productId || "") === productId &&
-        normalize(sku.size) === normalize(item.size) &&
-        normalize(sku.color) === normalize(item.color);
-    })
-    .map((sale) => sale.inventoryUnit?.unitCode)
-    .filter(Boolean);
 };
 
 const OrderDetail = () => {
@@ -682,6 +668,7 @@ const OrderDetail = () => {
 
   const order = assignment.order;
   const items = order?.items || [];
+  const serializedUnitCodesByItem = getSerializedUnitCodesByItems(order?.serializedUnitSales, items);
   const savedAssignmentNotes = (() => {
     if (!assignment.notes) return {};
     if (typeof assignment.notes === "object") return assignment.notes;
@@ -1156,9 +1143,9 @@ const OrderDetail = () => {
                         <span>Size {item.size || "Standard"}</span>
                         <span>Qty {item.quantity || 1}</span>
                       </div>
-                      {getSoldUnitCodes(order, item).length > 0 && (
+                      {(serializedUnitCodesByItem[idx] || []).length > 0 && (
                         <p className="mt-1 break-all font-mono text-[10px] text-slate-600">
-                          Unit code(s): {getSoldUnitCodes(order, item).join(", ")}
+                          Unit code(s): {(serializedUnitCodesByItem[idx] || []).join(", ")}
                         </p>
                       )}
                     </div>

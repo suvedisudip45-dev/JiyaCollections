@@ -2166,9 +2166,9 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
       )}
 
       {isExchangeDashboard && returnOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4">
-          <div className="bg-[#ffffff] border border-[#dedbd3] rounded-2xl w-full max-w-lg shadow-xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-[#dedbd3] bg-[#f8f7f4]">
+        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/40 p-2 backdrop-blur-xs sm:p-4">
+          <div className="my-auto flex max-h-[calc(100dvh-1rem)] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[#dedbd3] bg-[#ffffff] shadow-xl animate-in fade-in zoom-in-95 duration-150 sm:max-h-[calc(100dvh-2rem)]">
+            <div className="flex shrink-0 items-center justify-between border-b border-[#dedbd3] bg-[#f8f7f4] px-4 py-4 sm:px-6">
               <div className="flex items-center gap-2">
                 <RotateCcw className="w-4 h-4 text-[#171717]" />
                 <h3 className="text-sm font-bold text-[#171717]">
@@ -2186,7 +2186,7 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
               </button>
             </div>
 
-            <form onSubmit={handleReturnSubmit} className="p-6 space-y-4 text-xs">
+            <form onSubmit={handleReturnSubmit} className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4 text-xs sm:p-6">
               <div>
                 <label className="block font-bold text-[#171717] mb-1">Return Reason</label>
                 <input
