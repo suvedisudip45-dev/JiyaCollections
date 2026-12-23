@@ -2210,7 +2210,27 @@ const getAssignmentById = async (req, res) => {
     await reconcileNonCardGiftAssignment(assignment.orderId);
 
     const [order, delivery] = await Promise.all([
-      prisma.order.findUnique({ where: { id: assignment.orderId }, include: { assignedGift: true } }),
+      prisma.order.findUnique({
+        where: { id: assignment.orderId },
+        include: {
+          assignedGift: true,
+          serializedUnitSales: {
+            orderBy: { soldAt: "asc" },
+            select: {
+              id: true,
+              soldAt: true,
+              exchangeRequestId: true,
+              inventoryUnit: {
+                select: {
+                  id: true,
+                  unitCode: true,
+                  inventorySku: { select: { id: true, productId: true, size: true, color: true } },
+                },
+              },
+            },
+          },
+        },
+      }),
       prisma.deliveryOrder.findUnique({
         where: { orderId: assignment.orderId },
         include: {
@@ -2236,13 +2256,15 @@ const getAssignmentById = async (req, res) => {
       : [];
 
     const enrichedItems = order ? parseJSON(order.items, []) : [];
+    const { serializedUnitSales, ...orderWithoutSerializedUnitSales } = order || {};
     const enrichedOrder = order
       ? {
-          ...order,
+          ...orderWithoutSerializedUnitSales,
           items: enrichedItems,
           address: parseJSON(order.address, {}),
           date: Number(order.date),
           fulfillmentBenefits: buildFulfillmentBenefits(order, enrichedItems),
+          ...(req.distributorId ? { serializedUnitSales } : {}),
         }
       : null;
     const selfDeliveryAvailable = Boolean(

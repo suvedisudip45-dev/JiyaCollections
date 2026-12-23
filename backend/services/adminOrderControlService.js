@@ -31,6 +31,21 @@ const ORDER_CONTROL_SELECT = {
   assignedGiftId: true,
   giftStatus: true,
   assignedGift: { select: { id: true, name: true, sku: true, priceValue: true } },
+  serializedUnitSales: {
+    orderBy: { soldAt: "asc" },
+    select: {
+      id: true,
+      soldAt: true,
+      exchangeRequestId: true,
+      inventoryUnit: {
+        select: {
+          id: true,
+          unitCode: true,
+          inventorySku: { select: { id: true, productId: true, size: true, color: true } },
+        },
+      },
+    },
+  },
   deliveryOrder: {
     select: {
       id: true,

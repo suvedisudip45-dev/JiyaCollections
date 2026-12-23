@@ -631,7 +631,16 @@ test("3. updateSelfDeliveryStatus transitions to Delivered, updates inventory an
     items: JSON.stringify([{ productId: "prod-1", size: "M", color: "Black", quantity: 2 }]),
   };
   const mockLocation = { id: "loc-dist-1", distributorId: "dist-1", kind: "DISTRIBUTOR", isActive: true };
-  const mockSku = { id: "sku-1", productId: "prod-1", sizeKey: "m", colorKey: "black", isActive: true };
+  const mockSku = {
+    id: "sku-1",
+    productId: "prod-1",
+    size: "M",
+    color: "Black",
+    sizeKey: "m",
+    colorKey: "black",
+    isActive: true,
+    product: { name: "Test Product" },
+  };
   const mockBalance = { id: "bal-1", quantityOnHand: 5, reservedQuantity: 2 };
 
   let ledgerCreated = false;
@@ -662,11 +671,13 @@ test("3. updateSelfDeliveryStatus transitions to Delivered, updates inventory an
           return data;
         },
       },
+      warehouseScanEvent: { findMany: async () => [] },
       distributor: { findUnique: async () => ({ id: "dist-1", name: "Test Distributor" }) },
       inventoryLocation: {
         findFirst: async () => mockLocation,
       },
       inventorySku: {
+        findMany: async () => [mockSku],
         findUnique: async () => mockSku,
       },
       inventoryBalance: {

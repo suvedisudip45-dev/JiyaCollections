@@ -10,7 +10,11 @@ import {
   resolveOrderLineFinancialValues,
 } from "./orderLinePricingService.js";
 import { assertDistributorOrderScansComplete } from "./distributorOrderScanService.js";
-import { getOriginalDeliveryDistributorId, resolveReturnExchangeRoute } from "./returnExchangeRouting.js";
+import {
+  getOriginalDeliveryDistributorId,
+  isOrderDeliveredForReturnExchange,
+  resolveReturnExchangeRoute,
+} from "./returnExchangeRouting.js";
 import { cancelUnfulfilledMarketingCardGiftForReturn } from "./giftService.js";
 import { recordSystemAudit } from "./auditService.js";
 import {
@@ -667,27 +671,27 @@ export const createCustomerExchangeRequest = async ({
         where: { id: orderId, ...(isAdminRequest ? {} : { userId: customerId }) },
         include: { deliveryOrder: true, marketingCardOrder: { include: { card: true } } },
       });
-    if (!order) throw fail("Order not found.", "ORDER_NOT_FOUND", 404);
-    const delivered = normalized(order.status) === "delivered" || order.deliveryOrder?.state === "DELIVERED";
-    if (!delivered) throw fail("Exchanges can only be requested for delivered orders.", "ORDER_NOT_DELIVERED", 409);
-    const warrantyClaim = WARRANTY_REASONS.has(code);
-    const assignment = await tx.orderAssignment.findUnique({ where: { orderId } });
-    order.assignment = assignment;
-    const delivery = resolveReturnExchangeRoute({
-      assignment,
-      deliveryOrder: order.deliveryOrder,
-      order,
-    });
-    if (!delivery) throw fail("The delivered order has no supported exchange route.", "EXCHANGE_ROUTE_UNAVAILABLE", 409);
-    if (delivery.route === "NCM" && (!Number.isInteger(Number(order.deliveryOrder?.ncmOrderId)) || Number(order.deliveryOrder.ncmOrderId) <= 0)) {
-      throw fail("The original delivery has no NCM order ID, so a carrier exchange cannot be created.", "NCM_ORDER_ID_MISSING", 409);
-    }
-    const originalDistributorId = delivery.route === "NCM"
-      ? getOriginalDeliveryDistributorId({ deliveryOrder: order.deliveryOrder, assignment })
-      : delivery.distributorId;
-    if (delivery.route === "NCM" && !originalDistributorId) {
-      throw fail("The original NCM delivery has no assigned distributor for the return leg.", "NCM_RETURN_DISTRIBUTOR_REQUIRED", 409);
-    }
+      if (!order) throw fail("Order not found.", "ORDER_NOT_FOUND", 404);
+      const assignment = await tx.orderAssignment.findUnique({ where: { orderId } });
+      const delivered = isOrderDeliveredForReturnExchange({ order, assignment });
+      if (!delivered) throw fail("Exchanges can only be requested for delivered orders.", "ORDER_NOT_DELIVERED", 409);
+      const warrantyClaim = WARRANTY_REASONS.has(code);
+      order.assignment = assignment;
+      const delivery = resolveReturnExchangeRoute({
+        assignment,
+        deliveryOrder: order.deliveryOrder,
+        order,
+      });
+      if (!delivery) throw fail("The delivered order has no supported exchange route.", "EXCHANGE_ROUTE_UNAVAILABLE", 409);
+      if (delivery.route === "NCM" && (!Number.isInteger(Number(order.deliveryOrder?.ncmOrderId)) || Number(order.deliveryOrder.ncmOrderId) <= 0)) {
+        throw fail("The original delivery has no NCM order ID, so a carrier exchange cannot be created.", "NCM_ORDER_ID_MISSING", 409);
+      }
+      const originalDistributorId = delivery.route === "NCM"
+        ? getOriginalDeliveryDistributorId({ deliveryOrder: order.deliveryOrder, assignment })
+        : delivery.distributorId;
+      if (delivery.route === "NCM" && !originalDistributorId) {
+        throw fail("The original NCM delivery has no assigned distributor for the return leg.", "NCM_RETURN_DISTRIBUTOR_REQUIRED", 409);
+      }
 
     const cardId = order.marketingCardOrder?.cardId || null;
     if (cardId) {
@@ -996,7 +1000,29 @@ export const listAdminExchangeRequests = async ({ status, skip = 0, take = 30, o
     prisma.orderExchangeRequest.findMany({
       where,
       include: {
-        order: { select: { id: true, status: true, amount: true, date: true, items: true, deliveryOrder: { select: { ncmOrderId: true, state: true } } } },
+        order: {
+          select: {
+            id: true,
+            status: true,
+            amount: true,
+            date: true,
+            items: true,
+            serializedUnitSales: {
+              orderBy: { soldAt: "asc" },
+              select: {
+                id: true,
+                exchangeRequestId: true,
+                inventoryUnit: {
+                  select: {
+                    unitCode: true,
+                    inventorySku: { select: { id: true, productId: true, size: true, color: true } },
+                  },
+                },
+              },
+            },
+            deliveryOrder: { select: { ncmOrderId: true, state: true } },
+          },
+        },
         customer: { select: { id: true, name: true, phone: true, email: true } },
         events: { orderBy: { occurredAt: "asc" } },
         ncmAttempts: { orderBy: { attemptNumber: "asc" } },
@@ -1219,12 +1245,12 @@ export const decideCustomerExchangeRequest = async ({
     if (!current) throw fail("Exchange request not found.", "EXCHANGE_NOT_FOUND", 404);
     const canRejectNcmRejection = normalizedDecision === "REJECT" && current.status === "NCM_REJECTED";
     if (current.status !== "REQUESTED" && !canRejectNcmRejection) throw fail("This exchange request has already been reviewed.", "EXCHANGE_ALREADY_REVIEWED", 409);
+    const assignment = await tx.orderAssignment.findUnique({ where: { orderId: current.orderId } });
     if (normalizedDecision === "APPROVE") {
-      const delivered = normalized(current.order.status) === "delivered" || current.order.deliveryOrder?.state === "DELIVERED";
+      const delivered = isOrderDeliveredForReturnExchange({ order: current.order, assignment });
       if (!delivered) throw fail("The original order is no longer eligible for exchange.", "ORDER_NOT_DELIVERED", 409);
     }
 
-    const assignment = await tx.orderAssignment.findUnique({ where: { orderId: current.orderId } });
     const route = normalizedDecision === "APPROVE"
       ? resolveReturnExchangeRoute({
         assignment,

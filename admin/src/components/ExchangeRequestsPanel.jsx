@@ -5,6 +5,7 @@ import { toast } from "react-toastify";
 import { Link } from "react-router-dom";
 import { backendUrl, currency } from "../App";
 import Pagination from "./Pagination";
+import { getSerializedUnitCodesForItem } from "../utils/serializedUnitCodes";
 
 const PAGE_SIZE = 10;
 
@@ -577,21 +578,33 @@ const ExchangeRequestsPanel = ({ token }) => {
             <div className="border-t border-slate-100 pt-3">
               <p className="text-[10px] font-bold uppercase text-slate-400 mb-1">Requested items</p>
               <div className="space-y-1">
-                {items.map((item, index) => (
-                  <div key={`${item.productId}-${index}`} className="flex flex-wrap justify-between gap-2 text-xs text-slate-700">
-                    <span>{item.name} · {item.size || "One size"} {item.color ? `· ${item.color}` : ""} · Qty {item.quantity}</span>
-                    <span>{formatMoney(item.unitPrice)} each</span>
-                  </div>
-                ))}
+                {items.map((item, index) => {
+                  const unitCodes = getSerializedUnitCodesForItem(request.order?.serializedUnitSales, item);
+                  return (
+                    <div key={`${item.productId}-${index}`} className="flex flex-wrap justify-between gap-2 text-xs text-slate-700">
+                      <span>
+                        {item.name} · {item.size || "One size"} {item.color ? `· ${item.color}` : ""} · Qty {item.quantity}
+                        {unitCodes.length > 0 && ` · Unit code(s): ${unitCodes.join(", ")}`}
+                      </span>
+                      <span>{formatMoney(item.unitPrice)} each</span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
             <div className="border-t border-slate-100 pt-3">
               <p className="text-[10px] font-bold uppercase text-slate-400 mb-1">Replacement plan</p>
               <div className="space-y-1 text-xs text-slate-700">
-                {(Array.isArray(request.replacementItems) && request.replacementItems.length ? request.replacementItems : items).map((item, index) => (
-                  <p key={`${item.productId}-${index}`}>{item.name || "Product"} · {item.size || "One size"}{item.color ? ` · ${item.color}` : ""} · Qty {item.quantity}</p>
-                ))}
+                {(Array.isArray(request.replacementItems) && request.replacementItems.length ? request.replacementItems : items).map((item, index) => {
+                  const unitCodes = getSerializedUnitCodesForItem(request.order?.serializedUnitSales, item, request.id);
+                  return (
+                    <p key={`${item.productId}-${index}`}>
+                      {item.name || "Product"} · {item.size || "One size"}{item.color ? ` · ${item.color}` : ""} · Qty {item.quantity}
+                      {unitCodes.length > 0 && ` · Unit code(s): ${unitCodes.join(", ")}`}
+                    </p>
+                  );
+                })}
                 <p className="font-semibold">Item price difference: {formatMoney(request.priceDifference || 0)}</p>
                 {request.replacementStockReservedAt && <p className="text-emerald-700">Replacement stock reserved {formatDate(request.replacementStockReservedAt)}{request.replacementStockConsumedAt ? ` · consumed ${formatDate(request.replacementStockConsumedAt)}` : request.replacementStockReleasedAt ? ` · released ${formatDate(request.replacementStockReleasedAt)}` : ""}{request.replacementStockRecoveredAt ? ` · recovered ${formatDate(request.replacementStockRecoveredAt)}` : ""}</p>}
                 {request.returnItemHoldAt && <p className="text-amber-800">Original exchange item received into non-sellable return hold {formatDate(request.returnItemHoldAt)}.</p>}

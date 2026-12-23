@@ -11,6 +11,7 @@ import Pagination from "../components/Pagination";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { usePermissions } from "../auth/PermissionsContext";
 import { isDeliveredNcmCodOrder } from "../utils/orderPaymentDisplay";
+import { getSerializedUnitCodesForItem } from "../utils/serializedUnitCodes";
 
 const ORDERS_PAGE_SIZE = 10;
 const ADMIN_ORDER_STATUSES = [
@@ -347,13 +348,18 @@ const AdminOrderCard = ({
                   ) : (
                     <div className="w-9 h-9 bg-gray-200 rounded flex items-center justify-center text-[10px] text-gray-500">Item</div>
                   )}
-                  <div>
+                  <div className="min-w-0">
                     <p className="font-bold text-gray-800 line-clamp-1">{item.name}</p>
                     <div className="flex items-center gap-1.5 text-[11px] text-gray-500">
                       <span>Qty: <strong className="text-gray-700">{item.quantity}</strong></span>
                       {item.size && <span className="bg-white border border-gray-200 px-1 py-0.2 rounded text-[10px] font-semibold text-gray-700">{item.size}</span>}
                       {item.color && <span className="bg-white border border-gray-200 px-1 py-0.2 rounded text-[10px] font-medium text-gray-600">{item.color}</span>}
                     </div>
+                    {getSerializedUnitCodesForItem(order.serializedUnitSales, item).length > 0 && (
+                      <p className="mt-1 break-all font-mono text-[10px] text-slate-600">
+                        Unit code(s): {getSerializedUnitCodesForItem(order.serializedUnitSales, item).join(", ")}
+                      </p>
+                    )}
                   </div>
                 </div>
                 <div className="text-right whitespace-nowrap">
@@ -526,6 +532,11 @@ const MonitorOrderCard = ({ order, onPrint, customerLoyaltyMap }) => {
                 <span className="text-gray-700 line-clamp-1 flex-1">{item.name}</span>
                 <span className="text-gray-500 whitespace-nowrap">×{item.quantity}</span>
                 {item.size && <span className="text-[10px] bg-gray-100 px-1 py-0.2 rounded">{item.size}</span>}
+                {getSerializedUnitCodesForItem(order.serializedUnitSales, item).length > 0 && (
+                  <span className="font-mono text-[9px] text-slate-500">
+                    {getSerializedUnitCodesForItem(order.serializedUnitSales, item).join(", ")}
+                  </span>
+                )}
               </div>
             ))}
           </div>
@@ -2050,6 +2061,7 @@ export const AdminOrderDetail = ({ token }) => {
                           {items.map((item, index) => (
                             <p key={`${request.id}-item-${index}`} className="mt-1 text-[11px] text-slate-600">
                               {item.name || item.productId || "Product"} · {[item.size, item.color].filter(Boolean).join(" / ") || "variant not specified"} · Qty {item.quantity}
+                              {getSerializedUnitCodesForItem(order.serializedUnitSales, item).length > 0 && ` · Unit code(s): ${getSerializedUnitCodesForItem(order.serializedUnitSales, item).join(", ")}`}
                             </p>
                           ))}
                         </article>
@@ -2076,11 +2088,13 @@ export const AdminOrderDetail = ({ token }) => {
                           {items.map((item, index) => (
                             <p key={`${request.id}-item-${index}`} className="mt-1 text-[11px] text-slate-600">
                               Return: {item.name || item.productId || "Product"} · {[item.size, item.color].filter(Boolean).join(" / ") || "variant not specified"} · Qty {item.quantity}
+                              {getSerializedUnitCodesForItem(order.serializedUnitSales, item).length > 0 && ` · Unit code(s): ${getSerializedUnitCodesForItem(order.serializedUnitSales, item).join(", ")}`}
                             </p>
                           ))}
                           {replacementItems.map((item, index) => (
                             <p key={`${request.id}-replacement-${index}`} className="text-[11px] text-slate-600">
                               Replacement: {item.name || item.productId || "Product"} · {[item.size, item.color].filter(Boolean).join(" / ") || "variant not specified"} · Qty {item.quantity}
+                              {getSerializedUnitCodesForItem(order.serializedUnitSales, item, request.id).length > 0 && ` · Unit code(s): ${getSerializedUnitCodesForItem(order.serializedUnitSales, item, request.id).join(", ")}`}
                             </p>
                           ))}
                         </article>
