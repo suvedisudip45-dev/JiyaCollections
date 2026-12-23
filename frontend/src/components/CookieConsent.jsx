@@ -128,13 +128,13 @@ const CookieConsent = () => {
             role="dialog"
             aria-modal="true"
             aria-labelledby="storefront-cookie-title"
-            className="relative min-h-[250px] max-h-[calc(100vh-1.25rem)] w-full max-w-[420px] overflow-y-auto rounded-xl bg-white px-8 pb-8 pt-7 text-[#18182b] shadow-2xl sm:p-7"
+            className="cookie-consent-dialog relative min-h-[250px] max-h-[calc(100vh-1.25rem)] w-full max-w-[420px] overflow-y-auto rounded-xl border border-transparent bg-white px-8 pb-8 pt-7 text-[#18182b] shadow-2xl sm:p-7"
           >
             <button
               type="button"
               onClick={() => setView("closed")}
               aria-label="Close cookie settings"
-              className="absolute right-7 top-6 inline-flex h-8 w-8 items-center justify-center rounded text-3xl leading-none text-[#18182b] hover:bg-gray-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#18182b]"
+              className="cookie-consent-close absolute right-7 top-6 inline-flex h-8 w-8 items-center justify-center rounded text-3xl leading-none text-[#18182b] hover:bg-gray-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#18182b]"
             >
               <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2">
                 <path d="m6 6 12 12M18 6 6 18" />
@@ -146,7 +146,7 @@ const CookieConsent = () => {
 
             {view === "prompt" && (
               <>
-                <p className="mt-3 text-sm leading-[1.4] text-[#252535]">
+                <p className="cookie-consent-description mt-3 text-sm leading-[1.4] text-[#252535]">
                   We use cookies and similar technologies to improve your experience. By clicking Accept,
                   you agree to this, as outlined in our{" "}
                   <button

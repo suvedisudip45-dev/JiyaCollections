@@ -430,7 +430,7 @@ const MarketingCards = () => {
                         type="button"
                         disabled={working}
                         onClick={() => setScannerOpen(true)}
-                        className="inline-flex items-center gap-2 rounded-xl bg-[var(--ink)] px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-white hover:bg-slate-800 transition"
+                        className="marketing-card-scan-button inline-flex items-center gap-2 rounded-xl bg-[var(--ink)] px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-white hover:bg-slate-800 transition"
                       >
                         <Camera size={15} /> Start Camera Scanner
                       </button>
@@ -440,7 +440,7 @@ const MarketingCards = () => {
                         <button
                           type="button"
                           onClick={() => navigate("/login", { state: { from: "/marketing-cards" } })}
-                          className="inline-flex items-center gap-2 rounded-xl bg-[var(--ink)] px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-white hover:bg-slate-800 transition"
+                          className="marketing-card-scan-button inline-flex items-center gap-2 rounded-xl bg-[var(--ink)] px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-white hover:bg-slate-800 transition"
                         >
                           <Camera size={15} /> Log In to Scan
                         </button>
