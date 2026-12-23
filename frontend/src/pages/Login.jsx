@@ -1,5 +1,5 @@
 import { useContext, useEffect, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { ShopContext } from "../context/ShopContext";
 import axios from "axios";
 import { toast } from "react-toastify";
@@ -974,6 +974,10 @@ const Login = () => {
               >
                 Terms & Conditions
               </button>
+              {" "}and have read the{" "}
+              <Link to="/privacy-policy" className="text-black font-semibold underline hover:text-gray-700">
+                Privacy Policy
+              </Link>
             </label>
           </div>
         )}
@@ -1055,13 +1059,13 @@ const Login = () => {
             </button>
             <p className="text-center text-[11px] leading-relaxed text-gray-500">
               By continuing, you agree to the current{" "}
-              <button
-                type="button"
-                onClick={() => setIsTermsOpen(true)}
-                className="font-semibold underline underline-offset-2"
-              >
+              <Link to="/terms-and-conditions" className="font-semibold underline underline-offset-2">
                 Terms & Conditions
-              </button>
+              </Link>
+              {" "}and acknowledge the{" "}
+              <Link to="/privacy-policy" className="font-semibold underline underline-offset-2">
+                Privacy Policy
+              </Link>
               . Google login and available profile details are requested together.
             </p>
           </div>

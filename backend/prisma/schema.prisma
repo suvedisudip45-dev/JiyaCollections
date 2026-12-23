@@ -969,6 +969,7 @@ model StorefrontContentConfig {
   benefits              Json
   aboutPage             Json?
   termsAndConditions    Json?
+  privacyPolicy         Json?
   updatedAt             DateTime @updatedAt
 }
 

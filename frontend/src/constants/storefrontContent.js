@@ -74,6 +74,21 @@ export const DEFAULT_STOREFRONT_CONTENT = {
       },
     ],
   },
+  privacyPolicy: {
+    title: "Privacy Policy",
+    content: [
+      "Information we collect",
+      "When you create an account or place an order, we collect the details you provide, such as your name, email address, phone number, delivery address, and order information. If you choose Google sign-in and grant the requested permissions, we receive your Google account name and email address and any additional profile details you authorize, such as your phone number or gender.",
+      "How we use information",
+      "We use this information to create and secure your account, process payments and orders, arrange delivery, provide customer support, prevent fraud, and meet legal obligations. Google profile information is used only for sign-in and the account details you choose to provide; it is not sold or used for advertising.",
+      "When information is shared",
+      "We share only information needed to operate the service with Google for authentication, payment providers to process transactions, delivery providers to fulfill orders, and service providers that host and secure our systems. We may also disclose information when required by law or to protect customers and the service.",
+      "Retention and security",
+      "We keep account and transaction information for as long as needed to provide the service and comply with legal, accounting, and security obligations. We use reasonable safeguards to protect personal information, but no internet transmission or storage system can be guaranteed to be completely secure.",
+      "Your choices",
+      "You may ask us to correct or delete personal information associated with your account, subject to records we must retain by law. You may decline optional Google profile permissions and provide those details directly where needed. Contact us using the email or phone number shown on this website to make a privacy request.",
+    ].join("\n\n"),
+  },
   benefits: [
     {
       image: "",

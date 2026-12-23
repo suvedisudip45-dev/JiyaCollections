@@ -30,6 +30,8 @@ const Footer = () => {
             <li><Link to="/shop" className="transition-colors hover:text-[var(--ink)]">Shop clothing</Link></li>
             <li><Link to="/about" className="transition-colors hover:text-[var(--ink)]">About {storeName}</Link></li>
             <li><Link to="/contact" className="transition-colors hover:text-[var(--ink)]">Contact</Link></li>
+            <li><Link to="/terms-and-conditions" className="transition-colors hover:text-[var(--ink)]">Terms &amp; Conditions</Link></li>
+            <li><Link to="/privacy-policy" className="transition-colors hover:text-[var(--ink)]">Privacy Policy</Link></li>
           </ul>
         </div>
         <div className="min-w-0">
