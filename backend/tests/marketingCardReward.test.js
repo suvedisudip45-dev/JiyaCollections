@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { calculateMarketingCardDiscount } from "../services/marketingCardReward.js";
 import {
   claimCustomerReward,
+  listClaimedCustomerRewards,
   redeemClaimedMarketingReward,
 } from "../services/marketingCardCustomerService.js";
 import { isMarketingBenefitClaimable } from "../utils/marketingRewardExpiry.js";
@@ -67,6 +68,7 @@ test("claim retry does not report an expired reward as successfully claimed", as
           exchangeLockRequestId: null,
           hasBenefit: true,
           benefit: { id: "benefit-1", benefitType: "DISCOUNT" },
+          isPublic: true,
           campaign: { isOwnStore: true },
           customerLinks: [{ customerId: "customer-1", status: "ACTIVE", activatedAt: new Date() }],
           events: [],
@@ -91,17 +93,27 @@ test("claim retry does not report an expired reward as successfully claimed", as
 test("checkout redemption atomically enforces reward expiry", async () => {
   const now = new Date("2026-12-20T12:00:00.000Z");
   let updateArgs;
+  let findUniqueCalls = 0;
   const client = {
     marketingBenefitRedemption: {
       updateMany: async (args) => {
         updateArgs = args;
         return { count: 0 };
       },
-      findUnique: async () => ({
-        customerId: "customer-1",
-        status: "CLAIMED",
-        rewardExpiresAt: new Date(now.getTime() - 1),
-      }),
+      findUnique: async () => {
+        findUniqueCalls += 1;
+        return findUniqueCalls === 1
+          ? {
+            customerId: "customer-1",
+            status: "CLAIMED",
+            card: { isPublic: true, campaign: { isOwnStore: true } },
+          }
+          : {
+            customerId: "customer-1",
+            status: "CLAIMED",
+            rewardExpiresAt: new Date(now.getTime() - 1),
+          };
+      },
     },
   };
 
@@ -119,4 +131,49 @@ test("checkout redemption atomically enforces reward expiry", async () => {
     { rewardExpiresAt: { gte: now } },
   ]);
   assert.equal(updateArgs.data.redeemedAt, now);
+});
+
+test("checkout cannot redeem a pre-existing claim from an unassigned card", async () => {
+  let updateAttempted = false;
+  const client = {
+    marketingBenefitRedemption: {
+      findUnique: async () => ({
+        customerId: "customer-1",
+        status: "CLAIMED",
+        card: { campaign: { isOwnStore: true } },
+      }),
+      updateMany: async () => {
+        updateAttempted = true;
+        return { count: 1 };
+      },
+    },
+  };
+
+  await assert.rejects(
+    redeemClaimedMarketingReward({
+      client,
+      redemptionId: "redemption-1",
+      customerId: "customer-1",
+    }),
+    (error) => error.code === "MARKETING_CARD_NOT_ELIGIBLE" && error.status === 409,
+  );
+  assert.equal(updateAttempted, false);
+});
+
+test("claimed rewards from unassigned Own Store cards are not listed for checkout", async () => {
+  const rewards = await listClaimedCustomerRewards("customer-1", {
+    marketingBenefitRedemption: {
+      findMany: async () => [{
+        id: "redemption-1",
+        claimedAt: new Date(),
+        rewardExpiresAt: null,
+        benefit: { id: "benefit-1" },
+        card: {
+          campaign: { isOwnStore: true },
+        },
+      }],
+    },
+  });
+
+  assert.deepEqual(rewards, []);
 });

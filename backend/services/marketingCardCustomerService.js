@@ -9,46 +9,11 @@ import {
   getRewardExpiresAt,
   isMarketingBenefitClaimable,
 } from "../utils/marketingRewardExpiry.js";
+import { assertCardOrderEligibility, isCardOrderEligible } from "./marketingCardEligibility.js";
+
+export { assertCardOrderEligibility, isCardOrderEligible } from "./marketingCardEligibility.js";
 
 const hashToken = (token) => crypto.createHash("sha256").update(String(token)).digest("hex");
-
-const isDelivered = (order) => {
-  const status = `${String(order?.status || "")} ${String(order?.fulfillmentStatus || "")}`.toLowerCase();
-  return status.includes("delivered");
-};
-
-export const assertCardOrderEligibility = (
-  card,
-  customerId,
-  {
-    ownershipMessage = "This card does not belong to this customer account.",
-    deliveryMessage = "This card is not eligible because the related order is not marked as delivered.",
-  } = {}
-) => {
-  const isDistributorAssignedOwnStoreCard = Boolean(card.campaign?.isOwnStore && card.assignedDistributorId);
-  if (card.campaign?.isOwnStore && !isDistributorAssignedOwnStoreCard) return;
-  if (
-    isDistributorAssignedOwnStoreCard &&
-    (
-      !card.orderLink?.order?.userId ||
-      card.orderLink.distributorId !== card.assignedDistributorId
-    )
-  ) {
-    const error = new Error(deliveryMessage);
-    error.code = "MARKETING_CARD_NOT_ELIGIBLE";
-    throw error;
-  }
-  if (card.orderLink?.order?.userId && card.orderLink.order.userId !== customerId) {
-    const error = new Error(ownershipMessage);
-    error.code = "MARKETING_CARD_FORBIDDEN";
-    throw error;
-  }
-  if (!card.orderLink?.order || !isDelivered(card.orderLink.order)) {
-    const error = new Error(deliveryMessage);
-    error.code = "MARKETING_CARD_NOT_ELIGIBLE";
-    throw error;
-  }
-};
 
 const addEvent = (tx, { cardId, eventType, actorId, fromStatus, toStatus, referenceId, metadata }) => tx.marketingCardEvent.create({
   data: { cardId, eventType, actorId, actorRole: "CUSTOMER", fromStatus, toStatus, referenceId, metadata },
@@ -479,6 +444,31 @@ export const redeemClaimedMarketingReward = async ({
   customerId,
   now = new Date(),
 }) => {
+  const redemptionForEligibility = await client.marketingBenefitRedemption.findUnique({
+    where: { id: redemptionId },
+    select: {
+      customerId: true,
+      status: true,
+      card: {
+        include: {
+          orderLink: { include: { order: true } },
+          campaign: true,
+        },
+      },
+    },
+  });
+  if (
+    redemptionForEligibility?.customerId === customerId &&
+    redemptionForEligibility.status === "CLAIMED" &&
+    !isCardOrderEligible(redemptionForEligibility.card, customerId)
+  ) {
+    throw Object.assign(new Error("This Own Store card reward is no longer eligible."), {
+      code: "MARKETING_CARD_NOT_ELIGIBLE",
+      status: 409,
+      statusCode: 409,
+    });
+  }
+
   const updated = await client.marketingBenefitRedemption.updateMany({
     where: {
       id: redemptionId,
@@ -534,11 +524,13 @@ export const listClaimedCustomerRewards = async (customerId, client = prisma) =>
           assignedPartner: true,
           partner: true,
           campaign: { include: { marketingPartner: true } },
+          orderLink: { include: { order: true } },
         },
       },
     },
   });
   return redemptions
+    .filter(({ card }) => isCardOrderEligible(card, customerId))
     .map(({ id, benefit, card, claimedAt, rewardExpiresAt }) => ({
       id,
       cardId: card.id,

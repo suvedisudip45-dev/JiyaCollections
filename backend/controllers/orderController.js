@@ -33,7 +33,10 @@ import {
 import { resolveLocationProductPrices } from "../services/locationPricingService.js";
 import { getAddressProvince } from "../services/deliveryLocationService.js";
 import { campaignMatchesOrder } from "../services/marketingCardService.js";
-import { redeemClaimedMarketingReward } from "../services/marketingCardCustomerService.js";
+import {
+  isCardOrderEligible,
+  redeemClaimedMarketingReward,
+} from "../services/marketingCardCustomerService.js";
 import { calculateMarketingCardDiscount } from "../services/marketingCardReward.js";
 import {
   allocateOrderLineAdjustments,
@@ -902,6 +905,7 @@ const placeOrder = async (req, res) => {
             include: {
               customerLinks: { where: { customerId: userId, status: "ACTIVE" }, take: 1 },
               campaign: true,
+              orderLink: { include: { order: true } },
             },
           },
         },
@@ -916,6 +920,7 @@ const placeOrder = async (req, res) => {
       if (
         !redemption ||
         !campaign?.isOwnStore ||
+        !isCardOrderEligible(redemption.card, userId) ||
         redemption.card.physicalStatus === "CANCELLED" ||
         !redemption.card.customerLinks.length ||
         !["DISCOUNT", "VOUCHER"].includes(benefit.benefitType) ||

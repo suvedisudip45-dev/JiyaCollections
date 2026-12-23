@@ -22,6 +22,7 @@ import {
   getScanLocationSnapshot,
   isCustomerCardRewardRevealed,
   isCustomerCardScanResumable,
+  isCardOrderEligible,
 } from "../services/marketingCardCustomerService.js";
 import marketingCardRateLimit from "../middleware/marketingCardRateLimit.js";
 
@@ -259,11 +260,25 @@ test("customer card reward details remain hidden until scratch reveal while pres
   assert.equal(isCustomerCardRewardRevealed({ status: "ACTIVE" }), true);
 });
 
-test("direct Own Store cards are not gated by order ownership or delivery", () => {
-  assert.doesNotThrow(() => assertCardOrderEligibility(
-    { campaign: { isOwnStore: true }, orderLink: null },
-    "customer-1"
-  ));
+test("unassigned Own Store cards cannot be used by customers", () => {
+  const card = { campaign: { isOwnStore: true }, orderLink: null };
+  assert.equal(isCardOrderEligible(card, "customer-1"), false);
+  assert.throws(() => assertCardOrderEligibility(card, "customer-1"), (error) => {
+    assert.equal(error.code, "MARKETING_CARD_NOT_ELIGIBLE");
+    assert.match(error.message, /not been assigned/i);
+    return true;
+  });
+});
+
+test("public and organization-assigned Own Store cards remain customer-eligible", () => {
+  for (const card of [
+    { isPublic: true, campaign: { isOwnStore: true } },
+    { assignedOrganization: "Partner Store", campaign: { isOwnStore: true } },
+    { assignedPartnerId: "partner-1", campaign: { isOwnStore: true } },
+  ]) {
+    assert.equal(isCardOrderEligible(card, "customer-1"), true);
+    assert.doesNotThrow(() => assertCardOrderEligibility(card, "customer-1"));
+  }
 });
 
 test("distributor-assigned Own Store cards are restricted to the customer on the delivered order", () => {
