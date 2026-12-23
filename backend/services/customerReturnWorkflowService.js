@@ -645,6 +645,7 @@ export const listAdminCustomerReturns = async ({ skip = 0, take = 30, status, or
             exchangeRequestId: true,
             inventoryUnit: {
               select: {
+                id: true,
                 unitCode: true,
                 inventorySku: { select: { id: true, productId: true, size: true, color: true } },
               },
