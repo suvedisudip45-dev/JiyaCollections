@@ -19,6 +19,7 @@ import Profile from "./pages/Profile";
 import Navbar from "./components/Navbar";
 import Breadcrumbs from "./components/Breadcrumbs";
 import Footer from "./components/Footer";
+import CookieConsent from "./components/CookieConsent";
 import SearchBar from "./components/SearchBar";
 import CustomerContactRequired from "./components/CustomerContactRequired";
 import { ToastContainer, toast } from "react-toastify";
@@ -107,6 +108,7 @@ const App = () => {
         </Routes>
       </main>
       <Footer />
+      <CookieConsent />
     </div>
   );
 };

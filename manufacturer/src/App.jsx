@@ -5,6 +5,7 @@ import "react-toastify/dist/ReactToastify.css";
 
 import { ManufacturerProvider, useManufacturer } from "./context/ManufacturerContext";
 import Navbar from "./components/Navbar";
+import CookieConsent from "./components/CookieConsent";
 import Sidebar from "./components/Sidebar";
 import Breadcrumbs from "./components/Breadcrumbs";
 import { installAuthInterceptor } from "./api/authInterceptor";
@@ -141,6 +142,7 @@ const App = () => {
         <Suspense fallback={<PortalLoader />}>
           <MainLayout />
         </Suspense>
+        <CookieConsent />
       </ManufacturerProvider>
     </BrowserRouter>
   );

@@ -32,6 +32,15 @@ const Footer = () => {
             <li><Link to="/contact" className="transition-colors hover:text-[var(--ink)]">Contact</Link></li>
             <li><Link to="/terms-and-conditions" className="transition-colors hover:text-[var(--ink)]">Terms &amp; Conditions</Link></li>
             <li><Link to="/privacy-policy" className="transition-colors hover:text-[var(--ink)]">Privacy Policy</Link></li>
+            <li>
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new Event("cookie-consent:open"))}
+                className="text-left transition-colors hover:text-[var(--ink)]"
+              >
+                Cookie settings
+              </button>
+            </li>
           </ul>
         </div>
         <div className="min-w-0">

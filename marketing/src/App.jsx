@@ -2,6 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider } from "./auth/AuthContext";
 import ProtectedRoute from "./auth/ProtectedRoute";
 import AppShell from "./components/layout/AppShell";
+import CookieConsent from "./components/CookieConsent";
 
 // Pages
 import LoginPage from "./pages/auth/LoginPage";
@@ -52,6 +53,7 @@ const App = () => {
             <Route path="*" element={<NotFoundPage />} />
           </Route>
         </Routes>
+        <CookieConsent />
       </AuthProvider>
     </BrowserRouter>
   );

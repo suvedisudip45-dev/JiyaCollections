@@ -85,6 +85,8 @@ export const DEFAULT_STOREFRONT_CONTENT = {
       "We share only information needed to operate the service with Google for authentication, payment providers to process transactions, delivery providers to fulfill orders, and service providers that host and secure our systems. We may also disclose information when required by law or to protect customers and the service.",
       "Retention and security",
       "We keep account and transaction information for as long as needed to provide the service and comply with legal, accounting, and security obligations. We use reasonable safeguards to protect personal information, but no internet transmission or storage system can be guaranteed to be completely secure.",
+      "Cookies and browser storage",
+      "We use necessary browser storage for sign-in, security, cart, and core portal functions, and to remember your consent choice. Each portal stores its choice on your device for up to 180 days; choices do not automatically transfer between portals. Optional analytics and marketing technologies remain disabled unless you enable them in Cookie settings. You can change your choice at any time using the Cookie settings control.",
       "Your choices",
       "You may ask us to correct or delete personal information associated with your account, subject to records we must retain by law. You may decline optional Google profile permissions and provide those details directly where needed. Contact us using the email or phone number shown on this website to make a privacy request.",
     ].join("\n\n"),
