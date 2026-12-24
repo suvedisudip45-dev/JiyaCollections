@@ -335,3 +335,32 @@ export const ensureCustomerReturnAccountingForSettlement = async ({
   });
   return journalEntry;
 };
+
+export const backfillSettledCustomerReturnAccounting = async ({
+  client,
+  returnId,
+  postAccounting = postCustomerReturnAccounting,
+} = {}) => {
+  if (!client?.accountPayable || !returnId) {
+    throw fail("A transaction and customer return ID are required to reconcile a settled refund.", "RETURN_REFUND_CONTEXT_REQUIRED");
+  }
+  const payable = await client.accountPayable.findFirst({
+    where: { referenceType: "CUSTOMER_REFUND", referenceId: returnId },
+    orderBy: { createdAt: "desc" },
+  });
+  const paidAmount = new Prisma.Decimal(String(payable?.paidAmount || 0));
+  if (
+    !payable ||
+    !["PARTIALLY_PAID", "SETTLED"].includes(payable.status) ||
+    !paidAmount.isFinite() ||
+    !paidAmount.greaterThan(0)
+  ) {
+    throw fail("Only a paid Admin customer-refund payable can be backfilled.", "RETURN_REFUND_NOT_PAID");
+  }
+
+  return ensureCustomerReturnAccountingForSettlement({
+    client,
+    returnId,
+    postAccounting,
+  });
+};

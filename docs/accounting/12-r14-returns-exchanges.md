@@ -44,6 +44,8 @@ The following are proposed implementation invariants, not newly approved fee or 
 8. Use existing accounting Decimal utilities for monetary operations and exact quantity types for units. Do not convert a Decimal amount to JavaScript `Number` to compare, allocate, cap, sort or serialize.
 9. Preserve posted journals. Corrections must be linked compensating events and must restore inventory/subledger/cash only if the corresponding original effect occurred.
 
+For already-paid Admin customer returns with no posted `SALES_RETURN` journal, run `npm run accounting:reconcile-settled-customer-returns` from `backend/` to review a dry-run. Apply only after reviewing the candidate list with `npm run accounting:reconcile-settled-customer-returns -- --apply --confirm-customer-return-refund-backfill`; use `--return-id=<id>` to restrict the repair. The backfill uses the accepted inspection date and approved refund/tax data. It does not infer inventory cost reversals; reconcile those separately when the original cost evidence is available.
+
 ## 4. Exchange lifecycle
 
 | Stage | Current implementation shape | Required control / unresolved behavior |
