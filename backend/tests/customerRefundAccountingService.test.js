@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   cancelUnpaidCustomerRefundPayable,
+  ensureCustomerReturnAccountingForSettlement,
   postAdminCustomerRefundAccounting,
 } from "../services/customerRefundAccountingService.js";
 
@@ -59,6 +60,76 @@ test("Admin customer refund refuses a payable that differs from the approved amo
       postAccounting: async () => assert.fail("Accounting must not post against a mismatched payable."),
     }),
     { code: "RETURN_REFUND_PAYABLE_MISMATCH" },
+  );
+});
+
+test("refund settlement backfills a missing journal for an inspected Admin-funded return", async () => {
+  const calls = [];
+  const journalEntry = { id: "sales-return-journal", journalNumber: "JE-42" };
+  const client = {
+    journalEntry: {
+      findFirst: async () => null,
+    },
+    customerReturn: {
+      findUnique: async () => ({
+        id: "return-accepted",
+        lifecycleStatus: "REFUND_PENDING",
+        refundStatus: "PENDING",
+        refundPayer: "ADMIN",
+        inspectionResult: "RESTOCKABLE",
+        inspectedAt: new Date("2026-11-02T10:00:00.000Z"),
+        approvedRefundAmount: "2599.00",
+      }),
+      update: async ({ data }) => calls.push({ type: "return", data }),
+    },
+    accountPayable: {
+      findFirst: async () => ({ totalAmount: "2599.00" }),
+    },
+  };
+
+  const result = await ensureCustomerReturnAccountingForSettlement({
+    client,
+    returnId: "return-accepted",
+    postAccounting: async (returnRecord, options) => {
+      calls.push({ type: "journal", returnRecord, options });
+      return journalEntry;
+    },
+  });
+
+  assert.equal(result, journalEntry);
+  assert.equal(calls[0].type, "journal");
+  assert.equal(calls[0].returnRecord.totalRefundAmount.toString(), "2599");
+  assert.equal(calls[0].options.client, client);
+  assert.deepEqual(calls[1], {
+    type: "return",
+    data: {
+      accountingJournalEntryId: "sales-return-journal",
+      taxCreditNoteNumber: "CN-JE-42",
+    },
+  });
+});
+
+test("refund settlement does not post a sales return before accepted inspection", async () => {
+  const client = {
+    journalEntry: { findFirst: async () => null },
+    customerReturn: {
+      findUnique: async () => ({
+        id: "return-not-inspected",
+        lifecycleStatus: "REFUND_PENDING",
+        refundPayer: "ADMIN",
+        inspectionResult: "MISSING",
+        inspectedAt: new Date("2026-11-02T10:00:00.000Z"),
+      }),
+    },
+  };
+
+  await assert.rejects(
+    ensureCustomerReturnAccountingForSettlement({
+      client,
+      returnId: "return-not-inspected",
+      postAccounting: async () => assert.fail("Accounting must not post before accepted inspection."),
+    }),
+    { code: "RETURN_REFUND_ACCOUNTING_MISSING" },
   );
 });
 

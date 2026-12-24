@@ -13,6 +13,7 @@ import {
   allocatePaymentToDocuments,
   createAccountingDocument,
 } from "../services/accountingSubledgerService.js";
+import { ensureCustomerReturnAccountingForSettlement } from "../services/customerRefundAccountingService.js";
 import { requestAccountingActionApproval } from "../services/accountingActionApprovalService.js";
 import {
   buildFixedAssetDepreciationProposal,
@@ -4408,6 +4409,12 @@ const finalizeAccountPayablePayout = async (tx, payout, actorId) => {
   });
   let payableAccountCode = "2110";
   if (["CUSTOMER_REFUND", "CUSTOMER_EXCHANGE_REFUND"].includes(payable.referenceType)) {
+    if (payable.referenceType === "CUSTOMER_REFUND") {
+      await ensureCustomerReturnAccountingForSettlement({
+        client: tx,
+        returnId: payable.referenceId,
+      });
+    }
     const journalSource = payable.referenceType === "CUSTOMER_REFUND"
       ? { sourceType: "SALES_RETURN", sourceId: payable.referenceId }
       : { sourceType: "ORDER_EXCHANGE", sourceId: `EXCHANGE-${payable.referenceId}` };
@@ -4423,7 +4430,16 @@ const finalizeAccountPayablePayout = async (tx, payout, actorId) => {
         },
       },
     });
-    payableAccountCode = refundJournal?.lines?.[0]?.account?.accountCode || "2140";
+    const payableLine = refundJournal?.lines?.find((line) =>
+      ["2110", "2140"].includes(line.account?.accountCode)
+    );
+    if (!payableLine) {
+      throw Object.assign(
+        new Error("The customer refund's posted accounting payable is missing; settlement was not recorded."),
+        { statusCode: 409, code: "REFUND_ACCOUNTING_JOURNAL_MISSING" },
+      );
+    }
+    payableAccountCode = payableLine.account.accountCode;
   }
   const journal = await postSupplierPaymentAccounting({
     payableId: payable.id,

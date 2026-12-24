@@ -285,3 +285,53 @@ export const postAdminCustomerRefundAccounting = async ({
 
   return { payable, journalEntry };
 };
+
+export const ensureCustomerReturnAccountingForSettlement = async ({
+  client,
+  returnId,
+  postAccounting = postCustomerReturnAccounting,
+} = {}) => {
+  if (!client?.journalEntry || !client?.customerReturn || !returnId) {
+    throw fail("A transaction and customer return ID are required to verify refund accounting.", "RETURN_REFUND_CONTEXT_REQUIRED");
+  }
+
+  const existingJournal = await client.journalEntry.findFirst({
+    where: { sourceType: "SALES_RETURN", sourceId: returnId, status: "POSTED" },
+    select: { id: true },
+  });
+  if (existingJournal) return existingJournal;
+
+  const returnRecord = await client.customerReturn.findUnique({ where: { id: returnId } });
+  if (
+    !returnRecord ||
+    !returnRecord.inspectedAt ||
+    !["RESTOCKABLE", "DAMAGED"].includes(String(returnRecord.inspectionResult || "").toUpperCase()) ||
+    !["REFUND_PENDING", "REFUNDED"].includes(returnRecord.lifecycleStatus) ||
+    !["ADMIN", null, undefined].includes(returnRecord.refundPayer)
+  ) {
+    throw fail(
+      "The customer return has no posted sales-return journal. Complete and accept its inspection before settling the refund.",
+      "RETURN_REFUND_ACCOUNTING_MISSING",
+    );
+  }
+
+  const { journalEntry } = await postAdminCustomerRefundAccounting({
+    client,
+    returnRecord,
+    postAccounting,
+  });
+  if (!journalEntry?.id) {
+    throw fail("The customer return sales journal could not be posted before settlement.", "RETURN_REFUND_ACCOUNTING_MISSING");
+  }
+
+  await client.customerReturn.update({
+    where: { id: returnId },
+    data: {
+      accountingJournalEntryId: journalEntry.id,
+      ...(journalEntry.journalNumber
+        ? { taxCreditNoteNumber: `CN-${journalEntry.journalNumber}` }
+        : {}),
+    },
+  });
+  return journalEntry;
+};
