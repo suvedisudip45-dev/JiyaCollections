@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  backfillSettledCustomerReturnAccounting,
   cancelUnpaidCustomerRefundPayable,
   ensureCustomerReturnAccountingForSettlement,
   postAdminCustomerRefundAccounting,
@@ -130,6 +131,22 @@ test("refund settlement does not post a sales return before accepted inspection"
       postAccounting: async () => assert.fail("Accounting must not post before accepted inspection."),
     }),
     { code: "RETURN_REFUND_ACCOUNTING_MISSING" },
+  );
+});
+
+test("historical refund backfill requires an actually paid customer-refund payable", async () => {
+  const client = {
+    accountPayable: {
+      findFirst: async () => ({
+        status: "UNPAID",
+        paidAmount: "0.00",
+      }),
+    },
+  };
+
+  await assert.rejects(
+    backfillSettledCustomerReturnAccounting({ client, returnId: "return-unpaid" }),
+    { code: "RETURN_REFUND_NOT_PAID" },
   );
 });
 
