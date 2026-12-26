@@ -1149,6 +1149,8 @@ export const listDistributorExchangeRequests = async ({ distributorId }) => {
         { distributorId, deliveryRoute: "DISTRIBUTOR", status: { in: ["APPROVED_FOR_DISTRIBUTOR", "IN_PROGRESS", "COMPLETED"] } },
         {
           deliveryRoute: "NCM",
+          ncmReturnOrderId: { not: null },
+          ncmReplacementOrderId: { not: null },
           OR: ncmOwnership,
         },
       ],

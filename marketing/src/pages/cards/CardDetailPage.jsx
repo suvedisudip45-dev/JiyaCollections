@@ -1,9 +1,8 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { useParams, Link } from "react-router-dom";
 import {
-  ArrowLeft, CreditCard, CheckCircle2, Gift, Building2,
-  Calendar, Clock, AlertCircle, RefreshCcw, ShieldCheck,
-  ChevronRight, MapPin
+  ArrowLeft, CheckCircle2, Gift, Building2,
+  Clock, AlertCircle, RefreshCcw, ShieldCheck
 } from "lucide-react";
 import { cardsApi } from "../../api";
 import { getErrorMessage } from "../../api/client";
@@ -169,7 +168,6 @@ const CardDetailPage = () => {
           {TIMELINE_STEPS.map((step, idx) => {
             const isPast = idx < activeStepIdx;
             const isCurrent = idx === activeStepIdx;
-            const isFuture = idx > activeStepIdx;
 
             return (
               <div

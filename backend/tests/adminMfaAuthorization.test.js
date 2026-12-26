@@ -25,7 +25,7 @@ const invoke = async ({ role, mfaVerified = false, authMethods = [], env = { NOT
         id: accountId,
         role,
         status: "ACTIVE",
-        customerProfile: role === "CUSTOMER" ? { id: profileId } : null,
+        customerProfile: role === "CUSTOMER" ? { id: profileId, phone: "9812345678" } : null,
         adminProfile: role === "ADMIN" ? { id: profileId } : null,
         manufacturerProfile: role === "MANUFACTURER" ? { id: profileId } : null,
         distributorProfile: role === "DISTRIBUTOR" ? { id: profileId, status: "ACTIVE", isActive: true } : null,

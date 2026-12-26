@@ -1,12 +1,11 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { Link } from "react-router-dom";
 import {
-  RefreshCcw, Gift, Search, Filter, Calendar,
-  CreditCard, AlertCircle, CheckCircle2, ChevronLeft, ChevronRight
+  RefreshCcw, Gift, Search, Calendar,
+  CreditCard, AlertCircle, CheckCircle2
 } from "lucide-react";
 import { redemptionsApi, campaignsApi } from "../../api";
 import { getErrorMessage } from "../../api/client";
-import Badge from "../../components/common/Badge";
 import Skeleton from "../../components/common/Skeleton";
 import EmptyState from "../../components/common/EmptyState";
 import Pagination from "../../components/common/Pagination";

@@ -318,7 +318,7 @@ const registerUser = async (req, res) => {
         success: false,
         code: target.includes("email") ? "EMAIL_ALREADY_REGISTERED" : "CUSTOMER_ACCOUNT_ALREADY_EXISTS",
         message: target.includes("email")
-          ? "An account already exists for this email. Please log in instead."
+          ? "An account with this email already exists. Please sign in or use a different email address."
           : message,
       });
     }
