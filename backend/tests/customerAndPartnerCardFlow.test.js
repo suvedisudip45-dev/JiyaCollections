@@ -80,11 +80,10 @@ async function runTest() {
   if (!manufacturer) {
     manufacturer = await prisma.manufacturer.create({
       data: {
-        code: "MFG-TEST",
         name: "Kathmandu Hub Manufacturer",
         email: "mfg_test@example.com",
+        phone: "9812345678",
         city: "Kathmandu",
-        province: "Bagmati",
       },
     });
   }

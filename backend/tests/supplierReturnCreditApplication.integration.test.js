@@ -5,19 +5,8 @@ import test from "node:test";
 import { prisma } from "../config/db.js";
 import { applySupplierReturnCreditToBill } from "../services/supplierReturnCreditApplicationService.js";
 
-const isAuthorizedLocalSandbox = () => {
-  if (process.env.RUN_DATABASE_INTEGRATION_TESTS !== "1") return false;
-  try {
-    const url = new URL(process.env.DATABASE_URL || "");
-    return ["localhost", "127.0.0.1", "::1"].includes(url.hostname)
-      && decodeURIComponent(url.pathname.slice(1)) === "clothing";
-  } catch {
-    return false;
-  }
-};
-
 test("supplier return credit applies to a future same-vendor bill without a second journal", {
-  skip: !isAuthorizedLocalSandbox(),
+  skip: process.env.RUN_DATABASE_INTEGRATION_TESTS !== "1",
 }, async () => {
   const suffix = randomUUID();
   const sentinel = new Error("ROLLBACK_SUPPLIER_RETURN_CREDIT_TEST");

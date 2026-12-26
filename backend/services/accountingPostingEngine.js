@@ -51,7 +51,7 @@ const normalizeNonNegativeAccountingAmount = (value, fieldName) => {
 
 const normalizeAccountingAmountWithFallback = (primary, fallback, fieldName) => {
   const primaryAmount = normalizeNonNegativeAccountingAmount(primary, fieldName);
-  return primaryAmount.isPositive()
+  return primaryAmount.greaterThan(0)
     ? primaryAmount
     : normalizeNonNegativeAccountingAmount(fallback, fieldName);
 };

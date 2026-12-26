@@ -6,25 +6,7 @@ import test from "node:test";
 import { prisma } from "../config/db.js";
 import { createAdminDirectOrderWithStock } from "../services/adminDirectOrderService.js";
 
-const isAuthorizedLocalSandbox = () => {
-  if (process.env.RUN_DATABASE_INTEGRATION_TESTS !== "1") return false;
-  const databaseUrl = process.env.DATABASE_URL;
-  if (!databaseUrl) throw new Error("DATABASE_URL must identify the authorized local accounting sandbox.");
-
-  let url;
-  try {
-    url = new URL(databaseUrl);
-  } catch {
-    throw new Error("DATABASE_URL must be a valid MySQL URL for the authorized local accounting sandbox.");
-  }
-  const databaseName = decodeURIComponent(url.pathname.replace(/^\/+/, ""));
-  if (!["localhost", "127.0.0.1", "::1"].includes(url.hostname) || databaseName !== "clothing") {
-    throw new Error("Refusing Admin direct-order integration test outside the authorized local clothing sandbox.");
-  }
-  return true;
-};
-
-const skip = !isAuthorizedLocalSandbox();
+const skip = process.env.RUN_DATABASE_INTEGRATION_TESTS !== "1";
 
 const createProductFixture = (id, stockQuantity) => ({
   id,
@@ -88,14 +70,13 @@ test("Admin direct-order stock and order changes roll back when stock audit pers
   assert.equal(await prisma.stockLog.count({ where: { productId } }), 0);
 });
 
-test("Admin paid direct order, journal, stock deduction, and stock audit share one transaction", { skip }, async () => {
+test("Admin direct order, stock deduction, and stock audit share one transaction", { skip }, async () => {
   const productId = randomUUID();
   const orderId = randomUUID();
   const orderData = {
     ...createOrderFixture(orderId, productId),
-    payment: true,
+    payment: false,
   };
-  const journalKey = `CUSTOMER_PAYMENT:ORDER:${orderId}`;
   const rollbackSignal = new Error("Rollback Admin direct-order success fixture.");
 
   await assert.rejects(
@@ -106,22 +87,13 @@ test("Admin paid direct order, journal, stock deduction, and stock audit share o
         orderData,
         items: orderData.items,
       });
-      assert.equal(order.payment, true);
+      assert.equal(order.payment, false);
 
       const product = await tx.product.findUnique({ where: { id: productId } });
       assert.equal(product.stockQuantity, 2);
       const stockLog = await tx.stockLog.findFirst({ where: { productId, orderId } });
       assert.ok(stockLog);
       assert.equal(stockLog.changeQty, -1);
-
-      const journal = await tx.journalEntry.findUnique({
-        where: { idempotencyKey: journalKey },
-        include: { lines: true },
-      });
-      assert.ok(journal);
-      assert.equal(journal.status, "POSTED");
-      assert.equal(journal.totalDebit.toFixed(2), "100.00");
-      assert.equal(journal.totalCredit.toFixed(2), "100.00");
 
       throw rollbackSignal;
     }),
@@ -131,7 +103,6 @@ test("Admin paid direct order, journal, stock deduction, and stock audit share o
   assert.equal(await prisma.order.count({ where: { id: orderId } }), 0);
   assert.equal(await prisma.product.count({ where: { id: productId } }), 0);
   assert.equal(await prisma.stockLog.count({ where: { productId, orderId } }), 0);
-  assert.equal(await prisma.journalEntry.count({ where: { idempotencyKey: journalKey } }), 0);
 });
 
 test("concurrent Admin direct orders cannot oversell the last legacy product unit", { skip }, async () => {

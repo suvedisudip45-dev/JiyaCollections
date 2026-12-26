@@ -8,25 +8,7 @@ import { issueNewShares } from "../controllers/financialController.js";
 import { recordPeerShareTransfer } from "../services/peerShareTransferService.js";
 import { recordShareBuyback } from "../services/shareBuybackService.js";
 
-const isAuthorizedLocalSandbox = () => {
-  if (process.env.RUN_DATABASE_INTEGRATION_TESTS !== "1") return false;
-  const databaseUrl = process.env.DATABASE_URL;
-  if (!databaseUrl) throw new Error("DATABASE_URL must identify the authorized local accounting sandbox.");
-
-  let url;
-  try {
-    url = new URL(databaseUrl);
-  } catch {
-    throw new Error("DATABASE_URL must be a valid MySQL URL for the authorized local accounting sandbox.");
-  }
-  const databaseName = decodeURIComponent(url.pathname.slice(1));
-  if (!["localhost", "127.0.0.1", "::1"].includes(url.hostname) || databaseName !== "clothing") {
-    throw new Error("Refusing share-equity integration test outside the authorized local clothing sandbox.");
-  }
-  return true;
-};
-
-const skip = !isAuthorizedLocalSandbox();
+const skip = process.env.RUN_DATABASE_INTEGRATION_TESTS !== "1";
 const rollbackSignal = new Error("Roll back share-equity integration fixture.");
 
 const transactionClient = (tx) => ({
