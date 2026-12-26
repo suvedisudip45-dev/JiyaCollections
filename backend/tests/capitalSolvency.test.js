@@ -39,7 +39,7 @@ async function runTests() {
 
     // TEST 1: Overdraft rejection when company has 0 liquid capital
     console.log("\n--- TEST 1: Solvency Protection on 0 Liquid Balance ---");
-    assert(bankAccount.currentBalance === 0, "Account starts with 0 liquid balance");
+    assert(Number(bankAccount.currentBalance) === 0, "Account starts with 0 liquid balance");
     const attemptedSpend = 150000;
     const canDisburseZeroCapital = bankAccount.currentBalance >= attemptedSpend;
     assert(!canDisburseZeroCapital, "Direct cash outflow of Rs 150,000 is blocked when liquid capital is 0");
@@ -78,7 +78,7 @@ async function runTests() {
 
     assert(creditShipment.id && createdPayable.id, "100% Credit Shipment recorded without requiring cash");
     assert(createdPayable.payeeName === "Biratnagar Garments Ltd", "Payee/Supplier is accurately tracked in Accounts Payable");
-    assert(createdPayable.remainingBalance === 200000, "Full Rs 200,000 is recorded as corporate liability");
+    assert(Number(createdPayable.remainingBalance) === 200000, "Full Rs 200,000 is recorded as corporate liability");
 
     // TEST 3: Capital Injection into Bank Account
     console.log("\n--- TEST 3: Paid-in Capital Injection into Liquid Treasury ---");
@@ -86,7 +86,7 @@ async function runTests() {
       where: { id: bankAccount.id },
       data: { currentBalance: 500000 },
     });
-    assert(updatedBank.currentBalance === 500000, "Bank account now funded with Rs 500,000 paid-in capital");
+    assert(Number(updatedBank.currentBalance) === 500000, "Bank account now funded with Rs 500,000 paid-in capital");
 
     // TEST 4: Partial Payment Split on Inbound Shipment
     console.log("\n--- TEST 4: Partial Payment Split (Rs 100,000 Bank Cash + Rs 100,000 Payable) ---");
@@ -138,9 +138,9 @@ async function runTests() {
       },
     });
 
-    assert(partialShipment.paidAmount === 100000 && partialShipment.payableAmount === 100000, "Shipment recorded 50/50 split");
-    assert(bankAfterPartial.currentBalance === 400000, "Bank balance decremented by Rs 100,000 to Rs 400,000");
-    assert(partialPayable.remainingBalance === 100000, "Accounts Payable remaining balance is Rs 100,000");
+    assert(Number(partialShipment.paidAmount) === 100000 && Number(partialShipment.payableAmount) === 100000, "Shipment recorded 50/50 split");
+    assert(Number(bankAfterPartial.currentBalance) === 400000, "Bank balance decremented by Rs 100,000 to Rs 400,000");
+    assert(Number(partialPayable.remainingBalance) === 100000, "Accounts Payable remaining balance is Rs 100,000");
     assert(partialPayable.status === "PARTIALLY_PAID", "Payable status set to PARTIALLY_PAID");
 
     // TEST 5: Double-Entry Posting Engine for Partial Payment
@@ -246,8 +246,8 @@ async function runTests() {
         status: "PARTIALLY_PAID",
       },
     });
-    assert(updatedPayable.paidAmount === 150000, "Total paid on payable is now Rs 150,000");
-    assert(updatedPayable.remainingBalance === 50000, "Remaining balance on payable is Rs 50,000");
+    assert(Number(updatedPayable.paidAmount) === 150000, "Total paid on payable is now Rs 150,000");
+    assert(Number(updatedPayable.remainingBalance) === 50000, "Remaining balance on payable is Rs 50,000");
 
     // Clean up test account & records
     await prisma.inboundShipment.delete({ where: { id: creditShipment.id } });

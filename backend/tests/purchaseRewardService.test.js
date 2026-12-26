@@ -390,3 +390,22 @@ test("an unpaid delivered order does not reveal a reward", async () => {
   assert.deepEqual(resolved, []);
   assert.equal(outcomeRead, false);
 });
+
+test("single-order reward resolution uses the initial order query without a duplicate lookup", async () => {
+  let findUniqueCalls = 0;
+  const deliveredOrder = order({ status: "Delivered", payment: true });
+  const client = {
+    order: {
+      findUnique: async () => {
+        findUniqueCalls += 1;
+        return deliveredOrder;
+      },
+    },
+    purchaseRewardOutcome: {
+      findMany: async () => [],
+    },
+  };
+
+  assert.deepEqual(await resolvePurchaseRewardOutcomesForOrder(client, deliveredOrder.id), []);
+  assert.equal(findUniqueCalls, 1);
+});

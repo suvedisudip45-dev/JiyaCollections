@@ -193,7 +193,7 @@ const ShopContextProvider = (props) => {
     if (typeof variants === "string") {
       try {
         variants = JSON.parse(variants);
-      } catch (e) {
+      } catch {
         variants = [];
       }
     }
@@ -309,7 +309,7 @@ const ShopContextProvider = (props) => {
           if (cartItems[items][item] > 0) {
             totalCount += cartItems[items][item];
           }
-        } catch (error) {
+        } catch {
           /* empty */
         }
       }
@@ -394,7 +394,7 @@ const ShopContextProvider = (props) => {
               : itemsInfo.price;
             totalAmount += effectivePrice * cartItems[items][item];
           }
-        } catch (error) {
+        } catch {
           // empty
         }
       }
@@ -485,7 +485,7 @@ const ShopContextProvider = (props) => {
       if (storedGuestCart) {
         try {
           guestCartObj = JSON.parse(storedGuestCart);
-        } catch (e) {
+        } catch {
           guestCartObj = null;
         }
       }

@@ -583,13 +583,21 @@ export const reconcilePurchaseRewardsForOrderChange = async (client, orderId) =>
 export const resolvePurchaseRewardOutcomesForOrder = async (client, orderId) => {
   const order = await client.order.findUnique({
     where: { id: orderId },
-    select: { id: true, checkoutGroupId: true },
+    select: {
+      id: true,
+      checkoutGroupId: true,
+      status: true,
+      payment: true,
+      orderType: true,
+      directOrderType: true,
+      amount: true,
+    },
   });
   if (!order) return [];
   const checkoutKey = order.checkoutGroupId || order.id;
   const groupOrders = order.checkoutGroupId
     ? await client.order.findMany({ where: { checkoutGroupId: order.checkoutGroupId } })
-    : [await client.order.findUnique({ where: { id: order.id } })].filter(Boolean);
+    : [order];
   const activeOrders = groupOrders.filter(isOrderStillActive);
   if (activeOrders.length === 0) return [];
   for (const member of activeOrders) {

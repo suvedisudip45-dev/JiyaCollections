@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useLocationLookups } from "../utils/locationLookups";
 import axios from "axios";
 import { backendUrl } from "../App";
@@ -477,13 +477,13 @@ const ShippingLabelModal = ({ order, orders = [], currency, onClose }) => {
               <p className="text-gray-600">________________________</p>
             </div>
             <div className="text-right">
-              <p className="font-bold">Receiver's Signature:</p>
+              <p className="font-bold">Receiver&apos;s Signature:</p>
               <p className="text-gray-600">________________________</p>
             </div>
           </div>
 
           <div className="text-center text-[7px] text-gray-500 mt-1 uppercase tracking-widest">
-            {storeName} • Order #{ord.orderReference} • Standard 4x6" Courier Label
+            {storeName} • Order #{ord.orderReference} • Standard 4x6&quot; Courier Label
           </div>
         </div>
       </div>

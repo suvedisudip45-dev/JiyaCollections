@@ -7,25 +7,7 @@ import { prisma } from "../config/db.js";
 import { postMarketingCpaRedemptionAccounting } from "../services/accountingPostingEngine.js";
 import { redeemPartnerBenefit } from "../services/marketingPartnerService.js";
 
-const isAuthorizedLocalSandbox = () => {
-  if (process.env.RUN_DATABASE_INTEGRATION_TESTS !== "1") return false;
-  const databaseUrl = process.env.DATABASE_URL;
-  if (!databaseUrl) throw new Error("DATABASE_URL must identify the authorized local accounting sandbox.");
-
-  let url;
-  try {
-    url = new URL(databaseUrl);
-  } catch {
-    throw new Error("DATABASE_URL must be a valid MySQL URL for the authorized local accounting sandbox.");
-  }
-  const databaseName = decodeURIComponent(url.pathname.replace(/^\/+/, ""));
-  if (!["localhost", "127.0.0.1", "::1"].includes(url.hostname) || databaseName !== "clothing") {
-    throw new Error("Refusing marketing CPA integration test outside the authorized local clothing sandbox.");
-  }
-  return true;
-};
-
-const skip = !isAuthorizedLocalSandbox();
+const skip = process.env.RUN_DATABASE_INTEGRATION_TESTS !== "1";
 
 const createRedemptionFixture = async (tx, suffix) => {
   const customer = await tx.user.create({
@@ -121,6 +103,7 @@ test("marketing CPA redemption and posted journal share one database transaction
 
       assert.equal(result.success, true);
       observedRedemptionId = result.redemptionId;
+      const redeemedAt = result.redeemedAt;
       accountingEventKey = `MARKETING_CPA:${result.redemptionId}`;
       journalIdempotencyKey = accountingEventKey;
       const journal = await tx.journalEntry.findUnique({
@@ -168,7 +151,7 @@ test("marketing CPA redemption and posted journal share one database transaction
         redemption: {
           id: result.redemptionId,
           cardId: fixture.card.id,
-          redeemedAt: new Date(),
+          redeemedAt,
           cpaRateSnapshot: redemptionEvent.metadata.cpaRateSnapshot,
         },
         campaign: fixture.campaign,

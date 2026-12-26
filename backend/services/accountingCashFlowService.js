@@ -190,7 +190,7 @@ export const buildDirectCashFlowStatement = ({
     beginningCash: amountString(beginningCash),
     endingCash: amountString(endingCash),
     reconciliationDifference: amountString(reconciliationDifference),
-    isReconciled: reconciliationDifference.abs().lessThanOrEqualTo("0.05"),
+    isReconciled: reconciliationDifference.isZero(),
     details: {
       ...Object.fromEntries(detailKeys.map((key) => [key, amountString(details[key])])),
       operatingInflows: amountString(totals.operating.inflows),

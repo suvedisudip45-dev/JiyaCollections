@@ -79,11 +79,19 @@ export const getOrdersOutstandingAmounts = async (
 export const getOrderOutstandingAmount = async (
   client,
   order,
-  { includeVerifiedCustomerCollections = false } = {},
+  {
+    includeVerifiedCustomerCollections = false,
+    verifiedCustomerCollections = undefined,
+  } = {},
 ) => {
   const prepaid = await getOrderPrepaidAmount(client, order.id);
   let collected = accountingDecimal("0");
-  if (includeVerifiedCustomerCollections && client?.distributorCashEvent?.aggregate) {
+  if (verifiedCustomerCollections !== undefined) {
+    collected = accountingDecimal(
+      String(verifiedCustomerCollections),
+      "Verified customer collections",
+    );
+  } else if (includeVerifiedCustomerCollections && client?.distributorCashEvent?.aggregate) {
     const result = await client.distributorCashEvent.aggregate({
       where: {
         orderId: order.id,

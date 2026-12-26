@@ -141,3 +141,30 @@ test("posted finance snapshot includes NCM suspense and all statutory current-li
   assert.equal(snapshot.balanceSheet.ncmVarianceSuspense, 39);
   assert.equal(snapshot.balanceSheet.ncmExchangeCodClearing, 41);
 });
+
+test("posted finance snapshot preserves exact Decimal aggregation without Number drift", () => {
+  const snapshot = buildPostedFinanceSnapshot({
+    startDate: "2026-10-01T00:00:00.000Z",
+    endDate: "2026-10-31T23:59:59.999Z",
+    lines: [
+      line("4100", "CREDIT", 0, "0.10", "2026-10-05T10:00:00.000Z"),
+      line("4100", "CREDIT", 0, "0.20", "2026-10-05T10:00:00.000Z"),
+      line("5100", "DEBIT", "0.10", 0, "2026-10-05T10:00:00.000Z"),
+      line("5100", "DEBIT", "0.20", 0, "2026-10-05T10:00:00.000Z"),
+    ],
+  });
+
+  assert.equal(snapshot.incomeStatement.netRevenue, 0.3);
+  assert.equal(snapshot.incomeStatement.totalCogs, 0.3);
+  assert.equal(snapshot.incomeStatement.grossProfit, 0);
+});
+
+test("posted finance snapshot rejects malformed report dates", () => {
+  assert.throws(
+    () => buildPostedFinanceSnapshot({
+      startDate: "not-a-date",
+      endDate: "2026-10-31T23:59:59.999Z",
+    }),
+    (error) => error.code === "INVALID_REPORT_DATE",
+  );
+});

@@ -224,12 +224,12 @@ const Inventory = ({ token }) => {
 
                   let sizesArr = [];
                   if (typeof p.sizes === "string") {
-                    try { sizesArr = JSON.parse(p.sizes); } catch {}
+                    try { sizesArr = JSON.parse(p.sizes); } catch { sizesArr = []; }
                   } else if (Array.isArray(p.sizes)) sizesArr = p.sizes;
 
                   let colorsArr = [];
                   if (typeof p.colors === "string") {
-                    try { colorsArr = JSON.parse(p.colors); } catch {}
+                    try { colorsArr = JSON.parse(p.colors); } catch { colorsArr = []; }
                   } else if (Array.isArray(p.colors)) colorsArr = p.colors;
 
                   return (

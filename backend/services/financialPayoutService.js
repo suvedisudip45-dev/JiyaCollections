@@ -345,7 +345,7 @@ export const confirmFinancialPayout = async ({
         : confirmedAdjustmentType === "FINE"
           ? confirmedAmount.minus(confirmedAdjustment)
           : confirmedAmount;
-      if (!confirmedSettlementAmount.isFinite() || !confirmedSettlementAmount.isPositive()) {
+      if (!confirmedSettlementAmount.isFinite() || !confirmedSettlementAmount.greaterThan(0)) {
         throw fail("The actual payout and adjustment must settle a positive payable amount.", 400, "INVALID_PAYOUT_ADJUSTMENT");
       }
       const detailsChanged =

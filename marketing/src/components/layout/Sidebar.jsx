@@ -1,8 +1,8 @@
 import React, { useState } from "react";
-import { NavLink, useNavigate, useLocation } from "react-router-dom";
+import { NavLink, useNavigate } from "react-router-dom";
 import {
   LayoutDashboard, Megaphone, CreditCard, RefreshCcw,
-  QrCode, BarChart3, User, Settings, LogOut, ChevronDown,
+  QrCode, BarChart3, User, Settings, LogOut,
   Menu, X, BadgeCheck,
 } from "lucide-react";
 import { useAuth } from "../../auth/AuthContext";

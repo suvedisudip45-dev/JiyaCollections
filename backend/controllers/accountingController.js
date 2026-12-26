@@ -36,6 +36,8 @@ import {
   buildManufacturerProductionReconciliation,
 } from "../services/manufacturerLogisticsReconciliationService.js";
 import { buildCustomerRefundPayableReconciliation } from "../services/customerRefundPayableReconciliationService.js";
+import { backfillSettledCustomerReturnAccounting } from "../services/customerRefundAccountingService.js";
+import { recordSystemAudit } from "../services/auditService.js";
 import { buildCollaborationFeeReceivableReconciliation } from "../services/collaborationFeeReceivableReconciliationService.js";
 import {
   getCollaborationFeeCreditApplications as listCollaborationFeeCreditApplications,
@@ -94,6 +96,67 @@ const getAccountingAuditContext = (req) => ({
   userAgent: req.get?.("user-agent") || null,
   correlationId: req.correlationId || null,
 });
+
+export const backfillSettledCustomerReturnJournal = async (req, res) => {
+  const returnId = String(req.params?.returnId || "").trim();
+  if (!returnId) {
+    return res.status(400).json({
+      success: false,
+      code: "RETURN_REFUND_CONTEXT_REQUIRED",
+      message: "A customer return ID is required.",
+    });
+  }
+
+  try {
+    const journalEntry = await prisma.$transaction(async (tx) => {
+      const existingJournal = await tx.journalEntry.findFirst({
+        where: { sourceType: "SALES_RETURN", sourceId: returnId, status: "POSTED" },
+        select: { id: true },
+      });
+      if (existingJournal) {
+        throw Object.assign(
+          new Error("A posted sales-return journal already exists for this return; no backfill was applied."),
+          { statusCode: 409, code: "RETURN_REFUND_JOURNAL_EXISTS" },
+        );
+      }
+
+      const postedJournal = await backfillSettledCustomerReturnAccounting({ client: tx, returnId });
+      await recordSystemAudit(
+        {
+          ...getAccountingAdminActor(req),
+          ...getAccountingAuditContext(req),
+          portalSource: "ADMIN",
+        },
+        {
+          action: "CUSTOMER_RETURN_ACCOUNTING_BACKFILLED",
+          entityType: "CUSTOMER_RETURN",
+          entityId: returnId,
+          afterState: {
+            journalEntryId: postedJournal.id,
+            journalNumber: postedJournal.journalNumber || null,
+            sourceType: "SALES_RETURN",
+          },
+        },
+        { client: tx },
+      );
+      return postedJournal;
+    });
+
+    return res.json({
+      success: true,
+      message: "The settled customer return sales journal was backfilled. Refund cash flow was not changed.",
+      journalEntry,
+    });
+  } catch (error) {
+    console.error("Backfill Settled Customer Return Journal Error:", error);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      ...(error.code ? { code: error.code } : {}),
+      message: error.message || "Unable to backfill the customer return journal.",
+    });
+  }
+};
+
 const buildPostedLedgerReportBasis = ({ start, end }) => ({
   classification: "POSTED_JOURNAL_LEDGER",
   source: "JournalEntry and JournalLine",
@@ -102,6 +165,12 @@ const buildPostedLedgerReportBasis = ({ start, end }) => ({
   period: { start, end },
   sourceCompleteness: "NOT_ESTABLISHED",
   subledgerReconciliation: "NOT_ESTABLISHED",
+  accountClassification: "ACCOUNT_CODE_MAP",
+  statementIntegrityChecks: [
+    "BALANCE_SHEET_BALANCE",
+    "CASH_FLOW_RECONCILIATION",
+    "UNCLASSIFIED_PROFIT_AND_LOSS",
+  ],
   limitations: [
     "Only journal entries in the included posted/reversed statuses are reported; pending and unposted accounting events are excluded.",
     "Balanced journal totals do not establish completeness of source events or operational subledgers.",
@@ -1528,6 +1597,18 @@ export const getRealtimeFinancialStatements = async (req, res) => {
     const totalLiabilitiesAndEquity = addDecimals(totalLiabilities, totalEquity);
 
     const isBalanceSheetBalanced = compareDecimals(totalAssets, totalLiabilitiesAndEquity) === 0;
+    const statementIntegrity = {
+      status: isBalanceSheetBalanced &&
+        cashFlowStatement.isReconciled &&
+        unclassifiedProfitAndLossAccounts.length === 0
+        ? "POSTED_LEDGER_INTERNAL_CHECKS_PASSED"
+        : "POSTED_LEDGER_INTERNAL_CHECKS_FAILED",
+      balanceSheetBalanced: isBalanceSheetBalanced,
+      cashFlowReconciled: cashFlowStatement.isReconciled,
+      unclassifiedProfitAndLossAccountCount: unclassifiedProfitAndLossAccounts.length,
+      sourceCompleteness: "NOT_ESTABLISHED",
+      subledgerReconciliation: "NOT_ESTABLISHED",
+    };
 
     res.json({
       success: true,
@@ -1647,6 +1728,7 @@ export const getRealtimeFinancialStatements = async (req, res) => {
         isBalanceSheetBalanced,
       }),
       cashFlowStatement,
+      integrity: statementIntegrity,
       accountingPostingStatus: await getDeliveryAccountingOutboxStatus(prisma, { includeLegacyReconciliation: true }),
     });
   } catch (error) {

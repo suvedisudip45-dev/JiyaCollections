@@ -1,9 +1,8 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { useParams, Link } from "react-router-dom";
 import {
-  ArrowLeft, Megaphone, Calendar, MapPin, Layers,
-  CreditCard, CheckCircle2, Gift, AlertCircle, RefreshCcw,
-  ExternalLink, Clock
+  ArrowLeft, Calendar, MapPin, Layers,
+  CreditCard, Gift, AlertCircle, RefreshCcw, Clock
 } from "lucide-react";
 import { campaignsApi } from "../../api";
 import { getErrorMessage } from "../../api/client";

@@ -7,7 +7,7 @@ const PasswordResetFlow = ({ backendUrl, onBack, onComplete }) => {
   const [step, setStep] = useState("phone");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
-  const [maskedPhone, setMaskedPhone] = useState("");
+  const [, setMaskedPhone] = useState("");
   const [method, setMethod] = useState("SMS");
   const [deliveryDestination, setDeliveryDestination] = useState("");
   const [challengeId, setChallengeId] = useState("");

@@ -2065,7 +2065,12 @@ export const recordOperatingExpense = async (req, res) => {
         : `Expense registered under Accounts Payable (Rs ${payableAmt.toFixed(2)}) to ${finalPayee}.`,
       payable: outcome.payable,
       expense: outcome.expense
-        ? serializeAccountingValue((({ idempotencyKey, requestPayloadHash, ...safeExpense }) => safeExpense)(outcome.expense))
+        ? serializeAccountingValue((({ idempotencyKey, requestPayloadHash, ...safeExpense }) => ({
+          ...safeExpense,
+          amount: new Prisma.Decimal(String(safeExpense.amount)).toFixed(2),
+          paidAmount: new Prisma.Decimal(String(safeExpense.paidAmount || 0)).toFixed(2),
+          payableAmount: new Prisma.Decimal(String(safeExpense.payableAmount || 0)).toFixed(2),
+        }))(outcome.expense))
         : null,
     });
   } catch (error) {
@@ -4673,7 +4678,7 @@ export const settlePayable = async (req, res) => {
     } catch (error) {
       return res.status(400).json({ success: false, code: error.code || "INVALID_PAYOUT_AMOUNT", message: error.message });
     }
-    if (!["NONE", "DISCOUNT", "FINE"].includes(adjustmentType) || adjustmentAmountDecimal.isNegative() || (adjustmentType === "NONE" && adjustmentAmountDecimal.isPositive()) || (adjustmentType !== "NONE" && !adjustmentAmountDecimal.isPositive())) {
+    if (!["NONE", "DISCOUNT", "FINE"].includes(adjustmentType) || adjustmentAmountDecimal.isNegative() || (adjustmentType === "NONE" && adjustmentAmountDecimal.greaterThan(0)) || (adjustmentType !== "NONE" && !adjustmentAmountDecimal.greaterThan(0))) {
       return res.status(400).json({ success: false, message: "Choose a valid discount or fine amount, or select no adjustment." });
     }
     const payableReduction = adjustmentType === "DISCOUNT"

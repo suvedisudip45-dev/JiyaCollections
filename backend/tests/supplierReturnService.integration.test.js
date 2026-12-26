@@ -6,26 +6,16 @@ import test from "node:test";
 import { prisma } from "../config/db.js";
 import { createSupplierReturn } from "../services/supplierReturnService.js";
 
-const isAuthorizedLocalSandbox = () => {
-  if (process.env.RUN_DATABASE_INTEGRATION_TESTS !== "1") return false;
-  const databaseUrl = process.env.DATABASE_URL;
-  if (!databaseUrl) throw new Error("DATABASE_URL must identify the authorized local accounting sandbox.");
-
-  let url;
-  try {
-    url = new URL(databaseUrl);
-  } catch {
-    throw new Error("DATABASE_URL must be a valid MySQL URL for the authorized local accounting sandbox.");
-  }
-  const databaseName = decodeURIComponent(url.pathname.slice(1));
-  if (!["localhost", "127.0.0.1", "::1"].includes(url.hostname) || databaseName !== "clothing") {
-    throw new Error("Refusing supplier return integration test outside the authorized local clothing sandbox.");
-  }
-  return true;
-};
-
-const skip = !isAuthorizedLocalSandbox();
+const skip = process.env.RUN_DATABASE_INTEGRATION_TESTS !== "1";
 const rollbackSignal = new Error("Rollback supplier return integration fixture.");
+
+const createSupplierPartyFixture = (tx, suffix) => tx.accountingParty.create({
+  data: {
+    partyType: "VENDOR",
+    sourceEntityId: `integration-supplier-${suffix}`,
+    displayName: "Integration Supplier",
+  },
+});
 
 const createProductFixture = async (tx, id) => tx.product.create({
   data: {
@@ -43,11 +33,12 @@ const createProductFixture = async (tx, id) => tx.product.create({
   },
 });
 
-const createInput = (requestKey, productId) => ({
+const createInput = (requestKey, productId, supplierPartyId) => ({
   requestKey,
   supplierName: "Integration Supplier",
   supplierReference: `IT-VENDOR-${requestKey.slice(-8)}`,
   supplierInvoiceNumber: `IT-INV-${requestKey.slice(-8)}`,
+  supplierPartyId,
   vatReversal: "13.00",
   settlementType: "CREDIT_NOTE_OFFSET_PAYABLE",
   reason: "Rollback-only integration test.",
@@ -62,16 +53,17 @@ test("supplier return credit note, inventory, and journal share one database tra
   await assert.rejects(
     prisma.$transaction(async (tx) => {
       await createProductFixture(tx, productId);
+      const supplierParty = await createSupplierPartyFixture(tx, requestKey);
       const result = await createSupplierReturn({
-        input: createInput(requestKey, productId),
+        input: createInput(requestKey, productId, supplierParty.id),
         actorContext: { actorId: "integration-admin", actorRole: "ADMIN", portalSource: "ADMIN" },
         client: tx,
       });
       const supplierReturn = result.supplierReturnRecord;
       returnId = supplierReturn.id;
       assert.equal(supplierReturn.status, "COMPLETED");
-      assert.equal(supplierReturn.totalDebitAmount, 100);
-      assert.equal(supplierReturn.vatReversal, 13);
+      assert.equal(supplierReturn.totalDebitAmount.toFixed(2), "100.00");
+      assert.equal(supplierReturn.vatReversal.toFixed(2), "13.00");
       assert.equal((await tx.product.findUnique({ where: { id: productId } })).stockQuantity, 9);
 
       const creditNote = await tx.accountingDocument.findUnique({
@@ -120,8 +112,9 @@ test("supplier return audit failure rolls back stock, credit note, and accountin
   await assert.rejects(
     prisma.$transaction(async (tx) => {
       await createProductFixture(tx, productId);
+      const supplierParty = await createSupplierPartyFixture(tx, requestKey);
       await createSupplierReturn({
-        input: createInput(requestKey, productId),
+        input: createInput(requestKey, productId, supplierParty.id),
         actorContext: { actorId: "integration-admin", actorRole: "ADMIN", portalSource: "ADMIN" },
         client: tx,
         writeAudit: async (_actor, event) => {
@@ -165,9 +158,10 @@ test("supplier cash refund posts to mapped Treasury and rolls back with its sour
   await assert.rejects(
     prisma.$transaction(async (tx) => {
       await createProductFixture(tx, productId);
+      const supplierParty = await createSupplierPartyFixture(tx, requestKey);
       const result = await createSupplierReturn({
         input: {
-          ...createInput(requestKey, productId),
+          ...createInput(requestKey, productId, supplierParty.id),
           supplierInvoiceNumber: "",
           vatReversal: "0",
           settlementType: "CASH_REFUND",

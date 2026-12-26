@@ -114,6 +114,12 @@ The P5-R13 report's prior recommendation to make a new ownership choice for dist
 
 **Assessment:** `InventoryBalance` is the current quantity authority only for supported canonical flows; `InventoryLedgerEntry` is the movement evidence only where writers actually use it. Neither is yet a complete global source of truth. `Product.stockQuantity` is not a reliable global balance, and `StockLog` is not a substitute movement ledger. The existing inventory valuation comparison is source-scoped: it uses supported platform-owned balances/layers, excludes or flags unmatched/uncosted quantities, and does not establish physical existence, complete title, or total inventory-to-GL reconciliation.
 
+The inventory valuation comparison now uses exact Decimal arithmetic and requires a
+zero NPR variance for an exact match. It rejects malformed quantities/costs,
+requires whole-number balances and positive cost layers, and does not accept a
+one-paisa tolerance. This strengthens the source-scoped check but does not
+establish physical existence or complete historical/source ownership.
+
 ## 5. Canonical movement architecture using existing concepts
 
 ### Existing schema concepts to reuse

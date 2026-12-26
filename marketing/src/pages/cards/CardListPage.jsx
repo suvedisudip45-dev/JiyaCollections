@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
-  CreditCard, Search, Filter, RefreshCcw, AlertCircle,
-  Eye, CheckCircle2, Gift, Building2, ChevronLeft, ChevronRight
+  CreditCard, Search, RefreshCcw, AlertCircle,
+  Eye, CheckCircle2, Gift, Building2
 } from "lucide-react";
 import { cardsApi, campaignsApi } from "../../api";
 import { getErrorMessage } from "../../api/client";

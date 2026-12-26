@@ -33,8 +33,10 @@ import {
   postManufacturerProductionAccounting,
   postManufacturerLogisticsAccounting,
   postSupplierPaymentAccounting,
+  postInboundShipmentAccounting,
   postMarketingCpaPayablePaymentAccounting,
   postDistributorSettlementRequestAccounting,
+  postProfitDistributionAccounting,
   STANDARD_ACCOUNT_MAPPINGS,
   STANDARD_CHART_OF_ACCOUNTS,
 } from "../services/accountingPostingEngine.js";
@@ -2176,6 +2178,55 @@ test("fixed-asset purchase posts paid portion to mapped Treasury and balance to 
   assert.equal(entry.lines.find((line) => line.account.accountCode === "1110").credit.toFixed(2), "300.00");
   assert.equal(entry.lines.find((line) => line.account.accountCode === "2110").credit.toFixed(2), "700.00");
   assert.equal(entry.totalDebit.toFixed(2), entry.totalCredit.toFixed(2));
+});
+
+test("inbound shipment posts exact landed cost and uses the caller transaction", async () => {
+  const { client, state } = createComprehensiveHarness();
+  const journal = await postInboundShipmentAccounting({
+    id: "shipment-exact",
+    batchNumber: "BATCH-EXACT",
+    totalFreightCost: "10.00",
+    customsOrTaxes: "1.30",
+    totalItemsCost: "88.70",
+    paidAmount: "50.00",
+    payableAmount: "50.00",
+  }, { client });
+
+  assert.equal(state.entries.length, 1);
+  assert.equal(journal.totalDebit.toFixed(2), "100.00");
+  assert.equal(journal.totalCredit.toFixed(2), "100.00");
+  assert.deepEqual(
+    journal.lines.map(({ account, debit, credit }) => ({
+      accountCode: account.accountCode,
+      debit: debit.toFixed(2),
+      credit: credit.toFixed(2),
+    })),
+    [
+      { accountCode: "1140", debit: "98.70", credit: "0.00" },
+      { accountCode: "1150", debit: "1.30", credit: "0.00" },
+      { accountCode: "1120", debit: "0.00", credit: "50.00" },
+      { accountCode: "2110", debit: "0.00", credit: "50.00" },
+    ],
+  );
+});
+
+test("profit distribution posts exact Decimal amounts through the caller transaction", async () => {
+  const { client, state } = createComprehensiveHarness();
+  const journal = await postProfitDistributionAccounting({
+    distributionId: "distribution-exact",
+    partnerId: "partner-1",
+    partnerName: "Partner",
+    amount: "100.01",
+    fiscalYear: "2082",
+    isImmediatePayout: true,
+    client,
+  });
+
+  assert.equal(state.entries.length, 1);
+  assert.equal(journal.totalDebit.toFixed(2), "100.01");
+  assert.equal(journal.totalCredit.toFixed(2), "100.01");
+  assert.equal(journal.lines.find(({ account }) => account.accountCode === "3500").debit.toFixed(2), "100.01");
+  assert.equal(journal.lines.find(({ account }) => account.accountCode === "1120").credit.toFixed(2), "100.01");
 });
 
 test("fixed-asset write-off clears cost and accumulated depreciation and recognizes book loss", async () => {

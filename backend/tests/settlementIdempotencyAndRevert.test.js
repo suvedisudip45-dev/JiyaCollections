@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { prisma } from "../config/db.js";
 import * as financialController from "../controllers/financialController.js";
+import { reviewAccountingActionApproval } from "../services/accountingActionApprovalService.js";
 
 test("Settlement Idempotency, 409 Conflict & Admin Reversion Flow", {
   skip: process.env.RUN_DATABASE_INTEGRATION_TESTS !== "1",
@@ -38,7 +39,7 @@ test("Settlement Idempotency, 409 Conflict & Admin Reversion Flow", {
   let req = {
     body: {
       payableId: testPayable.id,
-      amount: 15000,
+      amount: "15000",
       fromAccountId: testAccount.id,
       notes: "First settlement test",
       partial: false,
@@ -56,7 +57,7 @@ test("Settlement Idempotency, 409 Conflict & Admin Reversion Flow", {
   };
 
   await financialController.settlePayable(req, res);
-  assert.equal(resStatus, 201, "Payout initiation should return 201");
+  assert.equal(resStatus, 201, `Payout initiation should return 201: ${JSON.stringify(resJson)}`);
   assert.equal(resJson.success, true);
   assert.equal(resJson.payout.status, "INITIATED");
 
@@ -71,6 +72,8 @@ test("Settlement Idempotency, 409 Conflict & Admin Reversion Flow", {
     payoutId: resJson.payout.id,
     bankEvidenceReference: `BANK-EVIDENCE-FIRST-${timestamp}`,
   };
+  req.auth = { id: "test-confirm-admin", accountId: "test-confirm-admin", role: "ADMIN", email: "confirm-admin@aama.com" };
+  req.user = { id: "test-confirm-admin", role: "ADMIN", email: "confirm-admin@aama.com" };
   await financialController.settlePayable(req, res);
   assert.equal(resStatus, 200, "Evidence-backed payout confirmation should return 200");
   assert.equal(resJson.success, true);
@@ -85,7 +88,7 @@ test("Settlement Idempotency, 409 Conflict & Admin Reversion Flow", {
   // 2. Attempt duplicate settlement -> Expect 409 Conflict
   req.body = {
     payableId: testPayable.id,
-    amount: 15000,
+    amount: "15000",
     fromAccountId: testAccount.id,
     notes: "First settlement test",
     partial: false,
@@ -101,6 +104,7 @@ test("Settlement Idempotency, 409 Conflict & Admin Reversion Flow", {
 
   // 3. Revert the settled payable as ADMIN
   const revertReq = {
+    headers: { "idempotency-key": `REVERT-${timestamp}` },
     body: {
       type: "PAYABLE",
       recordId: testPayable.id,
@@ -116,9 +120,15 @@ test("Settlement Idempotency, 409 Conflict & Admin Reversion Flow", {
   resStatus = 200;
   resJson = null;
   await financialController.revertSettlement(revertReq, res);
-  assert.equal(resStatus, 200, "Revert should succeed with 200");
+  assert.equal(resStatus, 202, "Revert should be accepted with 202");
   assert.equal(resJson.success, true);
-  assert.equal(resJson.restoredStatus, "UNPAID");
+  assert.equal(resJson.approvalRequest.status, "PENDING");
+  await reviewAccountingActionApproval({
+    approvalId: resJson.approvalRequest.id,
+    decision: "APPROVE",
+    reason: "Independent Admin approved the returned-funds correction.",
+    actor: { accountId: "test-review-admin", role: "ADMIN" },
+  });
 
   // Verify payable status is restored
   const restoredPayable = await prisma.accountPayable.findUnique({ where: { id: testPayable.id } });
@@ -144,8 +154,8 @@ test("Settlement Idempotency, 409 Conflict & Admin Reversion Flow", {
   resStatus = 200;
   resJson = null;
   await financialController.revertSettlement(revertReq, res);
-  assert.equal(resStatus, 409, "Double revert must fail with 409 Conflict");
-  assert.match(resJson.message, /already been reverted/i);
+  assert.equal(resStatus, 200, "Double revert should replay the existing approval request");
+  assert.equal(resJson.success, true);
 
   // 4a. A discount clears the payable while only the actual cash leaves treasury.
   const discountedPayable = await prisma.accountPayable.create({
@@ -161,7 +171,7 @@ test("Settlement Idempotency, 409 Conflict & Admin Reversion Flow", {
   req = {
     body: {
       payableId: discountedPayable.id,
-      amount: 2000,
+      amount: "2000",
       fromAccountId: testAccount.id,
       idempotencyKey: `PAY-DISCOUNT-${timestamp}`,
     },
@@ -171,7 +181,7 @@ test("Settlement Idempotency, 409 Conflict & Admin Reversion Flow", {
   resStatus = 200;
   resJson = null;
   await financialController.settlePayable(req, res);
-  assert.equal(resStatus, 201, "Discounted payout should be initiated");
+  assert.equal(resStatus, 201, `Discounted payout should be initiated: ${JSON.stringify(resJson)}`);
   const discountPayoutId = resJson.payout.id;
   req.body = {
     action: "CONFIRM",
@@ -182,6 +192,8 @@ test("Settlement Idempotency, 409 Conflict & Admin Reversion Flow", {
     adjustmentAmount: "200",
     settlementNotes: "Supplier accepted a 200 rupee discount.",
   };
+  req.auth = { id: "test-confirm-admin", accountId: "test-confirm-admin", role: "ADMIN", email: "confirm-admin@aama.com" };
+  req.user = { id: "test-confirm-admin", role: "ADMIN", email: "confirm-admin@aama.com" };
   await financialController.settlePayable(req, res);
   assert.equal(resJson.success, true, "Discounted payable payout should settle after confirmation");
   let adjustedPayableState = await prisma.accountPayable.findUnique({ where: { id: discountedPayable.id } });
@@ -215,7 +227,7 @@ test("Settlement Idempotency, 409 Conflict & Admin Reversion Flow", {
   req = {
     body: {
       payableId: finedPayable.id,
-      amount: 2000,
+      amount: "2000",
       fromAccountId: testAccount.id,
       idempotencyKey: `PAY-FINE-${timestamp}`,
     },
@@ -236,6 +248,8 @@ test("Settlement Idempotency, 409 Conflict & Admin Reversion Flow", {
     adjustmentAmount: "100",
     settlementNotes: "Late-payment fine paid separately.",
   };
+  req.auth = { id: "test-confirm-admin", accountId: "test-confirm-admin", role: "ADMIN", email: "confirm-admin@aama.com" };
+  req.user = { id: "test-confirm-admin", role: "ADMIN", email: "confirm-admin@aama.com" };
   await financialController.settlePayable(req, res);
   assert.equal(resJson.success, true, "Fined payable payout should settle after confirmation");
   adjustedPayableState = await prisma.accountPayable.findUnique({ where: { id: finedPayable.id } });
@@ -296,6 +310,7 @@ test("Settlement Idempotency, 409 Conflict & Admin Reversion Flow", {
 
   // 6. Revert Receivable Settlement
   const revertRecReq = {
+    headers: { "idempotency-key": `REVERT-RECEIVABLE-${timestamp}` },
     body: {
       type: "RECEIVABLE",
       recordId: testReceivable.id,
@@ -311,8 +326,14 @@ test("Settlement Idempotency, 409 Conflict & Admin Reversion Flow", {
   resStatus = 200;
   resJson = null;
   await financialController.revertSettlement(revertRecReq, res);
-  assert.equal(resStatus, 200, "Receivable revert should succeed");
-  assert.equal(resJson.restoredStatus, "UNPAID");
+  assert.equal(resStatus, 202, "Receivable revert should be accepted");
+  assert.equal(resJson.approvalRequest.status, "PENDING");
+  await reviewAccountingActionApproval({
+    approvalId: resJson.approvalRequest.id,
+    decision: "APPROVE",
+    reason: "Independent Admin approved the receivable correction.",
+    actor: { accountId: "test-review-admin", role: "ADMIN" },
+  });
 
   // 5a. A discount given closes the receivable based on cash plus discount.
   const discountedReceivable = await prisma.accountReceivable.create({

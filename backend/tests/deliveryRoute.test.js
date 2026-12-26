@@ -46,6 +46,7 @@ test("NCM bulk settlement confirmation passes multiple waybills to approval vali
     body: {
       settlementIds: ["waybill-1", "waybill-2"],
       actualNetDeposit: "100.00",
+      reference: "NCM-BANK-TEST",
       evidenceUrl: "https://example.com/ncm-bank-evidence.jpg",
       notes: "Bulk settlement test",
     },

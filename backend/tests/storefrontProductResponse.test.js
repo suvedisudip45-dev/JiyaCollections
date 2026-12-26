@@ -46,6 +46,7 @@ test("storefront product response contains only customer-facing fields", () => {
     tier: null,
     pros: [],
     cons: [],
+    returnExchangeWindowDays: 7,
     sizes: ["M", "L"],
     colors: ["Blue"],
     colorImages: [],

@@ -285,6 +285,7 @@ test("NCM delivery commits delivered state and accounting outbox event in one tr
     },
     collaborationSale: { updateMany: async () => ({ count: 0 }) },
     manufacturerInventoryCostAllocation: { findMany: async () => [] },
+    purchaseRewardOutcome: { findMany: async () => [] },
     accountingEvent: {
       upsert: async ({ create }) => {
         stagedAccountingEvent = { id: "accounting-event-1", ...create };

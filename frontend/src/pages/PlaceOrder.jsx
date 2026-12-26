@@ -1224,7 +1224,7 @@ const PlaceOrder = () => {
                   ) : checkoutReviewItems.map((entry, index) => {
                     const categoryNames = Array.isArray(entry.product.categories)
                       ? entry.product.categories.join(", ")
-                      : String(entry.product.category || "").replace(/[\[\]"]+/g, "");
+                      : String(entry.product.category || "").replace(/[[\]"]+/g, "");
                     return (
                       <div key={`${entry.product._id || entry.product.id}-${entry.size}-${entry.color}-${index}`} className="flex justify-between gap-3 py-3 text-xs">
                         <div className="min-w-0">

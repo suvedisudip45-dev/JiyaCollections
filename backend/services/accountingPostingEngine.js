@@ -21,6 +21,7 @@ import {
   divideDecimals,
   multiplyDecimals,
   quantizeNprAmount,
+  subtractDecimals,
 } from "./accountingDecimal.js";
 import {
   effectiveOrderPricingSnapshot,
@@ -41,6 +42,19 @@ import {
 } from "./exchangeCustomerSettlement.js";
 import { ensureTaxDocumentOperation } from "./taxDocumentOperationService.js";
 import { resolveOrderLineFinancialValues } from "./orderLinePricingService.js";
+
+const normalizeNonNegativeAccountingAmount = (value, fieldName) => {
+  const amount = quantizeNprAmount(accountingDecimal(String(value ?? 0), fieldName));
+  if (amount.isNegative()) throw new Error(`${fieldName} cannot be negative.`);
+  return amount;
+};
+
+const normalizeAccountingAmountWithFallback = (primary, fallback, fieldName) => {
+  const primaryAmount = normalizeNonNegativeAccountingAmount(primary, fieldName);
+  return primaryAmount.greaterThan(0)
+    ? primaryAmount
+    : normalizeNonNegativeAccountingAmount(fallback, fieldName);
+};
 
 const normalizeAccountingEventPayload = (payload) => ({
   sourceType: payload.sourceType,
@@ -1806,8 +1820,11 @@ export const postConfirmedDeliveryReturnAccounting = async ({ returnRecord, deli
   let commissionAmount = new Prisma.Decimal(0);
   if (isDirect && totalAgreedCogs.greaterThan(0)) {
     // Reverse commissions already posted for legacy direct orders when they are returned.
-    const commissionRate = items[0]?.agreedCommissionRateAtAcceptance || 0;
-    if (Number(commissionRate) > 0) {
+    const commissionRate = normalizeNonNegativeAccountingAmount(
+      items[0]?.agreedCommissionRateAtAcceptance ?? 0,
+      "Legacy manufacturer commission rate",
+    );
+    if (commissionRate.greaterThan(0)) {
       const comm = calculateLegacyManufacturerCommission({
         productRevenueExVat: productTaxable.toString(),
         agreedCogsVatInclusive: totalAgreedCogs.toString(),
@@ -2482,18 +2499,36 @@ export const postInboundShipmentAccounting = async (shipmentOrParams, opts = {})
     const batchNumber = shipmentOrParams.batchNumber || `BATCH-${Date.now().toString().slice(-4)}`;
     const carrier = shipmentOrParams.carrier || "Freight Carrier";
     const supplierName = shipmentOrParams.supplierName || opts.supplierName || "Supplier";
-    const freight = Number(shipmentOrParams.totalFreightCost || 0);
-    const taxes = Number(shipmentOrParams.customsOrTaxes || 0);
-    const itemsCost = Number(shipmentOrParams.totalItemsCost || shipmentOrParams.itemsTotalCost || 0);
-    const totalBatchCost = Number((freight + taxes + itemsCost).toFixed(2));
+    const freight = normalizeNonNegativeAccountingAmount(
+      shipmentOrParams.totalFreightCost ?? 0,
+      "Inbound freight cost",
+    );
+    const taxes = normalizeNonNegativeAccountingAmount(
+      shipmentOrParams.customsOrTaxes ?? 0,
+      "Inbound customs or taxes",
+    );
+    const itemsCost = normalizeAccountingAmountWithFallback(
+      shipmentOrParams.totalItemsCost,
+      shipmentOrParams.itemsTotalCost,
+      "Inbound items cost",
+    );
+    const totalBatchCost = quantizeNprAmount(addDecimals(freight, taxes, itemsCost));
 
-    if (totalBatchCost <= 0) return null;
+    if (totalBatchCost.isZero()) return null;
 
-    let paidAmount = Number(shipmentOrParams.paidAmount || opts.paidAmount || 0);
-    let payableAmount = Number(shipmentOrParams.payableAmount || opts.payableAmount || 0);
+    let paidAmount = normalizeAccountingAmountWithFallback(
+      shipmentOrParams.paidAmount,
+      opts.paidAmount,
+      "Inbound paid amount",
+    );
+    let payableAmount = normalizeAccountingAmountWithFallback(
+      shipmentOrParams.payableAmount,
+      opts.payableAmount,
+      "Inbound payable amount",
+    );
 
     // If neither explicitly provided, infer from paidFromAccountId or isCredit
-    if (paidAmount === 0 && payableAmount === 0) {
+    if (paidAmount.isZero() && payableAmount.isZero()) {
       if (shipmentOrParams.paidFromAccountId && (shipmentOrParams.isCredit === false || opts.recordAsPayable === false)) {
         paidAmount = totalBatchCost;
       } else {
@@ -2504,14 +2539,14 @@ export const postInboundShipmentAccounting = async (shipmentOrParams, opts = {})
     const lines = [
       {
         accountCode: "1140",
-        debit: Number((freight + itemsCost).toFixed(2)),
+        debit: quantizeNprAmount(addDecimals(freight, itemsCost)),
         credit: 0,
         description: `Inventory & Freight landed cost for Batch ${batchNumber} (${supplierName})`,
         supplierName,
       },
     ];
 
-    if (taxes > 0) {
+    if (taxes.greaterThan(0)) {
       lines.push({
         accountCode: "1150",
         debit: taxes,
@@ -2521,7 +2556,7 @@ export const postInboundShipmentAccounting = async (shipmentOrParams, opts = {})
     }
 
     // Split credits between Bank (paidAmount) and Accounts Payable (payableAmount)
-    if (paidAmount > 0) {
+    if (paidAmount.greaterThan(0)) {
       lines.push({
         accountCode: "1120",
         debit: 0,
@@ -2531,7 +2566,7 @@ export const postInboundShipmentAccounting = async (shipmentOrParams, opts = {})
       });
     }
 
-    if (payableAmount > 0) {
+    if (payableAmount.greaterThan(0)) {
       lines.push({
         accountCode: "2110",
         debit: 0,
@@ -2549,6 +2584,7 @@ export const postInboundShipmentAccounting = async (shipmentOrParams, opts = {})
       referenceNumber: batchNumber,
       description: `Inbound inventory purchase & freight landed cost for ${batchNumber} (${supplierName})`,
       lines,
+      client: opts.client || prisma,
     });
   } catch (error) {
     console.error("Error in postInboundShipmentAccounting:", error);
@@ -2686,8 +2722,11 @@ export const postDistributorSettlementRequestAccounting = async ({
   distributorName,
   client = prisma,
 }) => {
-  const amount = Number(settlement?.amount || 0);
-  if (!settlement?.id || !Number.isFinite(amount) || amount <= 0) {
+  const amount = normalizeNonNegativeAccountingAmount(
+    settlement?.amount ?? 0,
+    "Distributor settlement amount",
+  );
+  if (!settlement?.id || !amount.isPositive()) {
     throw new Error("A valid distributor settlement request and positive amount are required for accounting.");
   }
   return postJournalEntry({
@@ -2744,7 +2783,12 @@ export const buildCustomerReturnAccountingLines = ({
   distributorPartyId = null,
   distributorName = "",
 }) => {
-  const netReturn = Number((totalRefund - vat).toFixed(2));
+  const refundAmount = normalizeNonNegativeAccountingAmount(totalRefund, "Customer return refund");
+  const vatAmount = normalizeNonNegativeAccountingAmount(vat, "Customer return VAT");
+  if (vatAmount.isNegative() || vatAmount.greaterThan(refundAmount)) {
+    throw new Error("Customer return VAT adjustment must be between zero and the refund amount.");
+  }
+  const netReturn = quantizeNprAmount(refundAmount.minus(vatAmount));
   const creditAccount = isPayable
     ? "2140"
     : refundMethod === "BANK_TRANSFER"
@@ -2755,8 +2799,7 @@ export const buildCustomerReturnAccountingLines = ({
           ? "1170"
           : "2140";
   const isNcmRefund = refundMethod === "NCM";
-  const refundAmountDecimal = new Prisma.Decimal(String(totalRefund))
-    .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  const refundAmountDecimal = refundAmount;
   const ncmExpectedRefund = isNcmRefund
     ? (ncmReturnPickupCodCharge === null || ncmReturnPickupCodCharge === undefined
       ? refundAmountDecimal
@@ -2779,7 +2822,7 @@ export const buildCustomerReturnAccountingLines = ({
     },
     {
       accountCode: "2120",
-      debit: vat,
+      debit: vatAmount,
       credit: 0,
       description: `Output VAT adjustment for RMA #${returnId ? returnId.slice(-6) : ""}`,
     },
@@ -2804,40 +2847,67 @@ export const buildCustomerReturnAccountingLines = ({
       description: `NCM refund overpayment held in suspense for RMA #${returnId ? returnId.slice(-6) : ""}`,
       accountingPartyId: ncmPartyId,
     }] : []),
-    ...(!isNcmRefund && Number(customerRefundPayableAmount) > 0 ? [{
+    ...(!isNcmRefund && normalizeNonNegativeAccountingAmount(
+      customerRefundPayableAmount,
+      "Customer refund payable",
+    ).greaterThan(0) ? [{
       ...(treasuryGlAccountId ? { accountId: treasuryGlAccountId } : { accountCode: creditAccount }),
       debit: 0,
-      credit: customerRefundPayableAmount,
+      credit: normalizeNonNegativeAccountingAmount(
+        customerRefundPayableAmount,
+        "Customer refund payable",
+      ),
       description: `Refund payout/credit to ${customerName}`,
       customerId,
       customerName,
     }] : []),
-    ...(Number(customerReceivableAmount) > 0 ? [{
+    ...(normalizeNonNegativeAccountingAmount(
+      customerReceivableAmount,
+      "Customer receivable",
+    ).greaterThan(0) ? [{
       accountCode: "1130",
-      debit: customerReceivableAmount,
+      debit: normalizeNonNegativeAccountingAmount(
+        customerReceivableAmount,
+        "Customer receivable",
+      ),
       credit: 0,
       description: `Exchange cancellation balance receivable from ${customerName}`,
       customerId,
       customerName,
     }] : []),
-    ...(Number(distributorRefundPayableAmount) > 0 ? [{
+    ...(normalizeNonNegativeAccountingAmount(
+      distributorRefundPayableAmount,
+      "Distributor refund payable",
+    ).greaterThan(0) ? [{
       accountCode: "2190",
       debit: 0,
-      credit: distributorRefundPayableAmount,
+      credit: normalizeNonNegativeAccountingAmount(
+        distributorRefundPayableAmount,
+        "Distributor refund payable",
+      ),
       description: `Exchange cancellation refund reimbursement payable to ${distributorName}`,
       accountingPartyId: distributorPartyId,
     }] : []),
-    ...(Number(distributorCollectionReceivableAmount) > 0 ? [{
+    ...(normalizeNonNegativeAccountingAmount(
+      distributorCollectionReceivableAmount,
+      "Distributor collection receivable",
+    ).greaterThan(0) ? [{
       accountCode: "1190",
-      debit: distributorCollectionReceivableAmount,
+      debit: normalizeNonNegativeAccountingAmount(
+        distributorCollectionReceivableAmount,
+        "Distributor collection receivable",
+      ),
       credit: 0,
       description: `Exchange cancellation collection receivable from ${distributorName}`,
       accountingPartyId: distributorPartyId,
     }] : []),
   ];
 
-  const restockCost = Number(restockedInventoryCost);
-  if (Number.isFinite(restockCost) && restockCost > 0) {
+  const restockCost = normalizeNonNegativeAccountingAmount(
+    restockedInventoryCost,
+    "Restocked inventory cost",
+  );
+  if (restockCost.greaterThan(0)) {
     lines.push(
       {
         accountCode: "1140",
@@ -2853,8 +2923,11 @@ export const buildCustomerReturnAccountingLines = ({
       },
     );
   }
-  const damagedCost = Number(damagedInventoryCost);
-  if (Number.isFinite(damagedCost) && damagedCost > 0) {
+  const damagedCost = normalizeNonNegativeAccountingAmount(
+    damagedInventoryCost,
+    "Damaged inventory cost",
+  );
+  if (damagedCost.greaterThan(0)) {
     lines.push(
       {
         accountCode: "5500",
@@ -3327,20 +3400,29 @@ export const postCustomerReturnAccounting = async (returnOrParams, opts = {}) =>
     const client = opts.client || prisma;
     const returnId = returnOrParams.returnId || returnOrParams.id;
     const customerName = returnOrParams.customerName || "Customer";
-    const totalRefund = Number(returnOrParams.totalRefundAmount || returnOrParams.refundAmount || 0);
+    const totalRefund = quantizeNprAmount(accountingDecimal(
+      String(returnOrParams.totalRefundAmount ?? returnOrParams.refundAmount ?? 0),
+      "Customer return refund",
+    ));
     const exchangeSettlement = opts.exchangeSettlement || returnOrParams.exchangeSettlement || null;
-    if (!Number.isFinite(totalRefund) || totalRefund < 0) {
+    if (totalRefund.isNegative()) {
       throw new Error("Customer return refund amount must be a non-negative finite amount.");
     }
 
-    const vatRatePercent = new Prisma.Decimal(
-      await resolveCustomerReturnVatRatePercent(client, returnOrParams.orderId),
+    const vatRatePercent = accountingDecimal(
+      String(await resolveCustomerReturnVatRatePercent(client, returnOrParams.orderId)),
+      "Customer return VAT rate",
     );
-    const vatDivisor = new Prisma.Decimal(1).plus(vatRatePercent.div(100));
-    const vat = new Prisma.Decimal(String(totalRefund)).minus(
-      new Prisma.Decimal(String(totalRefund)).div(vatDivisor).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
-    ).toNumber();
-    if (!Number.isFinite(vat) || vat < 0 || vat > totalRefund) {
+    const vatDivisor = addDecimals("1", divideDecimals(vatRatePercent, "100", {
+      significantDigits: 80,
+      roundingMode: Prisma.Decimal.ROUND_HALF_EVEN,
+    }));
+    const taxableRefund = quantizeNprAmount(divideDecimals(totalRefund, vatDivisor, {
+      significantDigits: 80,
+      roundingMode: Prisma.Decimal.ROUND_HALF_EVEN,
+    }));
+    const vat = quantizeNprAmount(totalRefund.minus(taxableRefund));
+    if (vat.isNegative() || vat.greaterThan(totalRefund)) {
       throw new Error("Customer return VAT adjustment must be between zero and the refund amount.");
     }
     const isPayable = opts.recordAsPayable !== undefined ? opts.recordAsPayable : returnOrParams.refundMethod === "PAYABLE";
@@ -3375,35 +3457,57 @@ export const postCustomerReturnAccounting = async (returnOrParams, opts = {}) =>
     }
     const settlementAmounts = exchangeSettlement
       ? {
-          customerRefundPayableAmount: Number(exchangeSettlement.customerPayableAmount || 0),
-          customerReceivableAmount: Number(exchangeSettlement.customerReceivableAmount || 0),
-          distributorRefundPayableAmount: Number(exchangeSettlement.distributorPayableAmount || 0),
-          distributorCollectionReceivableAmount: Number(exchangeSettlement.distributorReceivableAmount || 0),
+          customerRefundPayableAmount: quantizeNprAmount(accountingDecimal(
+            String(exchangeSettlement.customerPayableAmount ?? 0),
+            "Customer refund payable",
+          )),
+          customerReceivableAmount: quantizeNprAmount(accountingDecimal(
+            String(exchangeSettlement.customerReceivableAmount ?? 0),
+            "Customer receivable",
+          )),
+          distributorRefundPayableAmount: quantizeNprAmount(accountingDecimal(
+            String(exchangeSettlement.distributorPayableAmount ?? 0),
+            "Distributor refund payable",
+          )),
+          distributorCollectionReceivableAmount: quantizeNprAmount(accountingDecimal(
+            String(exchangeSettlement.distributorReceivableAmount ?? 0),
+            "Distributor collection receivable",
+          )),
         }
       : { customerRefundPayableAmount: totalRefund };
-    if (exchangeSettlement && [
-      settlementAmounts.customerRefundPayableAmount,
-      settlementAmounts.customerReceivableAmount,
-      settlementAmounts.distributorRefundPayableAmount,
-      settlementAmounts.distributorCollectionReceivableAmount,
-    ].some((amount) => !Number.isFinite(amount) || amount < 0)) {
+    if (exchangeSettlement && Object.values(settlementAmounts).some((amount) => amount.isNegative())) {
       throw new Error("Exchange cancellation settlement amounts must be finite and non-negative.");
     }
     if (
       exchangeSettlement &&
-      (settlementAmounts.distributorRefundPayableAmount > 0 || settlementAmounts.distributorCollectionReceivableAmount > 0) &&
+      (
+        settlementAmounts.distributorRefundPayableAmount.greaterThan(0) ||
+        settlementAmounts.distributorCollectionReceivableAmount.greaterThan(0)
+      ) &&
       !exchangeSettlement.distributorId
     ) {
       throw new Error("A distributor is required to settle verified exchange cash.");
     }
-    const settlementDebits = new Prisma.Decimal(String(totalRefund))
-      .plus(settlementAmounts.customerReceivableAmount || 0)
-      .plus(settlementAmounts.distributorCollectionReceivableAmount || 0);
-    const settlementCredits = new Prisma.Decimal(String(settlementAmounts.customerRefundPayableAmount || 0))
-      .plus(settlementAmounts.distributorRefundPayableAmount || 0);
+    const settlementDebits = addDecimals(
+      totalRefund,
+      settlementAmounts.customerReceivableAmount || "0",
+      settlementAmounts.distributorCollectionReceivableAmount || "0",
+    );
+    const settlementCredits = addDecimals(
+      settlementAmounts.customerRefundPayableAmount || "0",
+      settlementAmounts.distributorRefundPayableAmount || "0",
+    );
     if (exchangeSettlement && !settlementDebits.equals(settlementCredits)) {
       throw new Error("Exchange cancellation refund and collection adjustments do not balance.");
     }
+    const restockedInventoryCost = quantizeNprAmount(accountingDecimal(
+      String(returnOrParams.restockedInventoryCost ?? 0),
+      "Restocked inventory cost",
+    ));
+    const damagedInventoryCost = quantizeNprAmount(accountingDecimal(
+      String(returnOrParams.damagedInventoryCost ?? 0),
+      "Damaged inventory cost",
+    ));
     const lines = buildCustomerReturnAccountingLines({
       returnId,
       customerName,
@@ -3412,16 +3516,16 @@ export const postCustomerReturnAccounting = async (returnOrParams, opts = {}) =>
       isPayable,
       refundMethod,
       treasuryGlAccountId,
-      restockedInventoryCost: returnOrParams.restockedInventoryCost,
-      damagedInventoryCost: returnOrParams.damagedInventoryCost,
+      restockedInventoryCost,
+      damagedInventoryCost,
       ncmReturnPickupCodCharge: returnOrParams.ncmReturnPickupCodCharge,
       ncmPartyId,
       ...settlementAmounts,
       ...settlementParties,
       customerId: returnOrParams.userId || null,
     });
-    const hasInventoryAdjustment = Number(returnOrParams.restockedInventoryCost) > 0
-      || Number(returnOrParams.damagedInventoryCost) > 0;
+    const hasInventoryAdjustment = restockedInventoryCost.greaterThan(0)
+      || damagedInventoryCost.greaterThan(0);
     const hasExchangeSettlement = Boolean(exchangeSettlement?.exchangeRequestId);
     const hasNcmRefundVariance = refundMethod === "NCM"
       && returnOrParams.ncmReturnPickupCodCharge != null
@@ -3429,7 +3533,7 @@ export const postCustomerReturnAccounting = async (returnOrParams, opts = {}) =>
         .minus(new Prisma.Decimal(String(returnOrParams.ncmReturnPickupCodCharge)).abs())
         .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
         .isZero();
-    if (totalRefund === 0 && !hasInventoryAdjustment && !hasExchangeSettlement && !hasNcmRefundVariance) return null;
+    if (totalRefund.isZero() && !hasInventoryAdjustment && !hasExchangeSettlement && !hasNcmRefundVariance) return null;
 
     return await postJournalEntry({
       transactionDate: new Date(returnOrParams.inspectedAt || returnOrParams.completedAt || new Date()),
@@ -3441,7 +3545,7 @@ export const postCustomerReturnAccounting = async (returnOrParams, opts = {}) =>
       lines,
       client,
       afterPost: async (tx, postedEntry) => {
-        if (totalRefund > 0) {
+        if (totalRefund.greaterThan(0)) {
           await recordSalesInvoiceReturnAdjustment({
             client: tx,
             orderId: returnOrParams.orderId,
@@ -3707,7 +3811,11 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
     throw new Error("Exchange accounting requires returned and replacement item snapshots.");
   }
   const totalOf = (items) => items.reduce(
-    (total, item) => total.plus(new Prisma.Decimal(String(item.unitPrice ?? 0)).mul(Number(item.quantity || 0))),
+    (total, item) => total.plus(
+      new Prisma.Decimal(String(item.unitPrice ?? 0)).mul(
+        accountingDecimal(String(item.quantity ?? 0), "Exchange item quantity"),
+      ),
+    ),
     new Prisma.Decimal(0),
   ).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   const originalGross = totalOf(returnedItems);
@@ -3987,7 +4095,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
       throw new Error(`The original cost snapshot is missing for returned product ${item.name || item.productId}.`);
     }
     const cost = new Prisma.Decimal(String(unitCost))
-      .mul(Number(item.quantity || 0))
+      .mul(accountingDecimal(String(item.quantity ?? 0), "Exchange item quantity"))
       .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     if (cost.isNegative()) throw new Error("Exchange item cost snapshots cannot be negative.");
     if (condition === "DAMAGED") {
@@ -4033,7 +4141,7 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
       throw new Error(`The replacement catalog cost snapshot is missing for ${item.name || item.productId}.`);
     }
     const cost = new Prisma.Decimal(String(unitCost))
-      .mul(Number(item.quantity || 0))
+      .mul(accountingDecimal(String(item.quantity ?? 0), "Exchange item quantity"))
       .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     if (cost.isNegative()) throw new Error("Exchange item cost snapshots cannot be negative.");
     lines.push(
@@ -4228,8 +4336,8 @@ export const postTreasuryMovementAccounting = async ({
 }) => {
   const normalizedType = String(movementType || "").toUpperCase();
   const normalizedCategory = String(category || "").toUpperCase();
-  const value = Number(amount);
-  if (!Number.isFinite(value) || value <= 0) throw new Error("Treasury movement amount must be positive.");
+  const value = normalizeNonNegativeAccountingAmount(amount, "Treasury movement amount");
+  if (!value.isPositive()) throw new Error("Treasury movement amount must be positive.");
   if (!sourceId || !idempotencyKey || !referenceNumber) {
     throw new Error("Treasury movement posting requires a stable source, idempotency key, and payload reference.");
   }
@@ -4489,17 +4597,29 @@ export const postFixedAssetPurchaseAccounting = async (assetOrParams, opts = {})
   const asset = assetOrParams;
   const vendorName = asset.vendorName || opts.vendorName || "Asset Vendor";
   try {
-    const cost = Number(asset.purchaseCost || asset.cost || 0);
-    if (cost <= 0) return null;
+    const cost = normalizeAccountingAmountWithFallback(
+      asset.purchaseCost,
+      asset.cost,
+      "Fixed asset purchase cost",
+    );
+    if (!cost.isPositive()) return null;
 
     let assetCode = "1510";
     if (asset.category === "FURNITURE_FIXTURES") assetCode = "1520";
     else if (asset.category === "VEHICLES") assetCode = "1530";
 
-    let paidAmount = Number(asset.paidAmount || opts.paidAmount || 0);
-    let payableAmount = Number(asset.payableAmount || opts.payableAmount || 0);
+    let paidAmount = normalizeAccountingAmountWithFallback(
+      asset.paidAmount,
+      opts.paidAmount,
+      "Fixed asset paid amount",
+    );
+    let payableAmount = normalizeAccountingAmountWithFallback(
+      asset.payableAmount,
+      opts.payableAmount,
+      "Fixed asset payable amount",
+    );
 
-    if (paidAmount === 0 && payableAmount === 0) {
+    if (paidAmount.isZero() && payableAmount.isZero()) {
       if (asset.paidFromAccountId && !opts.recordAsPayable && !asset.isPayable) {
         paidAmount = cost;
       } else {
@@ -4518,7 +4638,7 @@ export const postFixedAssetPurchaseAccounting = async (assetOrParams, opts = {})
       },
     ];
 
-    if (paidAmount > 0) {
+    if (paidAmount.greaterThan(0)) {
       lines.push({
         accountCode: opts.cashAccountCode || "1120",
         debit: 0,
@@ -4528,7 +4648,7 @@ export const postFixedAssetPurchaseAccounting = async (assetOrParams, opts = {})
       });
     }
 
-    if (payableAmount > 0) {
+    if (payableAmount.greaterThan(0)) {
       lines.push({
         accountCode: "2110",
         debit: 0,
@@ -4556,15 +4676,26 @@ export const postFixedAssetPurchaseAccounting = async (assetOrParams, opts = {})
 };
 
 export const postFixedAssetDisposalAccounting = async (asset, params, options = {}) => {
-  const cost = Number(asset.purchaseCost || 0);
-  const accumulatedDepreciation = Number(asset.accumulatedDepreciation || 0);
-  const bookValue = Number(asset.currentBookValue || 0);
-  const recoveredAmount = Number(params.recoveredAmount || 0);
+  const cost = normalizeNonNegativeAccountingAmount(asset.purchaseCost ?? 0, "Fixed asset cost");
+  const accumulatedDepreciation = normalizeNonNegativeAccountingAmount(
+    asset.accumulatedDepreciation ?? 0,
+    "Accumulated depreciation",
+  );
+  const bookValue = normalizeNonNegativeAccountingAmount(
+    asset.currentBookValue ?? 0,
+    "Fixed asset book value",
+  );
+  const recoveredAmount = normalizeNonNegativeAccountingAmount(
+    params.recoveredAmount ?? 0,
+    "Fixed asset disposal proceeds",
+  );
   const categoryAccountCode = asset.category === "FURNITURE_FIXTURES"
     ? "1520"
     : asset.category === "VEHICLES" ? "1530" : "1510";
-  const balanceDifference = Number((cost - accumulatedDepreciation - bookValue).toFixed(2));
-  if (cost <= 0 || Math.abs(balanceDifference) > 0.01) {
+  const balanceDifference = quantizeNprAmount(
+    subtractDecimals(subtractDecimals(cost, accumulatedDepreciation), bookValue),
+  );
+  if (!cost.isPositive() || !balanceDifference.isZero()) {
     const error = new Error(`Asset ${asset.assetTag} gross cost, accumulated depreciation, and book value do not reconcile.`);
     error.statusCode = 409;
     error.code = "FIXED_ASSET_BOOK_RECONCILIATION_REQUIRED";
@@ -4572,7 +4703,7 @@ export const postFixedAssetDisposalAccounting = async (asset, params, options = 
   }
 
   const lines = [];
-  if (accumulatedDepreciation > 0) {
+  if (accumulatedDepreciation.greaterThan(0)) {
     lines.push({
       accountCode: "1590",
       debit: accumulatedDepreciation,
@@ -4581,7 +4712,7 @@ export const postFixedAssetDisposalAccounting = async (asset, params, options = 
       assetId: asset.id,
     });
   }
-  if (recoveredAmount > 0) {
+  if (recoveredAmount.greaterThan(0)) {
     lines.push({
       accountCode: options.cashAccountCode,
       debit: recoveredAmount,
@@ -4590,19 +4721,19 @@ export const postFixedAssetDisposalAccounting = async (asset, params, options = 
       assetId: asset.id,
     });
   }
-  if (bookValue > recoveredAmount) {
+  if (bookValue.greaterThan(recoveredAmount)) {
     lines.push({
       accountCode: "6800",
-      debit: Number((bookValue - recoveredAmount).toFixed(2)),
+      debit: quantizeNprAmount(subtractDecimals(bookValue, recoveredAmount)),
       credit: 0,
       description: `Loss on disposal of ${asset.assetName}`,
       assetId: asset.id,
     });
-  } else if (recoveredAmount > bookValue) {
+  } else if (recoveredAmount.greaterThan(bookValue)) {
     lines.push({
       accountCode: "8100",
       debit: 0,
-      credit: Number((recoveredAmount - bookValue).toFixed(2)),
+      credit: quantizeNprAmount(subtractDecimals(recoveredAmount, bookValue)),
       description: `Gain on disposal of ${asset.assetName}`,
       assetId: asset.id,
     });
@@ -4635,17 +4766,25 @@ export const postFixedAssetDisposalAccounting = async (asset, params, options = 
  */
 export const postDepreciationAccounting = async (params) => {
   try {
-    const depAmt = Number(params.totalDepreciation || 0);
-    if (depAmt <= 0) return;
+    const depAmt = normalizeNonNegativeAccountingAmount(
+      params.totalDepreciation ?? 0,
+      "Depreciation amount",
+    );
+    if (!depAmt.isPositive()) return;
 
     const periodName = params.periodName ||
       (params.date ? `${new Date(params.date).getFullYear()}-${String(new Date(params.date).getMonth() + 1).padStart(2, "0")}` : `BATCH-${Date.now()}`);
     const assetEntries = Array.isArray(params.assetEntries) ? params.assetEntries : [];
     const lines = assetEntries.length
-      ? assetEntries.flatMap((assetEntry) => [
+      ? assetEntries.flatMap((assetEntry) => {
+        const assetDepreciation = normalizeNonNegativeAccountingAmount(
+          assetEntry.depreciationAmount,
+          "Asset depreciation amount",
+        );
+        return [
         {
           accountCode: "6600",
-          debit: Number(assetEntry.depreciationAmount),
+          debit: assetDepreciation,
           credit: 0,
           description: `Financial depreciation for ${assetEntry.assetName} (${assetEntry.assetTag})`,
           assetId: assetEntry.assetId,
@@ -4653,11 +4792,12 @@ export const postDepreciationAccounting = async (params) => {
         {
           accountCode: "1590",
           debit: 0,
-          credit: Number(assetEntry.depreciationAmount),
+          credit: assetDepreciation,
           description: `Accumulated financial depreciation for ${assetEntry.assetName} (${assetEntry.assetTag})`,
           assetId: assetEntry.assetId,
         },
-      ])
+        ];
+      })
       : [
         {
           accountCode: "6600",
@@ -4698,10 +4838,14 @@ export const postDepreciationAccounting = async (params) => {
  */
 export const postLoanDisbursementAccounting = async (loanOrParams, options = {}) => {
   try {
-    const principal = Number(loanOrParams.principalAmount || loanOrParams.principal || 0);
+    const principal = normalizeAccountingAmountWithFallback(
+      loanOrParams.principalAmount,
+      loanOrParams.principal,
+      "Loan disbursement principal",
+    );
     const lenderName = loanOrParams.investorName || loanOrParams.lenderName || "Lender";
     const loanId = loanOrParams.id || loanOrParams.loanId || `LOAN-${Date.now()}`;
-    if (!Number.isFinite(principal) || principal <= 0) {
+    if (!principal.isPositive()) {
       if (options.throwOnError) throw new Error("Loan disbursement principal must be positive.");
       return null;
     }
@@ -4712,7 +4856,7 @@ export const postLoanDisbursementAccounting = async (loanOrParams, options = {})
       sourceId: loanId,
       idempotencyKey: `LOAN_DISBURSEMENT:${loanId}`,
       referenceNumber: `LOAN-${loanId.slice(-6)}`,
-      description: `Loan facility disbursement from ${lenderName} (Rs ${principal.toLocaleString()} at ${loanOrParams.interestRate || 0}% APR)`,
+      description: `Loan facility disbursement from ${lenderName} (Rs ${principal.toFixed(2)} at ${loanOrParams.interestRate || 0}% APR)`,
       lines: [
         {
           accountCode: options.cashAccountCode || "1120",
@@ -4746,20 +4890,25 @@ export const postLoanRepaymentAccounting = async (params, options = {}) => {
   try {
     // Support both: ({ liability, amount, principalPortion, interestPortion }) and ({ liabilityId, lenderName, totalAmount, principalPortion, interestPortion })
     const liability = params.liability || {};
-    const total = Number(params.amount || params.totalAmount || 0);
-    const p = Number(params.principalPortion ?? total);
-    const i = Number(params.interestPortion || 0);
+    const total = normalizeAccountingAmountWithFallback(
+      params.amount,
+      params.totalAmount,
+      "Loan repayment total",
+    );
+    const p = normalizeNonNegativeAccountingAmount(
+      params.principalPortion ?? total,
+      "Loan repayment principal",
+    );
+    const i = normalizeNonNegativeAccountingAmount(
+      params.interestPortion ?? 0,
+      "Loan repayment interest",
+    );
     const lenderName = liability.investorName || params.lenderName || "Lender";
     const liabilityId = liability.id || params.liabilityId || `REPAY-${Date.now()}`;
 
-    const totalAmount = new Prisma.Decimal(String(total));
-    const principalAmount = new Prisma.Decimal(String(p));
-    const interestAmount = new Prisma.Decimal(String(i));
     if (
-      !totalAmount.isFinite() || totalAmount.lessThanOrEqualTo(0) ||
-      !principalAmount.isFinite() || principalAmount.isNegative() ||
-      !interestAmount.isFinite() || interestAmount.isNegative() ||
-      !principalAmount.plus(interestAmount).equals(totalAmount)
+      !total.isPositive() ||
+      !p.plus(i).equals(total)
     ) {
       if (options.throwOnError) throw new Error("Loan repayment principal and interest must be non-negative and equal the total payment.");
       return null;
@@ -4821,12 +4970,16 @@ export const postShareIssuanceAccounting = async (params, options = {}) => {
     // Support: ({ investorPartner, valuationRecord, invAmt, depositAccountId }) and ({ investorName, investmentAmount, roundName })
     const investorName = params.investorName ||
       (params.investorPartner ? params.investorPartner.partnerName : "Investor");
-    const amount = Number(params.invAmt || params.investmentAmount || 0);
+    const amount = normalizeAccountingAmountWithFallback(
+      params.invAmt,
+      params.investmentAmount,
+      "Share issuance amount",
+    );
     const roundName = params.roundName ||
       (params.valuationRecord ? params.valuationRecord.id : "EQUITY-ROUND");
     const sourceId = (params.valuationRecord ? params.valuationRecord.id : null) ||
       params.sourceId || `EQ-${Date.now()}`;
-    if (amount <= 0) return;
+    if (!amount.isPositive()) return;
 
     const result = await postJournalEntry({
       transactionDate: params.transactionDate || new Date(),
@@ -4834,7 +4987,7 @@ export const postShareIssuanceAccounting = async (params, options = {}) => {
       sourceId,
       idempotencyKey: params.idempotencyKey || `CAPITAL_INJECTION:${sourceId}`,
       referenceNumber: params.referenceNumber || roundName || "EQUITY-ROUND",
-      description: `Primary Share Issuance: ${investorName} invested Rs ${amount.toLocaleString()}`,
+      description: `Primary Share Issuance: ${investorName} invested Rs ${amount.toFixed(2)}`,
       lines: [
         {
           accountCode: params.cashAccountCode || "1120",
@@ -4866,8 +5019,12 @@ export const postShareIssuanceAccounting = async (params, options = {}) => {
  */
 export const postShareBuybackAccounting = async (params, options = {}) => {
   try {
-    const total = Number(params.totalTransactionValue || params.totalAmount || 0);
-    if (total <= 0) return;
+    const total = normalizeAccountingAmountWithFallback(
+      params.totalTransactionValue,
+      params.totalAmount,
+      "Share buyback amount",
+    );
+    if (!total.isPositive()) return;
     const sellerName = params.seller ? params.seller.partnerName : (params.sellerName || "Shareholder");
     const sourceId = params.sourceId || `BUYBACK-${params.seller ? params.seller.id : Date.now()}`;
 
@@ -4919,8 +5076,8 @@ export const postProfitDistributionAccounting = async ({
   client = prisma,
 }) => {
   try {
-    const distAmount = Number(amount || 0);
-    if (distAmount <= 0) return null;
+    const distAmount = normalizeNonNegativeAccountingAmount(amount ?? 0, "Profit distribution amount");
+    if (!distAmount.isPositive()) return null;
 
     const lines = [
       {

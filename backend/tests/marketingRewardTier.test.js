@@ -136,6 +136,7 @@ test("claimed Own Store rewards expose their product tier to checkout", async ()
         card: {
           id: "card-1",
           cardCode: "OWN-1",
+          isPublic: true,
           campaign: {
             id: "campaign-1",
             name: "Own Store",

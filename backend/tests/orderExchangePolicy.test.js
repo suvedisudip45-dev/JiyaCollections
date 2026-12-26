@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { isBeforeNcmHandoff } from "../services/orderCancellationService.js";
 import { calculateCustomerReturnRefundPolicy, createCustomerReturnRequest, decideCustomerReturnRequest, nextCustomerReturnNcmState, resolveCustomerReturnNcmState, returnItemsFromOrder } from "../services/customerReturnWorkflowService.js";
-import { applyExchangeNcmStatus, buildExchangeNcmReturnComment, calculateExchangeCancellationSettlement, createAdminExchangeRequest, decideCustomerExchangeRequest, dispatchExchangeOriginalItemToCustomer, isExchangeReturnReceiptConfirmed, listAdminExchangeRequests, mapExchangeNcmStatus, normalizeNcmExchangeCodAmount, reconcileCustomerExchange, recordExchangeReplacementRecovery, registerNcmExchangeWaybills, requestHashFor, resolveCustomerExchangeException, snapshotReplacementItems, snapshotRequestedItems, submitApprovedExchange, submitDistributorApprovedExchange, toAdminExchangeRequestDto } from "../services/orderExchangeService.js";
+import { applyExchangeNcmStatus, buildExchangeConversionReturnItems, buildExchangeNcmReturnComment, calculateExchangeCancellationSettlement, createAdminExchangeRequest, decideCustomerExchangeRequest, dispatchExchangeOriginalItemToCustomer, isExchangeReturnReceiptConfirmed, listAdminExchangeRequests, mapExchangeNcmStatus, normalizeNcmExchangeCodAmount, reconcileCustomerExchange, recordExchangeReplacementRecovery, registerNcmExchangeWaybills, requestHashFor, resolveCustomerExchangeException, snapshotReplacementItems, snapshotRequestedItems, submitApprovedExchange, submitDistributorApprovedExchange, toAdminExchangeRequestDto } from "../services/orderExchangeService.js";
 import { assertCustomerReturnExchangeWindowOpen, snapshotReturnExchangeWindow } from "../services/productReturnExchangeWindow.js";
 import {
   getOriginalDeliveryDistributorId,
@@ -519,6 +519,33 @@ test("Admin retry request notifies the distributor without creating NCM orders",
   assert.equal(result.ncmSubmission, "AWAITING_DISTRIBUTOR_SUBMISSION");
   assert.equal(events[0].eventType, "ADMIN_EXCHANGE_RETRY_REQUESTED");
   assert.equal(events[0].metadata.ncmRetryRequested, true);
+});
+
+test("exchange conversion allocates exact cents across inspected quantities", () => {
+  const returnItems = buildExchangeConversionReturnItems({
+    items: [{
+      productId: "product-1",
+      size: "M",
+      color: "Black",
+      quantity: 3,
+      unitPrice: "0.10",
+    }],
+    inspectedItems: [
+      { productId: "product-1", size: "M", color: "Black", quantity: 1, condition: "GOOD" },
+      { productId: "product-1", size: "M", color: "Black", quantity: 2, condition: "DAMAGED" },
+    ],
+    deliveryRoute: "DISTRIBUTOR",
+    inspectionResult: "RESTOCKABLE",
+  });
+
+  assert.deepEqual(returnItems.map(({ quantity, condition, refundAmount }) => ({
+    quantity,
+    condition,
+    refundAmount,
+  })), [
+    { quantity: 1, condition: "RESTOCKABLE", refundAmount: 0.1 },
+    { quantity: 2, condition: "DAMAGED", refundAmount: 0.2 },
+  ]);
 });
 
 test("Admin replacement recovery requires the exact approved SKU quantities", async (t) => {
