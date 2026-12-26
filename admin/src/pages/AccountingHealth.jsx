@@ -90,6 +90,7 @@ const AccountingHealth = ({ token }) => {
   const [selectedBackfillOrderIds, setSelectedBackfillOrderIds] = useState([]);
   const [backfillReason, setBackfillReason] = useState("");
   const [submittingBackfill, setSubmittingBackfill] = useState(false);
+  const [backfillingCustomerReturnId, setBackfillingCustomerReturnId] = useState("");
   const { can } = usePermissions();
 
   const fetchHealthData = useCallback(async () => {
@@ -237,6 +238,29 @@ const AccountingHealth = ({ token }) => {
       toast.error(error.response?.data?.message || "Could not submit the delivery accounting recovery request.");
     } finally {
       setSubmittingBackfill(false);
+    }
+  };
+
+  const backfillCustomerReturnJournal = async (row) => {
+    if (!can("accounting:journal_create")) return;
+    const refundAmount = Number(row.payablePaid || 0).toLocaleString();
+    if (!window.confirm(
+      `Post the missing sales-return journal for return ${row.sourceId} using its accepted inspection and approved refund data (Rs ${refundAmount})? This will not change the refund payment or cash flow.`,
+    )) return;
+
+    setBackfillingCustomerReturnId(row.sourceId);
+    try {
+      const response = await axios.post(
+        `${backendUrl}/api/accounting/customer-return-refunds/${encodeURIComponent(row.sourceId)}/backfill-accounting`,
+        {},
+        { headers: { token } },
+      );
+      toast.success(response.data.message || "The customer return journal was backfilled.");
+      await fetchHealthData();
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Could not backfill the customer return journal.");
+    } finally {
+      setBackfillingCustomerReturnId("");
     }
   };
 
@@ -1347,6 +1371,7 @@ const AccountingHealth = ({ token }) => {
                 <th className="px-5 py-3 text-right font-semibold">Outstanding</th>
                 <th className="px-5 py-3 text-right font-semibold">Paid</th>
                 <th className="px-5 py-3 text-right font-semibold">Status</th>
+                <th className="px-5 py-3 text-right font-semibold">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -1363,10 +1388,27 @@ const AccountingHealth = ({ token }) => {
                       {row.status}
                     </span>
                   </td>
+                  <td className="px-5 py-3 text-right">
+                    {can("accounting:journal_create") &&
+                    row.referenceType === "CUSTOMER_REFUND" &&
+                    Number(row.payablePaid || 0) > 0 &&
+                    Number(row.journalPayable || 0) === 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => backfillCustomerReturnJournal(row)}
+                        disabled={Boolean(backfillingCustomerReturnId)}
+                        className="rounded-lg bg-amber-100 px-3 py-1.5 font-semibold text-amber-900 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {backfillingCustomerReturnId === row.sourceId ? "Posting..." : "Backfill journal"}
+                      </button>
+                    ) : (
+                      <span className="text-slate-400">-</span>
+                    )}
+                  </td>
                 </tr>
               ))}
               {customerRefundPayableRows.length === 0 && (
-                <tr><td colSpan={7} className="px-5 py-8 text-center text-slate-400">No platform-funded customer return or exchange downgrade refund AP sources found.</td></tr>
+                <tr><td colSpan={8} className="px-5 py-8 text-center text-slate-400">No platform-funded customer return or exchange downgrade refund AP sources found.</td></tr>
               )}
             </tbody>
           </table>

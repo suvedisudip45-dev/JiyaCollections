@@ -44,7 +44,13 @@ The following are proposed implementation invariants, not newly approved fee or 
 8. Use existing accounting Decimal utilities for monetary operations and exact quantity types for units. Do not convert a Decimal amount to JavaScript `Number` to compare, allocate, cap, sort or serialize.
 9. Preserve posted journals. Corrections must be linked compensating events and must restore inventory/subledger/cash only if the corresponding original effect occurred.
 
-For already-paid Admin customer returns with no posted `SALES_RETURN` journal, run `npm run accounting:reconcile-settled-customer-returns` from `backend/` to review a dry-run. Apply only after reviewing the candidate list with `npm run accounting:reconcile-settled-customer-returns -- --apply --confirm-customer-return-refund-backfill`; use `--return-id=<id>` to restrict the repair. The backfill uses the accepted inspection date and approved refund/tax data. It does not infer inventory cost reversals; reconcile those separately when the original cost evidence is available.
+Sales-return accounting now quantizes refund, VAT, and inventory-cost inputs at the NPR
+posting boundary and rejects negative or malformed amounts. A mixed inspected return
+posts both restockable and damaged inventory costs in the same source transaction;
+one-paisa reconciliation variance is treated as a review finding rather than a
+rounding tolerance.
+
+For an already-paid Admin customer return with no posted `SALES_RETURN` journal, use the **Backfill journal** action on its source row in Admin Accounting Health, where available to an Admin with `accounting:journal_create`. The repair verifies the paid refund payable, accepted inspection, Admin funding, and absence of an existing posted return journal; it records an audit event and does not change the refund payment or cash flow. The standalone `npm run accounting:reconcile-settled-customer-returns` command remains available from `backend/` for a dry run or confirmed apply, but some shared hosts may lack enough process/thread capacity to start a separate Prisma engine. The backfill uses the accepted inspection date and approved refund/tax data. It does not infer inventory cost reversals; reconcile those separately when original cost evidence is available.
 
 ## 4. Exchange lifecycle
 

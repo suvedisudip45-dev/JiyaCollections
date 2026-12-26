@@ -27,6 +27,7 @@ import {
   getAccountingActionApprovals,
   reviewAccountingActionApprovalController,
   requestNcmDeliveryAccountingBackfill,
+  backfillSettledCustomerReturnJournal,
   getOpenPartyObligationsController,
   requestPartyObligationAdjustmentController,
 } from "../controllers/accountingController.js";
@@ -38,7 +39,7 @@ const requireAccountingAdminRole = (req, res, next) => {
     return res.status(403).json({
       success: false,
       code: "ADMIN_ROLE_REQUIRED",
-      message: "Only administrators can manage manufacturer and distributor obligations.",
+      message: "Only administrators can manage this accounting operation.",
     });
   }
   return next();
@@ -71,6 +72,13 @@ accountingRouter.post(
   requestPartyObligationAdjustmentController,
 );
 accountingRouter.post("/delivery-accounting/backfill-approval", authenticate, authorize("accounting:journal_create"), requestNcmDeliveryAccountingBackfill);
+accountingRouter.post(
+  "/customer-return-refunds/:returnId/backfill-accounting",
+  authenticate,
+  authorize("accounting:journal_create"),
+  requireAccountingAdminRole,
+  backfillSettledCustomerReturnJournal,
+);
 
 // Reports Derived Directly from General Ledger
 accountingRouter.get("/general-ledger", authenticate, authorize("accounting:ledger_read"), getGeneralLedgerReport);

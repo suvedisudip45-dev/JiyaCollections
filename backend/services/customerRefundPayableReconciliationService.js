@@ -1,3 +1,10 @@
+import {
+  accountingDecimal,
+  addDecimals,
+  quantizeNprAmount,
+  subtractDecimals,
+} from "./accountingDecimal.js";
+
 const REFUND_PAYABLE_SOURCES = {
   CUSTOMER_REFUND: {
     journalSourceType: "SALES_RETURN",
@@ -10,8 +17,8 @@ const REFUND_PAYABLE_SOURCES = {
     label: "Customer exchange downgrade refund",
   },
 };
-
-const rounded = (amount) => Number(Number(amount || 0).toFixed(2));
+const zero = () => accountingDecimal("0");
+const rounded = (amount) => quantizeNprAmount(amount).toNumber();
 
 export const buildCustomerRefundPayableReconciliation = ({
   journalLines = [],
@@ -24,10 +31,10 @@ export const buildCustomerRefundPayableReconciliation = ({
       rowsBySource.set(key, {
         referenceType,
         sourceId: referenceId,
-        journalPayable: 0,
-        payableOriginal: 0,
-        payableOutstanding: 0,
-        payablePaid: 0,
+        journalPayable: zero(),
+        payableOriginal: zero(),
+        payableOutstanding: zero(),
+        payablePaid: zero(),
         journalLineCount: 0,
         payableCount: 0,
       });
@@ -45,10 +52,13 @@ export const buildCustomerRefundPayableReconciliation = ({
           ? String(sourceId).slice("EXCHANGE-".length)
           : null;
       if (!referenceId) continue;
-      const netPayable = Number(line.credit || 0) - Number(line.debit || 0);
-      if (netPayable === 0) continue;
+      const netPayable = subtractDecimals(
+        accountingDecimal(String(line.credit ?? 0), "Refund payable journal credit"),
+        accountingDecimal(String(line.debit ?? 0), "Refund payable journal debit"),
+      );
+      if (netPayable.isZero()) continue;
       const row = getRow(referenceType, referenceId);
-      row.journalPayable += netPayable;
+      row.journalPayable = addDecimals(row.journalPayable, netPayable);
       row.journalLineCount += 1;
     }
   }
@@ -56,30 +66,41 @@ export const buildCustomerRefundPayableReconciliation = ({
   for (const payable of payables) {
     if (!REFUND_PAYABLE_SOURCES[payable.referenceType] || !payable.referenceId) continue;
     const row = getRow(payable.referenceType, payable.referenceId);
-    row.payableOriginal += Number(payable.totalAmount || 0);
-    row.payableOutstanding += Number(payable.remainingBalance || 0);
-    row.payablePaid += Number(payable.paidAmount || 0);
+    row.payableOriginal = addDecimals(
+      row.payableOriginal,
+      accountingDecimal(String(payable.totalAmount ?? 0), "Refund payable original amount"),
+    );
+    row.payableOutstanding = addDecimals(
+      row.payableOutstanding,
+      accountingDecimal(String(payable.remainingBalance ?? 0), "Refund payable outstanding amount"),
+    );
+    row.payablePaid = addDecimals(
+      row.payablePaid,
+      accountingDecimal(String(payable.paidAmount ?? 0), "Refund payable paid amount"),
+    );
     row.payableCount += 1;
   }
 
   const rows = [...rowsBySource.values()]
     .map((row) => {
       const source = REFUND_PAYABLE_SOURCES[row.referenceType];
-      const journalPayable = rounded(row.journalPayable);
-      const payableOriginal = rounded(row.payableOriginal);
-      const variance = rounded(payableOriginal - journalPayable);
+      const journalPayable = quantizeNprAmount(row.journalPayable);
+      const payableOriginal = quantizeNprAmount(row.payableOriginal);
+      const variance = quantizeNprAmount(
+        subtractDecimals(payableOriginal, journalPayable),
+      );
       return {
         ...row,
         label: source.label,
         journalSourceType: source.journalSourceType,
         journalSourceId: source.journalSourceId(row.sourceId),
-        journalPayable,
-        payableOriginal,
+        journalPayable: rounded(journalPayable),
+        payableOriginal: rounded(payableOriginal),
         payableOutstanding: rounded(row.payableOutstanding),
         payablePaid: rounded(row.payablePaid),
-        variance,
-        isReconciled: row.payableCount === 1 && Math.abs(variance) <= 0.05,
-        status: row.payableCount === 1 && Math.abs(variance) <= 0.05 ? "MATCH" : "REVIEW",
+        variance: rounded(variance),
+        isReconciled: row.payableCount === 1 && variance.isZero(),
+        status: row.payableCount === 1 && variance.isZero() ? "MATCH" : "REVIEW",
       };
     })
     .sort((left, right) =>
@@ -87,19 +108,39 @@ export const buildCustomerRefundPayableReconciliation = ({
       left.sourceId.localeCompare(right.sourceId)
     );
 
-  const journalPayable = rounded(rows.reduce((sum, row) => sum + row.journalPayable, 0));
-  const payableOriginal = rounded(rows.reduce((sum, row) => sum + row.payableOriginal, 0));
-  const variance = rounded(payableOriginal - journalPayable);
+  const journalPayable = quantizeNprAmount(
+    rows.reduce(
+      (sum, row) => addDecimals(sum, accountingDecimal(String(row.journalPayable))),
+      zero(),
+    ),
+  );
+  const payableOriginal = quantizeNprAmount(
+    rows.reduce(
+      (sum, row) => addDecimals(sum, accountingDecimal(String(row.payableOriginal))),
+      zero(),
+    ),
+  );
+  const variance = quantizeNprAmount(subtractDecimals(payableOriginal, journalPayable));
   const unmatchedCount = rows.filter((row) => !row.isReconciled).length;
   const sourceCount = rows.length;
 
   return {
     coverageStatus: "SOURCE_SCOPED",
-    journalPayable,
-    payableOriginal,
-    payableOutstanding: rounded(rows.reduce((sum, row) => sum + row.payableOutstanding, 0)),
-    payablePaid: rounded(rows.reduce((sum, row) => sum + row.payablePaid, 0)),
-    variance,
+    journalPayable: rounded(journalPayable),
+    payableOriginal: rounded(payableOriginal),
+    payableOutstanding: rounded(
+      rows.reduce(
+        (sum, row) => addDecimals(sum, accountingDecimal(String(row.payableOutstanding))),
+        zero(),
+      ),
+    ),
+    payablePaid: rounded(
+      rows.reduce(
+        (sum, row) => addDecimals(sum, accountingDecimal(String(row.payablePaid))),
+        zero(),
+      ),
+    ),
+    variance: rounded(variance),
     sourceCount,
     unmatchedCount,
     isReconciled: sourceCount > 0 && unmatchedCount === 0,

@@ -108,3 +108,22 @@ test("negative lost-location quantities are surfaced as invalid balances", () =>
   assert.equal(result.invalidBalanceCount, 1);
   assert.equal(result.isReconciled, false);
 });
+
+test("inventory valuation rejects even a one-paisa control variance", () => {
+  const result = buildInventoryValuationReconciliation({
+    locations,
+    accounts: [{ ...accounts[0], currentBalance: "400.01" }],
+    balances: [
+      { locationId: "factory", inventorySkuId: "sku", quantityOnHand: 2 },
+    ],
+    layerBalances: [
+      { locationId: "factory", inventorySkuId: "sku", quantity: 2, unitCogs: "200.00" },
+    ],
+  });
+
+  assert.equal(result.subledgerTotal, 400);
+  assert.equal(result.glBalance, 400.01);
+  assert.equal(result.variance, 0.01);
+  assert.equal(result.isReconciled, false);
+  assert.equal(result.status, "REVIEW");
+});

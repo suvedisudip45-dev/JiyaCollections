@@ -2300,8 +2300,8 @@ export const inspectCustomerReturn = async ({ returnId, adminId, actorContext, r
       const refundAccounting = await postAdminCustomerRefundAccounting({
         client: tx,
         returnRecord: updated,
-        restockedInventoryCost: inspection === "RESTOCKABLE" ? restockedInventoryCost : 0,
-        damagedInventoryCost: inspection === "DAMAGED" ? damagedInventoryCost : 0,
+        restockedInventoryCost,
+        damagedInventoryCost,
       });
       accountingJournalEntry = refundAccounting.journalEntry;
       if (accountingJournalEntry) {

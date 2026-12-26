@@ -277,15 +277,44 @@ test("customer return only reverses inventory and COGS for a positive costed res
     ...baseReturn,
     restockedInventoryCost: 25,
   });
-  assert.deepEqual(costedLines.slice(-2).map(({ accountCode, debit, credit }) => ({ accountCode, debit, credit })), [
-    { accountCode: "1140", debit: 25, credit: 0 },
-    { accountCode: "5100", debit: 0, credit: 25 },
+  assert.deepEqual(costedLines.slice(-2).map(({ accountCode, debit, credit }) => ({
+    accountCode,
+    debit: debit.toString(),
+    credit: credit.toString(),
+  })), [
+    { accountCode: "1140", debit: "25", credit: "0" },
+    { accountCode: "5100", debit: "0", credit: "25" },
   ]);
 
-  for (const restockedInventoryCost of [undefined, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
-    const lines = buildCustomerReturnAccountingLines({ ...baseReturn, restockedInventoryCost });
-    assert.equal(lines.some(({ accountCode }) => ["1140", "5100"].includes(accountCode)), false);
+  const lines = buildCustomerReturnAccountingLines({ ...baseReturn, restockedInventoryCost: undefined });
+  assert.equal(lines.some(({ accountCode }) => ["1140", "5100"].includes(accountCode)), false);
+  for (const restockedInventoryCost of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(
+      () => buildCustomerReturnAccountingLines({ ...baseReturn, restockedInventoryCost }),
+      (error) => error.code === "INVALID_DECIMAL_INPUT" || /cannot be negative/.test(error.message),
+    );
   }
+});
+
+test("customer return accounting preserves exact decimal amounts and mixed inventory outcomes", () => {
+  const lines = buildCustomerReturnAccountingLines({
+    ...baseReturn,
+    totalRefund: "0.10",
+    vat: "0.01",
+    restockedInventoryCost: "0.02",
+    damagedInventoryCost: "0.03",
+  });
+
+  assert.deepEqual(lines.slice(-4).map(({ accountCode, debit, credit }) => ({
+    accountCode,
+    debit: debit.toString(),
+    credit: credit.toString(),
+  })), [
+    { accountCode: "1140", debit: "0.02", credit: "0" },
+    { accountCode: "5100", debit: "0", credit: "0.02" },
+    { accountCode: "5500", debit: "0.03", credit: "0" },
+    { accountCode: "5100", debit: "0", credit: "0.03" },
+  ]);
 });
 
 test("zero-refund return still records a costed inventory adjustment", () => {
@@ -296,9 +325,13 @@ test("zero-refund return still records a costed inventory adjustment", () => {
     restockedInventoryCost: 25,
   });
 
-  assert.deepEqual(lines.slice(-2).map(({ accountCode, debit, credit }) => ({ accountCode, debit, credit })), [
-    { accountCode: "1140", debit: 25, credit: 0 },
-    { accountCode: "5100", debit: 0, credit: 25 },
+  assert.deepEqual(lines.slice(-2).map(({ accountCode, debit, credit }) => ({
+    accountCode,
+    debit: debit.toString(),
+    credit: credit.toString(),
+  })), [
+    { accountCode: "1140", debit: "25", credit: "0" },
+    { accountCode: "5100", debit: "0", credit: "25" },
   ]);
 });
 

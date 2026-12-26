@@ -109,3 +109,19 @@ test("duplicate customer-refund payable references remain a review finding", () 
   assert.equal(result.unmatchedCount, 1);
   assert.equal(result.sources[0].status, "REVIEW");
 });
+
+test("customer refund reconciliation rejects even a one-paisa variance", () => {
+  const result = buildCustomerRefundPayableReconciliation({
+    journalLines: [
+      { debit: "0", credit: "100.00", journalEntry: { sourceType: "SALES_RETURN", sourceId: "return-1" } },
+    ],
+    payables: [
+      { referenceType: "CUSTOMER_REFUND", referenceId: "return-1", totalAmount: "100.01" },
+    ],
+  });
+
+  assert.equal(result.isReconciled, false);
+  assert.equal(result.variance, 0.01);
+  assert.equal(result.sources[0].isReconciled, false);
+  assert.equal(result.sources[0].status, "REVIEW");
+});
