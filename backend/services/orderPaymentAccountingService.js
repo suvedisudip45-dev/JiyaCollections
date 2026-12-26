@@ -84,6 +84,7 @@ export const recordDeliveredOrderCashReceipt = async (
     }
     const outstanding = await getOrderOutstandingAmount(tx, order, {
       includeVerifiedCustomerCollections: true,
+      verifiedCustomerCollections: collectedAmount,
     });
     if (outstanding.greaterThan(0)) {
       throw accountingFailure(

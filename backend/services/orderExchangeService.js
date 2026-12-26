@@ -320,6 +320,87 @@ const normalized = (value) => String(value || "").trim().toLowerCase();
 const itemKey = (item) => [item.productId, normalized(item.size), normalized(item.color)].join("|");
 const fail = (message, code, status = 400) => Object.assign(new Error(message), { code, status });
 
+export const buildExchangeConversionReturnItems = ({
+  items,
+  inspectedItems = [],
+  deliveryRoute,
+  inspectionResult,
+}) => {
+  const inspectionRowsByItem = new Map();
+  for (const item of parseArray(inspectedItems)) {
+    const key = itemKey(item);
+    const rows = inspectionRowsByItem.get(key) || [];
+    rows.push(item);
+    inspectionRowsByItem.set(key, rows);
+  }
+
+  return parseArray(items).flatMap((item) => {
+    const inspectedRows = inspectionRowsByItem.get(itemKey(item));
+    const expectedQuantity = new Prisma.Decimal(String(item.quantity || 0));
+    if (
+      !expectedQuantity.isFinite() ||
+      !expectedQuantity.isInteger() ||
+      !expectedQuantity.greaterThan(0)
+    ) {
+      throw fail("The original exchange item quantity is invalid.", "EXCHANGE_CONVERSION_ITEM_VALUE_INVALID", 409);
+    }
+    const inspectedQuantity = (inspectedRows || []).reduce(
+      (total, row) => total.plus(new Prisma.Decimal(String(row.quantity || 0))),
+      new Prisma.Decimal(0),
+    );
+    if (
+      deliveryRoute === "DISTRIBUTOR" &&
+      (!inspectedRows || !inspectedQuantity.equals(expectedQuantity))
+    ) {
+      throw fail("Distributor inspection quantities do not reconcile to the original exchange items.", "EXCHANGE_CONVERSION_INSPECTION_MISMATCH", 409);
+    }
+    const conditions = inspectedRows?.length
+      ? inspectedRows.map((row) => ({
+          quantity: new Prisma.Decimal(String(row.quantity || 0)),
+          condition: String(row.condition || "").toUpperCase() === "GOOD"
+            ? "RESTOCKABLE"
+            : String(row.condition || "").toUpperCase(),
+        }))
+      : [{
+          quantity: expectedQuantity,
+          condition: String(inspectionResult).toUpperCase() === "RESTOCKABLE"
+            ? "RESTOCKABLE"
+            : "DAMAGED",
+        }];
+    const itemNetAmount = item.returnableNetAmount === undefined
+      ? new Prisma.Decimal(String(item.unitPrice ?? item.purchasedUnitPrice ?? 0))
+        .mul(expectedQuantity)
+      : new Prisma.Decimal(String(item.returnableNetAmount));
+    if (!itemNetAmount.isFinite() || itemNetAmount.isNegative()) {
+      throw fail("The original exchange net line value is invalid.", "EXCHANGE_CONVERSION_ITEM_VALUE_INVALID", 409);
+    }
+    let claimedQuantity = new Prisma.Decimal(0);
+    return conditions.map((condition) => {
+      if (
+        !condition.quantity.isFinite() ||
+        !condition.quantity.isInteger() ||
+        !condition.quantity.greaterThan(0)
+      ) {
+        throw fail("The inspected exchange item quantity is invalid.", "EXCHANGE_CONVERSION_INSPECTION_MISMATCH", 409);
+      }
+      const refundValue = allocateLineValueForQuantity({
+        lineTotal: itemNetAmount.toFixed(2),
+        lineQuantity: expectedQuantity.toFixed(0),
+        offsetQuantity: claimedQuantity.toFixed(0),
+        quantity: condition.quantity.toFixed(0),
+      });
+      claimedQuantity = claimedQuantity.plus(condition.quantity);
+      return {
+        ...item,
+        quantity: condition.quantity.toNumber(),
+        returnableNetAmount: refundValue.toFixed(2),
+        refundAmount: refundValue.toNumber(),
+        condition: condition.condition,
+      };
+    });
+  });
+};
+
 export const normalizeNcmExchangeCodAmount = (value, maximumAmount) => {
   let amount;
   try {
@@ -3689,51 +3770,11 @@ export const resolveCustomerExchangeException = async ({
       orderBy: { occurredAt: "desc" },
       select: { metadata: true },
     });
-    const inspectionRowsByItem = new Map();
-    for (const item of distributorInspection?.metadata?.inspectedItems || []) {
-      const key = itemKey(item);
-      const rows = inspectionRowsByItem.get(key) || [];
-      rows.push(item);
-      inspectionRowsByItem.set(key, rows);
-    }
-    const returnItems = items.flatMap((item) => {
-      const inspectedRows = inspectionRowsByItem.get(itemKey(item));
-      const expectedQuantity = Number(item.quantity || 0);
-      if (current.deliveryRoute === "DISTRIBUTOR" && (
-        !inspectedRows ||
-        inspectedRows.reduce((total, row) => total + Number(row.quantity || 0), 0) !== expectedQuantity
-      )) {
-        throw fail("Distributor inspection quantities do not reconcile to the original exchange items.", "EXCHANGE_CONVERSION_INSPECTION_MISMATCH", 409);
-      }
-      const conditions = inspectedRows?.length
-        ? inspectedRows.map((row) => ({
-            quantity: Number(row.quantity),
-            condition: String(row.condition || "").toUpperCase() === "GOOD" ? "RESTOCKABLE" : String(row.condition || "").toUpperCase(),
-          }))
-        : [{
-            quantity: expectedQuantity,
-            condition: String(current.inspectionResult).toUpperCase() === "RESTOCKABLE" ? "RESTOCKABLE" : "DAMAGED",
-          }];
-      const itemNetAmount = item.returnableNetAmount === undefined
-        ? new Prisma.Decimal(String(item.unitPrice ?? item.purchasedUnitPrice ?? 0)).mul(expectedQuantity)
-        : new Prisma.Decimal(String(item.returnableNetAmount));
-      let claimedQuantity = 0;
-      return conditions.map((condition) => {
-        const refundValue = allocateLineValueForQuantity({
-          lineTotal: itemNetAmount.toFixed(2),
-          lineQuantity: expectedQuantity,
-          offsetQuantity: claimedQuantity,
-          quantity: condition.quantity,
-        });
-        claimedQuantity += condition.quantity;
-        return {
-          ...item,
-          quantity: condition.quantity,
-          returnableNetAmount: refundValue.toString(),
-          refundAmount: Number(refundValue.toString()),
-          condition: condition.condition,
-        };
-      });
+    const returnItems = buildExchangeConversionReturnItems({
+      items,
+      inspectedItems: distributorInspection?.metadata?.inspectedItems,
+      deliveryRoute: current.deliveryRoute,
+      inspectionResult: current.inspectionResult,
     });
     if (current.returnItemHoldAt) {
       const inspectedCustodyItems = distributorInspection?.metadata?.inspectedItems || items.map((item) => ({
@@ -3760,7 +3801,7 @@ export const resolveCustomerExchangeException = async ({
       if (!unitCost.isFinite() || unitCost.isNegative()) {
         throw fail("A verified original item cost is required for return accounting.", "EXCHANGE_CONVERSION_COST_MISSING", 409);
       }
-      const itemCost = unitCost.mul(Number(item.quantity || 0));
+      const itemCost = unitCost.mul(new Prisma.Decimal(String(item.quantity || 0)));
       if (item.condition === "DAMAGED") damagedInventoryCost = damagedInventoryCost.plus(itemCost);
       else restockedInventoryCost = restockedInventoryCost.plus(itemCost);
     }

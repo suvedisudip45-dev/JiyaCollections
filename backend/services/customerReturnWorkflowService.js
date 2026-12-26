@@ -2047,8 +2047,8 @@ export const inspectCustomerReturn = async ({ returnId, adminId, actorContext, r
     throw fail("Choose a valid return inspection result.", "INVALID_RETURN_INSPECTION");
   }
 
-  let restockedInventoryCost = 0;
-  let damagedInventoryCost = 0;
+  let restockedInventoryCost = new Prisma.Decimal(0);
+  let damagedInventoryCost = new Prisma.Decimal(0);
   const record = await prisma.$transaction(async (tx) => {
     const current = await tx.customerReturn.findUnique({ where: { id: returnId } });
     if (!current) throw fail("Return request not found.", "RETURN_NOT_FOUND", 404);
@@ -2092,26 +2092,39 @@ export const inspectCustomerReturn = async ({ returnId, adminId, actorContext, r
       }
       if (distributorInspectionRecorded) {
         for (const item of items) {
-          const itemCost = Number(item.unitCostPrice || 0) * Number(item.quantity || 0);
-          if (String(item.condition).toUpperCase() === "DAMAGED") damagedInventoryCost += itemCost;
-          else restockedInventoryCost += itemCost;
+          const itemCost = new Prisma.Decimal(String(item.unitCostPrice || 0))
+            .mul(new Prisma.Decimal(String(item.quantity || 0)));
+          if (String(item.condition).toUpperCase() === "DAMAGED") {
+            damagedInventoryCost = damagedInventoryCost.plus(itemCost);
+          } else {
+            restockedInventoryCost = restockedInventoryCost.plus(itemCost);
+          }
         }
       } else if (inspection === "RESTOCKABLE") {
         restockedInventoryCost = items.reduce(
-          (total, item) => total + Number(item.unitCostPrice || 0) * Number(item.quantity || 0),
-          0,
+          (total, item) => total.plus(
+            new Prisma.Decimal(String(item.unitCostPrice || 0))
+              .mul(new Prisma.Decimal(String(item.quantity || 0))),
+          ),
+          new Prisma.Decimal(0),
         );
       } else if (inspection === "DAMAGED") {
         damagedInventoryCost = items.reduce(
-          (total, item) => total + Number(item.unitCostPrice || 0) * Number(item.quantity || 0),
-          0,
+          (total, item) => total.plus(
+            new Prisma.Decimal(String(item.unitCostPrice || 0))
+              .mul(new Prisma.Decimal(String(item.quantity || 0))),
+          ),
+          new Prisma.Decimal(0),
         );
       }
     } else {
       if (inspection === "DAMAGED") {
         damagedInventoryCost = items.reduce(
-          (total, item) => total + Number(item.unitCostPrice || 0) * Number(item.quantity || 0),
-          0,
+          (total, item) => total.plus(
+            new Prisma.Decimal(String(item.unitCostPrice || 0))
+              .mul(new Prisma.Decimal(String(item.quantity || 0))),
+          ),
+          new Prisma.Decimal(0),
         );
       }
       if (inspection === "RESTOCKABLE") {
@@ -2156,11 +2169,19 @@ export const inspectCustomerReturn = async ({ returnId, adminId, actorContext, r
               },
             });
             const rawUnitCogs = allocation.costLayer?.unitCogs;
-            const unitCogs = Number(rawUnitCogs);
-            if (rawUnitCogs === null || rawUnitCogs === undefined || String(rawUnitCogs).trim() === "" || !Number.isFinite(unitCogs) || unitCogs < 0) {
+            let unitCogs;
+            try {
+              unitCogs = new Prisma.Decimal(String(rawUnitCogs ?? ""));
+            } catch {
+              unitCogs = null;
+            }
+            if (!unitCogs?.isFinite() || unitCogs.isNegative()) {
               throw fail("A verified unit cost is required to restock this return allocation.", "RETURN_COST_INVALID", 409);
             }
-            restockedInventoryCost += unitCogs * quantity;
+            restockedInventoryCost = restockedInventoryCost.plus(
+              unitCogs
+                .mul(new Prisma.Decimal(String(quantity))),
+            );
             remainingReturnQuantity -= quantity;
           }
         }
@@ -2245,7 +2266,9 @@ export const inspectCustomerReturn = async ({ returnId, adminId, actorContext, r
         lifecycleStatus: nextStatus,
         refundStatus: returnAccepted ? "PENDING" : "REJECTED",
         ...(returnAccepted ? { refundMethod: "PAYABLE" } : {}),
-        inventoryAction: distributorInspectionRecorded && restockedInventoryCost > 0 && damagedInventoryCost > 0
+        inventoryAction: distributorInspectionRecorded &&
+          restockedInventoryCost.greaterThan(0) &&
+          damagedInventoryCost.greaterThan(0)
           ? "PARTIAL"
           : inspection === "RESTOCKABLE" ? "RESTOCKED" : "WRITTEN_OFF_DAMAGED",
         inspectionResult: inspection,

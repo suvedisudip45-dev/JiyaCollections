@@ -50,6 +50,12 @@ posts both restockable and damaged inventory costs in the same source transactio
 one-paisa reconciliation variance is treated as a review finding rather than a
 rounding tolerance.
 
+Exchange-to-return conversion now builds inspected good/damaged quantities through
+exact Decimal arithmetic and allocates the original net line value to each condition
+without JavaScript Number drift. Customer-return inspection cost totals also use
+Decimal addition. COD receipt validation reuses the already-aggregated verified
+collection amount instead of querying the evidence twice.
+
 For an already-paid Admin customer return with no posted `SALES_RETURN` journal, use the **Backfill journal** action on its source row in Admin Accounting Health, where available to an Admin with `accounting:journal_create`. The repair verifies the paid refund payable, accepted inspection, Admin funding, and absence of an existing posted return journal; it records an audit event and does not change the refund payment or cash flow. The standalone `npm run accounting:reconcile-settled-customer-returns` command remains available from `backend/` for a dry run or confirmed apply, but some shared hosts may lack enough process/thread capacity to start a separate Prisma engine. The backfill uses the accepted inspection date and approved refund/tax data. It does not infer inventory cost reversals; reconcile those separately when original cost evidence is available.
 
 ## 4. Exchange lifecycle

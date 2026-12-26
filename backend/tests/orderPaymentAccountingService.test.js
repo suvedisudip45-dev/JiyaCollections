@@ -17,6 +17,7 @@ const createHarness = ({
     order: { id: "order-1", amount: 125, customerName: "Test Customer", status, payment },
     journals: clone(journals),
     collectionEvent: clone(collectionEvent),
+    collectionAggregateCalls: 0,
   };
   const makeTransactionClient = (transactionState) => ({
     order: {
@@ -47,15 +48,18 @@ const createHarness = ({
           ? transactionState.collectionEvent
           : null
       ),
-      aggregate: async ({ where }) => ({
-        _sum: {
-          amount: transactionState.collectionEvent &&
-            where.eventType === "CUSTOMER_COLLECTION" &&
-            where.status.in.includes("VERIFIED")
-            ? transactionState.collectionEvent.amount
-            : null,
-        },
-      }),
+      aggregate: async ({ where }) => {
+        transactionState.collectionAggregateCalls += 1;
+        return {
+          _sum: {
+            amount: transactionState.collectionEvent &&
+              where.eventType === "CUSTOMER_COLLECTION" &&
+              where.status.in.includes("VERIFIED")
+              ? transactionState.collectionEvent.amount
+              : null,
+          },
+        };
+      },
     },
     purchaseRewardOutcome: { findMany: async () => [] },
   });
@@ -65,6 +69,7 @@ const createHarness = ({
       const result = await callback(makeTransactionClient(transactionState));
       state.order = transactionState.order;
       state.journals = transactionState.journals;
+      state.collectionAggregateCalls = transactionState.collectionAggregateCalls;
       return result;
     },
   };
@@ -109,6 +114,7 @@ test("delivered cash receipt posts with a stable order event key and replays wit
   assert.equal(state.order.payment, true);
   assert.deepEqual(postedKeys, ["CUSTOMER_PAYMENT:ORDER:order-1"]);
   assert.equal(state.journals.length, 1);
+  assert.equal(state.collectionAggregateCalls, 2);
 });
 
 test("order payment poster reuses prior legacy posted journals and blocks reversed payment history", async () => {
