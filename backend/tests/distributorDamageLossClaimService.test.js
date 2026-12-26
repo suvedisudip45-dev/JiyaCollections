@@ -165,6 +165,16 @@ test("a repeated request key returns the existing decision and conflicting conte
       }),
     },
   });
+
+  test("no-financial-settlement leaves responsibility undetermined without a party role", async () => {
+    const { resultPromise, state } = runReview("NO_FINANCIAL_SETTLEMENT", { amount: "0" });
+    const result = await resultPromise;
+
+    assert.equal(result.claim.status, "NO_FINANCIAL_SETTLEMENT");
+    assert.equal(state.discrepancyUpdates[0].data.financialResponsibleParty, "UNDETERMINED");
+    assert.equal(state.discrepancyUpdates[0].data.responsiblePartyRole, null);
+    assert.equal(state.journals.length, 0);
+  });
   assert.equal(replay.replayed, true);
   assert.equal(replay.claim.id, result.claim.id);
 

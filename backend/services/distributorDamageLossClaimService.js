@@ -296,7 +296,11 @@ export const reviewDistributorDamageLossCase = async (input, actor, {
     };
     if (!rejected) {
       discrepancyUpdate.financialResponsibleParty = financialResponsibleParty;
-      discrepancyUpdate.responsiblePartyRole = payload.decision === "DISTRIBUTOR_LIABILITY" ? "DISTRIBUTOR" : "PLATFORM";
+      discrepancyUpdate.responsiblePartyRole = payload.decision === "DISTRIBUTOR_LIABILITY"
+        ? "DISTRIBUTOR"
+        : payload.decision === "COMPANY_COMPENSATION"
+          ? "PLATFORM"
+          : null;
       discrepancyUpdate.responsiblePartyId = payload.decision === "DISTRIBUTOR_LIABILITY" ? payload.distributorId : null;
       discrepancyUpdate.platformLossAmount = payload.decision === "COMPANY_COMPENSATION" ? payload.amount : new Prisma.Decimal(0);
     }

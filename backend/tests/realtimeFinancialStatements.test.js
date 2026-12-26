@@ -177,6 +177,10 @@ test("realtime balance sheet includes distributor COD receivables and distributo
   assert.equal(response.cashFlowStatement.basis, "POSTED_GL_CASH_EQUIVALENTS");
   assert.equal(response.cashFlowStatement.isReconciled, true);
   assert.equal(response.cashFlowStatement.netCashFlow, "0.00");
+  assert.equal(response.integrity.status, "POSTED_LEDGER_INTERNAL_CHECKS_PASSED");
+  assert.equal(response.integrity.balanceSheetBalanced, true);
+  assert.equal(response.integrity.cashFlowReconciled, true);
+  assert.equal(response.integrity.sourceCompleteness, "NOT_ESTABLISHED");
 });
 
 test("realtime balance sheet includes NCM remittance variance suspense", async (t) => {

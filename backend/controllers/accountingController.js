@@ -1601,8 +1601,8 @@ export const getRealtimeFinancialStatements = async (req, res) => {
       status: isBalanceSheetBalanced &&
         cashFlowStatement.isReconciled &&
         unclassifiedProfitAndLossAccounts.length === 0
-        ? "POSTED_LEDGER_RECONCILED"
-        : "POSTED_LEDGER_REVIEW_REQUIRED",
+        ? "POSTED_LEDGER_INTERNAL_CHECKS_PASSED"
+        : "POSTED_LEDGER_INTERNAL_CHECKS_FAILED",
       balanceSheetBalanced: isBalanceSheetBalanced,
       cashFlowReconciled: cashFlowStatement.isReconciled,
       unclassifiedProfitAndLossAccountCount: unclassifiedProfitAndLossAccounts.length,
