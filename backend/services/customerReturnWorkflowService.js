@@ -630,7 +630,7 @@ export const listAdminCustomerReturns = async ({ skip = 0, take = 30, status, or
   ]);
   const orderIds = [...new Set(returns.map((record) => record.orderId).filter(Boolean))];
   const returnIds = returns.map((record) => record.id);
-  const [orders, assignments, journals] = await Promise.all([
+  const [orders, assignments, journals, refundPayables] = await Promise.all([
     orderIds.length ? prisma.order.findMany({
       where: { id: { in: orderIds } },
       select: {
@@ -693,6 +693,18 @@ export const listAdminCustomerReturns = async ({ skip = 0, take = 30, status, or
       },
       orderBy: { transactionDate: "desc" },
     }) : [],
+    returnIds.length ? prisma.accountPayable.findMany({
+      where: { referenceType: "CUSTOMER_REFUND", referenceId: { in: returnIds } },
+      select: {
+        id: true,
+        referenceId: true,
+        status: true,
+        totalAmount: true,
+        paidAmount: true,
+        remainingBalance: true,
+      },
+      orderBy: { createdAt: "asc" },
+    }) : [],
   ]);
   const originalDistributorIds = [...new Set(returns.map((record) => (
     orders.find((order) => order.id === record.orderId)?.deliveryOrder?.distributorId || record.distributorId
@@ -737,6 +749,18 @@ export const listAdminCustomerReturns = async ({ skip = 0, take = 30, status, or
       });
     }
   }
+  const refundPayablesByReturnId = new Map();
+  for (const payable of refundPayables) {
+    const linkedPayables = refundPayablesByReturnId.get(payable.referenceId) || [];
+    linkedPayables.push({
+      id: payable.id,
+      status: payable.status,
+      totalAmount: String(payable.totalAmount),
+      paidAmount: String(payable.paidAmount),
+      remainingBalance: String(payable.remainingBalance),
+    });
+    refundPayablesByReturnId.set(payable.referenceId, linkedPayables);
+  }
   return {
     returns: returns.map((record) => ({
       ...record,
@@ -746,6 +770,7 @@ export const listAdminCustomerReturns = async ({ skip = 0, take = 30, status, or
         ordersById.get(record.orderId)?.deliveryOrder?.distributorId || record.distributorId,
       ) || null,
       journalEntry: journalsByReturnId.get(record.id) || null,
+      refundPayables: refundPayablesByReturnId.get(record.id) || [],
     })),
     total,
   };
@@ -3197,6 +3222,14 @@ export const markCustomerReturnRefunded = async ({ returnId, adminId, actorConte
         orderBy: { createdAt: "desc" },
       });
       if (!payable || payable.status !== "SETTLED") throw fail("Settle the customer refund payable before completing the return.", "RETURN_REFUND_UNSETTLED", 409);
+      const paidAmount = new Prisma.Decimal(String(payable.paidAmount || 0));
+      if (!paidAmount.equals(refundAmount)) {
+        throw fail(
+          "The settled payable's cash paid does not match the approved customer refund. Correct the payout and pay the full approved amount before completing the return.",
+          "RETURN_REFUND_AMOUNT_MISMATCH",
+          409,
+        );
+      }
     }
     if (new Prisma.Decimal(String(exchangeSettlement?.customerReceivableAmount || 0)).greaterThan(0)) {
       const exchangeSourceId = `EXCHANGE-${exchangeSettlement.exchangeRequestId}`;

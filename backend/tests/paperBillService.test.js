@@ -286,7 +286,7 @@ test("direct hub sale records an explicit no-copy bill choice with the effective
 
 test("direct hub sale records electronic issuance as pending IRD submission", async () => {
   const client = {
-    taxRegistrationVersion: { findFirst: async () => ({ taxStatus: "VAT_REGISTERED" }) },
+    taxRegistrationVersion: { findFirst: async () => ({ taxStatus: "VAT_REGISTERED", vatNumber: "123456789" }) },
     vatRateVersion: { findFirst: async () => ({ vatRate: "13.00" }) },
   };
   const choice = await prepareDistributorDirectSalePaperBillChoice({

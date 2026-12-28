@@ -975,11 +975,12 @@ const TaxCompliance = ({ token }) => {
             />
           </label>
           <label className="text-xs font-semibold text-slate-700">
-            PAN number
+            PAN number (9 digits)
             <input
               value={sellerTaxProfile.panNumber}
               onChange={(event) => setSellerTaxProfile((current) => ({ ...current, panNumber: event.target.value }))}
-              maxLength={32}
+              inputMode="numeric"
+              maxLength={9}
               className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
               disabled={!canConfigureVat}
             />
@@ -1017,8 +1018,8 @@ const TaxCompliance = ({ token }) => {
             </label>
             {registrationStatus === "VAT_REGISTERED" && (
               <label className="text-xs font-semibold text-slate-700">
-                VAT registration number
-                <input value={registrationVatNumber} onChange={(event) => setRegistrationVatNumber(event.target.value)} maxLength={32} required className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm" />
+                VAT registration number (9 digits)
+                <input value={registrationVatNumber} onChange={(event) => setRegistrationVatNumber(event.target.value)} inputMode="numeric" maxLength={9} required className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm" />
                 <span className="mt-1 block font-normal text-slate-500">An effective VAT rate must also be scheduled for this date before VAT registration can be saved.</span>
               </label>
             )}

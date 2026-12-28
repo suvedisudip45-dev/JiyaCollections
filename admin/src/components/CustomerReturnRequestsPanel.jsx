@@ -229,6 +229,21 @@ const CustomerReturnRequestsPanel = ({ token }) => {
         const canCloseUnfulfilled = canResolvePickupException &&
           (!isNcmRoute || ["PICKUP_FAILED", "CANCELLED"].includes(String(record.returnPickupStatus || "").toUpperCase()));
         const items = Array.isArray(record.items) ? record.items : [];
+        const refundPayables = record.refundPayables || [];
+        const expectedRefundCash = Number(
+          record.refundPolicySnapshot?.exchangeSettlement?.customerPayableAmount
+          ?? record.approvedRefundAmount
+          ?? record.totalRefundAmount
+          ?? 0,
+        );
+        const totalRefundPayablePaid = refundPayables.reduce(
+          (total, payable) => total + Number(payable.paidAmount || 0),
+          0,
+        );
+        const settledRefundMismatch = refundPayables.some((payable) => payable.status === "SETTLED") && (
+          refundPayables.length !== 1 ||
+          Math.round(totalRefundPayablePaid * 100) !== Math.round(expectedRefundCash * 100)
+        );
         const adjustmentRequest = [...(record.events || [])].reverse()
           .find((event) => event.eventType === "DISTRIBUTOR_REFUND_ADJUSTMENT_REQUESTED");
         const adjustmentReview = [...(record.events || [])].reverse()
@@ -394,6 +409,23 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                 <p><span className="text-slate-400">Route / logistics</span><br /><span className="font-semibold text-slate-800">{isNcmRoute ? "NCM Courier" : isDistributorRoute ? "Distributor Self-Delivery" : "Unconfirmed"} · {isNcmRoute ? record.ncmChargeSource === "NCM_ORDER_DETAIL" ? money(record.ncmDeliveryCharge) : "Awaiting exact NCM charge" : money(record.logisticsSettlementAmount)}</span><br /><span className="text-slate-500">{isNcmRoute ? "Exact carrier charge: merchant payable" : "Configured logistics settlement"}</span></p>
                 <p><span className="text-slate-400">Refund status</span><br /><span className="font-semibold text-slate-800">{readable(record.refundStatus)}</span></p>
               </div>
+              {refundPayables.length > 0 && (
+                <p className="mt-2 text-xs text-slate-700">
+                  Linked refund payable: {refundPayables.map((payable) =>
+                    `${readable(payable.status)} · paid ${money(payable.paidAmount)} · outstanding ${money(payable.remainingBalance)}`
+                  ).join(" | ")}
+                </p>
+              )}
+              {settledRefundMismatch && (
+                <p role="alert" className="mt-2 rounded-md border border-rose-200 bg-rose-50 p-2 text-xs text-rose-900">
+                  This payable is marked settled, but cash paid ({money(totalRefundPayablePaid)}) does not match the approved refund ({money(expectedRefundCash)}). Correct the payout before completing the return.
+                </p>
+              )}
+              {isDistributorRoute && record.lifecycleStatus === "DISTRIBUTOR_RETURN_PENDING" && (
+                <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
+                  Refund and sales-return accounting remain pending until the assigned distributor receives and inspects the item. A separate payout record does not complete this return.
+                </p>
+              )}
               {adjustmentRequest && (
                 <p className="mt-2 text-xs text-slate-700">
                   Distributor adjustment request: {money(adjustmentRequest.metadata?.proposedAmount)} · {adjustmentRequest.metadata?.adjustmentReason || adjustmentRequest.reason || "No reason recorded"}
@@ -403,6 +435,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
               {refundAmount > 0
                 && (record.refundPayer || "ADMIN") === "ADMIN"
                 && (
+                  refundPayables.length > 0 ||
                   (isNcmRoute && record.approvedAt && record.distributorReceivedAt && record.refundStatus === "PENDING") ||
                   ["REFUND_PENDING", "REFUNDED"].includes(record.lifecycleStatus)
                 ) && (

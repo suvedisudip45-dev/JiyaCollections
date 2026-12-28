@@ -49,7 +49,7 @@ test("output VAT is enabled only during the effective VAT-registration interval"
   const client = createClient([{
     id: "registration-vat",
     taxStatus: "VAT_REGISTERED",
-    vatNumber: "VAT-123",
+    vatNumber: "123456789",
     effectiveFrom: new Date("2026-10-01T00:00:00.000Z"),
     effectiveUntil: new Date("2027-04-01T00:00:00.000Z"),
     status: "ACTIVE",
@@ -63,7 +63,7 @@ test("output VAT is enabled only during the effective VAT-registration interval"
   assert.equal(before.vatRate, null);
   assert.equal(during.taxStatus, "VAT_REGISTERED");
   assert.equal(during.vatRate.toString(), "15");
-  assert.equal(during.vatNumber, "VAT-123");
+  assert.equal(during.vatNumber, "123456789");
   assert.equal(after.taxStatus, "UNREGISTERED");
 });
 
@@ -105,6 +105,7 @@ test("VAT registration cannot be scheduled without an explicit effective VAT rat
   const client = {
     sellerTaxProfile: {
       findUnique: async () => ({ panNumber: "123456789" }),
+      upsert: async ({ update }) => ({ id: "default", ...update }),
     },
     taxRegistrationVersion: {
       findFirst: async () => null,
@@ -168,5 +169,80 @@ test("seller tax profile patch preserves omitted fields and cannot clear PAN dur
   assert.equal(updated.address, "Kathmandu");
   await assert.rejects(updateSellerTaxProfile({ panNumber: "", client }), (error) =>
     error.code === "SELLER_PAN_REQUIRED"
+  );
+});
+
+test("PAN-only and VAT tax states require exact 9-digit seller identities", async () => {
+  const missingPanClient = {
+    sellerTaxProfile: {
+      findUnique: async () => ({ panNumber: "" }),
+    },
+    taxRegistrationVersion: {
+      findFirst: async () => null,
+      create: async ({ data }) => data,
+    },
+    vatRateVersion: {
+      findFirst: async () => ({ vatRate: "13.00" }),
+    },
+    $transaction: async (callback) => callback(missingPanClient),
+  };
+  const profileClient = {
+    sellerTaxProfile: {
+      findUnique: async () => ({ panNumber: "123456789" }),
+      upsert: async ({ update }) => ({ id: "default", ...update }),
+    },
+    taxRegistrationVersion: {
+      findFirst: async () => null,
+      create: async ({ data }) => data,
+    },
+    vatRateVersion: {
+      findFirst: async () => ({ vatRate: "13.00" }),
+    },
+    $transaction: async (callback) => callback(profileClient),
+  };
+
+  await assert.rejects(
+    scheduleTaxRegistrationVersion({
+      taxStatus: "PAN_ONLY",
+      effectiveFrom: "2027-01-01T00:00:00.000Z",
+      client: missingPanClient,
+      now: new Date("2026-11-15T00:00:00.000Z"),
+    }),
+    { code: "SELLER_PAN_REQUIRED" },
+  );
+
+  await assert.rejects(
+    scheduleTaxRegistrationVersion({
+      taxStatus: "VAT_REGISTERED",
+      vatNumber: "VAT-123",
+      effectiveFrom: "2027-01-01T00:00:00.000Z",
+      client: profileClient,
+      now: new Date("2026-11-15T00:00:00.000Z"),
+    }),
+    { code: "INVALID_SELLER_VAT_NUMBER" },
+  );
+
+  await assert.rejects(
+    updateSellerTaxProfile({
+      panNumber: "PAN-123",
+      client: profileClient,
+    }),
+    { code: "INVALID_SELLER_PAN" },
+  );
+});
+
+test("stored VAT registration requires a valid 9-digit VAT number", async () => {
+  const client = createClient([{
+    id: "registration-vat",
+    taxStatus: "VAT_REGISTERED",
+    vatNumber: "VAT-123",
+    effectiveFrom: new Date("2026-10-01T00:00:00.000Z"),
+    effectiveUntil: null,
+    status: "ACTIVE",
+  }]);
+
+  await assert.rejects(
+    resolveSellerTaxTreatment(new Date("2026-11-01T00:00:00.000Z"), { client }),
+    { code: "INVALID_STORED_VAT_NUMBER" },
   );
 });

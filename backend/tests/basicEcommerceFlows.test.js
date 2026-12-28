@@ -179,7 +179,13 @@ test("markCustomerReturnRefunded updates the linked Order status to 'Returned'",
         updateMany: async () => ({ count: 1 }),
       },
       accountPayable: {
-        findFirst: async () => ({ id: "pay-1", status: "SETTLED" }),
+        findFirst: async () => ({
+          id: "pay-1",
+          status: "SETTLED",
+          totalAmount: "500.00",
+          paidAmount: "500.00",
+          remainingBalance: "0.00",
+        }),
       },
       order: {
         updateMany: async ({ where, data }) => {
@@ -233,6 +239,37 @@ test("markCustomerReturnRefunded requires a settled Admin refund payable", async
       actorContext: { actorId: "admin-1", actorRole: "ADMIN" },
     }),
     { code: "RETURN_REFUND_UNSETTLED" },
+  );
+});
+
+test("markCustomerReturnRefunded rejects an adjusted payable that paid less than the approved refund", async (t) => {
+  stubMethod(t, prisma, "$transaction", async (callback) => callback({
+    customerReturn: {
+      findUnique: async () => ({
+        id: "return-short-paid",
+        lifecycleStatus: "REFUND_PENDING",
+        refundStatus: "PENDING",
+        approvedRefundAmount: "2600.00",
+      }),
+    },
+    accountPayable: {
+      findFirst: async () => ({
+        id: "pay-short-paid",
+        status: "SETTLED",
+        totalAmount: "2600.00",
+        paidAmount: "2599.00",
+        remainingBalance: "0.00",
+      }),
+    },
+  }));
+
+  await assert.rejects(
+    markCustomerReturnRefunded({
+      returnId: "return-short-paid",
+      adminId: "admin-1",
+      actorContext: { actorId: "admin-1", actorRole: "ADMIN" },
+    }),
+    { code: "RETURN_REFUND_AMOUNT_MISMATCH" },
   );
 });
 

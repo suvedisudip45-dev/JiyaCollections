@@ -419,7 +419,7 @@ const FinancialStatements = ({ token }) => {
                   <span className="font-mono text-emerald-700 font-extrabold">Rs {displayAmount(plRevenue.netRevenue)}</span>
                 </div>
                 <p className="pt-1 text-[10px] text-slate-500">
-                  Returns and exchange price reductions use posted Account 4500 activity in this date range. Refund payments settle the refund payable and do not create a second return expense.
+                  Accepted, inspected returns and exchange price reductions use posted Account 4500 activity in this date range. Returns awaiting distributor receipt or inspection are excluded; refund payments settle the refund payable and do not create a second return expense.
                 </p>
               </div>
             </div>
@@ -728,7 +728,7 @@ const FinancialStatements = ({ token }) => {
                     <span className="font-mono">Rs {displayAmount(bsCurrentLiab.carrierPayable)}</span>
                   </div>
                   <div className="flex justify-between py-1 border-b border-slate-50">
-                    <span>Output 13% VAT Payable (Account 2120)</span>
+                    <span>Output VAT Payable (Account 2120)</span>
                     <span className="font-mono">Rs {displayAmount(bsCurrentLiab.outputVat)}</span>
                   </div>
                   <div className="flex justify-between py-1 border-b border-slate-50">

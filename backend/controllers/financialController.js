@@ -40,6 +40,7 @@ import {
   initiateAdminDistributorSettlement,
 } from "../services/distributorFinanceService.js";
 import {
+  assertCustomerRefundPayoutHasNoAdjustments,
   assertIndependentPayoutReviewer,
   confirmFinancialPayout,
   failFinancialPayout,
@@ -4309,6 +4310,13 @@ const finalizeAccountPayablePayout = async (tx, payout, actorId) => {
   if (!payable || !["UNPAID", "PARTIALLY_PAID"].includes(payable.status)) {
     throw Object.assign(new Error("Payable is no longer open for settlement."), { statusCode: 409, code: "PAYABLE_NOT_OPEN" });
   }
+  assertCustomerRefundPayoutHasNoAdjustments({
+    referenceType: payable.referenceType,
+    amount: payout.amount,
+    settlementAmount: payout.settlementAmount,
+    adjustmentType: payout.adjustmentType,
+    adjustmentAmount: payout.adjustmentAmount,
+  });
   const paymentAmount = new Prisma.Decimal(String(payout.amount));
   const settlementAmount = new Prisma.Decimal(String(payout.settlementAmount));
   const adjustmentAmount = new Prisma.Decimal(String(payout.adjustmentAmount || 0));
@@ -4568,6 +4576,13 @@ export const settlePayable = async (req, res) => {
                     code: "PAYABLE_NOT_OPEN",
                   });
                 }
+                assertCustomerRefundPayoutHasNoAdjustments({
+                  referenceType: freshPayable.referenceType,
+                  amount: confirmed.amount,
+                  settlementAmount: confirmed.settlementAmount,
+                  adjustmentType: confirmed.adjustmentType,
+                  adjustmentAmount: confirmed.adjustmentAmount,
+                });
                 const pending = await tx.financialPayout.aggregate({
                   where: {
                     targetType: "ACCOUNT_PAYABLE",
@@ -4814,6 +4829,14 @@ export const settlePayable = async (req, res) => {
       });
       return res.status(result.isReplay ? 200 : 201).json(result);
     }
+
+    assertCustomerRefundPayoutHasNoAdjustments({
+      referenceType: payable.referenceType,
+      amount: cashAmountDecimal,
+      settlementAmount: payableReduction,
+      adjustmentType,
+      adjustmentAmount: adjustmentAmountDecimal,
+    });
 
     if (payable.status === "SETTLED") {
       const lastSettlement = (() => { try { const h = typeof payable.settlementHistory === "string" ? JSON.parse(payable.settlementHistory) : (payable.settlementHistory || []); return h[h.length - 1] || null; } catch { return null; } })();

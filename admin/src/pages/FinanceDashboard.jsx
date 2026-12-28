@@ -666,7 +666,7 @@ const FinanceDashboard = ({ token }) => {
                 </svg>
               </span>
               <div>
-                <p className="text-sm font-bold text-slate-900">13% VAT &amp; Tax Optimization</p>
+                <p className="text-sm font-bold text-slate-900">VAT &amp; Tax Optimization</p>
                 <p className="text-xs text-slate-400">VAT return reconciler &amp; tax-saving ideas</p>
               </div>
             </div>
