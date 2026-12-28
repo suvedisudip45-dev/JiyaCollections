@@ -1056,6 +1056,13 @@ test("Admin return list retains the original delivery distributor", async () => 
         totalAmount: "2600.00",
         paidAmount: "2599.00",
         remainingBalance: "0.00",
+        settlementHistory: [{
+          date: "2025-01-01T00:00:00.000Z",
+          amount: "2599.00",
+          settlementAmount: "2600.00",
+          adjustmentType: "DISCOUNT",
+          adjustmentAmount: "1.00",
+        }],
       }];
     }],
     [prisma.accountingPeriod, "findMany", async () => []],
@@ -1079,6 +1086,13 @@ test("Admin return list retains the original delivery distributor", async () => 
       totalAmount: "2600.00",
       paidAmount: "2599.00",
       remainingBalance: "0.00",
+      settlementHistory: [{
+        date: "2025-01-01T00:00:00.000Z",
+        amount: "2599.00",
+        settlementAmount: "2600.00",
+        adjustmentType: "DISCOUNT",
+        adjustmentAmount: "1.00",
+      }],
     }]);
   } finally {
     restore();

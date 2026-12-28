@@ -4,7 +4,6 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { payManufacturer } from "../controllers/financialController.js";
 import {
-  assertCustomerRefundPayoutHasNoAdjustments,
   confirmFinancialPayout,
   failFinancialPayout,
   initiateFinancialPayout,
@@ -112,43 +111,6 @@ const guardRead = (t, target, methodName) => {
   });
   return () => callCount;
 };
-
-test("customer refund payouts cannot clear an approved payable with a discount or fine", () => {
-  assert.doesNotThrow(() => assertCustomerRefundPayoutHasNoAdjustments({
-    referenceType: "CUSTOMER_REFUND",
-    amount: "2599.00",
-    settlementAmount: "2599.00",
-    adjustmentType: "NONE",
-    adjustmentAmount: "0.00",
-  }));
-  assert.throws(
-    () => assertCustomerRefundPayoutHasNoAdjustments({
-      referenceType: "CUSTOMER_REFUND",
-      amount: "2599.00",
-      settlementAmount: "2600.00",
-      adjustmentType: "DISCOUNT",
-      adjustmentAmount: "1.00",
-    }),
-    { code: "CUSTOMER_REFUND_PAYOUT_ADJUSTMENT_UNSUPPORTED" },
-  );
-  assert.throws(
-    () => assertCustomerRefundPayoutHasNoAdjustments({
-      referenceType: "CUSTOMER_EXCHANGE_REFUND",
-      amount: "2600.00",
-      settlementAmount: "2599.00",
-      adjustmentType: "FINE",
-      adjustmentAmount: "1.00",
-    }),
-    { code: "CUSTOMER_REFUND_PAYOUT_ADJUSTMENT_UNSUPPORTED" },
-  );
-  assert.doesNotThrow(() => assertCustomerRefundPayoutHasNoAdjustments({
-    referenceType: "OPERATING_EXPENSE",
-    amount: "2599.00",
-    settlementAmount: "2600.00",
-    adjustmentType: "DISCOUNT",
-    adjustmentAmount: "1.00",
-  }));
-});
 
 const createResponse = () => ({
   statusCode: 200,
