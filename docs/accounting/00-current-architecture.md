@@ -121,7 +121,7 @@ Accounting interpretation: one posted manufacturer-party payable in the company 
 ### Owner decisions received (2026-09-28)
 
 - Historical rule, superseded 2026-12-19: manufacturer-supplied inventory was treated as manufacturer-owned consignment stock until sale/delivery, with agreed COGS/payable recognized at NCM `DELIVERED`.
-- Agreed COGS is VAT-inclusive at the current 13% rate. Claim input VAT only when a valid manufacturer tax invoice is recorded; otherwise treat gross cost as cost. Rates must be configurable/effective-dated rather than constants.
+- Manufacturer inventory quote values do not encode VAT treatment or invoice evidence; the COGS overview must not imply VAT is included or calculate an input-VAT credit from a fixed rate. Recognize recoverable input VAT only through the verified supplier-invoice workflow when the buyer is registered at the acquisition tax point. VAT rates are effective-dated and configurable.
 - Customer-facing prices are VAT-inclusive. Recognize customer sales revenue and VAT on delivery. Preserve separate gross COD receivable and carrier-fee payable to NCM until bank settlement is confirmed.
 - **Superseded by the owner on 2026-10-28:** remove manufacturer commission proposals, rates, future calculations, and schema fields. Direct manufacturer sale margin is calculated from sales less approved COGS. Preserve previously posted commission journals and the legacy return-reversal path.
 - Include Marketing Partner CPA per verified benefit redemption and NCM delivery/COD accounting. Use NPR and a Nepali fiscal year from Shrawan 1 through Ashadh end in Asia/Kathmandu time. Corporate income tax estimates must use an effective-dated configurable policy and remain estimates until accountant approval.

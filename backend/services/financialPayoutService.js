@@ -72,6 +72,31 @@ export const assertIndependentPayoutReviewer = ({
   return reviewerId;
 };
 
+export const assertCustomerRefundPayoutHasNoAdjustments = ({
+  referenceType,
+  amount,
+  settlementAmount,
+  adjustmentType = "NONE",
+  adjustmentAmount = 0,
+} = {}) => {
+  if (!["CUSTOMER_REFUND", "CUSTOMER_EXCHANGE_REFUND"].includes(referenceType)) return;
+
+  const cashAmount = new Prisma.Decimal(String(amount ?? 0));
+  const clearedAmount = new Prisma.Decimal(String(settlementAmount ?? 0));
+  const adjustment = new Prisma.Decimal(String(adjustmentAmount ?? 0));
+  if (
+    String(adjustmentType || "NONE").toUpperCase() !== "NONE" ||
+    !adjustment.isZero() ||
+    !cashAmount.equals(clearedAmount)
+  ) {
+    throw fail(
+      "Customer refunds must be paid at the approved amount without a discount or fine. Adjust the approved refund through the return workflow before payout.",
+      400,
+      "CUSTOMER_REFUND_PAYOUT_ADJUSTMENT_UNSUPPORTED",
+    );
+  }
+};
+
 const assertReplayMatches = (existing, input) => {
   if (
     existing.targetType !== input.targetType ||

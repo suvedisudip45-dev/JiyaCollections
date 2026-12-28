@@ -19,6 +19,22 @@ const normalizeText = (value, field, maxLength) => {
   return text;
 };
 
+const normalizePanNumber = (value) => {
+  const pan = normalizeText(value, "PAN number", 32).replace(/\s+/g, "");
+  if (pan && !/^\d{9}$/.test(pan)) {
+    throw fail("PAN number must contain exactly 9 digits.", 400, "INVALID_SELLER_PAN");
+  }
+  return pan;
+};
+
+const normalizeVatNumber = (value) => {
+  const vatNumber = normalizeText(value, "VAT registration number", 32).replace(/\s+/g, "");
+  if (vatNumber && !/^\d{9}$/.test(vatNumber)) {
+    throw fail("VAT registration number must contain exactly 9 digits.", 400, "INVALID_SELLER_VAT_NUMBER");
+  }
+  return vatNumber;
+};
+
 const parseFutureEffectiveFrom = (value, now) => {
   const effectiveFrom = new Date(value);
   if (!value || Number.isNaN(effectiveFrom.getTime()) || effectiveFrom <= now) {
@@ -68,14 +84,14 @@ export const updateSellerTaxProfile = async ({
     const current = await tx.sellerTaxProfile.findUnique?.({ where: { id: "default" } });
     const data = {
       legalName: normalizeText(legalName === undefined ? current?.legalName : legalName, "Legal name", 255),
-      panNumber: normalizeText(panNumber === undefined ? current?.panNumber : panNumber, "PAN number", 32),
+      panNumber: normalizePanNumber(panNumber === undefined ? current?.panNumber : panNumber),
       address: normalizeText(address === undefined ? current?.address : address, "Address", 5000),
     };
     if (!data.panNumber && tx.taxRegistrationVersion?.findFirst) {
       const activeVatRegistration = await tx.taxRegistrationVersion.findFirst({
         where: {
           status: "ACTIVE",
-          taxStatus: "VAT_REGISTERED",
+          taxStatus: { in: ["PAN_ONLY", "VAT_REGISTERED"] },
           OR: [{ effectiveUntil: null }, { effectiveUntil: { gt: now } }],
         },
       });
@@ -116,14 +132,22 @@ export const scheduleTaxRegistrationVersion = async ({
   if (!["UNREGISTERED", "PAN_ONLY", "VAT_REGISTERED"].includes(normalizedStatus)) {
     throw fail("Tax registration status must be UNREGISTERED, PAN_ONLY, or VAT_REGISTERED.", 400, "INVALID_TAX_REGISTRATION_STATUS");
   }
-  const normalizedVatNumber = normalizeText(vatNumber, "VAT registration number", 32);
+  const normalizedVatNumber = normalizeVatNumber(vatNumber);
   if (normalizedStatus === "VAT_REGISTERED" && !normalizedVatNumber) {
     throw fail("A VAT registration number is required to schedule VAT registration.", 400, "VAT_NUMBER_REQUIRED");
   }
-  if (normalizedStatus === "VAT_REGISTERED" && client.sellerTaxProfile?.findUnique) {
+  if (["PAN_ONLY", "VAT_REGISTERED"].includes(normalizedStatus) &&
+      client.sellerTaxProfile?.findUnique) {
     const profile = await client.sellerTaxProfile.findUnique({ where: { id: "default" } });
-    if (!profile?.panNumber) {
-      throw fail("Save the business PAN before scheduling VAT registration.", 400, "SELLER_PAN_REQUIRED");
+    const profilePan = normalizePanNumber(profile?.panNumber);
+    if (!profilePan) {
+      throw fail(
+        normalizedStatus === "VAT_REGISTERED"
+          ? "Save the business PAN before scheduling VAT registration."
+          : "Save the business PAN before scheduling PAN-only tax status.",
+        400,
+        "SELLER_PAN_REQUIRED",
+      );
     }
   }
   const isInitialStatusForToday =
@@ -274,14 +298,45 @@ export const resolveSellerTaxTreatment = async (transactionDate, { client = pris
     throw fail("Stored tax registration status is invalid; correct the registration record before processing tax.", 409, "INVALID_STORED_TAX_REGISTRATION_STATUS");
   }
   const taxStatus = version?.taxStatus || "UNREGISTERED";
+  const profilePan = client.sellerTaxProfile?.findUnique
+    ? normalizePanNumber(profile?.panNumber)
+    : "";
+  if (
+    client.sellerTaxProfile?.findUnique &&
+    ["PAN_ONLY", "VAT_REGISTERED"].includes(taxStatus) &&
+    !profilePan
+  ) {
+    throw fail(
+      "The seller PAN is missing for the effective PAN/VAT registration.",
+      409,
+      "SELLER_PAN_REQUIRED",
+    );
+  }
+  let storedVatNumber = "";
+  try {
+    storedVatNumber = normalizeVatNumber(version?.vatNumber);
+  } catch {
+    throw fail(
+      "The effective VAT registration has no valid 9-digit VAT number.",
+      409,
+      "INVALID_STORED_VAT_NUMBER",
+    );
+  }
+  if (taxStatus === "VAT_REGISTERED" && !storedVatNumber) {
+    throw fail(
+      "The effective VAT registration has no valid 9-digit VAT number.",
+      409,
+      "INVALID_STORED_VAT_NUMBER",
+    );
+  }
   const vatRate = taxStatus === "VAT_REGISTERED"
     ? await resolveVatRatePercent(effectiveAt, { client })
     : null;
   return {
     taxStatus,
-    vatNumber: taxStatus === "VAT_REGISTERED" ? version?.vatNumber || null : null,
+    vatNumber: taxStatus === "VAT_REGISTERED" ? storedVatNumber : null,
     legalName: profile?.legalName || "",
-    panNumber: profile?.panNumber || "",
+    panNumber: profilePan,
     address: profile?.address || "",
     vatRate,
     taxTreatment: taxStatus === "VAT_REGISTERED"

@@ -1047,6 +1047,17 @@ test("Admin return list retains the original delivery distributor", async () => 
       distributorId: "reassigned-distributor",
     }]],
     [prisma.journalEntry, "findMany", async () => []],
+    [prisma.accountPayable, "findMany", async ({ where }) => {
+      assert.deepEqual(where.referenceId.in, [record.id]);
+      return [{
+        id: "refund-payable-123",
+        referenceId: record.id,
+        status: "SETTLED",
+        totalAmount: "2600.00",
+        paidAmount: "2599.00",
+        remainingBalance: "0.00",
+      }];
+    }],
     [prisma.accountingPeriod, "findMany", async () => []],
     [prisma.fiscalYear, "findMany", async () => []],
     [prisma.distributor, "findMany", async ({ where }) => {
@@ -1062,6 +1073,13 @@ test("Admin return list retains the original delivery distributor", async () => 
     assert.equal(result.returns[0].assignedDistributor.distributorId, "reassigned-distributor");
     assert.equal(result.returns[0].returnDistributor.id, "original-distributor");
     assert.equal(result.returns[0].returnDistributor.address, "Original Warehouse");
+    assert.deepEqual(result.returns[0].refundPayables, [{
+      id: "refund-payable-123",
+      status: "SETTLED",
+      totalAmount: "2600.00",
+      paidAmount: "2599.00",
+      remainingBalance: "0.00",
+    }]);
   } finally {
     restore();
   }
