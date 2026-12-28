@@ -10,6 +10,23 @@ import { getSerializedUnitCodesForItem } from "../utils/serializedUnitCodes";
 const PAGE_SIZE = 10;
 const money = (value) => `${currency}${Number(value || 0).toLocaleString("en-NP")}`;
 const readable = (value) => String(value || "").replace(/_/g, " ");
+const refundPayableSummary = (payable) => {
+  const cashPaid = Number(payable.paidAmount || 0);
+  const outstanding = Number(payable.remainingBalance || 0);
+  const cleared = Math.max(0, Number(payable.totalAmount || 0) - outstanding);
+  const adjustments = (payable.settlementHistory || [])
+    .filter((entry) => Number(entry.adjustmentAmount || 0) > 0 && entry.adjustmentType !== "NONE")
+    .map((entry) => `${readable(entry.adjustmentType)} ${money(entry.adjustmentAmount)}`);
+  const netDifference = cleared - cashPaid;
+  const settlementDifference = adjustments.length
+    ? ` · ${adjustments.join(", ")}`
+    : Math.abs(netDifference) >= 0.005
+      ? netDifference > 0
+        ? ` · cleared exceeds cash by ${money(netDifference)}`
+        : ` · cash exceeds cleared by ${money(Math.abs(netDifference))}`
+      : "";
+  return `${readable(payable.status)} · cleared ${money(cleared)} · cash paid ${money(cashPaid)}${settlementDifference}${outstanding > 0 ? ` · outstanding ${money(outstanding)}` : ""}`;
+};
 const formatDate = (value) => value ? new Date(value).toLocaleString() : "Not recorded";
 const formatAttemptOperation = (operation) => ({
   CREATE_RETURN_ORDER: "Create return waybill",
@@ -230,20 +247,6 @@ const CustomerReturnRequestsPanel = ({ token }) => {
           (!isNcmRoute || ["PICKUP_FAILED", "CANCELLED"].includes(String(record.returnPickupStatus || "").toUpperCase()));
         const items = Array.isArray(record.items) ? record.items : [];
         const refundPayables = record.refundPayables || [];
-        const expectedRefundCash = Number(
-          record.refundPolicySnapshot?.exchangeSettlement?.customerPayableAmount
-          ?? record.approvedRefundAmount
-          ?? record.totalRefundAmount
-          ?? 0,
-        );
-        const totalRefundPayablePaid = refundPayables.reduce(
-          (total, payable) => total + Number(payable.paidAmount || 0),
-          0,
-        );
-        const settledRefundMismatch = refundPayables.some((payable) => payable.status === "SETTLED") && (
-          refundPayables.length !== 1 ||
-          Math.round(totalRefundPayablePaid * 100) !== Math.round(expectedRefundCash * 100)
-        );
         const adjustmentRequest = [...(record.events || [])].reverse()
           .find((event) => event.eventType === "DISTRIBUTOR_REFUND_ADJUSTMENT_REQUESTED");
         const adjustmentReview = [...(record.events || [])].reverse()
@@ -411,14 +414,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
               </div>
               {refundPayables.length > 0 && (
                 <p className="mt-2 text-xs text-slate-700">
-                  Linked refund payable: {refundPayables.map((payable) =>
-                    `${readable(payable.status)} · paid ${money(payable.paidAmount)} · outstanding ${money(payable.remainingBalance)}`
-                  ).join(" | ")}
-                </p>
-              )}
-              {settledRefundMismatch && (
-                <p role="alert" className="mt-2 rounded-md border border-rose-200 bg-rose-50 p-2 text-xs text-rose-900">
-                  This payable is marked settled, but cash paid ({money(totalRefundPayablePaid)}) does not match the approved refund ({money(expectedRefundCash)}). Correct the payout before completing the return.
+                  Linked refund payable: {refundPayables.map(refundPayableSummary).join(" | ")}
                 </p>
               )}
               {isDistributorRoute && record.lifecycleStatus === "DISTRIBUTOR_RETURN_PENDING" && (

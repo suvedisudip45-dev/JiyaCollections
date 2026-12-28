@@ -157,7 +157,7 @@ test("Customer order cancellation restores redeemed marketing card benefit to CL
   assert.equal(eventLogged, true, "BENEFIT_RESTORED_ON_ORDER_CANCELLATION event must be logged");
 });
 
-test("markCustomerReturnRefunded updates the linked Order status to 'Returned'", async (t) => {
+test("markCustomerReturnRefunded completes a payable settled with an approved discount", async (t) => {
   const testReturnId = "return-abc";
   const testOrderId = "order-xyz";
   let orderStatusUpdated = false;
@@ -183,8 +183,14 @@ test("markCustomerReturnRefunded updates the linked Order status to 'Returned'",
           id: "pay-1",
           status: "SETTLED",
           totalAmount: "500.00",
-          paidAmount: "500.00",
+          paidAmount: "499.00",
           remainingBalance: "0.00",
+          settlementHistory: [{
+            amount: "499.00",
+            settlementAmount: "500.00",
+            adjustmentType: "DISCOUNT",
+            adjustmentAmount: "1.00",
+          }],
         }),
       },
       order: {
@@ -242,34 +248,34 @@ test("markCustomerReturnRefunded requires a settled Admin refund payable", async
   );
 });
 
-test("markCustomerReturnRefunded rejects an adjusted payable that paid less than the approved refund", async (t) => {
+test("markCustomerReturnRefunded rejects a payable still carrying an outstanding balance", async (t) => {
   stubMethod(t, prisma, "$transaction", async (callback) => callback({
     customerReturn: {
       findUnique: async () => ({
-        id: "return-short-paid",
+        id: "return-inconsistent-settlement",
         lifecycleStatus: "REFUND_PENDING",
         refundStatus: "PENDING",
-        approvedRefundAmount: "2600.00",
+        approvedRefundAmount: "500.00",
       }),
     },
     accountPayable: {
       findFirst: async () => ({
-        id: "pay-short-paid",
+        id: "pay-inconsistent-settlement",
         status: "SETTLED",
-        totalAmount: "2600.00",
-        paidAmount: "2599.00",
-        remainingBalance: "0.00",
+        totalAmount: "500.00",
+        paidAmount: "499.00",
+        remainingBalance: "1.00",
       }),
     },
   }));
 
   await assert.rejects(
     markCustomerReturnRefunded({
-      returnId: "return-short-paid",
+      returnId: "return-inconsistent-settlement",
       adminId: "admin-1",
       actorContext: { actorId: "admin-1", actorRole: "ADMIN" },
     }),
-    { code: "RETURN_REFUND_AMOUNT_MISMATCH" },
+    { code: "RETURN_REFUND_UNSETTLED" },
   );
 });
 

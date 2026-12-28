@@ -144,6 +144,8 @@ test("discount and fine collections preserve cash, receivable, and journal total
   });
   assert.equal(discount.remainingBalance, "0.00");
   assert.equal(discount.receivedAmount, "180.00");
+  assert.equal(discount.status, "SETTLED");
+  assert.equal(discount.settlementAmount, "200.00");
   assert.equal(discountHarness.state.balance, "180.00");
   assert.deepEqual(
     [discountHarness.state.journals[0].debit, discountHarness.state.journals[0].credit],
@@ -163,6 +165,8 @@ test("discount and fine collections preserve cash, receivable, and journal total
   });
   assert.equal(fine.remainingBalance, "0.00");
   assert.equal(fine.receivedAmount, "205.00");
+  assert.equal(fine.status, "SETTLED");
+  assert.equal(fine.settlementAmount, "200.00");
   assert.equal(fineHarness.state.balance, "205.00");
   assert.deepEqual(
     [fineHarness.state.journals[0].debit, fineHarness.state.journals[0].credit],

@@ -702,6 +702,7 @@ export const listAdminCustomerReturns = async ({ skip = 0, take = 30, status, or
         totalAmount: true,
         paidAmount: true,
         remainingBalance: true,
+        settlementHistory: true,
       },
       orderBy: { createdAt: "asc" },
     }) : [],
@@ -758,6 +759,13 @@ export const listAdminCustomerReturns = async ({ skip = 0, take = 30, status, or
       totalAmount: String(payable.totalAmount),
       paidAmount: String(payable.paidAmount),
       remainingBalance: String(payable.remainingBalance),
+      settlementHistory: parseArray(payable.settlementHistory).map((entry) => ({
+        date: entry.date || null,
+        amount: String(entry.amount ?? "0"),
+        settlementAmount: String(entry.settlementAmount ?? entry.amount ?? "0"),
+        adjustmentType: String(entry.adjustmentType || "NONE"),
+        adjustmentAmount: String(entry.adjustmentAmount ?? "0"),
+      })),
     });
     refundPayablesByReturnId.set(payable.referenceId, linkedPayables);
   }
@@ -3221,14 +3229,12 @@ export const markCustomerReturnRefunded = async ({ returnId, adminId, actorConte
         where: { referenceType: "CUSTOMER_REFUND", referenceId: returnId },
         orderBy: { createdAt: "desc" },
       });
-      if (!payable || payable.status !== "SETTLED") throw fail("Settle the customer refund payable before completing the return.", "RETURN_REFUND_UNSETTLED", 409);
-      const paidAmount = new Prisma.Decimal(String(payable.paidAmount || 0));
-      if (!paidAmount.equals(refundAmount)) {
-        throw fail(
-          "The settled payable's cash paid does not match the approved customer refund. Correct the payout and pay the full approved amount before completing the return.",
-          "RETURN_REFUND_AMOUNT_MISMATCH",
-          409,
-        );
+      if (
+        !payable ||
+        payable.status !== "SETTLED" ||
+        !new Prisma.Decimal(String(payable.remainingBalance ?? 0)).isZero()
+      ) {
+        throw fail("Settle the customer refund payable before completing the return.", "RETURN_REFUND_UNSETTLED", 409);
       }
     }
     if (new Prisma.Decimal(String(exchangeSettlement?.customerReceivableAmount || 0)).greaterThan(0)) {
@@ -3237,7 +3243,11 @@ export const markCustomerReturnRefunded = async ({ returnId, adminId, actorConte
         where: { idempotencyKey: `CUSTOMER_EXCHANGE_EXCEPTION_RECEIVABLE:${exchangeSourceId}` },
         select: { remainingAmount: true, status: true },
       });
-      if (!receivable || new Prisma.Decimal(String(receivable.remainingAmount)).greaterThan(0)) {
+      if (
+        !receivable ||
+        receivable.status !== "PAID" ||
+        !new Prisma.Decimal(String(receivable.remainingAmount)).isZero()
+      ) {
         throw fail("The Admin-reviewed customer exchange balance must be collected before completing the converted return.", "RETURN_CUSTOMER_RECEIVABLE_UNSETTLED", 409);
       }
     }
