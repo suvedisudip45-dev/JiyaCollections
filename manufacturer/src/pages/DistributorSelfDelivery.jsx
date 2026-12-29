@@ -18,6 +18,7 @@ import DistributorCourierSlip from "../components/DistributorCourierSlip";
 import DistributorDamageClaimsPanel from "../components/DistributorDamageClaimsPanel";
 import OtpInput from "../components/OtpInput";
 import OrderBoundScanPanel from "../components/OrderBoundScanPanel";
+import { getExchangeSettlementAmount } from "../utils/exchangeSettlementAmount";
 
 const PAGE_SIZE = 25;
 const DISPATCHABLE_STATUSES = new Set([
@@ -58,11 +59,6 @@ const getHubSaleReturnDeadline = (request) => {
 
 const getCustomerName = (address = {}) =>
   String(address.name || `${address.firstName || ""} ${address.lastName || ""}`).trim() || "Customer";
-
-const getExchangeSettlementAmount = (request) => (
-  Math.round(Number(request.priceDifference || 0) * 100) +
-  Math.round(Number(request.customerExchangeCharge || 0) * 100)
-) / 100;
 
 const isReturnProceeded = (request) => Boolean(
   request?.ncmSubmissionAttemptedAt ||
@@ -1289,9 +1285,67 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
               const difference = Number(request.priceDifference || 0);
               const exchangeCharge = Number(request.customerExchangeCharge || 0);
               const settlementAmount = getExchangeSettlementAmount(request);
-              const paymentEvidence = request.distributorCashEvents?.[0];
+              const hasAdminSettlementOverride = request.customerSettlementAmountOverride !== null &&
+                request.customerSettlementAmountOverride !== undefined;
               const hasSettlementAmount = settlementAmount !== 0;
               const isNcmExchange = request.deliveryRoute === "NCM";
+              const expectedSettlementEventType = settlementAmount > 0
+                ? "EXCHANGE_UPGRADE_COLLECTION"
+                : "EXCHANGE_DOWNGRADE_REFUND";
+              const paymentEvidence = request.distributorCashEvents?.find((event) =>
+                event.eventType === expectedSettlementEventType,
+              );
+              const replacementScanProgress = scanProgressByContext[`EXCHANGE_REPLACEMENT:${request.id}`];
+              const settlementVerified = !hasSettlementAmount || request.distributorCashEvents?.some((event) =>
+                event.eventType === expectedSettlementEventType &&
+                ["VERIFIED", "POSTED"].includes(event.status) &&
+                Number(event.amount) === Math.abs(settlementAmount),
+              );
+              const replacementDispatched = Boolean(request.replacementStockConsumedAt) ||
+                ["DISPATCHED", "DELIVERED"].includes(String(request.replacementStatus || "").toUpperCase());
+              const replacementDelivered = Boolean(request.replacementDeliveredAt) ||
+                request.replacementStatus === "DELIVERED" ||
+                request.status === "COMPLETED";
+              const selfDeliverySteps = [
+                {
+                  title: "Customer settlement",
+                  complete: settlementVerified,
+                  detail: !hasSettlementAmount
+                    ? "No collection or refund is required."
+                    : settlementVerified
+                      ? "The exact net amount is verified by Admin."
+                      : paymentEvidence?.status === "PENDING_VERIFICATION"
+                        ? "Payment evidence is waiting for Admin verification."
+                        : `Record evidence for exactly NPR ${Math.abs(settlementAmount).toFixed(2)}.`,
+                },
+                {
+                  title: "Receive and inspect the returned item",
+                  complete: Boolean(request.inspectedAt),
+                  detail: request.inspectedAt
+                    ? "The returned item has been inspected."
+                    : "Receive the original item and scan/classify each unit.",
+                },
+                {
+                  title: "Scan and dispatch the replacement",
+                  complete: replacementDispatched,
+                  detail: replacementDispatched
+                    ? "The approved replacement has been dispatched."
+                    : !request.inspectedAt
+                      ? "Available after the returned item is inspected."
+                      : replacementScanProgress?.complete
+                        ? "All approved replacement variants are scanned; ready to dispatch."
+                        : "Scan each approved replacement product, variant, and quantity before dispatch.",
+                },
+                {
+                  title: "Confirm customer handoff",
+                  complete: replacementDelivered,
+                  detail: replacementDelivered
+                    ? "Customer delivery is confirmed."
+                    : replacementDispatched
+                      ? "Request the customer handoff code and confirm receipt."
+                      : "Available after the replacement is dispatched.",
+                },
+              ];
               const isNcmUpgradeCod = request.deliveryRoute === "NCM" && settlementAmount > 0;
               const isNcmDowngradeRefund = request.deliveryRoute === "NCM" && settlementAmount < 0;
               const verifiedDowngradeRefund = request.distributorCashEvents?.some((event) =>
@@ -1339,6 +1393,21 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
                 <p className="mt-2 text-[11px] text-[#575757]">
                   Replacement: {(Array.isArray(request.replacementItems) ? request.replacementItems : []).map((item) => `${item.name || "Product"} ${item.size || "One size"}/${item.color || "Default"} ×${item.quantity}`).join(", ")}
                 </p>
+                {!isNcmExchange && (
+                  <ol className="mt-3 grid gap-2 rounded-lg border border-indigo-200 bg-white p-3 sm:grid-cols-2">
+                    {selfDeliverySteps.map((step, index) => (
+                      <li key={step.title} className="rounded-md bg-indigo-50/70 p-2 text-[10px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-indigo-950">{index + 1}. {step.title}</span>
+                          <span className={`rounded-full px-2 py-0.5 font-bold ${step.complete ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-900"}`}>
+                            {step.complete ? "Complete" : "Pending"}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-slate-700">{step.detail}</p>
+                      </li>
+                    ))}
+                  </ol>
+                )}
                 {request.deliveryRoute === "NCM" && hasExchangeWaybills && (
                   <div className="mt-2 rounded-lg border border-blue-200 bg-blue-50 p-2 text-[10px] text-blue-950">
                     <p className="font-bold">NCM shipment record</p>
@@ -1403,6 +1472,9 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
                       key={`EXCHANGE_REPLACEMENT:${request.id}`}
                       contextType="EXCHANGE_REPLACEMENT"
                       contextId={request.id}
+                      title="Scan replacement items to deliver"
+                      scannerTitle="Scan replacement item labels"
+                      instruction="Scan each approved replacement item's QR/barcode or enter its SKU. Product, size, color, and quantity must match before you can dispatch it."
                       onProgress={handleBoundScanProgress}
                     />
                     {isNcmDowngradeRefund && !verifiedDowngradeRefund && (
@@ -1465,7 +1537,9 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
                   </div>
                 )}
                 <p className="mt-2 text-[11px] text-[#575757]">
-                  Item price difference: NPR {difference.toFixed(2)} · Customer exchange charge: NPR {exchangeCharge.toFixed(2)} · Net {settlementAmount > 0 ? `due NPR ${settlementAmount.toFixed(2)}` : settlementAmount < 0 ? `refund NPR ${Math.abs(settlementAmount).toFixed(2)}` : "NPR 0.00; nothing to collect or refund"}
+                  {hasAdminSettlementOverride
+                    ? `Admin-approved final exchange amount: ${settlementAmount > 0 ? `collect NPR ${settlementAmount.toFixed(2)}` : settlementAmount < 0 ? `refund NPR ${Math.abs(settlementAmount).toFixed(2)}` : "NPR 0.00; nothing to collect or refund"}`
+                    : `Item price difference: NPR ${difference.toFixed(2)} · Customer exchange charge: NPR ${exchangeCharge.toFixed(2)} · Net ${settlementAmount > 0 ? `due NPR ${settlementAmount.toFixed(2)}` : settlementAmount < 0 ? `refund NPR ${Math.abs(settlementAmount).toFixed(2)}` : "NPR 0.00; nothing to collect or refund"}`}
                 </p>
                 {request.originalPaperBillRequested && (
                   <p className="mt-2 text-[11px] text-[#575757]">
@@ -1523,6 +1597,9 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
                       key={`EXCHANGE_REPLACEMENT:${request.id}`}
                       contextType="EXCHANGE_REPLACEMENT"
                       contextId={request.id}
+                      title="Scan replacement items to deliver"
+                      scannerTitle="Scan replacement item labels"
+                      instruction="Scan each approved replacement item's QR/barcode or enter its SKU. Product, size, color, and quantity must match before you can dispatch it."
                       onProgress={handleBoundScanProgress}
                     />
                     <button

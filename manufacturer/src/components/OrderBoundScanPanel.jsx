@@ -9,6 +9,9 @@ const QRCodeScannerModal = React.lazy(() => import("./QRCodeScannerModal"));
 const OrderBoundScanPanel = ({
   contextType,
   contextId,
+  title = "Scan progress",
+  scannerTitle = "Scan approved item QR labels",
+  instruction = "Scan a unit QR with the camera, or enter/scan its code below. For legacy un-serialized stock, enter its SKU code.",
   conditionRequired = false,
   disabled = false,
   onProgress,
@@ -99,7 +102,7 @@ const OrderBoundScanPanel = ({
     <section className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
       <div className="flex items-center justify-between gap-2">
         <p className="text-[11px] font-bold text-emerald-950">
-          Scan progress
+          {title}
         </p>
         <strong className="rounded-full bg-white px-2.5 py-1 text-[10px] text-emerald-900">
           {progress?.scannedQuantity || 0}/{progress?.expectedQuantity || 0}
@@ -109,7 +112,7 @@ const OrderBoundScanPanel = ({
         Scans validate this approved order/request only. They do not update inventory, refunds, or accounting.
       </p>
       <p className="text-[10px] text-emerald-900">
-        Scan a unit QR with the camera, or enter/scan its code below. For legacy un-serialized stock, enter its SKU code.
+        {instruction}
       </p>
       {errorMessage && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-2 text-[10px] text-rose-800">{errorMessage}</p>}
       {!progress && !errorMessage && <p className="text-[10px] text-slate-600">Loading scan requirements…</p>}
@@ -196,7 +199,7 @@ const OrderBoundScanPanel = ({
       {scannerOpen && (
         <React.Suspense fallback={<div className="fixed inset-0 z-[80] grid place-items-center bg-black/70 text-sm text-white">Opening camera scanner...</div>}>
           <QRCodeScannerModal
-            title="Scan approved item QR labels"
+            title={scannerTitle}
             onScan={recordScan}
             onClose={() => setScannerOpen(false)}
           />
