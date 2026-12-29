@@ -655,6 +655,25 @@ export const snapshotReplacementItems = ({ orderItems, requestedItems, replaceme
   return snapshots;
 };
 
+export const calculateExchangeItemValues = ({ requestedItems, replacementItems }) => {
+  const totalOf = (items) => items.reduce(
+    (total, item) => total.plus(
+      new Prisma.Decimal(String(item.unitPrice ?? 0)).mul(
+        new Prisma.Decimal(String(item.quantity ?? 0)),
+      ),
+    ),
+    new Prisma.Decimal(0),
+  ).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  const originalTotalValue = totalOf(requestedItems);
+  const replacementTotalValue = totalOf(replacementItems);
+  return {
+    originalTotalValue,
+    replacementTotalValue,
+    priceDifference: replacementTotalValue.minus(originalTotalValue)
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
+  };
+};
+
 const adjustReplacementInventory = async ({ tx, manufacturerId, items, direction }) => {
   if (!manufacturerId) throw fail("The order has no manufacturer inventory owner for replacement reservation.", "EXCHANGE_MANUFACTURER_MISSING", 409);
   for (const item of items) {
@@ -838,18 +857,11 @@ export const createCustomerExchangeRequest = async ({
       replacementItems,
       catalogProducts: new Map(activeProducts.map((product) => [product.id, product])),
     });
-    const originalTotalValue = requestedItems.reduce(
-      (total, item) => total.plus(new Prisma.Decimal(String(
-        item.returnableNetAmount ?? new Prisma.Decimal(String(item.unitPrice)).mul(item.quantity),
-      ))),
-      new Prisma.Decimal(0),
-    ).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-    const replacementTotalValue = requestedReplacements.reduce(
-      (total, item) => total.plus(new Prisma.Decimal(String(item.unitPrice)).mul(item.quantity)),
-      new Prisma.Decimal(0),
-    ).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-    const priceDifference = replacementTotalValue.minus(originalTotalValue)
-      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const { originalTotalValue, replacementTotalValue, priceDifference } =
+      calculateExchangeItemValues({
+        requestedItems,
+        replacementItems: requestedReplacements,
+      });
     const settlementDistributorId = delivery.route === "NCM"
       ? originalDistributorId
       : delivery.distributorId;

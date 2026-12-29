@@ -4,7 +4,8 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { isBeforeNcmHandoff } from "../services/orderCancellationService.js";
 import { calculateCustomerReturnRefundPolicy, createCustomerReturnRequest, decideCustomerReturnRequest, nextCustomerReturnNcmState, resolveCustomerReturnNcmState, returnItemsFromOrder } from "../services/customerReturnWorkflowService.js";
-import { applyExchangeNcmStatus, buildExchangeConversionReturnItems, buildExchangeNcmReturnComment, calculateExchangeCancellationSettlement, createAdminExchangeRequest, decideCustomerExchangeRequest, dispatchExchangeOriginalItemToCustomer, isExchangeReturnReceiptConfirmed, listAdminExchangeRequests, listCustomerExchangeReplacementOptions, mapExchangeNcmStatus, normalizeNcmExchangeCodAmount, reconcileCustomerExchange, recordExchangeReplacementRecovery, registerNcmExchangeWaybills, requestHashFor, resolveCustomerExchangeException, snapshotReplacementItems, snapshotRequestedItems, submitApprovedExchange, submitDistributorApprovedExchange, toAdminExchangeRequestDto } from "../services/orderExchangeService.js";
+import { getExchangeCustomerSettlementAmount } from "../services/exchangeCustomerSettlement.js";
+import { applyExchangeNcmStatus, buildExchangeConversionReturnItems, buildExchangeNcmReturnComment, calculateExchangeCancellationSettlement, calculateExchangeItemValues, createAdminExchangeRequest, decideCustomerExchangeRequest, dispatchExchangeOriginalItemToCustomer, isExchangeReturnReceiptConfirmed, listAdminExchangeRequests, listCustomerExchangeReplacementOptions, mapExchangeNcmStatus, normalizeNcmExchangeCodAmount, reconcileCustomerExchange, recordExchangeReplacementRecovery, registerNcmExchangeWaybills, requestHashFor, resolveCustomerExchangeException, snapshotReplacementItems, snapshotRequestedItems, submitApprovedExchange, submitDistributorApprovedExchange, toAdminExchangeRequestDto } from "../services/orderExchangeService.js";
 import { assertCustomerReturnExchangeWindowOpen, snapshotReturnExchangeWindow } from "../services/productReturnExchangeWindow.js";
 import {
   getOriginalDeliveryDistributorId,
@@ -2226,6 +2227,41 @@ test("return and exchange snapshots use the original order's net allocated line 
   assert.equal(firstReturn[0].returnableNetAmount, "90");
   assert.equal(exchange[0].returnableNetAmount, "90");
   assert.equal(secondReturn[0].refundAmount, 90);
+});
+
+test("exchange price difference compares saved item unit prices, not the return refund allocation", () => {
+  const requestedItems = [{
+    unitPrice: 2000,
+    quantity: 1,
+    returnableNetAmount: "50.00",
+  }];
+  const cheaper = calculateExchangeItemValues({
+    requestedItems,
+    replacementItems: [{ unitPrice: 1500, quantity: 1 }],
+  });
+  assert.equal(cheaper.originalTotalValue.toFixed(2), "2000.00");
+  assert.equal(cheaper.replacementTotalValue.toFixed(2), "1500.00");
+  assert.equal(cheaper.priceDifference.toFixed(2), "-500.00");
+  assert.equal(getExchangeCustomerSettlementAmount({
+    priceDifference: cheaper.priceDifference,
+    customerExchangeCharge: "0.00",
+  }).toFixed(2), "-500.00");
+  assert.equal(getExchangeCustomerSettlementAmount({
+    priceDifference: cheaper.priceDifference,
+    customerExchangeCharge: "50.00",
+  }).toFixed(2), "-450.00");
+
+  const equal = calculateExchangeItemValues({
+    requestedItems,
+    replacementItems: [{ unitPrice: 2000, quantity: 1 }],
+  });
+  assert.equal(equal.priceDifference.toFixed(2), "0.00");
+
+  const moreExpensive = calculateExchangeItemValues({
+    requestedItems,
+    replacementItems: [{ unitPrice: 2500, quantity: 1 }],
+  });
+  assert.equal(moreExpensive.priceDifference.toFixed(2), "500.00");
 });
 
 test("return and exchange requests share item claims while allowing remaining quantities", () => {
