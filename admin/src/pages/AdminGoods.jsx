@@ -1,4 +1,3 @@
-/* eslint-disable react/prop-types */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import { Printer } from "lucide-react";
@@ -71,7 +70,7 @@ const AdminGoods = ({ token }) => {
     setInvoiceType(nextInvoiceType);
     if (nextInvoiceType !== "VAT") {
       setDraftLine((current) => ({ ...current, vatAmount: "" }));
-      setLines((current) => current.map((line) => ({ ...line, vatAmount: "0" })));
+      setLines((current) => current.map((line) => ({ ...line, vatUnitAmount: "0", vatAmount: "0" })));
     }
   };
 
@@ -117,7 +116,7 @@ const AdminGoods = ({ token }) => {
       line.color === selectedVariant.color
     ));
     if (duplicate) {
-      toast.error("This product variant is already on the purchase; edit its quantity and amount in the list.");
+      toast.error("This product variant is already listed. Update its purchase line below instead of adding it twice.");
       return;
     }
     setLines((current) => [...current, {
@@ -127,6 +126,8 @@ const AdminGoods = ({ token }) => {
       size: selectedVariant.size,
       color: selectedVariant.color,
       quantity,
+      grossUnitAmount,
+      vatUnitAmount,
       grossAmount: grossLineAmount,
       vatAmount: vatLineAmount,
     }]);
@@ -134,9 +135,41 @@ const AdminGoods = ({ token }) => {
   };
 
   const removeLine = (index) => setLines((current) => current.filter((_, itemIndex) => itemIndex !== index));
+  const updatePurchaseLine = (index, field, value) => {
+    setLines((current) => current.map((line, itemIndex) => {
+      if (itemIndex !== index) return line;
+      const updated = { ...line, [field]: value };
+      const quantity = Number(updated.quantity);
+      const grossUnitAmount = String(updated.grossUnitAmount || "").trim();
+      const vatUnitAmount = vatBill ? String(updated.vatUnitAmount || "").trim() : "0";
+      const validMoney = /^\d+(?:\.\d{1,2})?$/;
+      if (!Number.isSafeInteger(quantity) || quantity <= 0 ||
+          !validMoney.test(grossUnitAmount) || compareDecimalStrings(grossUnitAmount, "0") <= 0 ||
+          !validMoney.test(vatUnitAmount) || compareDecimalStrings(vatUnitAmount, grossUnitAmount) >= 0) {
+        return updated;
+      }
+      return {
+        ...updated,
+        quantity,
+        grossAmount: multiplyDecimalStringByInteger(grossUnitAmount, quantity),
+        vatAmount: multiplyDecimalStringByInteger(vatUnitAmount, quantity),
+      };
+    }));
+  };
 
   const submitPurchase = async (event) => {
     event.preventDefault();
+    const hasUnaddedDraft = Boolean(
+      draftLine.productId ||
+      draftLine.variantKey ||
+      draftLine.grossAmount ||
+      (vatBill && draftLine.vatAmount) ||
+      draftLine.quantity !== "1"
+    );
+    if (hasUnaddedDraft) {
+      toast.error("Add or clear the product line you are editing before recording the purchase.");
+      return;
+    }
     if (!supplierName.trim() || !lines.length) {
       toast.error("Enter a supplier and add at least one product variant.");
       return;
@@ -144,6 +177,17 @@ const AdminGoods = ({ token }) => {
     const paid = String(paidAmount || "0").trim();
     const landedCost = String(landedCostAmount || "0").trim();
     const validMoney = /^\d+(?:\.\d{1,2})?$/;
+    if (lines.some((line) => {
+      const quantity = Number(line.quantity);
+      const grossUnitAmount = String(line.grossUnitAmount || "").trim();
+      const vatUnitAmount = vatBill ? String(line.vatUnitAmount || "").trim() : "0";
+      return !Number.isSafeInteger(quantity) || quantity <= 0 ||
+        !validMoney.test(grossUnitAmount) || compareDecimalStrings(grossUnitAmount, "0") <= 0 ||
+        !validMoney.test(vatUnitAmount) || compareDecimalStrings(vatUnitAmount, grossUnitAmount) >= 0;
+    })) {
+      toast.error("Check each purchase line's quantity, gross unit cost, and VAT amount.");
+      return;
+    }
     if (!validMoney.test(landedCost) || !validMoney.test(paid) ||
         compareDecimalStrings(paid, totalPurchaseCost) > 0 ||
         (compareDecimalStrings(paid, "0") > 0 && !paidFromAccountId)) {
@@ -370,60 +414,117 @@ const AdminGoods = ({ token }) => {
           </div>
         </section>
 
-        <fieldset className="space-y-3 rounded-lg border border-slate-200 p-4">
+        <fieldset className="space-y-5 rounded-2xl border border-slate-200 bg-slate-50 p-4 sm:p-5">
           <legend className="px-1 text-sm font-semibold text-slate-800">Goods and COGS</legend>
-          <div className="grid gap-3 md:grid-cols-5">
-            <label className="text-xs font-medium text-slate-600 md:col-span-2">
-              Catalog product
-              <select value={draftLine.productId} onChange={(event) => setDraftLine({ ...emptyLine(), productId: event.target.value })} required className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
-                <option value="">Select product</option>
-                {products.map((product) => <option key={product.id} value={product.id}>{product.name}{product.published ? "" : " · unpublished"}</option>)}
-              </select>
-            </label>
-            <label className="text-xs font-medium text-slate-600 md:col-span-1">
-              Size / color
-              <select value={draftLine.variantKey} onChange={(event) => setDraftLine((current) => ({ ...current, variantKey: event.target.value }))} required disabled={!selectedProduct} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
-                <option value="">Select variant</option>
-                {(selectedProduct?.variants || []).map((variant) => (
-                  <option key={`${variant.size}|${variant.color}`} value={`${variant.size}|${variant.color}`}>
-                    {variant.size} / {variant.color}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="text-xs font-medium text-slate-600">
-              Quantity
-              <input type="number" min="1" step="1" value={draftLine.quantity} onChange={(event) => setDraftLine((current) => ({ ...current, quantity: event.target.value }))} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-            </label>
-            <label className="text-xs font-medium text-slate-600">
-              Gross per unit (NPR)
-              <input type="number" min="0.01" step="0.01" value={draftLine.grossAmount} onChange={(event) => setDraftLine((current) => ({ ...current, grossAmount: event.target.value }))} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-            </label>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Add products to this purchase</h3>
+              <p className="mt-1 text-xs text-slate-600">Add one line for each size/color SKU. Enter unit costs from the supplier bill; totals update by quantity.</p>
+            </div>
+            <span className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-slate-600 ring-1 ring-slate-200">
+              {lines.length} {lines.length === 1 ? "SKU line" : "SKU lines"} added
+            </span>
           </div>
-          {vatBill && (
-            <label className="block max-w-xs text-xs font-medium text-slate-600">
-              VAT per unit (NPR)
-              <input type="number" min="0" step="0.01" value={draftLine.vatAmount} onChange={(event) => setDraftLine((current) => ({ ...current, vatAmount: event.target.value }))} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
-            </label>
-          )}
-          <p className="text-xs text-slate-500">Enter the supplier&apos;s gross unit amount. For VAT invoices, enter the VAT portion per unit separately; totals are quantity × per-unit amount.</p>
-          <button type="button" onClick={addLine} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Add variant</button>
-          {lines.length > 0 && (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[560px] text-left text-sm">
-                <thead className="text-xs uppercase text-slate-500"><tr><th className="py-2">Product / SKU</th><th>Qty</th><th>Gross total</th><th>VAT total</th><th /></tr></thead>
-                <tbody className="divide-y divide-slate-100">
-                  {lines.map((line, index) => (
-                    <tr key={`${line.productId}|${line.size}|${line.color}`}>
-                      <td className="py-2">{line.productName} · {line.size} / {line.color}</td>
-                      <td>{line.quantity}</td>
-                      <td>Rs {money(line.grossAmount)}</td>
-                      <td>Rs {money(line.vatAmount)}</td>
-                      <td className="text-right"><button type="button" onClick={() => removeLine(index)} className="text-rose-700 underline">Remove</button></td>
-                    </tr>
+
+          <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5" aria-labelledby="goods-product-step">
+            <div className="mb-4 flex items-center gap-3">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-xs font-bold text-indigo-800">1</span>
+              <div>
+                <h4 id="goods-product-step" className="text-sm font-bold text-slate-900">Choose a product and variant</h4>
+                <p className="mt-0.5 text-xs text-slate-500">Select the exact catalog item and size/color being received.</p>
+              </div>
+            </div>
+            <div className="grid gap-4 md:grid-cols-2">
+              <label className="text-sm font-medium text-slate-700">
+                Catalog product
+                <select value={draftLine.productId} onChange={(event) => setDraftLine({ ...emptyLine(), productId: event.target.value })} className="mt-1.5 block min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
+                  <option value="">Select a product</option>
+                  {products.map((product) => <option key={product.id} value={product.id}>{product.name}{product.published ? "" : " · unpublished"}</option>)}
+                </select>
+              </label>
+              <label className="text-sm font-medium text-slate-700">
+                Size / color SKU
+                <select value={draftLine.variantKey} onChange={(event) => setDraftLine((current) => ({ ...current, variantKey: event.target.value }))} disabled={!selectedProduct} className="mt-1.5 block min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:cursor-not-allowed disabled:bg-slate-100">
+                  <option value="">{selectedProduct ? "Select a size/color" : "Choose a product first"}</option>
+                  {(selectedProduct?.variants || []).map((variant) => (
+                    <option key={`${variant.size}|${variant.color}`} value={`${variant.size}|${variant.color}`}>
+                      {variant.size} / {variant.color}
+                    </option>
                   ))}
-                </tbody>
-              </table>
+                </select>
+              </label>
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5" aria-labelledby="goods-cost-step">
+            <div className="mb-4 flex items-center gap-3">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-xs font-bold text-indigo-800">2</span>
+              <div>
+                <h4 id="goods-cost-step" className="text-sm font-bold text-slate-900">Enter purchase quantities and costs</h4>
+                <p className="mt-0.5 text-xs text-slate-500">Enter the supplier&apos;s gross unit amount. For VAT invoices, enter the VAT portion per unit separately.</p>
+              </div>
+            </div>
+            <div className={`grid gap-4 ${vatBill ? "sm:grid-cols-2 xl:grid-cols-3" : "sm:grid-cols-2"}`}>
+              <label className="text-sm font-medium text-slate-700">
+                Quantity received
+                <input type="number" min="1" step="1" value={draftLine.quantity} onChange={(event) => setDraftLine((current) => ({ ...current, quantity: event.target.value }))} className="mt-1.5 block min-h-11 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              </label>
+              <label className="text-sm font-medium text-slate-700">
+                Gross cost per unit (NPR)
+                <input type="number" min="0.01" step="0.01" value={draftLine.grossAmount} onChange={(event) => setDraftLine((current) => ({ ...current, grossAmount: event.target.value }))} className="mt-1.5 block min-h-11 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              </label>
+              {vatBill && (
+                <label className="text-sm font-medium text-slate-700">
+                  VAT per unit (NPR)
+                  <input type="number" min="0" step="0.01" value={draftLine.vatAmount} onChange={(event) => setDraftLine((current) => ({ ...current, vatAmount: event.target.value }))} className="mt-1.5 block min-h-11 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                </label>
+              )}
+            </div>
+            {selectedProduct && selectedVariant && (
+              <p className="mt-4 rounded-lg bg-indigo-50 px-3 py-2 text-xs text-indigo-900">
+                Adding: <strong>{selectedProduct.name}</strong> · {selectedVariant.size} / {selectedVariant.color}
+              </p>
+            )}
+            <button type="button" onClick={addLine} className="mt-4 inline-flex min-h-11 w-full items-center justify-center rounded-lg bg-indigo-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-800 sm:w-auto">
+              Add SKU line to purchase
+            </button>
+          </section>
+
+          {lines.length > 0 && (
+            <div className="space-y-3" aria-label="Added purchase SKU lines">
+              <h4 className="text-sm font-bold text-slate-900">Review added products</h4>
+              {lines.map((line, index) => (
+                <article key={`${line.productId}|${line.size}|${line.color}`} className="rounded-xl border border-slate-200 bg-white p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex items-start gap-3">
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-xs font-bold text-slate-700">{index + 1}</span>
+                      <div>
+                        <h5 className="text-sm font-bold text-slate-900">{line.productName}</h5>
+                        <p className="mt-1 text-xs text-slate-600">{line.size} / {line.color}</p>
+                      </div>
+                    </div>
+                    <button type="button" onClick={() => removeLine(index)} aria-label={`Remove ${line.productName} ${line.size} ${line.color}`} className="rounded-lg border border-rose-200 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50">Remove line</button>
+                  </div>
+                  <div className={`mt-4 grid gap-3 border-t border-slate-100 pt-3 ${vatBill ? "sm:grid-cols-2 lg:grid-cols-5" : "sm:grid-cols-2 lg:grid-cols-4"}`}>
+                    <label className="text-xs font-medium text-slate-600">
+                      Quantity received
+                      <input type="number" min="1" step="1" value={line.quantity} onChange={(event) => updatePurchaseLine(index, "quantity", event.target.value)} className="mt-1 block min-h-10 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900" />
+                    </label>
+                    <label className="text-xs font-medium text-slate-600">
+                      Gross per unit (NPR)
+                      <input type="number" min="0.01" step="0.01" value={line.grossUnitAmount} onChange={(event) => updatePurchaseLine(index, "grossUnitAmount", event.target.value)} className="mt-1 block min-h-10 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900" />
+                    </label>
+                    {vatBill && (
+                      <label className="text-xs font-medium text-slate-600">
+                        VAT per unit (NPR)
+                        <input type="number" min="0" step="0.01" value={line.vatUnitAmount} onChange={(event) => updatePurchaseLine(index, "vatUnitAmount", event.target.value)} className="mt-1 block min-h-10 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900" />
+                      </label>
+                    )}
+                    <p className="self-center text-xs text-slate-500">Gross line total<strong className="mt-1 block text-sm text-slate-900">Rs {money(line.grossAmount)}</strong></p>
+                    <p className="self-center text-xs text-slate-500">Input VAT total<strong className="mt-1 block text-sm text-slate-900">Rs {money(line.vatAmount)}</strong></p>
+                  </div>
+                </article>
+              ))}
             </div>
           )}
         </fieldset>

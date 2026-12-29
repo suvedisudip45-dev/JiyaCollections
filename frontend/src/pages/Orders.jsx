@@ -66,19 +66,19 @@ const getCustomerPaymentDisplay = (order, currency, hasDeliveryOccurred, returnR
     order.deliveryOrder?.ncmOrderId !== null &&
     order.deliveryOrder?.ncmOrderId !== undefined &&
     String(order.deliveryOrder?.state || "").toUpperCase() === "DELIVERED";
-  if (order.payment || isDeliveredNcmCod) {
-    return {
-      label: "Paid",
-      detail: isDeliveredNcmCod && !order.payment ? "Collected by the courier" : "Payment received",
-      paid: true,
-    };
-  }
   const isSelfDelivery = String(order.distributorDelivery?.deliveryType || "").toUpperCase() === "SELF_DELIVERY";
-  if (isCod && isSelfDelivery && order.distributorCollectionStatus === "PENDING_VERIFICATION") {
+  const distributorReportedCollection = isCod &&
+    isSelfDelivery &&
+    ["PENDING_VERIFICATION", "VERIFIED", "POSTED"].includes(String(order.distributorCollectionStatus || "").toUpperCase());
+  if (order.payment || isDeliveredNcmCod || distributorReportedCollection) {
     return {
-      label: "Collection pending verification",
-      detail: "The distributor reported collection; cash handover is awaiting verification.",
-      paid: false,
+      label: isCod ? "COD paid" : "Paid",
+      detail: !order.payment && isDeliveredNcmCod
+        ? "Collected by NCM"
+        : !order.payment && distributorReportedCollection
+          ? "Collected by the distributor"
+          : "Payment received",
+      paid: true,
     };
   }
   if (isCod && hasDeliveryOccurred) {
@@ -365,6 +365,8 @@ const Orders = () => {
   const [exchangeMode, setExchangeMode] = useState("VARIANT_SWAP");
   const [exchangeProductSearch, setExchangeProductSearch] = useState("");
   const [exchangeProducts, setExchangeProducts] = useState([]);
+  const [exchangeVariantsByProductId, setExchangeVariantsByProductId] = useState({});
+  const [exchangeOptionsDistributor, setExchangeOptionsDistributor] = useState(null);
   const [exchangeProductsLoading, setExchangeProductsLoading] = useState(false);
   const [replacementProducts, setReplacementProducts] = useState({});
   const [exchangeRequestKey, setExchangeRequestKey] = useState("");
@@ -473,28 +475,45 @@ const Orders = () => {
   }, [token, backendUrl, page]);
 
   useEffect(() => {
-    if (!exchangeOrderTarget || exchangeMode !== "DIFFERENT_PRODUCT" || exchangeProductSearch.trim().length < 2) {
+    if (!exchangeOrderTarget) {
       setExchangeProducts([]);
+      setExchangeVariantsByProductId({});
+      setExchangeOptionsDistributor(null);
       setExchangeProductsLoading(false);
       return undefined;
     }
+    const search = exchangeMode === "DIFFERENT_PRODUCT" && exchangeProductSearch.trim().length >= 2
+      ? exchangeProductSearch.trim()
+      : "";
     let active = true;
     const timeout = setTimeout(async () => {
       setExchangeProductsLoading(true);
       try {
-        const response = await axios.get(`${backendUrl}/api/product/list`, {
+        const response = await axios.get(`${backendUrl}/api/returns/exchange/customer/replacement-options`, {
           headers: { token },
-          params: { search: exchangeProductSearch.trim(), limit: 20 },
+          params: { orderId: exchangeOrderTarget.id, search },
         });
-        if (active && response.data.success) setExchangeProducts(response.data.products || []);
+        if (active && response.data.success) {
+          const products = response.data.products || [];
+          setExchangeProducts(products);
+          setExchangeVariantsByProductId(Object.fromEntries(products.map((product) => [
+            getProductId(product),
+            getProductVariants(product),
+          ])));
+          setExchangeOptionsDistributor(response.data.distributor || null);
+        }
         else if (active) {
           setExchangeProducts([]);
-          toast.error(response.data.message || "Unable to search replacement products");
+          setExchangeVariantsByProductId({});
+          setExchangeOptionsDistributor(null);
+          toast.error(response.data.message || "Unable to load available replacement stock");
         }
       } catch (error) {
         if (active) {
           setExchangeProducts([]);
-          toast.error(error.response?.data?.message || "Unable to search replacement products");
+          setExchangeVariantsByProductId({});
+          setExchangeOptionsDistributor(null);
+          toast.error(error.response?.data?.message || "Unable to load available replacement stock");
         }
       } finally {
         if (active) setExchangeProductsLoading(false);
@@ -575,11 +594,36 @@ const Orders = () => {
         };
       }
       const key = `${item.productId}|${item.size}|${item.color}`;
-      const replacement = replacementVariants[key] || {};
-      return { ...item, size: replacement.size ?? item.size, color: replacement.color ?? item.color };
+      const replacement = replacementVariants[key];
+      const availableVariants = exchangeVariantsByProductId[item.productId] || [];
+      const selectedVariant = (replacement
+        ? availableVariants.find((variant) => variant.size === replacement.size && variant.color === replacement.color)
+        : null) ||
+        availableVariants.find((variant) => variant.size === item.size && variant.color === item.color) ||
+        availableVariants[0];
+      return { ...item, size: selectedVariant?.size || "", color: selectedVariant?.color || "" };
     });
     if (!items.length) return toast.warn("Select at least one product quantity to exchange.");
     if (replacementItems.some((item) => !item.productId)) return toast.warn("Choose an active replacement product for every selected item.");
+    if (exchangeMode === "VARIANT_SWAP" && items.some((item) => {
+      const key = `${item.productId}|${item.size}|${item.color}`;
+      const replacement = replacementVariants[key];
+      const availableVariants = exchangeVariantsByProductId[item.productId] || [];
+      const selectedVariant = (replacement
+        ? availableVariants.find((variant) => variant.size === replacement.size && variant.color === replacement.color)
+        : null) ||
+        availableVariants.find((variant) => variant.size === item.size && variant.color === item.color) ||
+        availableVariants[0];
+      return !selectedVariant || Number(selectedVariant.quantity || 0) < item.quantity;
+    })) {
+      return toast.warn("Choose a replacement SKU with enough available stock from the distributor who delivered your order.");
+    }
+    if (exchangeMode === "DIFFERENT_PRODUCT" && items.some((item) => {
+      const product = replacementProducts[item.lineKey];
+      return !product || getAvailableVariantQuantity(product, product.size, product.color) < item.quantity;
+    })) {
+      return toast.warn("Choose a replacement SKU with enough available stock from the distributor who delivered your order.");
+    }
     if (exchangeReasonCode === "OTHER" && exchangeReasonDetails.trim().length < 5) return toast.warn("Please explain the reason for your exchange request.");
 
     setActionLoading(true);
@@ -620,6 +664,8 @@ const Orders = () => {
     setExchangeMode("VARIANT_SWAP");
     setExchangeProductSearch("");
     setExchangeProducts([]);
+    setExchangeVariantsByProductId({});
+    setExchangeOptionsDistributor(null);
     setReplacementProducts({});
     setExchangeReasonCode("SIZE_OR_FIT");
     setExchangeReasonDetails("");
@@ -1240,16 +1286,21 @@ const Orders = () => {
             </div>
             <p className="text-xs text-slate-600">The first product and its purchased size/color are selected by default. Set another product’s quantity to choose it; you can include multiple items. Admin approval is required. The marketing card must remain unscanned through pickup of the original product.</p>
             <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-900">Your replacement variant is recorded and stock-checked. NCM&apos;s exchange endpoint accepts only the original order ID, so the admin must verify the generated replacement waybill matches your selected variant.</p>
+            {exchangeOptionsDistributor?.name && (
+              <p className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-[11px] font-semibold text-emerald-900">
+                Available replacement stock is limited to {exchangeOptionsDistributor.name}, the distributor who delivered your order.
+              </p>
+            )}
             <div className="grid grid-cols-2 gap-2 rounded-lg bg-slate-100 p-1">
               <button type="button" onClick={() => setExchangeMode("VARIANT_SWAP")} className={`rounded-md px-2 py-2 text-xs font-bold ${exchangeMode === "VARIANT_SWAP" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}`}>Exchange size/color</button>
               <button type="button" onClick={() => setExchangeMode("DIFFERENT_PRODUCT")} className={`rounded-md px-2 py-2 text-xs font-bold ${exchangeMode === "DIFFERENT_PRODUCT" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}`}>Exchange for another product</button>
             </div>
             {exchangeMode === "DIFFERENT_PRODUCT" && (
               <div className="space-y-2 rounded-lg border border-slate-200 p-3">
-                <label className="block text-xs font-semibold text-slate-700">Search active replacement products
+                <label className="block text-xs font-semibold text-slate-700">Search products available from your distributor
                   <input value={exchangeProductSearch} onChange={(event) => setExchangeProductSearch(event.target.value)} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-normal" placeholder="Enter at least 2 characters" />
                 </label>
-                <p className="text-[10px] text-slate-500">{exchangeProductsLoading ? "Searching catalog..." : exchangeProductSearch.trim().length < 2 ? "Enter at least 2 characters to search." : exchangeProducts.length ? `${exchangeProducts.length} active product${exchangeProducts.length === 1 ? "" : "s"} found.` : "No active products found."} Availability shown is advisory; stock is checked again during review.</p>
+                <p className="text-[10px] text-slate-500">{exchangeProductsLoading ? "Searching available distributor stock..." : exchangeProductSearch.trim().length < 2 ? "Enter at least 2 characters to search." : exchangeProducts.length ? `${exchangeProducts.length} products with available stock found.` : "No products with available stock found."}</p>
               </div>
             )}
             <div className="space-y-2">
@@ -1257,12 +1308,18 @@ const Orders = () => {
                 const key = getOrderItemKey(item);
                 const lineKey = getOrderLineKey(item, index);
                 const selected = Number(exchangeQuantities[lineKey] || 0) > 0;
-                const replacement = replacementVariants[key] || { size: item.size || "", color: item.color || "" };
-                const variants = Array.isArray(item.variants) ? item.variants : [];
-                const sizes = [...new Set([...(Array.isArray(item.sizes) ? item.sizes : variants.map((variant) => variant.size)), item.size].filter(Boolean))];
-                const colors = [...new Set([...(Array.isArray(item.colors) ? item.colors : variants.map((variant) => variant.color)), item.color].filter(Boolean))];
+                const requestedQuantity = Number(exchangeQuantities[lineKey] || 0);
+                const requiredVariantQuantity = Math.max(1, requestedQuantity);
+                const productId = String(item.productId || item._id || item.id || "");
+                const availableVariants = (exchangeVariantsByProductId[productId] || [])
+                  .filter((variant) => Number(variant.quantity || 0) >= requiredVariantQuantity);
+                const replacement = replacementVariants[key] ||
+                  availableVariants.find((variant) => variant.size === (item.size || "") && variant.color === (item.color || "")) ||
+                  availableVariants[0] ||
+                  { size: item.size || "", color: item.color || "" };
                 const replacementProduct = replacementProducts[lineKey];
-                const replacementProductVariants = getProductVariants(replacementProduct);
+                const replacementProductVariants = getProductVariants(replacementProduct)
+                  .filter((variant) => Number(variant.quantity || 0) >= requiredVariantQuantity);
                 const replacementStock = getAvailableVariantQuantity(replacementProduct, replacementProduct?.size, replacementProduct?.color);
                 return (
                   <div key={`${key}-${index}`} className={`grid gap-3 rounded-lg border p-3 transition-colors sm:grid-cols-[1fr_92px] ${selected ? "border-blue-300 bg-blue-50/40" : "border-slate-200"}`}>
@@ -1270,20 +1327,48 @@ const Orders = () => {
                       <p className="text-xs font-semibold text-slate-800">{item.name || "Product"}</p>
                       <p className="text-[11px] text-slate-500">Purchased {item.size || "One size"}{item.color ? ` · ${item.color}` : ""} · Qty {Number(item.quantity || 1)}</p>
                       <p className="text-[10px] text-slate-500">Eligible through {new Date(item.returnExchangeExpiresAt).toLocaleDateString("en-US", { dateStyle: "medium" })}</p>
-                      {exchangeMode === "VARIANT_SWAP" ? <div className="mt-2 grid grid-cols-2 gap-2">
-                        <label className="text-[10px] font-semibold text-slate-500">Replacement size<select value={replacement.size} onChange={(event) => setReplacementVariants({ ...replacementVariants, [key]: { ...replacement, size: event.target.value } })} className="mt-1 w-full border border-slate-300 rounded-md px-2 py-1.5 text-xs text-slate-900"><option value="">One size</option>{sizes.map((size) => <option key={size} value={size}>{size}</option>)}</select></label>
-                        <label className="text-[10px] font-semibold text-slate-500">Replacement color<select value={replacement.color} onChange={(event) => setReplacementVariants({ ...replacementVariants, [key]: { ...replacement, color: event.target.value } })} className="mt-1 w-full border border-slate-300 rounded-md px-2 py-1.5 text-xs text-slate-900"><option value="">Default color</option>{colors.map((color) => <option key={color} value={color}>{color}</option>)}</select></label>
-                      </div> : (
+                      {exchangeMode === "VARIANT_SWAP" ? (
+                        <div className="mt-2">
+                          {exchangeProductsLoading ? (
+                            <p className="rounded-md bg-slate-50 p-2 text-[10px] text-slate-600">Loading available replacement SKUs…</p>
+                          ) : availableVariants.length ? (
+                            <label className="block text-[10px] font-semibold text-slate-500">Available replacement SKU / variant
+                              <select
+                                value={availableVariants.find((variant) => variant.size === replacement.size && variant.color === replacement.color)?.inventorySkuId || ""}
+                                onChange={(event) => {
+                                  const variant = availableVariants.find((candidate) => candidate.inventorySkuId === event.target.value);
+                                  if (variant) setReplacementVariants((current) => ({ ...current, [key]: { size: variant.size, color: variant.color } }));
+                                }}
+                                className="mt-1 w-full border border-slate-300 rounded-md px-2 py-1.5 text-xs text-slate-900"
+                              >
+                                {availableVariants.map((variant) => (
+                                  <option key={variant.inventorySkuId} value={variant.inventorySkuId}>
+                                    {variant.size && variant.size !== "Standard" ? variant.size : "One size"} · {variant.color && variant.color !== "Standard" ? variant.color : "Default color"}{variant.skuCode ? ` · ${variant.skuCode}` : ""} · available {Number(variant.quantity || 0)}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          ) : (
+                            <p className="rounded-md bg-amber-50 p-2 text-[10px] text-amber-800">
+                              No replacement variants have enough available stock at {exchangeOptionsDistributor?.name || "the original distributor"} for this quantity.
+                            </p>
+                          )}
+                        </div>
+                      ) : (
                         <div className="mt-2 space-y-2">
                           <label className="block text-[10px] font-semibold text-slate-500">Replacement product
                             <select value={replacementProduct?.id || ""} onChange={(event) => {
-                              const product = exchangeProducts.find((candidate) => getProductId(candidate) === event.target.value);
+                              const product = exchangeProducts.find((candidate) =>
+                                getProductId(candidate) === event.target.value &&
+                                getProductVariants(candidate).some((variant) => Number(variant.quantity || 0) >= requiredVariantQuantity)
+                              );
                               if (!product) {
                                 setReplacementProducts((current) => ({ ...current, [lineKey]: null }));
                                 return;
                               }
-                              const productVariants = getProductVariants(product);
-                              const defaultVariant = productVariants.find((variant) => Number(variant.quantity || 0) > 0) || productVariants[0] || {};
+                              const productVariants = getProductVariants(product)
+                                .filter((variant) => Number(variant.quantity || 0) >= requiredVariantQuantity);
+                              const defaultVariant = productVariants[0] || {};
                               setReplacementProducts((current) => ({
                                 ...current,
                                 [lineKey]: {
@@ -1299,8 +1384,10 @@ const Orders = () => {
                                 },
                               }));
                             }} className="mt-1 w-full border border-slate-300 rounded-md px-2 py-1.5 text-xs text-slate-900">
-                              <option value="">Choose from search results</option>
-                              {exchangeProducts.map((product) => <option key={getProductId(product)} value={getProductId(product)}>{product.name} · {currency}{Number(product.price || 0).toLocaleString()} · stock {Number(product.stockQuantity || 0)}</option>)}
+                              <option value="">Choose available product</option>
+                              {exchangeProducts.filter((product) => getProductVariants(product)
+                                .some((variant) => Number(variant.quantity || 0) >= requiredVariantQuantity))
+                                .map((product) => <option key={getProductId(product)} value={getProductId(product)}>{product.name} · {currency}{Number(product.price || 0).toLocaleString()} · available {Number(product.stockQuantity || 0)}</option>)}
                             </select>
                           </label>
                           {replacementProduct && (
@@ -1311,14 +1398,11 @@ const Orders = () => {
                                     const nextVariant = replacementProductVariants[Number(event.target.value)];
                                     if (nextVariant) setReplacementProducts((current) => ({ ...current, [lineKey]: { ...current[lineKey], size: nextVariant.size || "", color: nextVariant.color || "" } }));
                                   }} className="mt-1 w-full border border-slate-300 rounded-md px-2 py-1.5 text-xs text-slate-900">
-                                    {replacementProductVariants.map((variant, variantIndex) => <option key={`${variant.size}-${variant.color}-${variantIndex}`} value={variantIndex}>{variant.size || "One size"}{variant.color ? ` · ${variant.color}` : ""} · stock {Number(variant.quantity || 0)}</option>)}
+                                    {replacementProductVariants.map((variant, variantIndex) => <option key={variant.inventorySkuId || `${variant.size}-${variant.color}-${variantIndex}`} value={variantIndex}>{variant.size && variant.size !== "Standard" ? variant.size : "One size"}{variant.color && variant.color !== "Standard" ? ` · ${variant.color}` : " · Default color"}{variant.skuCode ? ` · ${variant.skuCode}` : ""} · available {Number(variant.quantity || 0)}</option>)}
                                   </select>
                                 </label>
                               ) : (
-                                <div className="grid grid-cols-2 gap-2">
-                                  <label className="text-[10px] font-semibold text-slate-500">Size<select value={replacementProduct.size} onChange={(event) => setReplacementProducts((current) => ({ ...current, [lineKey]: { ...current[lineKey], size: event.target.value } }))} className="mt-1 w-full border border-slate-300 rounded-md px-2 py-1.5 text-xs text-slate-900"><option value="">One size</option>{parseArray(replacementProduct.sizes).map((size) => <option key={size} value={size}>{size}</option>)}</select></label>
-                                  <label className="text-[10px] font-semibold text-slate-500">Color<select value={replacementProduct.color} onChange={(event) => setReplacementProducts((current) => ({ ...current, [lineKey]: { ...current[lineKey], color: event.target.value } }))} className="mt-1 w-full border border-slate-300 rounded-md px-2 py-1.5 text-xs text-slate-900"><option value="">Default color</option>{parseArray(replacementProduct.colors).map((color) => <option key={color} value={color}>{color}</option>)}</select></label>
-                                </div>
+                                <p className="rounded-md bg-amber-50 p-2 text-[10px] text-amber-800">No replacement variants have enough available stock for this quantity.</p>
                               )}
                               <p className="text-[10px] text-slate-600">Catalog stock for selected variant: {replacementStock}</p>
                             </>

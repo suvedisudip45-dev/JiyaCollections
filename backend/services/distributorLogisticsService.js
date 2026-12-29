@@ -960,6 +960,7 @@ export const listDriverAssignedManifests = async ({ driverId, distributorId, cli
       .filter((stop) => assignmentsById.get(stop.assignmentId)?.orderId === stop.orderId)
       .map((stop) => {
         const order = ordersById.get(stop.orderId);
+        const orderAddress = parseAddressSnapshot(order?.address);
         const codDue = order && String(order.paymentMethod || "COD").trim().toUpperCase() === "COD" && !order.payment;
         const proof = stop.proof;
         const itemList = Array.isArray(order?.items) ? order.items : [];
@@ -996,7 +997,16 @@ export const listDriverAssignedManifests = async ({ driverId, distributorId, cli
             codPaymentRequired: Boolean(codDue),
             paymentMethod: String(order.paymentMethod || "COD").toUpperCase(),
           } : null,
-          deliveryInstructions: stop.addressSnapshot?.deliveryInstructions || stop.addressSnapshot?.instructions || order?.directNotes || "",
+          deliveryInstructions: stop.addressSnapshot?.deliveryInstruction ||
+            stop.addressSnapshot?.deliveryInstructions ||
+            stop.addressSnapshot?.instructions ||
+            stop.addressSnapshot?.orderNotes ||
+            orderAddress.deliveryInstruction ||
+            orderAddress.deliveryInstructions ||
+            orderAddress.instructions ||
+            orderAddress.orderNotes ||
+            order?.directNotes ||
+            "",
         };
       }),
   }));

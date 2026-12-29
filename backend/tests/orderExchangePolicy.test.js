@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { isBeforeNcmHandoff } from "../services/orderCancellationService.js";
 import { calculateCustomerReturnRefundPolicy, createCustomerReturnRequest, decideCustomerReturnRequest, nextCustomerReturnNcmState, resolveCustomerReturnNcmState, returnItemsFromOrder } from "../services/customerReturnWorkflowService.js";
-import { applyExchangeNcmStatus, buildExchangeConversionReturnItems, buildExchangeNcmReturnComment, calculateExchangeCancellationSettlement, createAdminExchangeRequest, decideCustomerExchangeRequest, dispatchExchangeOriginalItemToCustomer, isExchangeReturnReceiptConfirmed, listAdminExchangeRequests, mapExchangeNcmStatus, normalizeNcmExchangeCodAmount, reconcileCustomerExchange, recordExchangeReplacementRecovery, registerNcmExchangeWaybills, requestHashFor, resolveCustomerExchangeException, snapshotReplacementItems, snapshotRequestedItems, submitApprovedExchange, submitDistributorApprovedExchange, toAdminExchangeRequestDto } from "../services/orderExchangeService.js";
+import { applyExchangeNcmStatus, buildExchangeConversionReturnItems, buildExchangeNcmReturnComment, calculateExchangeCancellationSettlement, createAdminExchangeRequest, decideCustomerExchangeRequest, dispatchExchangeOriginalItemToCustomer, isExchangeReturnReceiptConfirmed, listAdminExchangeRequests, listCustomerExchangeReplacementOptions, mapExchangeNcmStatus, normalizeNcmExchangeCodAmount, reconcileCustomerExchange, recordExchangeReplacementRecovery, registerNcmExchangeWaybills, requestHashFor, resolveCustomerExchangeException, snapshotReplacementItems, snapshotRequestedItems, submitApprovedExchange, submitDistributorApprovedExchange, toAdminExchangeRequestDto } from "../services/orderExchangeService.js";
 import { assertCustomerReturnExchangeWindowOpen, snapshotReturnExchangeWindow } from "../services/productReturnExchangeWindow.js";
 import {
   getOriginalDeliveryDistributorId,
@@ -90,6 +90,80 @@ test("return and exchange eligibility accepts a distributor-confirmed delivered 
     order: { status: "In Transit" },
     assignment: { status: "on_the_way", deliveredAt: null },
   }), false);
+});
+
+test("customer exchange options include only available variants at the original delivery distributor", async () => {
+  let stockQuery;
+  const client = {
+    order: {
+      findFirst: async ({ where }) => {
+        assert.deepEqual(where, { id: "order-1", userId: "customer-1" });
+        return {
+          id: "order-1",
+          userId: "customer-1",
+          status: "Delivered",
+          items: [{ productId: "product-1" }],
+          deliveryOrder: null,
+        };
+      },
+    },
+    orderAssignment: {
+      findUnique: async () => ({
+        distributorId: "distributor-1",
+        deliveryType: "SELF_DELIVERY",
+        status: "DELIVERED",
+      }),
+    },
+    inventoryBalance: {
+      findMany: async (query) => {
+        stockQuery = query;
+        return [
+          {
+            quantityOnHand: 4,
+            reservedQuantity: 1,
+            inventorySku: {
+              id: "sku-1",
+              productId: "product-1",
+              size: "M",
+              color: "Blue",
+              skuCode: "SKU-M-BLUE",
+              product: { id: "product-1", name: "Shirt", price: 100, image: [] },
+            },
+          },
+          {
+            quantityOnHand: 2,
+            reservedQuantity: 2,
+            inventorySku: {
+              id: "sku-2",
+              productId: "product-1",
+              size: "L",
+              color: "Blue",
+              skuCode: "SKU-L-BLUE",
+              product: { id: "product-1", name: "Shirt", price: 100, image: [] },
+            },
+          },
+        ];
+      },
+    },
+    distributor: {
+      findUnique: async () => ({ id: "distributor-1", name: "Original Distributor" }),
+    },
+  };
+
+  const result = await listCustomerExchangeReplacementOptions({
+    customerId: "customer-1",
+    orderId: "order-1",
+    client,
+  });
+
+  assert.equal(stockQuery.where.location.distributorId, "distributor-1");
+  assert.deepEqual(stockQuery.where.inventorySku.product.is.id.in, ["product-1"]);
+  assert.equal(result.distributor.name, "Original Distributor");
+  assert.equal(result.products.length, 1);
+  assert.equal(result.products[0].stockQuantity, 3);
+  assert.deepEqual(result.products[0].variants.map(({ size, quantity }) => ({ size, quantity })), [
+    { size: "M", quantity: 3 },
+  ]);
 });
 
 test("Admin can create an exchange for a guest Hub Visit sale using its recorded contact", async (t) => {

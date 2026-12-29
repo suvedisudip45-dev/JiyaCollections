@@ -1010,6 +1010,129 @@ export const createAdminExchangeRequest = async ({ adminId, orderId, ...details 
   });
 };
 
+export const listCustomerExchangeReplacementOptions = async ({
+  customerId,
+  orderId,
+  search = "",
+  client = prisma,
+} = {}) => {
+  if (!customerId || !orderId) throw fail("Customer and order are required.", "EXCHANGE_ORDER_REQUIRED");
+
+  const order = await client.order.findFirst({
+    where: { id: orderId, userId: customerId },
+    include: { deliveryOrder: true },
+  });
+  if (!order) throw fail("Order not found.", "ORDER_NOT_FOUND", 404);
+  const assignment = await client.orderAssignment.findUnique({
+    where: { orderId },
+    select: { distributorId: true, deliveryType: true, status: true },
+  });
+  if (!isOrderDeliveredForReturnExchange({ order, assignment })) {
+    throw fail("Replacement options are available only for delivered orders.", "ORDER_NOT_DELIVERED", 409);
+  }
+  const delivery = resolveReturnExchangeRoute({
+    assignment,
+    deliveryOrder: order.deliveryOrder,
+    order,
+  });
+  if (!delivery) throw fail("The delivered order has no supported exchange route.", "EXCHANGE_ROUTE_UNAVAILABLE", 409);
+  const distributorId = delivery.route === "NCM"
+    ? getOriginalDeliveryDistributorId({ deliveryOrder: order.deliveryOrder, assignment })
+    : delivery.distributorId;
+  if (!distributorId) {
+    throw fail("The original delivery distributor is unavailable for replacement stock.", "EXCHANGE_DISTRIBUTOR_MISSING", 409);
+  }
+
+  const originalProductIds = [...new Set(parseArray(order.items)
+    .map((item) => String(item.productId || item._id || item.id || "").trim())
+    .filter(Boolean))];
+  const query = String(search || "").trim().slice(0, 100);
+  const productFilter = query.length >= 2
+    ? {
+        OR: [
+          { id: { in: originalProductIds } },
+          { id: { contains: query } },
+          { name: { contains: query } },
+        ],
+      }
+    : { id: { in: originalProductIds } };
+  const balances = await client.inventoryBalance.findMany({
+    where: {
+      location: {
+        distributorId,
+        kind: "DISTRIBUTOR",
+        inventoryOwner: "PLATFORM",
+        isActive: true,
+      },
+      inventorySku: {
+        isActive: true,
+        product: {
+          is: {
+            published: true,
+            deletedAt: null,
+            collaborationLink: null,
+            ...productFilter,
+          },
+        },
+      },
+    },
+    include: {
+      inventorySku: {
+        select: {
+          id: true,
+          productId: true,
+          size: true,
+          color: true,
+          skuCode: true,
+          product: { select: { id: true, name: true, price: true, image: true } },
+        },
+      },
+    },
+  });
+
+  const productsById = new Map();
+  for (const balance of balances) {
+    const availableQuantity = Math.max(0, Number(balance.quantityOnHand || 0) - Number(balance.reservedQuantity || 0));
+    const sku = balance.inventorySku;
+    const product = sku?.product;
+    if (!product || !availableQuantity) continue;
+
+    let result = productsById.get(product.id);
+    if (!result) {
+      result = {
+        id: product.id,
+        name: product.name,
+        price: Number(product.price || 0),
+        image: product.image,
+        stockQuantity: 0,
+        variants: [],
+      };
+      productsById.set(product.id, result);
+    }
+    const existingVariant = result.variants.find((variant) => variant.inventorySkuId === sku.id);
+    if (existingVariant) existingVariant.quantity += availableQuantity;
+    else {
+      result.variants.push({
+        inventorySkuId: sku.id,
+        skuCode: sku.skuCode,
+        size: sku.size,
+        color: sku.color,
+        quantity: availableQuantity,
+      });
+    }
+    result.stockQuantity += availableQuantity;
+  }
+
+  const distributor = await client.distributor.findUnique({
+    where: { id: distributorId },
+    select: { id: true, name: true },
+  });
+  return {
+    distributor,
+    products: [...productsById.values()].sort((left, right) => left.name.localeCompare(right.name)),
+  };
+};
+
 export const listCustomerExchangeRequests = ({ customerId, orderId }) => prisma.orderExchangeRequest.findMany({
   where: { customerId, ...(orderId ? { orderId } : {}) },
   select: {

@@ -1795,6 +1795,13 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
                 const isUnpaidCod = String(order.paymentMethod || "COD").trim().toUpperCase() === "COD" && !order.payment;
                 const displayAmount = isUnpaidCod ? order.codAmountDue : order.amount;
                 const address = order.address || {};
+                const deliveryInstruction = String(
+                  address.deliveryInstruction ||
+                  address.deliveryInstructions ||
+                  address.instructions ||
+                  address.orderNotes ||
+                  ""
+                ).trim();
                 const items = Array.isArray(order.items) ? order.items : [];
                 const firstImage = items.find((item) => item?.image)?.image;
                 const image = Array.isArray(firstImage) ? firstImage[0] : firstImage;
@@ -1836,6 +1843,12 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
                       <p className="mt-1 max-w-xs text-[#575757]">
                         {[address.street, address.city, address.district, address.province].filter(Boolean).join(", ") || "No destination"}
                       </p>
+                      {deliveryInstruction && (
+                        <div className="mt-2 max-w-xs rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-950" role="note">
+                          <p className="text-[10px] font-extrabold uppercase tracking-wide">Customer delivery instructions</p>
+                          <p className="mt-1 whitespace-pre-wrap break-words text-xs font-semibold">{deliveryInstruction}</p>
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       <span className={`rounded-full px-2 py-1 text-[10px] font-bold ${order.payment ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>

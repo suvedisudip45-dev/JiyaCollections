@@ -8,6 +8,7 @@ import {
   listAdminExchangeRequests,
   listDistributorExchangeRequests,
   listCustomerExchangeRequests,
+  listCustomerExchangeReplacementOptions,
   recordExchangeInspection,
   registerNcmExchangeWaybills,
   reconcileCustomerExchange,
@@ -54,6 +55,19 @@ export const customerListExchangeRequests = async (req, res) => {
   try {
     const requests = await listCustomerExchangeRequests({ customerId: req.userId, orderId: req.query.orderId });
     return res.json({ success: true, requests });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
+export const customerListExchangeReplacementOptions = async (req, res) => {
+  try {
+    const result = await listCustomerExchangeReplacementOptions({
+      customerId: req.userId,
+      orderId: req.query.orderId,
+      search: req.query.search,
+    });
+    return res.json({ success: true, ...result });
   } catch (error) {
     return sendError(res, error);
   }
