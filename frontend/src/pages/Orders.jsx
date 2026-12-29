@@ -1335,7 +1335,7 @@ const Orders = () => {
           </div>
         ) : (
           <div className="space-y-6">
-            <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-xs">
+            <div className="hidden overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-xs md:block">
               <table className="w-full min-w-[1050px] border-collapse text-left">
                 <thead className="bg-slate-50 text-[10px] uppercase tracking-wider text-slate-500">
                   <tr>
@@ -1370,7 +1370,81 @@ const Orders = () => {
                   })}
                 </tbody>
               </table>
-            </div>            <Pagination
+            </div>
+            <div className="space-y-3 md:hidden">
+              {filteredOrders.map((order) => {
+                const statusBadge = getStatusBadge(order.status, order.fulfillmentStatus, order);
+                const displayItems = order.displayItems || toCustomerDisplayItems(order.items || []);
+                const deliveredAt = order.distributorDelivery?.deliveredAt || order.deliveryOrder?.deliveredAt || order.delivery?.deliveredAt;
+                const hasDeliveryOccurred = Boolean(deliveredAt) ||
+                  String(order.status || "").toLowerCase() === "delivered" ||
+                  String(order.distributorDelivery?.status || "").toLowerCase() === "delivered";
+                const paymentDisplay = getCustomerPaymentDisplay(order, currency, hasDeliveryOccurred, returnRequests);
+
+                return (
+                  <article key={order.id} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Order reference</p>
+                        <p className="mt-0.5 break-all font-mono text-sm font-bold text-slate-900">#{order.orderReference}</p>
+                        <p className="mt-1 text-[11px] text-slate-500">
+                          {new Date(order.dateNum).toLocaleDateString("en-US", { dateStyle: "medium" })}
+                        </p>
+                      </div>
+                      <span className={`inline-flex max-w-[45%] shrink-0 items-center gap-1.5 whitespace-normal rounded-full border px-2 py-1 text-right text-[10px] font-bold leading-tight ${statusBadge.bg}`}>
+                        <span className={`h-1.5 w-1.5 rounded-full ${statusBadge.dot}`} />
+                        {statusBadge.label}
+                      </span>
+                    </div>
+
+                    <div className="mt-3 border-t border-slate-100 pt-3">
+                      <p className="break-words text-xs font-semibold text-slate-800">{displayItems[0]?.name || "Order items"}</p>
+                      {displayItems.length > 1 && (
+                        <p className="mt-0.5 text-[11px] text-slate-500">
+                          +{displayItems.length - 1} more item{displayItems.length === 2 ? "" : "s"}
+                        </p>
+                      )}
+                      {order.assignedGift && (
+                        <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                          <Gift className="h-3 w-3" /> Gift included
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="mt-3 grid grid-cols-2 gap-3 border-t border-slate-100 pt-3">
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Total</p>
+                        <p className="mt-0.5 text-sm font-bold text-slate-900">{currency}{Number(order.amount || 0).toLocaleString()}</p>
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Payment</p>
+                        <p className={`mt-0.5 text-xs font-semibold ${paymentDisplay.refunded ? "text-purple-700" : paymentDisplay.paid ? "text-emerald-700" : "text-amber-700"}`}>
+                          {paymentDisplay.label}
+                        </p>
+                        <p className="text-[10px] text-slate-500">{paymentDisplay.detail}</p>
+                      </div>
+                      {deliveredAt && (
+                        <div className="col-span-2 min-w-0">
+                          <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Delivered</p>
+                          <p className="mt-0.5 text-xs text-slate-700">
+                            {new Date(deliveredAt).toLocaleDateString("en-US", { dateStyle: "medium" })}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setInvoiceOrder(order)}
+                      className="mt-3 min-h-11 w-full rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-700"
+                    >
+                      View order details
+                    </button>
+                  </article>
+                );
+              })}
+            </div>
+            <Pagination
               page={pagination?.page || page}
               totalPages={pagination?.totalPages || 0}
               total={pagination?.total || 0}
@@ -2041,54 +2115,61 @@ const Orders = () => {
       {/* Detailed Order Receipt / Invoice Modal */}
       {invoiceOrder && (
         <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-50 flex items-end justify-center overflow-y-auto bg-black/60 backdrop-blur-xs sm:items-center sm:p-4"
           onClick={() => setInvoiceOrder(null)}
         >
           <div
-            className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl overflow-hidden my-8"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="order-details-title"
+            className="my-0 flex max-h-[100dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:my-4 sm:max-h-[calc(100dvh-2rem)] sm:rounded-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header / Actions */}
-            <div className="p-4 bg-slate-900 text-white flex items-center justify-between print:hidden">
-              <div className="flex items-center gap-2">
-                <FileText className="w-5 h-5 text-emerald-400" />
-                <span className="font-bold text-sm">Order Details & Receipt</span>
+            <div className="flex shrink-0 items-center justify-between gap-3 bg-slate-900 p-3 text-white print:hidden sm:p-4">
+              <div className="flex min-w-0 items-center gap-2">
+                <FileText className="h-5 w-5 shrink-0 text-emerald-400" />
+                <span id="order-details-title" className="truncate text-sm font-bold">Order details</span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2">
                 <button
+                  type="button"
                   onClick={() => window.print()}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold rounded-lg transition cursor-pointer"
+                  className="flex min-h-10 items-center gap-1.5 rounded-lg bg-slate-800 px-2.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-700 sm:px-3"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  <span>Print Receipt</span>
+                  <span className="hidden sm:inline">Print receipt</span>
+                  <span className="sm:hidden">Print</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => setInvoiceOrder(null)}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+                  aria-label="Close order details"
+                  className="flex min-h-10 min-w-10 items-center justify-center rounded-lg text-slate-300 transition hover:bg-slate-800 hover:text-white"
                 >
-                  <X className="w-5 h-5" />
+                  <X className="h-5 w-5" />
                 </button>
               </div>
             </div>
 
             {/* Printable Invoice Area */}
-            <div className="p-6 sm:p-8 space-y-6 text-xs text-slate-700" id="printable-invoice">
+            <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 text-sm text-slate-700 sm:space-y-6 sm:p-6 md:p-8" id="printable-invoice">
               {/* Brand & Invoice Details */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-200">
                 <div>
-                  <h2 className="text-2xl font-black tracking-tight text-slate-900">{storeName}</h2>
+                  <h2 className="text-xl font-black tracking-tight text-slate-900 sm:text-2xl">{storeName}</h2>
                   <p className="text-xs text-slate-500">Premium Apparel & Sustainable Nepalese Fashion</p>
-                  <p className="text-[11px] text-slate-400 mt-1">Kathmandu, Nepal | support@aamaclothings.com</p>
+                  <p className="mt-1 break-words text-[11px] text-slate-400">Kathmandu, Nepal | support@aamaclothings.com</p>
                 </div>
                 <div className="text-left sm:text-right">
                   <p className="text-[10px] uppercase font-bold tracking-wider text-slate-400">Order Reference</p>
-                  <p className="text-base font-mono font-bold text-slate-900">
+                  <p className="break-all font-mono text-sm font-bold text-slate-900 sm:text-base">
                     #{invoiceOrder.orderReference}
                   </p>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
+                  <p className="mt-0.5 text-xs text-slate-500">
                     Date: {new Date(invoiceOrder.dateNum).toLocaleDateString()}
                   </p>
-                  <p className="text-[11px] font-bold">
+                  <p className="mt-1 text-xs font-bold leading-relaxed">
                     {(() => {
                       const hasDeliveryOccurred = Boolean(
                         invoiceOrder.distributorDelivery?.deliveredAt ||
@@ -2109,26 +2190,26 @@ const Orders = () => {
               </div>
 
               {/* Customer & Shipping Information */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 bg-slate-50 rounded-xl border border-slate-200/80">
+              <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200/80 bg-slate-50 p-3 sm:grid-cols-2 sm:gap-4 sm:p-4">
                 <div>
                   <h4 className="font-bold text-slate-900 uppercase text-[10px] tracking-wider mb-1">
                     Billed / Delivered To:
                   </h4>
-                  <p className="font-bold text-slate-900">
+                  <p className="break-words font-bold text-slate-900">
                     {invoiceOrder.address?.firstName} {invoiceOrder.address?.lastName}
                   </p>
-                  <p className="text-slate-600">Phone: {invoiceOrder.address?.phone || "N/A"}</p>
-                  <p className="text-slate-600">Email: {invoiceOrder.address?.email || "N/A"}</p>
+                  <p className="break-words text-slate-600">Phone: {invoiceOrder.address?.phone || "N/A"}</p>
+                  <p className="break-words text-slate-600">Email: {invoiceOrder.address?.email || "N/A"}</p>
                 </div>
                 <div>
                   <h4 className="font-bold text-slate-900 uppercase text-[10px] tracking-wider mb-1">
                     Delivery Address:
                   </h4>
-                  <p className="text-slate-600">{invoiceOrder.address?.street}</p>
-                  <p className="text-slate-600">
+                  <p className="break-words text-slate-600">{invoiceOrder.address?.street}</p>
+                  <p className="break-words text-slate-600">
                     {invoiceOrder.address?.city}, {invoiceOrder.address?.state} {invoiceOrder.address?.zipcode}
                   </p>
-                  <p className="text-slate-600">{invoiceOrder.address?.country || "Nepal"}</p>
+                  <p className="break-words text-slate-600">{invoiceOrder.address?.country || "Nepal"}</p>
                 </div>
               </div>
 
@@ -2143,8 +2224,8 @@ const Orders = () => {
               )}
 
               {/* Itemized Table */}
-              <div>
-                <table className="w-full text-left border-collapse">
+              <div className="hidden overflow-x-auto sm:block">
+                <table className="w-full min-w-[560px] border-collapse text-left">
                   <thead>
                     <tr className="border-b-2 border-slate-200 text-[11px] uppercase tracking-wider text-slate-400">
                       <th className="py-2.5">Item Description</th>
@@ -2179,9 +2260,32 @@ const Orders = () => {
                   </tbody>
                 </table>
               </div>
+              <div className="space-y-2.5 sm:hidden">
+                <h3 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Items in this order</h3>
+                {(invoiceOrder.displayItems || toCustomerDisplayItems(invoiceOrder.items)).map((item, idx) => {
+                  const unitPrice = Number(item.purchasedUnitPrice ?? item.price ?? 0);
+                  const quantity = Number(item.quantity || 1);
+                  const lineTotal = Number(item.lineTotal || unitPrice * quantity);
+                  const variant = [item.size, item.color].filter(Boolean).join(" · ");
+
+                  return (
+                    <article key={`${item.productId || item.id || "item"}-${idx}`} className="rounded-xl border border-slate-200 p-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <p className="min-w-0 break-words text-sm font-semibold text-slate-900">{item.name || "Product"}</p>
+                        <p className="shrink-0 text-sm font-bold text-slate-900">{currency}{lineTotal.toLocaleString()}</p>
+                      </div>
+                      {variant && <p className="mt-1 text-xs text-slate-600">{variant}</p>}
+                      <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                        <span>Qty: {quantity}</span>
+                        <span>Unit: {currency}{unitPrice.toLocaleString()}</span>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
 
               {/* Financial Calculation */}
-              <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+              <div className="flex flex-col items-start justify-between gap-4 border-t border-slate-200 pt-4 sm:flex-row sm:items-center">
                 <div className="text-[11px] text-slate-500 max-w-xs">
                   <p>Thank you for choosing {storeName}.</p>
                   <p>Return and exchange eligibility varies by product. Check your order history for each item&apos;s deadline.</p>
@@ -2223,8 +2327,8 @@ const Orders = () => {
               </div>
             </div>
 
-            <div className="border-t border-slate-200 bg-slate-50 p-4 print:hidden">
-              <div className="flex flex-wrap gap-2">
+            <div className="min-h-0 max-h-[45dvh] overflow-y-auto border-t border-slate-200 bg-slate-50 p-3 pb-6 print:hidden sm:max-h-none sm:shrink-0 sm:overflow-visible sm:p-4">
+              <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
                 <button
                   type="button"
                   onClick={() => {
@@ -2232,7 +2336,7 @@ const Orders = () => {
                     setInvoiceOrder(null);
                     handleOpenTracking(order);
                   }}
-                  className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-700"
+                  className="flex min-h-11 items-center justify-center rounded-lg bg-slate-900 px-3 py-2 text-center text-xs font-bold text-white hover:bg-slate-700 sm:w-auto"
                 >
                   <span className="inline-flex items-center gap-1.5"><Truck className="h-3.5 w-3.5" />Track order</span>
                 </button>
@@ -2244,7 +2348,7 @@ const Orders = () => {
                       setCancelReason("");
                       setInvoiceOrder(null);
                     }}
-                    className="rounded-lg border border-rose-200 bg-white px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50"
+                    className="min-h-11 rounded-lg border border-rose-200 bg-white px-3 py-2 text-center text-xs font-bold text-rose-700 hover:bg-rose-50 sm:w-auto"
                   >
                     Cancel order
                   </button>
@@ -2256,7 +2360,7 @@ const Orders = () => {
                       openExchangeRequest(invoiceOrder);
                       setInvoiceOrder(null);
                     }}
-                    className="rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-bold text-blue-800 hover:bg-blue-50"
+                    className="min-h-11 rounded-lg border border-blue-200 bg-white px-3 py-2 text-center text-xs font-bold text-blue-800 hover:bg-blue-50 sm:w-auto"
                   >
                     Request exchange
                   </button>
@@ -2268,7 +2372,7 @@ const Orders = () => {
                       openReturnRequest(invoiceOrder);
                       setInvoiceOrder(null);
                     }}
-                    className="rounded-lg border border-rose-200 bg-white px-3 py-2 text-xs font-bold text-rose-800 hover:bg-rose-50"
+                    className="min-h-11 rounded-lg border border-rose-200 bg-white px-3 py-2 text-center text-xs font-bold text-rose-800 hover:bg-rose-50 sm:w-auto"
                   >
                     Request return
                   </button>
@@ -2282,7 +2386,7 @@ const Orders = () => {
                       setReviewComment(invoiceOrder.distributorReview?.comment || "");
                       setInvoiceOrder(null);
                     }}
-                    className="rounded-lg border border-amber-200 bg-white px-3 py-2 text-xs font-bold text-amber-800 hover:bg-amber-50"
+                    className="min-h-11 rounded-lg border border-amber-200 bg-white px-3 py-2 text-center text-xs font-bold text-amber-800 hover:bg-amber-50 sm:w-auto"
                   >
                     {invoiceOrder.distributorReview ? "View / edit hub rating" : "Rate hub"}
                   </button>
@@ -2295,7 +2399,7 @@ const Orders = () => {
                       setExchangeViewRequest(request);
                       setInvoiceOrder(null);
                     }}
-                    className="rounded-lg border border-indigo-200 bg-white px-3 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-50"
+                    className="min-h-11 rounded-lg border border-indigo-200 bg-white px-3 py-2 text-center text-xs font-bold text-indigo-800 hover:bg-indigo-50 sm:w-auto"
                   >
                     View exchange · {String(request.status || "REQUESTED").replace(/_/g, " ")}
                   </button>
@@ -2314,7 +2418,7 @@ const Orders = () => {
                 <button
                   type="button"
                   onClick={() => setInvoiceOrder(null)}
-                  className="rounded-xl bg-slate-900 px-5 py-2 text-xs font-bold text-white transition hover:bg-slate-800"
+                  className="min-h-11 w-full rounded-xl bg-slate-900 px-5 py-2 text-xs font-bold text-white transition hover:bg-slate-800 sm:w-auto"
                 >
                   Close
                 </button>

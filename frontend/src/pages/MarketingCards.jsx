@@ -395,24 +395,54 @@ const MarketingCards = () => {
             <div className="grid gap-6">
               <div className="mx-auto flex w-full max-w-xl flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[var(--line)] bg-white p-6 text-center">
                 {scannerOpen ? (
-                  <div className="w-full space-y-3">
-                    <div className="relative aspect-video max-h-52 w-full overflow-hidden rounded-xl bg-black border-2 border-slate-800">
+                  <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="card-qr-scanner-title"
+                    className="fixed inset-0 z-[100] flex h-screen h-[100dvh] w-screen flex-col overflow-hidden bg-black text-white"
+                  >
+                    <div
+                      className="z-10 flex shrink-0 items-center justify-between gap-4 bg-black/80 px-4 pb-3"
+                      style={{ paddingTop: "max(1rem, env(safe-area-inset-top))" }}
+                    >
+                      <div className="min-w-0">
+                        <h2 id="card-qr-scanner-title" className="text-base font-bold">Scan card QR</h2>
+                        <p className="mt-0.5 text-xs text-white/70">Keep the code steady inside the frame.</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setScannerOpen(false)}
+                        aria-label="Close camera scanner"
+                        className="flex min-h-11 shrink-0 items-center gap-2 rounded-xl bg-white/15 px-3 py-2 text-xs font-bold text-white hover:bg-white/25"
+                      >
+                        <CameraOff size={16} /> Close
+                      </button>
+                    </div>
+
+                    <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black">
                       <video
                         ref={videoRef}
-                        className="h-full w-full object-cover"
+                        className="absolute inset-0 h-full w-full object-cover"
                         muted
                         playsInline
-                        aria-label="Card QR scanner"
+                        aria-label="Card QR scanner camera preview"
                       />
+                      <div className="pointer-events-none absolute inset-0 bg-black/20" />
+                      <div className="pointer-events-none relative aspect-square w-[min(78vw,360px)] rounded-3xl border-2 border-white/90 ring-1 ring-white/60">
+                        <span className="absolute -bottom-10 left-0 w-full text-center text-xs font-semibold text-white drop-shadow">
+                          Align the full QR code inside this frame
+                        </span>
+                      </div>
                     </div>
-                    {scannerError && <p role="alert" className="text-xs text-rose-700 font-medium">{scannerError}</p>}
-                    <button
-                      type="button"
-                      onClick={() => setScannerOpen(false)}
-                      className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700"
+
+                    <div
+                      className="z-10 shrink-0 bg-black/80 px-4 pb-4 pt-5 text-center"
+                      style={{ paddingBottom: "max(1rem, env(safe-area-inset-bottom))" }}
                     >
-                      <CameraOff size={14} /> Close Camera
-                    </button>
+                      {scannerError
+                        ? <p role="alert" className="text-sm font-medium text-rose-300">{scannerError}</p>
+                        : <p className="text-sm text-white/80">Move your camera closer or farther until the QR code is clear.</p>}
+                    </div>
                   </div>
                 ) : (
                   <div className="space-y-3">
