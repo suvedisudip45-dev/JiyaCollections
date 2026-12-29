@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { ShopContext } from "../context/ShopContext";
 import { getStorefrontName } from "../constants/storefrontContent";
 import { clearAuthTokens } from "../auth/tokenStorage";
+import { getOrderFinancialSummary } from "../utils/orderAmount";
 import Title from "../components/Title";
 import axios from "axios";
 import { toast } from "react-toastify";
@@ -250,47 +251,6 @@ const parseArray = (value) => {
     return value.split(",").map((item) => item.trim()).filter(Boolean);
   }
 };
-const getOrderDiscountLines = (order) => {
-  const pricingSnapshot = order?.pricingSnapshot;
-  const snapshotAdjustments = Array.isArray(pricingSnapshot?.adjustments)
-    ? pricingSnapshot.adjustments
-      .filter((adjustment) => adjustment?.kind === "DISCOUNT")
-      .filter((adjustment) => Number.isFinite(Number(adjustment.amount)) && Number(adjustment.amount) > 0)
-    : [];
-  const reward = order?.parsedReward || order?.rewardApplied || {};
-  const snapshotDiscountTotal = pricingSnapshot?.totals?.orderDiscountTotal
-    ?? pricingSnapshot?.totals?.discountTotal;
-
-  if (snapshotAdjustments.length) {
-    return snapshotAdjustments.map((adjustment, index) => ({
-      key: `${adjustment.source || "discount"}-${adjustment.sourceId || index}`,
-      label: adjustment.source === "LOYALTY"
-        ? "Loyalty reward"
-        : adjustment.source === "MARKETING_CARD"
-          ? "Marketing card discount"
-          : "Reward discount",
-      amount: Number(adjustment.amount),
-    }));
-  }
-
-  const discountAmount = snapshotDiscountTotal !== undefined && Number.isFinite(Number(snapshotDiscountTotal))
-    ? Number(snapshotDiscountTotal)
-    : Math.max(
-      Number(order?.loyaltyDiscount || 0),
-      Number(reward.discountAmount || 0),
-    );
-  if (discountAmount <= 0) return [];
-
-  return [{
-    key: "order-reward-discount",
-    label: reward.source === "MARKETING_CARD"
-      ? "Marketing card discount"
-      : reward.source === "LOYALTY" || Number(order?.loyaltyDiscount || 0) > 0
-        ? "Loyalty reward"
-        : "Reward discount",
-    amount: discountAmount,
-  }];
-};
 const getProductId = (product) => product?._id || product?.id || "";
 const getProductVariants = (product) => parseArray(product?.variants);
 const getAvailableVariantQuantity = (product, size, color) => {
@@ -391,6 +351,9 @@ const Orders = () => {
       Math.round(Number(exchangeViewRequest.customerExchangeCharge || 0) * 100)) / 100
     : 0;
   const [actionLoading, setActionLoading] = useState(false);
+  const invoiceFinancialSummary = invoiceOrder
+    ? getOrderFinancialSummary(invoiceOrder)
+    : null;
 
   const loadOrderData = async (isManualRefresh = false) => {
     if (!token) {
@@ -2295,32 +2258,57 @@ const Orders = () => {
                   <div className="flex justify-between text-slate-600">
                     <span>Items Subtotal:</span>
                     <span className="font-mono">
-                      {currency}
-                      {Number(invoiceOrder.pricingSnapshot?.totals?.subtotal
-                        ?? (invoiceOrder.displayItems || toCustomerDisplayItems(invoiceOrder.items))
-                          .reduce((sum, item) => sum + Number(item.lineTotal || (Number(item.purchasedUnitPrice ?? item.price ?? 0) * Number(item.quantity || 1))), 0))
-                        .toLocaleString()}
+                      {currency}{invoiceFinancialSummary.itemsSubtotal.toLocaleString()}
                     </span>
                   </div>
 
                   <div className="flex justify-between text-slate-600">
                     <span>Delivery Charge:</span>
                     <span className="font-mono">
-                      {currency}{Number(invoiceOrder.deliveryFeeDecimal ?? invoiceOrder.deliveryFee ?? 0).toLocaleString()}
+                      {currency}{invoiceFinancialSummary.deliveryFee.toLocaleString()}
                     </span>
                   </div>
 
-                  {getOrderDiscountLines(invoiceOrder).map((discount) => (
+                  {invoiceFinancialSummary.otherAdjustment !== 0 && (
+                    <div className="flex justify-between text-slate-600">
+                      <span>Other adjustment:</span>
+                      <span className="font-mono">
+                        {invoiceFinancialSummary.otherAdjustment > 0 ? "+" : "-"}
+                        {currency}{Math.abs(invoiceFinancialSummary.otherAdjustment).toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+
+                  {invoiceFinancialSummary.discountLines.map((discount) => (
                     <div key={discount.key} className="flex justify-between text-emerald-600 font-semibold">
                       <span>{discount.label}:</span>
                       <span className="font-mono">-{currency}{discount.amount.toLocaleString()}</span>
                     </div>
                   ))}
 
+                  {invoiceFinancialSummary.roundingAdjustment !== 0 && (
+                    <div className="flex justify-between text-slate-600">
+                      <span>Rounding adjustment:</span>
+                      <span className="font-mono">
+                        {invoiceFinancialSummary.roundingAdjustment > 0 ? "+" : "-"}
+                        {currency}{Math.abs(invoiceFinancialSummary.roundingAdjustment).toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+
+                  {invoiceFinancialSummary.unclassifiedCharge > 0 && (
+                    <div className="flex justify-between text-slate-600">
+                      <span>Other order adjustment:</span>
+                      <span className="font-mono">
+                        +{currency}{invoiceFinancialSummary.unclassifiedCharge.toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+
                   <div className="flex justify-between font-black text-base text-slate-900 pt-2 border-t border-slate-200">
                     <span>Grand Total:</span>
                     <span className="font-mono text-emerald-600">
-                      {currency}{Number(invoiceOrder.amountDecimal ?? invoiceOrder.amount ?? 0).toLocaleString()}
+                      {currency}{invoiceFinancialSummary.finalPayable.toLocaleString()}
                     </span>
                   </div>
                 </div>
