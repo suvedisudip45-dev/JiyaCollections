@@ -318,6 +318,7 @@ test("serialized return scans require the sold unit QR, prevent duplicate units,
   );
   const progress = await recordScan(tx, "return-unit-code", "UNIT:product-shirt:unit-1", "CUSTOMER_RETURN", "GOOD");
   assert.equal(progress.scans[0].inventoryUnitId, "unit-1");
+  assert.equal(progress.scans[0].scanCode, "UNIT:product-shirt:unit-1");
   assert.deepEqual(progress.scans[0].purchaser, {
     name: "Customer One",
     phone: "9800000000",

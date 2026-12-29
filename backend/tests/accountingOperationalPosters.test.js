@@ -1325,6 +1325,43 @@ test("verified distributor-paid customer refund creates balanced GL and distribu
     assert.equal(state.documents[0].sourceType, "DISTRIBUTOR_CUSTOMER_REFUND");
     assert.equal(exchangeUpdate.taxCreditNoteNumber, undefined);
   });
+
+  test("exchange accounting preserves mixed inspection conditions for the same variant", async () => {
+    const { client } = createComprehensiveHarness();
+    const inspectedItems = [
+      { productId: "jacket", name: "Jacket", size: "M", color: "Black", quantity: 1, unitPrice: 2500, unitCostPrice: 80, condition: "GOOD" },
+      { productId: "jacket", name: "Jacket", size: "M", color: "Black", quantity: 1, unitPrice: 2500, unitCostPrice: 80, condition: "DAMAGED" },
+    ];
+    const exchangeRequest = {
+      id: "exchange-mixed-inspection-001",
+      orderId: "order-exchange-mixed-001",
+      deliveryRoute: "NCM",
+      settlementDistributorId: "dist-001",
+      items: inspectedItems,
+      replacementItems: [{ productId: "hoodie", name: "Hoodie", quantity: 2, unitPrice: 2000, unitCostPrice: 60 }],
+      originalTotalValue: new Prisma.Decimal("5000.00"),
+      replacementTotalValue: new Prisma.Decimal("4000.00"),
+    };
+    client.order.findUnique = async () => ({
+      id: exchangeRequest.orderId,
+      userId: "customer-1",
+      date: BigInt(new Date("2026-09-01").getTime()),
+    });
+    client.user = { findUnique: async () => ({ name: "Customer One" }) };
+    client.orderExchangeEvent = {
+      findMany: async () => [{ metadata: { inspectedItems } }],
+    };
+    client.distributorCashEvent = { updateMany: async () => ({ count: 0 }) };
+    client.orderExchangeRequest = { update: async () => exchangeRequest };
+
+    const journal = await postOrderExchangeAccounting({ exchangeRequest, client });
+    const scrapLoss = journal.lines.find((line) => line.account.accountCode === "5500");
+    const inventoryRestock = journal.lines.find((line) => line.account.accountCode === "1140");
+
+    assert.equal(journal.totalDebit.toFixed(2), journal.totalCredit.toFixed(2));
+    assert.equal(scrapLoss.debit.toFixed(2), "80.00");
+    assert.equal(inventoryRestock.debit.toFixed(2), "80.00");
+  });
   assert.equal(journal.totalDebit.toFixed(2), "900.00");
   assert.equal(journal.totalCredit.toFixed(2), "900.00");
   assert.equal(journal.lines.find((line) => line.account.accountCode === "2190").credit.toFixed(2), "900.00");

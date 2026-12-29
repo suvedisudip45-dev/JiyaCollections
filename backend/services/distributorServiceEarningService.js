@@ -922,6 +922,40 @@ export const reverseDistributorHubSaleEarnings = async ({
   });
   if (!originals.length) return [];
 
+  const returnItems = Array.isArray(returnRecord.items)
+    ? returnRecord.items
+    : typeof returnRecord.items === "string"
+      ? JSON.parse(returnRecord.items)
+      : [];
+  const returnedMerchandiseAmount = returnItems.reduce((total, item) => {
+    const quantity = new Prisma.Decimal(String(item.quantity ?? 0));
+    const unitPrice = new Prisma.Decimal(String(item.unitPrice ?? 0));
+    const amount = new Prisma.Decimal(String(item.refundAmount ?? unitPrice.mul(quantity)));
+    if (!quantity.isFinite() || quantity.isNegative() || !amount.isFinite() || amount.isNegative()) {
+      throw new Error(`Hub-sale return ${returnRecord.id} has invalid item quantities or values.`);
+    }
+    return total.plus(amount);
+  }, new Prisma.Decimal(0)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  const returnedQuantity = returnItems.reduce((total, item) => {
+    const quantity = new Prisma.Decimal(String(item.quantity ?? 0));
+    if (!quantity.isFinite() || quantity.isNegative()) {
+      throw new Error(`Hub-sale return ${returnRecord.id} has invalid item quantities.`);
+    }
+    return total.plus(quantity);
+  }, new Prisma.Decimal(0));
+  if (!returnedQuantity.greaterThan(0)) {
+    throw new Error(`Hub-sale return ${returnRecord.id} is missing its returned item quantities.`);
+  }
+
+  const stockTransferQuantity = originals
+    .filter((earning) => earning.serviceType === "STOCK_TRANSFER")
+    .reduce((total, earning) => {
+      const quantity = new Prisma.Decimal(String(earning.snapshot?.quantity ?? 0));
+      if (!quantity.isFinite() || !quantity.greaterThan(0)) {
+        throw new Error(`Stock-transfer earning ${earning.id} is missing its fulfilled quantity snapshot.`);
+      }
+      return total.plus(quantity);
+    }, new Prisma.Decimal(0));
   const existingReversals = await client.distributorServiceEarning.findMany({
     where: {
       distributorId: returnRecord.distributorId,
@@ -950,19 +984,35 @@ export const reverseDistributorHubSaleEarnings = async ({
         (total, reversal) => total.plus(new Prisma.Decimal(String(reversal.payableAmount || 0)).abs()),
         new Prisma.Decimal(0),
       );
+    const originalPayable = new Prisma.Decimal(String(original.payableAmount || 0));
+    if (!originalPayable.isFinite() || originalPayable.isNegative()) {
+      throw new Error(`Hub-sale earning ${original.id} has an invalid payable amount.`);
+    }
+    const originalBase = original.serviceType === "COUNTER_SALE"
+      ? new Prisma.Decimal(String(original.snapshot?.saleBaseAmount ?? 0))
+      : stockTransferQuantity;
+    if (!originalBase.isFinite() || !originalBase.greaterThan(0)) {
+      throw new Error(`Hub-sale earning ${original.id} is missing its return-allocation snapshot.`);
+    }
+    const returnedBase = original.serviceType === "COUNTER_SALE"
+      ? returnedMerchandiseAmount
+      : returnedQuantity;
+    const proportionalAmount = originalPayable.mul(returnedBase).div(originalBase)
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     const remaining = Prisma.Decimal.max(
-      new Prisma.Decimal(String(original.payableAmount || 0)).minus(alreadyReversed),
+      originalPayable.minus(alreadyReversed),
       0,
     ).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-    if (!remaining.greaterThan(0)) continue;
+    const reversalAmount = Prisma.Decimal.min(proportionalAmount, remaining)
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    if (!reversalAmount.greaterThan(0)) continue;
 
-    const originalPayable = new Prisma.Decimal(String(original.payableAmount || 0));
     const originalServiceCharge = new Prisma.Decimal(String(original.otherCharges || 0))
       .plus(new Prisma.Decimal(String(original.vatAmount || 0)));
-    const serviceCharge = originalServiceCharge.mul(remaining).div(originalPayable)
+    const serviceCharge = originalServiceCharge.mul(reversalAmount).div(originalPayable)
       .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-    const commission = remaining.minus(serviceCharge);
-    if (!originalPayable.greaterThan(0) || !serviceCharge.plus(commission).equals(remaining)) {
+    const commission = reversalAmount.minus(serviceCharge);
+    if (!serviceCharge.plus(commission).equals(reversalAmount)) {
       throw new Error(`Hub-sale earning ${original.id} does not reconcile to its payable amount.`);
     }
     const reversal = await client.distributorServiceEarning.create({
@@ -981,14 +1031,17 @@ export const reverseDistributorHubSaleEarnings = async ({
         vatRate: new Prisma.Decimal(0),
         vatAmount: new Prisma.Decimal(0),
         vatInvoiceVerified: false,
-        payableAmount: remaining.negated(),
+        payableAmount: reversalAmount.negated(),
         appliedReversalAmount: new Prisma.Decimal(0),
         snapshot: {
           serviceType: "HUB_SALE_REVERSAL",
           originalEarningId: original.id,
           originalServiceType: original.serviceType,
           returnId: returnRecord.id,
-          reversalAmount: remaining.toFixed(2),
+          returnedMerchandiseAmount: returnedMerchandiseAmount.toFixed(2),
+          returnedQuantity: returnedQuantity.toString(),
+          allocationBasis: original.serviceType === "COUNTER_SALE" ? "MERCHANDISE_VALUE" : "RETURNED_QUANTITY",
+          reversalAmount: reversalAmount.toFixed(2),
         },
       },
     });
@@ -998,7 +1051,7 @@ export const reverseDistributorHubSaleEarnings = async ({
     const journalLines = [
       {
         mappingKey: "DISTRIBUTOR_PAYABLE",
-        debit: remaining,
+        debit: reversalAmount,
         credit: 0,
         description: `Reverse distributor hub-sale payable for return ${returnRecord.id}`,
         accountingPartyId: party.id,
@@ -1036,14 +1089,14 @@ export const reverseDistributorHubSaleEarnings = async ({
       sourceType: "DISTRIBUTOR_SERVICE_EARNING_REVERSAL",
       sourceId: reversal.id,
       issueDate: effectiveAt,
-      amount: remaining,
+      amount: reversalAmount,
       idempotencyKey: `${idempotencyKey}:CREDIT_NOTE`,
       notes: JSON.stringify(reversal.snapshot),
     }, { client });
     const allocation = await allocationService({
       partyId: party.id,
       side: "PAYABLE",
-      amount: remaining,
+      amount: reversalAmount,
       journalEntryId: journal.id,
       allocationType: "OFFSET",
       sourceTypes: ["DISTRIBUTOR_SERVICE_EARNING"],

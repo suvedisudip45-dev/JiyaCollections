@@ -35,17 +35,23 @@ test("shows only the explicitly scanned unit and excludes exchange replacements"
   );
 });
 
-test("allocates unlinked same-variant codes once across item rows and caps them by quantity", () => {
+test("does not infer a unit association from same-variant sale order", () => {
   const sales = [
-    makeSale("unit-1", "UNIT-1"),
-    makeSale("unit-2", "UNIT-2"),
+    makeSale("first-unit", "UNIT-1"),
+    makeSale("scanned-unit", "UNIT-8"),
   ];
   const items = [
     { productId: "product-1", size: "M", color: "Navy", quantity: 1 },
-    { productId: "product-1", size: "M", color: "Navy", quantity: 1 },
+    {
+      productId: "product-1",
+      size: "M",
+      color: "Navy",
+      quantity: 1,
+      inventoryUnitIds: ["scanned-unit"],
+    },
   ];
 
-  assert.deepEqual(getSerializedUnitCodesByItems(sales, items), [["UNIT-1"], ["UNIT-2"]]);
+  assert.deepEqual(getSerializedUnitCodesByItems(sales, items), [[], ["UNIT-8"]]);
 });
 
 test("does not fall back to another unit when a line has an explicit empty unit list", () => {

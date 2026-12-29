@@ -4087,7 +4087,8 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
     : inspectionResult;
   let hasScrap = false;
   for (const item of returnedItems) {
-    const condition = inspectionByKey.get(exchangeItemKey(item))
+    const condition = String(item.condition || inspectionByKey.get(exchangeItemKey(item)) || "")
+      .toUpperCase()
       || fallbackCondition;
     if (!["GOOD", "RESTOCKABLE", "DAMAGED"].includes(condition)) continue;
     const unitCost = item.unitCostPrice;

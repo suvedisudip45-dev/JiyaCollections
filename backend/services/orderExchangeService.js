@@ -73,6 +73,11 @@ import {
 const ACTIVE_STATUSES = ACTIVE_EXCHANGE_CLAIM_STATES;
 const REASONS = new Set(["SIZE_OR_FIT", "DEFECTIVE", "WRONG_ITEM", "DAMAGED_IN_TRANSIT", "STITCHING_DEFECT", "THREADING_ISSUE", "OTHER"]);
 const WARRANTY_REASONS = new Set(["STITCHING_DEFECT", "THREADING_ISSUE"]);
+const runSerializable = (client, callback) => (
+  typeof client.$transaction === "function"
+    ? client.$transaction(callback, { isolationLevel: "Serializable" })
+    : callback(client)
+);
 const NCM_EXCHANGE_NORMALIZATION_RETRY_PREFIXES = [
   "NCM_RETURN_PICKUP_ADDRESS_UPDATE_FAILED:",
   "NCM_EXCHANGE_WAYBILL_NORMALIZATION_FAILED:",
@@ -538,8 +543,8 @@ export const buildExchangeNcmReturnComment = (request) => {
   ].filter(Boolean).join(" | ").slice(0, 1000);
 };
 
-const findRequestDuplicate = async (requestKey, customerId, orderId, requestHash) => {
-  const existing = await prisma.orderExchangeRequest.findUnique({ where: { requestKey } });
+const findRequestDuplicate = async (client, requestKey, customerId, orderId, requestHash) => {
+  const existing = await client.orderExchangeRequest.findUnique({ where: { requestKey } });
   if (!existing) return null;
   if (existing.customerId !== customerId || existing.orderId !== orderId) {
     throw fail("This request key was already used for a different order.", "IDEMPOTENCY_KEY_CONFLICT", 409);
@@ -745,6 +750,8 @@ export const createCustomerExchangeRequest = async ({
   actorId,
   customerName: customerNameSnapshot,
   customerPhone: customerPhoneSnapshot,
+  client = prisma,
+  checkoutRequestId = null,
 }) => {
   const code = String(reasonCode || "").trim().toUpperCase();
   const details = String(reasonDetails || "").trim();
@@ -761,12 +768,12 @@ export const createCustomerExchangeRequest = async ({
     throw fail("Please explain the reason when selecting Other.", "EXCHANGE_REASON_REQUIRED");
   }
 
-  const previous = await findRequestDuplicate(key, customerId, orderId, requestHash);
+  const previous = await findRequestDuplicate(client, key, customerId, orderId, requestHash);
   if (previous) return { request: previous, duplicate: true };
 
   let result;
   try {
-    result = await prisma.$transaction(async (tx) => {
+    result = await runSerializable(client, async (tx) => {
       const order = await tx.order.findFirst({
         where: { id: orderId, ...(isAdminRequest ? {} : { userId: customerId }) },
         include: { deliveryOrder: true, marketingCardOrder: { include: { card: true } } },
@@ -887,6 +894,7 @@ export const createCustomerExchangeRequest = async ({
 
     const created = await tx.orderExchangeRequest.create({
       data: {
+        ...(checkoutRequestId ? { checkoutRequestId } : {}),
         requestKey: key,
         requestHash,
         orderId,
@@ -980,10 +988,10 @@ export const createCustomerExchangeRequest = async ({
       }
     }
     return { request: created, duplicate: false };
-    }, { isolationLevel: "Serializable" });
+    });
   } catch (error) {
     if (error.code === "P2002") {
-      const duplicate = await findRequestDuplicate(key, customerId, orderId, requestHash);
+      const duplicate = await findRequestDuplicate(client, key, customerId, orderId, requestHash);
       if (duplicate) return { request: duplicate, duplicate: true };
     }
     if (error.code === "P2034") {
@@ -1150,6 +1158,7 @@ export const listCustomerExchangeRequests = ({ customerId, orderId }) => prisma.
   select: {
     id: true,
     orderId: true,
+    checkoutRequestId: true,
     reasonCode: true,
     reasonDetails: true,
     items: true,

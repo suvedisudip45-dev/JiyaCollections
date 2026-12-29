@@ -331,7 +331,7 @@ test("NCM delivery commits delivered state and accounting outbox event in one tr
     assert.equal(committedAccountingEvent.idempotencyKey, "DELIVERY_SALE:order-ncm-1");
     assert.equal(committedAccountingEvent.payload.order.deliveryCharge, "22.6");
     assert.equal(orderUpdateData.status, "Delivered");
-    assert.equal(orderUpdateData.payment, true);
+    assert.equal(orderUpdateData.payment, undefined);
     assert.deepEqual(customerNotifications.map(({ title, message, dedupeKey }) => ({
       title,
       message,
@@ -342,13 +342,10 @@ test("NCM delivery commits delivered state and accounting outbox event in one tr
       dedupeKey: "NCM_ORDER_STATUS:order-ncm-1:DELIVERED",
     }]);
     assert.equal(settlementCreate.codExpected, 248.6);
-    assert.equal(settlementCreate.codCollected, 248.6);
-    assert.equal(settlementCreate.settlementState, "COD_RECEIVED");
-    assert.deepEqual(settlementUpdates.map(({ data }) => data), [
-      { codCollected: 248.6, settlementState: "COD_RECEIVED" },
-      { codCollected: 248.6 },
-    ]);
-    assert.equal(committedAccountingEvent.payload.order.payment, true);
+    assert.equal(settlementCreate.codCollected, 0);
+    assert.equal(settlementCreate.settlementState, "PENDING");
+    assert.deepEqual(settlementUpdates, []);
+    assert.equal(committedAccountingEvent.payload.order.payment, false);
     assert.equal(stockTransferEarnings.length, 1);
     assert.equal(stockTransferEarnings[0].fulfillmentChannel, "NCM");
     assert.equal(stockTransferEarnings[0].items, order.items);

@@ -11,6 +11,7 @@ import { recordSystemAudit } from "./auditService.js";
 import { ensureAccountingParty } from "./accountingPartyService.js";
 import { allocatePaymentToDocuments, createAccountingDocument } from "./accountingSubledgerService.js";
 import { getKathmanduDateRange } from "./adminDeliveryMonitoringService.js";
+import { isNcmCodRemittanceConfirmed } from "./ncmClient.js";
 import { requireExternalPaymentReference } from "../utils/externalPaymentReference.js";
 import {
   accountingDecimal,
@@ -111,10 +112,28 @@ const getSelectedNcmSettlementRecords = async (ids, period, client) => {
       ncmReconciliationRequired: false,
       deliveredAt: { gte: period.start, lt: period.endExclusive },
     },
-    select: { id: true },
+    select: {
+      id: true,
+      ncmPaymentStatus: true,
+      ncmPaymentStatusSyncedAt: true,
+    },
   });
   if (deliveries.length !== settlements.length) {
     throw fail("Every selected settlement must belong to an NCM delivery completed in the selected period.", 409, "SETTLEMENT_PERIOD_MISMATCH");
+  }
+  const deliveriesById = new Map(deliveries.map((delivery) => [delivery.id, delivery]));
+  const unconfirmedSettlement = settlements.find((settlement) => {
+    const delivery = deliveriesById.get(settlement.deliveryOrderId);
+    return !accountingDecimal(String(settlement.codCollected ?? 0)).greaterThan(0) ||
+      !isNcmCodRemittanceConfirmed(delivery?.ncmPaymentStatus) ||
+      !isCurrentNcmPaymentStatus(delivery?.ncmPaymentStatusSyncedAt);
+  });
+  if (unconfirmedSettlement) {
+    throw fail(
+      "Refresh NCM payment status and confirm an actual COD remittance before selecting this delivery.",
+      409,
+      "NCM_COD_REMITTANCE_UNCONFIRMED",
+    );
   }
   return settlements;
 };
@@ -348,10 +367,7 @@ const optionalText = (value, label, maxLength) => {
 };
 
 const getSettlementCod = (settlement) => {
-  const collected = accountingDecimal(String(settlement.codCollected ?? 0));
-  return collected.greaterThan(0)
-    ? collected
-    : accountingDecimal(String(settlement.codExpected ?? 0));
+  return accountingDecimal(String(settlement.codCollected ?? 0));
 };
 
 const getSettlementFee = (settlement, ncmDeliveryCharge = null) => {
@@ -438,7 +454,7 @@ export const listNcmSettlementCandidates = async ({
       ncmPaymentStatus: true,
       ncmReconciliationRequired: true,
       ncmDeliveryCharge: true,
-      lastSyncedAt: true,
+      ncmPaymentStatusSyncedAt: true,
       deliveredAt: true,
     },
     orderBy: [{ deliveredAt: "desc" }, { id: "desc" }],
@@ -537,10 +553,14 @@ export const listNcmSettlementCandidates = async ({
     if (!settlement) return [];
     const returnRecord = returnRecordsByOrderId.get(delivery.orderId);
     const cod = quantizeNprAmount(getSettlementCod(settlement));
+    const expectedCod = quantizeNprAmount(accountingDecimal(String(settlement.codExpected ?? 0)));
     const fee = quantizeNprAmount(getSettlementFee(settlement, delivery.ncmDeliveryCharge));
     const paymentStatus = String(delivery.ncmPaymentStatus || "").toUpperCase();
-    const syncIsCurrent = isCurrentNcmPaymentStatus(delivery.lastSyncedAt);
-    const deliveryEligible = delivery.ncmReconciliationRequired !== true;
+    const syncIsCurrent = isCurrentNcmPaymentStatus(delivery.ncmPaymentStatusSyncedAt);
+    const deliveryEligible = delivery.ncmReconciliationRequired !== true &&
+      isNcmCodRemittanceConfirmed(paymentStatus) &&
+      syncIsCurrent &&
+      cod.greaterThan(0);
     return [{
       id: settlement.id,
       candidateType: deliveryEligible ? "DELIVERY_COD" : "DELIVERY_COD_PENDING_PAYMENT",
@@ -553,6 +573,7 @@ export const listNcmSettlementCandidates = async ({
       settlementState: settlement.settlementState,
       ncmTicketId: settlement.ncmTicketId,
       codAmount: cod.toFixed(2),
+      expectedCodAmount: expectedCod.toFixed(2),
       carrierFee: fee.toFixed(2),
       calculatedNetDeposit: quantizeNprAmount(subtractDecimals(cod, fee)).toFixed(2),
       eligible: deliveryEligible,
@@ -1858,14 +1879,38 @@ export const confirmNcmSettlementBatch = async ({
       }
       const deliveryOrders = settlements.length
         ? await tx.deliveryOrder.findMany({
-          where: { id: { in: settlements.map(({ deliveryOrderId }) => deliveryOrderId) } },
-          select: { id: true, orderId: true, ncmDeliveryCharge: true },
+          where: {
+            id: { in: settlements.map(({ deliveryOrderId }) => deliveryOrderId) },
+            state: "DELIVERED",
+            ncmOrderId: { not: null },
+            ncmReconciliationRequired: false,
+          },
+          select: {
+            id: true,
+            orderId: true,
+            ncmDeliveryCharge: true,
+            ncmPaymentStatus: true,
+            ncmPaymentStatusSyncedAt: true,
+          },
         })
         : [];
       if (deliveryOrders.length !== settlements.length) {
         throw fail("One or more NCM delivery orders are missing; reconcile them before remittance.", 409, "NCM_DELIVERY_LINK_MISSING");
       }
       const deliveryOrdersById = new Map(deliveryOrders.map((delivery) => [delivery.id, delivery]));
+      const unconfirmedSettlement = settlements.find((settlement) => {
+        const delivery = deliveryOrdersById.get(settlement.deliveryOrderId);
+        return !accountingDecimal(String(settlement.codCollected ?? 0)).greaterThan(0) ||
+          !isNcmCodRemittanceConfirmed(delivery?.ncmPaymentStatus) ||
+          !isCurrentNcmPaymentStatus(delivery?.ncmPaymentStatusSyncedAt);
+      });
+      if (unconfirmedSettlement) {
+        throw fail(
+          "Refresh NCM payment status and confirm an actual COD remittance before processing this batch.",
+          409,
+          "NCM_COD_REMITTANCE_UNCONFIRMED",
+        );
+      }
       let totalCod = accountingDecimal("0");
       let totalFee = accountingDecimal("0");
       for (const settlement of settlements) {

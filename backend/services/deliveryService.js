@@ -9,6 +9,7 @@ import {
   createCodTransferTicket,
   extractNcmDeliveryPricing,
   extractNcmPaymentStatus,
+  isNcmCustomerCodCollectionConfirmed,
   getShippingRate,
   getOrder,
   getOrderStatus,
@@ -1290,6 +1291,12 @@ export const applyNcmStatus = async ({
       payload.status,
       payload.event
     );
+    const ncmPaymentStatus = extractNcmPaymentStatus(payload);
+    const ncmPaymentStatusSyncedAt = ncmPaymentStatus
+      ? source === "NCM_WEBHOOK"
+        ? occurredAt
+        : new Date()
+      : null;
     const receivedAt = payload.timestamp ? new Date(payload.timestamp) : new Date();
     const occurredAt = Number.isNaN(receivedAt.getTime()) ? new Date() : receivedAt;
     const currentRank = DELIVERY_STATE_RANK[delivery.state] ?? -1;
@@ -1355,6 +1362,10 @@ export const applyNcmStatus = async ({
           ncmDeliveryChargeBeforeDiscount: ncmPricing.chargeBeforeDiscount,
           ncmDeliveryDiscount: ncmPricing.discountAmount,
         } : {}),
+        ...(ncmPaymentStatus ? {
+          ncmPaymentStatus,
+          ncmPaymentStatusSyncedAt,
+        } : {}),
         ...(destinationBranchName && shouldApplyStatus ? { destinationBranchName } : {}),
         ...(shouldApplyStatus ? { state: deliveryState } : {}),
         ...(deliveryState === "PICKUP_CONFIRMED" && shouldApplyStatus
@@ -1389,23 +1400,9 @@ export const applyNcmStatus = async ({
           orderUpdateData.status = "Delivered";
           const isUnpaidNepalCod = isNepalOrder(delivery.order) &&
             String(delivery.order?.paymentMethod || "COD").trim().toUpperCase() === "COD" &&
-            !delivery.order?.payment;
-          if (isUnpaidNepalCod) {
-            const [returnRequest, deliveryReturn, exchangeRequest] = await Promise.all([
-              tx.customerReturn.findFirst({
-                where: { orderId: delivery.orderId },
-                select: { id: true },
-              }),
-              tx.deliveryReturn.findFirst({
-                where: { orderId: delivery.orderId },
-                select: { id: true },
-              }),
-              tx.orderExchangeRequest.findFirst({
-                where: { orderId: delivery.orderId },
-                select: { id: true },
-              }),
-            ]);
-            if (!returnRequest && !deliveryReturn && !exchangeRequest) orderUpdateData.payment = true;
+            Number(delivery.codAmount || 0) > 0;
+          if (isUnpaidNepalCod && ncmPaymentStatus) {
+            orderUpdateData.payment = isNcmCustomerCodCollectionConfirmed(ncmPaymentStatus);
           }
         } else if (deliveryState === "CUSTOMER_NOT_FOUND") {
           orderUpdateData.status = "Customer Not Found";
@@ -1499,18 +1496,19 @@ export const applyNcmStatus = async ({
 
       // Create or update Financial Settlement upon delivery
       if (deliveryState === "DELIVERED" && shouldApplyStatus && delivery.codAmount > 0) {
+        const codCollectionConfirmed = isNcmCustomerCodCollectionConfirmed(ncmPaymentStatus);
         await tx.deliveryFinancialSettlement.upsert({
           where: { deliveryOrderId: delivery.id },
           create: {
             deliveryOrderId: delivery.id,
             ncmOrderId: delivery.ncmOrderId,
             codExpected: delivery.codAmount,
-            codCollected: delivery.codAmount,
+            codCollected: codCollectionConfirmed ? delivery.codAmount : 0,
             deliveryFeeExpected: Number(delivery.customerDeliveryCharge || 0),
             deliveryFeeActual: ncmPricing?.actualCharge
               ?? Number(delivery.ncmDeliveryCharge ?? delivery.customerDeliveryCharge ?? 0),
             deliveryFeeDiscount: ncmPricing?.discountAmount ?? Number(delivery.ncmDeliveryDiscount || 0),
-            settlementState: "COD_RECEIVED",
+            settlementState: codCollectionConfirmed ? "COD_RECEIVED" : "PENDING",
           },
           update: {
             codExpected: delivery.codAmount,
@@ -1521,24 +1519,26 @@ export const applyNcmStatus = async ({
             } : {}),
           },
         });
-        await tx.deliveryFinancialSettlement.updateMany({
-          where: {
-            deliveryOrderId: delivery.id,
-            settlementState: "PENDING",
-          },
-          data: {
-            codCollected: delivery.codAmount,
-            settlementState: "COD_RECEIVED",
-          },
-        });
-        await tx.deliveryFinancialSettlement.updateMany({
-          where: {
-            deliveryOrderId: delivery.id,
-            settlementState: { in: ["COD_RECEIVED", "REQUESTED"] },
-            codCollected: 0,
-          },
-          data: { codCollected: delivery.codAmount },
-        });
+        if (codCollectionConfirmed) {
+          await tx.deliveryFinancialSettlement.updateMany({
+            where: {
+              deliveryOrderId: delivery.id,
+              settlementState: "PENDING",
+            },
+            data: {
+              codCollected: delivery.codAmount,
+              settlementState: "COD_RECEIVED",
+            },
+          });
+          await tx.deliveryFinancialSettlement.updateMany({
+            where: {
+              deliveryOrderId: delivery.id,
+              settlementState: { in: ["COD_RECEIVED", "REQUESTED"] },
+              codCollected: 0,
+            },
+            data: { codCollected: delivery.codAmount },
+          });
+        }
       }
 
       // Post Delivered Order Double-Entry Accounting
@@ -1918,23 +1918,17 @@ export const reconcileDelivery = async (deliveryId, {
   }
 
   const timestamp = latestStatus?.timestamp || latestStatus?.added_time || new Date().toISOString();
-  let paymentStatus = delivery.ncmPaymentStatus;
+  let ncmPaymentStatusEvidence = null;
   if (normalizedStatus.deliveryState === "DELIVERED") {
     try {
       const detailResponse = await getOrder(delivery.ncmOrderId);
-      paymentStatus = extractNcmPaymentStatus(detailResponse.data) || paymentStatus;
+      ncmPaymentStatusEvidence = extractNcmPaymentStatus(detailResponse.data);
     } catch (error) {
       logger.warn("NCM payment-status lookup failed during delivery reconciliation", {
         deliveryId: delivery.id,
         ncmOrderId: delivery.ncmOrderId,
         errorName: error.name,
         errorCode: error.code || null,
-      });
-    }
-    if (paymentStatus !== delivery.ncmPaymentStatus) {
-      await prisma.deliveryOrder.update({
-        where: { id: delivery.id },
-        data: { ncmPaymentStatus: paymentStatus },
       });
     }
   }
@@ -1965,6 +1959,7 @@ export const reconcileDelivery = async (deliveryId, {
         order_id: String(delivery.ncmOrderId),
         ...(status ? { status } : {}),
         ...(event ? { event } : {}),
+        ...(ncmPaymentStatusEvidence ? { payment_status: ncmPaymentStatusEvidence } : {}),
         timestamp,
         ...(usedWebhookFallback ? { _reconciliationFallback: "FAILED_NCM_WEBHOOK_EVENT" } : {}),
       },
