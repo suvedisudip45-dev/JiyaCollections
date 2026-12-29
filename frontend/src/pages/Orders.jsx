@@ -5,6 +5,7 @@ import { ShopContext } from "../context/ShopContext";
 import { getStorefrontName } from "../constants/storefrontContent";
 import { clearAuthTokens } from "../auth/tokenStorage";
 import { getOrderFinancialSummary } from "../utils/orderAmount";
+import { logFrontendWarning, runLoggedApiRequest, trackFrontendEvent } from "../utils/apiLogger";
 import Title from "../components/Title";
 import axios from "axios";
 import { toast } from "react-toastify";
@@ -365,14 +366,19 @@ const Orders = () => {
     if (isManualRefresh) setRefreshing(true);
 
     try {
-      const response = await axios.post(
-        `${backendUrl}/api/order/userorders`,
-        {},
-        { headers: { token }, params: { page, limit: 10 } }
-      );
+      const response = await runLoggedApiRequest({
+        operation: "orders.list",
+        method: "POST",
+        request: () => axios.post(
+          `${backendUrl}/api/order/userorders`,
+          {},
+          { headers: { token }, params: { page, limit: 10 } }
+        ),
+      });
 
       if (response.data.success) {
         if (!Array.isArray(response.data.orders)) {
+          logFrontendWarning("orders.list.invalid-response");
           throw new Error("The orders response did not contain a valid order list.");
         }
         // Keep orders intact as individual order records (do NOT flatten items)
@@ -406,12 +412,20 @@ const Orders = () => {
         setOrders(formattedOrders);
         setPagination(response.data.pagination || null);
         try {
-          const exchangeResponse = await axios.get(`${backendUrl}/api/returns/exchange/customer`, { headers: { token } });
+          const exchangeResponse = await runLoggedApiRequest({
+            operation: "exchange-requests.list",
+            method: "GET",
+            request: () => axios.get(`${backendUrl}/api/returns/exchange/customer`, { headers: { token } }),
+          });
           if (exchangeResponse.data.success) setExchangeRequests(exchangeResponse.data.requests || []);
-          const returnResponse = await axios.get(`${backendUrl}/api/returns/customer/requests`, { headers: { token } });
+          const returnResponse = await runLoggedApiRequest({
+            operation: "return-requests.list",
+            method: "GET",
+            request: () => axios.get(`${backendUrl}/api/returns/customer/requests`, { headers: { token } }),
+          });
           if (returnResponse.data.success) setReturnRequests(returnResponse.data.returns || []);
-        } catch (exchangeError) {
-          console.error("loadReturnExchangeRequests error:", exchangeError);
+        } catch {
+          logFrontendWarning("orders.supporting-requests.unavailable");
         }
       } else {
         const msg = (response.data.message || "").toLowerCase();
@@ -429,7 +443,6 @@ const Orders = () => {
         toast.error(response.data.message || "Failed to load orders");
       }
     } catch (error) {
-      console.error("loadOrderData error:", error);
       if (error.response?.status !== 401) {
         toast.error(error.response?.data?.message || "Failed to load orders");
       }
@@ -466,9 +479,13 @@ const Orders = () => {
       setExchangeProductsLoading(true);
       try {
         const responses = await Promise.all(exchangeOrders.map(async (order) => {
-          const response = await axios.get(`${backendUrl}/api/returns/exchange/customer/replacement-options`, {
-            headers: { token },
-            params: { orderId: order.id, search },
+          const response = await runLoggedApiRequest({
+            operation: "exchange-replacement-options.list",
+            method: "GET",
+            request: () => axios.get(`${backendUrl}/api/returns/exchange/customer/replacement-options`, {
+              headers: { token },
+              params: { orderId: order.id, search },
+            }),
           });
           if (!response.data.success) throw new Error(response.data.message || "Unable to load replacement stock.");
           const products = response.data.products || [];
@@ -511,12 +528,17 @@ const Orders = () => {
     if (!cancelOrderTarget || actionLoading) return;
     setActionLoading(true);
     try {
-      const response = await axios.post(
-        `${backendUrl}/api/order/${cancelOrderTarget.id}/cancel`,
-        { reason: cancelReason },
-        { headers: { token } }
-      );
+      const response = await runLoggedApiRequest({
+        operation: "order.cancel",
+        method: "POST",
+        request: () => axios.post(
+          `${backendUrl}/api/order/${cancelOrderTarget.id}/cancel`,
+          { reason: cancelReason },
+          { headers: { token } }
+        ),
+      });
       if (!response.data.success) throw new Error(response.data.message || "Cancellation failed");
+      trackFrontendEvent("order.cancel.succeeded");
       toast.success(response.data.message || "Order cancelled");
       setCancelOrderTarget(null);
       setCancelReason("");
@@ -533,12 +555,17 @@ const Orders = () => {
     if (!reviewOrderTarget || actionLoading) return;
     setActionLoading(true);
     try {
-      const response = await axios.post(
-        `${backendUrl}/api/review/distributor/${reviewOrderTarget.id}`,
-        { rating: reviewRating, comment: reviewComment },
-        { headers: { token } }
-      );
+      const response = await runLoggedApiRequest({
+        operation: "distributor-review.submit",
+        method: "POST",
+        request: () => axios.post(
+          `${backendUrl}/api/review/distributor/${reviewOrderTarget.id}`,
+          { rating: reviewRating, comment: reviewComment },
+          { headers: { token } }
+        ),
+      });
       if (!response.data.success) throw new Error(response.data.message || "Review submission failed");
+      trackFrontendEvent("distributor-review.succeeded");
       toast.success(response.data.message || "Hub review saved");
       setReviewOrderTarget(null);
       setReviewComment("");
@@ -628,23 +655,28 @@ const Orders = () => {
         })
         .filter(Boolean);
       const isMultiHub = shipments.length > 1;
-      const response = isMultiHub
-        ? await axios.post(`${backendUrl}/api/returns/exchange/customer/multi-hub`, {
-          orderId: exchangeOrderTarget.anchorOrderId,
-          requestKey: exchangeRequestKey,
-          reasonCode: exchangeReasonCode,
-          reasonDetails: exchangeReasonDetails,
-          shipments,
-        }, { headers: { token } })
-        : await axios.post(`${backendUrl}/api/returns/exchange/customer`, {
-          orderId: shipments[0].orderId,
-          requestKey: exchangeRequestKey,
-          reasonCode: exchangeReasonCode,
-          reasonDetails: exchangeReasonDetails,
-          items: shipments[0].items,
-          replacementItems: shipments[0].replacementItems,
-        }, { headers: { token } });
+      const response = await runLoggedApiRequest({
+        operation: isMultiHub ? "exchange-request.submit-multi-hub" : "exchange-request.submit",
+        method: "POST",
+        request: () => isMultiHub
+          ? axios.post(`${backendUrl}/api/returns/exchange/customer/multi-hub`, {
+            orderId: exchangeOrderTarget.anchorOrderId,
+            requestKey: exchangeRequestKey,
+            reasonCode: exchangeReasonCode,
+            reasonDetails: exchangeReasonDetails,
+            shipments,
+          }, { headers: { token } })
+          : axios.post(`${backendUrl}/api/returns/exchange/customer`, {
+            orderId: shipments[0].orderId,
+            requestKey: exchangeRequestKey,
+            reasonCode: exchangeReasonCode,
+            reasonDetails: exchangeReasonDetails,
+            items: shipments[0].items,
+            replacementItems: shipments[0].replacementItems,
+          }, { headers: { token } }),
+      });
       if (!response.data.success) throw new Error(response.data.message || "Exchange request failed");
+      trackFrontendEvent("exchange-request.succeeded");
       toast.success(isMultiHub
         ? `Exchange submitted across ${shipments.length} hub orders. Each hub will process its own parcel.`
         : "Exchange request submitted for admin review.");
@@ -670,10 +702,14 @@ const Orders = () => {
     let checkoutOrders = [order];
     let checkoutGroupId = order.checkoutGroupId || null;
     if (checkoutGroupId) {
-      const response = await axios.get(
-        `${backendUrl}/api/returns/customer/checkout-group/${encodeURIComponent(order.id)}`,
-        { headers: { token } },
-      );
+      const response = await runLoggedApiRequest({
+        operation: "checkout-group.orders.list",
+        method: "GET",
+        request: () => axios.get(
+          `${backendUrl}/api/returns/customer/checkout-group/${encodeURIComponent(order.id)}`,
+          { headers: { token } },
+        ),
+      });
       if (!response.data.success || !Array.isArray(response.data.orders)) {
         throw new Error(response.data.message || "Unable to load this checkout's hub shipments.");
       }
@@ -761,20 +797,25 @@ const Orders = () => {
         }))
         .filter((shipment) => shipment.items.length > 0);
       const isMultiHub = shipments.length > 1;
-      const response = isMultiHub
-        ? await axios.post(`${backendUrl}/api/returns/customer/multi-hub`, {
-          orderId: returnOrderTarget.anchorOrderId,
-          requestKey: returnRequestKey,
-          reason: returnReason.trim(),
-          shipments,
-        }, { headers: { token } })
-        : await axios.post(`${backendUrl}/api/returns/customer/request`, {
-          orderId: shipments[0].orderId,
-          requestKey: returnRequestKey,
-          reason: returnReason.trim(),
-          items: shipments[0].items,
-        }, { headers: { token } });
+      const response = await runLoggedApiRequest({
+        operation: isMultiHub ? "return-request.submit-multi-hub" : "return-request.submit",
+        method: "POST",
+        request: () => isMultiHub
+          ? axios.post(`${backendUrl}/api/returns/customer/multi-hub`, {
+            orderId: returnOrderTarget.anchorOrderId,
+            requestKey: returnRequestKey,
+            reason: returnReason.trim(),
+            shipments,
+          }, { headers: { token } })
+          : axios.post(`${backendUrl}/api/returns/customer/request`, {
+            orderId: shipments[0].orderId,
+            requestKey: returnRequestKey,
+            reason: returnReason.trim(),
+            items: shipments[0].items,
+          }, { headers: { token } }),
+      });
       if (!response.data.success) throw new Error(response.data.message || "Return request failed");
+      trackFrontendEvent("return-request.succeeded");
       toast.success(isMultiHub
         ? `Return submitted across ${shipments.length} hub orders. Each hub will process its own parcel.`
         : "Return request submitted for admin review.");
@@ -895,6 +936,7 @@ const Orders = () => {
 
   // Open Tracking Modal
   const handleOpenTracking = async (order) => {
+    trackFrontendEvent("order.tracking.opened");
     setTrackingOrder(order);
     const isSelfDelivery = order.distributorDelivery?.deliveryType === "SELF_DELIVERY";
     setActiveDeliveryData(isSelfDelivery ? order.distributorDelivery : order.delivery || null);
@@ -908,14 +950,20 @@ const Orders = () => {
     if (lookupId) {
       setTrackingLoading(true);
       try {
-        const response = await axios.get(`${backendUrl}/api/delivery/customer/${lookupId}`, {
-          headers: { token },
+        const response = await runLoggedApiRequest({
+          operation: "customer-delivery.track",
+          method: "GET",
+          request: () => axios.get(`${backendUrl}/api/delivery/customer/${lookupId}`, {
+            headers: { token },
+          }),
         });
         if (response.data.success && response.data.delivery) {
           setActiveDeliveryData(response.data.delivery);
+        } else {
+          logFrontendWarning("customer-delivery.tracking.no-delivery-data");
         }
-      } catch (err) {
-        // Keep fallback data from order.delivery
+      } catch {
+        logFrontendWarning("customer-delivery.tracking.using-order-snapshot");
       } finally {
         setTrackingLoading(false);
       }

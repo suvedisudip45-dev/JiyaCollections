@@ -60,7 +60,10 @@ screens retain the sortable-width table. The order-details receipt is a
 scroll-contained mobile sheet with readable item cards and touch-sized actions;
 desktop keeps the itemized table and receipt layout. Receipt discounts are
 reconciled against the accepted order total, and any other charges or commercial
-rounding are shown separately so the displayed calculation balances.
+rounding are shown separately so the displayed calculation balances. Orders-page
+API calls emit structured browser-console completion, rejection, and failure
+events with the operation, method, status, and duration; tracked customer actions
+use stable event names, without logging tokens, request bodies, or response data.
 
 Admin monitor order details show the initial distributor from the order-allocation audit history and the current distributor from the active assignment record. If the assignment has changed, both are shown; if the initial audit history is unavailable, the UI says so rather than treating the current distributor as the original. A rejected latest assignment is identified as most recently assigned, not as an active assignment.
 
