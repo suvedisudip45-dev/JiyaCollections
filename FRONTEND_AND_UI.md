@@ -324,6 +324,13 @@ platform/admin settlement, never payable to the manufacturer or distributor.
 
 The admin app is structured as a protected workspace with a sidebar layout (`Sidebar`) and an authenticated session check in `Admin/src/App.jsx`. Access to pages is gated by `ADMIN_ROUTE_PERMISSIONS` and `PermissionsContext`.
 
+Admin Axios requests are logged globally with operation path, method, status, and
+duration. Successful responses use info events, application rejections and
+client errors use warnings, and server/network failures use errors. Path
+identifiers that look numeric, opaque, or email-like are redacted, and query
+strings, tokens, request bodies, and response data are not logged. The
+password-encryption-key fetch uses the same structured logging.
+
 The top navigation includes a notification bell backed by `/api/portal-notifications`.
 It polls the unread count, loads newest-first batches of ten as the user scrolls,
 marks a notification read when opened, and can mark all unread notifications

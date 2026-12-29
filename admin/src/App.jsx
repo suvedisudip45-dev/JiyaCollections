@@ -75,9 +75,11 @@ import NotFound from "./pages/NotFound";
 import { ADMIN_ROUTE_PERMISSIONS, canAccessAdminRoute } from "./auth/adminRoutePermissions";
 import { ToastContainer, toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
+import { installApiLogging } from "./api/apiLogger";
 import { installAuthInterceptor } from "./api/authInterceptor";
 import { BrandingProvider } from "./context/BrandingContext";
 
+installApiLogging(axios);
 installAuthInterceptor();
 
 export const backendUrl = String(import.meta.env.VITE_BACKEND_URL || "").replace(/\/+$/, "");
