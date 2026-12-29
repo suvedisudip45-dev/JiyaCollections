@@ -135,6 +135,12 @@ export const extractNcmPaymentStatus = (payload) => {
   return status || null;
 };
 
+export const isNcmCustomerCodCollectionConfirmed = (status) =>
+  ["COD TRANSFER PENDING", "COMPLETED"].includes(String(status || "").trim().toUpperCase());
+
+export const isNcmCodRemittanceConfirmed = (status) =>
+  String(status || "").trim().toUpperCase() === "COMPLETED";
+
 export const extractNcmDeliveryPricing = (payload, { allowGenericDiscount = false } = {}) => {
   const data = payload?.data && typeof payload.data === "object" ? payload.data : payload;
   if (!data || typeof data !== "object") return null;

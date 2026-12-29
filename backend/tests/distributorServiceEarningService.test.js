@@ -76,7 +76,7 @@ const createHarness = () => {
   return { client, state };
 };
 
-test("hub-sale return reverses all linked compensation once, including service fees", async () => {
+test("hub-sale returns reverse linked compensation by returned value and unit count", async () => {
   const { client, state } = createHarness();
   state.earnings.push(
     {
@@ -90,6 +90,7 @@ test("hub-sale return reverses all linked compensation once, including service f
       otherCharges: new Prisma.Decimal("2.00"),
       vatAmount: new Prisma.Decimal("0.00"),
       commissionAmount: new Prisma.Decimal("10.00"),
+      snapshot: { saleBaseAmount: "1200.00" },
     },
     {
       id: "stock-transfer-earning",
@@ -102,11 +103,17 @@ test("hub-sale return reverses all linked compensation once, including service f
       otherCharges: new Prisma.Decimal("4.00"),
       vatAmount: new Prisma.Decimal("0.00"),
       commissionAmount: new Prisma.Decimal("0.00"),
+      snapshot: { quantity: 4 },
     },
   );
   const journals = [];
-  const reverse = (id) => reverseDistributorHubSaleEarnings({
-    returnRecord: { id, orderId: "hub-order-1", distributorId: "dist-1" },
+  const reverse = (id, items) => reverseDistributorHubSaleEarnings({
+    returnRecord: {
+      id,
+      orderId: "hub-order-1",
+      distributorId: "dist-1",
+      items,
+    },
     distributorName: "Distributor One",
     client,
     journalPoster: async (journal) => {
@@ -119,18 +126,72 @@ test("hub-sale return reverses all linked compensation once, including service f
     }),
   });
 
-  const reversals = await reverse("return-1");
-  assert.equal(reversals.length, 2);
-  assert.equal(reversals.reduce((sum, earning) => sum + Number(earning.payableAmount), 0), -16);
+  const firstPartialReturn = await reverse("return-1", [
+    { quantity: 1, unitPrice: 600, refundAmount: 600 },
+  ]);
+  assert.equal(firstPartialReturn.length, 2);
+  assert.deepEqual(firstPartialReturn.map((earning) => earning.payableAmount.toFixed(2)), ["-6.00", "-1.00"]);
   assert.equal(journals.length, 2);
   assert.equal(journals.some((journal) => journal.lines.some((line) =>
     line.mappingKey === "DISTRIBUTOR_STOCK_TRANSFER_EXPENSE" &&
-    Number(line.credit) === 4
+    Number(line.credit) === 1
   )), true);
 
-  const secondPartialReturn = await reverse("return-2");
-  assert.equal(secondPartialReturn.length, 0);
-  assert.equal(journals.length, 2);
+  const secondPartialReturn = await reverse("return-2", [
+    { quantity: 1, unitPrice: 200, refundAmount: 200 },
+  ]);
+  assert.deepEqual(secondPartialReturn.map((earning) => earning.payableAmount.toFixed(2)), ["-2.00", "-1.00"]);
+
+  const finalReturn = await reverse("return-3", [
+    { quantity: 2, unitPrice: 200, refundAmount: 400 },
+  ]);
+  assert.deepEqual(finalReturn.map((earning) => earning.payableAmount.toFixed(2)), ["-4.00", "-2.00"]);
+  assert.equal(journals.length, 6);
+});
+
+test("a zero-value returned hub item reverses its per-unit transfer fee only", async () => {
+  const { client, state } = createHarness();
+  state.earnings.push(
+    {
+      id: "counter-earning",
+      distributorId: "dist-1",
+      assignmentId: "assignment-1",
+      orderId: "hub-order-1",
+      serviceType: "COUNTER_SALE",
+      payableAmount: new Prisma.Decimal("12.00"),
+      otherCharges: new Prisma.Decimal("2.00"),
+      commissionAmount: new Prisma.Decimal("10.00"),
+      snapshot: { saleBaseAmount: "1200.00" },
+    },
+    {
+      id: "stock-transfer-earning",
+      distributorId: "dist-1",
+      assignmentId: "assignment-1",
+      orderId: "hub-order-1",
+      serviceType: "STOCK_TRANSFER",
+      payableAmount: new Prisma.Decimal("4.00"),
+      otherCharges: new Prisma.Decimal("4.00"),
+      commissionAmount: new Prisma.Decimal("0.00"),
+      snapshot: { quantity: 4 },
+    },
+  );
+
+  const reversals = await reverseDistributorHubSaleEarnings({
+    returnRecord: {
+      id: "free-item-return",
+      orderId: "hub-order-1",
+      distributorId: "dist-1",
+      items: [{ quantity: 1, unitPrice: 0, refundAmount: 0 }],
+    },
+    distributorName: "Distributor One",
+    client,
+    journalPoster: async () => ({ id: "journal-1" }),
+    allocationService: async () => ({ totalAllocated: new Prisma.Decimal(0) }),
+  });
+
+  assert.equal(reversals.length, 1);
+  assert.equal(reversals[0].snapshot.originalServiceType, "STOCK_TRANSFER");
+  assert.equal(reversals[0].payableAmount.toFixed(2), "-1.00");
 });
 
 test("delivery earning excludes new per-delivery incentives and snapshots the approved rate", async () => {
@@ -367,10 +428,10 @@ test("delivery commission uses accepted checkout totals and excludes output VAT"
     }),
   };
   client.taxRegistrationVersion = {
-    findFirst: async () => ({ taxStatus: "VAT_REGISTERED" }),
+    findFirst: async () => ({ taxStatus: "VAT_REGISTERED", vatNumber: "123456789" }),
   };
   client.sellerTaxProfile = {
-    findUnique: async () => null,
+    findUnique: async () => ({ panNumber: "123456789" }),
   };
   client.vatRateVersion = {
     findFirst: async () => ({ vatRate: "13.00" }),
@@ -450,9 +511,9 @@ test("delivery-attempt commission uses the attempt sales base and consumed cost 
     }),
   };
   client.taxRegistrationVersion = {
-    findFirst: async () => ({ taxStatus: "VAT_REGISTERED" }),
+    findFirst: async () => ({ taxStatus: "VAT_REGISTERED", vatNumber: "123456789" }),
   };
-  client.sellerTaxProfile = { findUnique: async () => null };
+  client.sellerTaxProfile = { findUnique: async () => ({ panNumber: "123456789" }) };
   client.vatRateVersion = { findFirst: async () => ({ vatRate: "13.00" }) };
 
   const result = await accrueDistributorDeliveryEarning({
@@ -529,8 +590,10 @@ test("counter-sale commission preserves canonical COGS provenance in its snapsho
     items: [{ quantity: 2 }],
     date: new Date("2026-10-27T00:00:00.000Z"),
   };
-  client.taxRegistrationVersion = { findFirst: async () => ({ taxStatus: "VAT_REGISTERED" }) };
-  client.sellerTaxProfile = { findUnique: async () => null };
+  client.taxRegistrationVersion = {
+    findFirst: async () => ({ taxStatus: "VAT_REGISTERED", vatNumber: "123456789" }),
+  };
+  client.sellerTaxProfile = { findUnique: async () => ({ panNumber: "123456789" }) };
   client.vatRateVersion = { findFirst: async () => ({ vatRate: "13.00" }) };
 
   const result = await accrueDistributorCounterSaleEarning({

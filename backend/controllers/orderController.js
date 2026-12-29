@@ -36,6 +36,7 @@ import {
 } from "../services/comboBundleRules.js";
 import { resolveLocationProductPrices } from "../services/locationPricingService.js";
 import { getAddressProvince } from "../services/deliveryLocationService.js";
+import { isNcmCustomerCodCollectionConfirmed } from "../services/ncmClient.js";
 import { campaignMatchesOrder } from "../services/marketingCardService.js";
 import {
   isCardOrderEligible,
@@ -304,6 +305,16 @@ const buildOrderListItem = (order) => {
     }
     return order.address;
   })();
+  const ncmCodStillDue =
+    String(order.paymentMethod || "").trim().toUpperCase() === "COD" &&
+    order.deliveryOrder?.ncmOrderId !== null &&
+    order.deliveryOrder?.ncmOrderId !== undefined &&
+    Number(order.deliveryOrder?.codAmount || 0) > 0;
+  const ncmPaymentStatusSyncedAt = Date.parse(order.deliveryOrder?.ncmPaymentStatusSyncedAt || "");
+  const ncmCodCollectionConfirmed = ncmCodStillDue &&
+    isNcmCustomerCodCollectionConfirmed(order.deliveryOrder?.ncmPaymentStatus) &&
+    Number.isFinite(ncmPaymentStatusSyncedAt) &&
+    ncmPaymentStatusSyncedAt <= Date.now();
 
   return {
     id: order.id,
@@ -317,7 +328,7 @@ const buildOrderListItem = (order) => {
     address,
     status: order.status,
     paymentMethod: order.paymentMethod,
-    payment: Boolean(order.payment),
+    payment: ncmCodStillDue ? ncmCodCollectionConfirmed : Boolean(order.payment),
     date: Number(order.date || 0),
     loyaltyDiscount: Number(order.loyaltyDiscount || 0),
     rewardApplied: parsedReward,
@@ -1557,8 +1568,11 @@ const allOrders = async (req, res) => {
             select: {
               id: true,
               ncmOrderId: true,
+              codAmount: true,
               state: true,
               ncmStatus: true,
+              ncmPaymentStatus: true,
+              ncmPaymentStatusSyncedAt: true,
               vendorReference: true,
               originBranchName: true,
               destinationBranchName: true,
@@ -1613,7 +1627,7 @@ const allAdminOrders = async (req, res) => {
         where,
         orderBy: [{ updatedAt: "desc" }, { date: "desc" }],
         include: {
-          deliveryOrder: { select: { id: true, ncmOrderId: true, state: true, ncmStatus: true, vendorReference: true, originBranchName: true, destinationBranchName: true, pickedUpAt: true, deliveredAt: true } },
+          deliveryOrder: { select: { id: true, ncmOrderId: true, codAmount: true, state: true, ncmStatus: true, ncmPaymentStatus: true, ncmPaymentStatusSyncedAt: true, vendorReference: true, originBranchName: true, destinationBranchName: true, pickedUpAt: true, deliveredAt: true } },
           serializedUnitSales: {
             orderBy: { soldAt: "asc" },
             select: {
@@ -1658,8 +1672,11 @@ const userOrders = async (req, res) => {
             select: {
               id: true,
               ncmOrderId: true,
+              codAmount: true,
               state: true,
               ncmStatus: true,
+              ncmPaymentStatus: true,
+              ncmPaymentStatusSyncedAt: true,
               vendorReference: true,
               originBranchName: true,
               destinationBranchName: true,

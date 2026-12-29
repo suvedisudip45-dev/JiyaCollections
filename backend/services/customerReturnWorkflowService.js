@@ -108,6 +108,11 @@ const normalize = (value) => String(value || "").trim().toLowerCase();
 const itemKey = (item) => [String(item.productId || ""), normalize(item.size), normalize(item.color)].join("|");
 const fail = (message, code, status = 400) => Object.assign(new Error(message), { code, status });
 const NCM_RETURN_HANDOFF_METHODS = new Set(["DOORSTEP_PICKUP", "BRANCH_DROPOFF"]);
+const runSerializable = (client, callback) => (
+  typeof client.$transaction === "function"
+    ? client.$transaction(callback, { isolationLevel: "Serializable" })
+    : callback(client)
+);
 
 const normalizeNcmBranch = (value) => String(value || "").trim().toUpperCase();
 
@@ -319,8 +324,8 @@ const addReturnEvent = (tx, { returnId, eventType, fromStatus, toStatus, actorId
     },
   });
 
-const getOrderForRequest = async ({ orderId, customerId }) => {
-  const order = await prisma.order.findFirst({
+const getOrderForRequest = async ({ client = prisma, orderId, customerId }) => {
+  const order = await client.order.findFirst({
     where: {
       OR: [{ id: orderId }, { orderReference: orderId }],
       ...(customerId ? { userId: customerId } : {}),
@@ -328,7 +333,7 @@ const getOrderForRequest = async ({ orderId, customerId }) => {
     include: { deliveryOrder: true },
   });
   if (!order) throw fail("Delivered order not found.", "ORDER_NOT_FOUND", 404);
-  const assignment = await prisma.orderAssignment.findUnique({ where: { orderId: order.id } });
+  const assignment = await client.orderAssignment.findUnique({ where: { orderId: order.id } });
   if (!isOrderDeliveredForReturnExchange({ order, assignment })) {
     throw fail("Returns can only be requested for delivered orders.", "ORDER_NOT_DELIVERED", 409);
   }
@@ -350,13 +355,13 @@ const getOrderForRequest = async ({ orderId, customerId }) => {
   return { ...order, assignment, deliveryRoute: delivery.route, distributorId, ncmOrderId: delivery.route === "NCM" ? ncmOrderId : null };
 };
 
-export const getAdminCustomerReturnOrderDetails = async (orderIdentifier) => {
+export const getAdminCustomerReturnOrderDetails = async (orderIdentifier, { client = prisma } = {}) => {
   const identifier = String(orderIdentifier || "").trim();
   if (!identifier) throw fail("Enter an order ID or reference.", "INVALID_ORDER_IDENTIFIER");
 
-  const order = await getOrderForRequest({ orderId: identifier });
+  const order = await getOrderForRequest({ client, orderId: identifier });
   const [previousReturns, previousExchanges] = await Promise.all([
-    prisma.customerReturn.findMany({
+    client.customerReturn.findMany({
       where: {
         orderId: order.id,
         OR: [
@@ -367,7 +372,7 @@ export const getAdminCustomerReturnOrderDetails = async (orderIdentifier) => {
       },
       select: { items: true },
     }),
-    prisma.orderExchangeRequest.findMany({
+    client.orderExchangeRequest.findMany({
       where: {
         orderId: order.id,
         status: { in: ACTIVE_EXCHANGE_CLAIM_STATES },
@@ -430,7 +435,7 @@ export const getAdminCustomerReturnOrderDetails = async (orderIdentifier) => {
       };
     })
     .filter((item) => item.availableQuantity > 0);
-  const itemsWithWindow = await snapshotReturnExchangeWindow({ client: prisma, order, items });
+  const itemsWithWindow = await snapshotReturnExchangeWindow({ client, order, items });
 
   return {
     order: { id: order.id, orderReference: order.orderReference, status: order.status },
@@ -438,17 +443,29 @@ export const getAdminCustomerReturnOrderDetails = async (orderIdentifier) => {
   };
 };
 
-export const createCustomerReturnRequest = async ({ orderId, customerId, adminId, actorRole = "CUSTOMER", requestKey, reason, items }) => {
+export const createCustomerReturnRequest = async ({
+  orderId,
+  customerId,
+  adminId,
+  actorRole = "CUSTOMER",
+  requestKey,
+  reason,
+  items,
+  client = prisma,
+  checkoutRequestId = null,
+}) => {
   const normalizedReason = String(reason || "").trim();
   const key = String(requestKey || randomUUID()).trim();
   if (!orderId || !normalizedReason || normalizedReason.length > 2000 || !Array.isArray(items) || items.length === 0 || items.length > 100 || key.length > 128) {
     throw fail("Order, return reason, and valid item selections are required.", "INVALID_RETURN_REQUEST");
   }
 
-  const order = await getOrderForRequest({ orderId: String(orderId).trim(), customerId });
+  const order = await getOrderForRequest({ client, orderId: String(orderId).trim(), customerId });
   orderId = order.id;
-  const user = await prisma.user.findUnique({ where: { id: order.userId }, select: { name: true, phone: true } });
-  const result = await prisma.$transaction(async (tx) => {
+  const user = order.userId
+    ? await client.user.findUnique({ where: { id: order.userId }, select: { name: true, phone: true } })
+    : null;
+  const result = await runSerializable(client, async (tx) => {
     const existing = await tx.customerReturn.findUnique({ where: { requestKey: key } });
     const requestHash = hashRequest({ orderId, reason: normalizedReason, items });
     if (existing) {
@@ -500,6 +517,7 @@ export const createCustomerReturnRequest = async ({ orderId, customerId, adminId
 
     const created = await tx.customerReturn.create({
       data: {
+        ...(checkoutRequestId ? { checkoutRequestId } : {}),
         requestKey: key,
         requestHash,
         orderId,
@@ -581,7 +599,7 @@ export const createCustomerReturnRequest = async ({ orderId, customerId, adminId
       }
     }
     return { returnRecord: created, duplicate: false, autoApproved: autoApproval.shouldAutoApprove };
-  }, { isolationLevel: "Serializable" });
+  });
 
   return result;
 };

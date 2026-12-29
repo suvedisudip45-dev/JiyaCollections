@@ -1731,9 +1731,25 @@ model InvestorLiability {
   updatedAt               DateTime  @updatedAt
 }
 
+model CheckoutReturnExchangeRequest {
+  id              String               @id @default(uuid())
+  checkoutGroupId String               @db.VarChar(191)
+  userId          String?              @db.VarChar(191)
+  requestKey      String               @unique @db.VarChar(128)
+  requestHash     String               @db.Char(64)
+  requestType     String               @db.VarChar(16) // RETURN | EXCHANGE
+  createdAt       DateTime             @default(now())
+  returns         CustomerReturn[]     @relation("CheckoutReturnRequests")
+  exchanges       OrderExchangeRequest[] @relation("CheckoutExchangeRequests")
+
+  @@index([checkoutGroupId, createdAt])
+  @@index([userId, createdAt])
+}
+
 model CustomerReturn {
   id                                String                     @id @default(uuid())
   sourceExchangeRequestId           String?                    @unique @db.VarChar(191)
+  checkoutRequestId                 String?                    @db.VarChar(191)
   requestKey                        String?                    @unique @db.VarChar(128)
   requestHash                       String?                    @db.Char(64)
   orderId                           String?
@@ -1790,9 +1806,11 @@ model CustomerReturn {
   refundPolicySnapshot              Json?
   approvedRefundAmount              Decimal?                   @db.Decimal(20, 2)
   sourceExchangeRequest             OrderExchangeRequest?      @relation("ExchangeConvertedReturn", fields: [sourceExchangeRequestId], references: [id], onDelete: Restrict)
+  checkoutRequest                   CheckoutReturnExchangeRequest? @relation("CheckoutReturnRequests", fields: [checkoutRequestId], references: [id], onDelete: Restrict)
   damageClaims                      ManufacturerDamageClaim[]
 
   @@index([lifecycleStatus, createdAt])
+  @@index([checkoutRequestId])
   @@index([orderId, lifecycleStatus])
   @@index([distributorId, lifecycleStatus])
   @@index([refundStatus, returnDate])
@@ -1801,6 +1819,7 @@ model CustomerReturn {
 
 model OrderExchangeRequest {
   id                               String                     @id @default(uuid())
+  checkoutRequestId                String?                    @db.VarChar(191)
   requestKey                       String                     @unique @db.VarChar(128)
   requestHash                      String                     @db.Char(64)
   orderId                          String
@@ -1870,6 +1889,7 @@ model OrderExchangeRequest {
   createdAt                        DateTime                   @default(now())
   updatedAt                        DateTime                   @updatedAt
   order                            Order                      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  checkoutRequest                  CheckoutReturnExchangeRequest? @relation("CheckoutExchangeRequests", fields: [checkoutRequestId], references: [id], onDelete: Restrict)
   customer                         User?                      @relation(fields: [customerId], references: [id], onDelete: Restrict)
   manufacturer                     Manufacturer?              @relation(fields: [manufacturerId], references: [id], onDelete: SetNull)
   card                             MarketingCard?             @relation(fields: [cardId], references: [id], onDelete: SetNull)
@@ -1885,6 +1905,7 @@ model OrderExchangeRequest {
   stockTransfers                   StockTransfer[]
 
   @@index([customerId, createdAt])
+  @@index([checkoutRequestId])
   @@index([orderId, status])
   @@index([status, createdAt])
   @@index([cardId, status])
@@ -5402,6 +5423,7 @@ model DeliveryOrder {
   vendorReference                 String          @unique
   ncmStatus                       String?
   ncmPaymentStatus                String?
+  ncmPaymentStatusSyncedAt        DateTime?
   ncmReconciliationRequired       Boolean         @default(false)
   ncmReconciliationReason         String?         @db.Text
   lastSyncedAt                    DateTime?

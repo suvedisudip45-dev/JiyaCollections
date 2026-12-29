@@ -36,9 +36,9 @@ const makeHarness = ({
       side: "RECEIVABLE",
       sourceType: "NCM_COD_SALE",
       sourceId: `order-${settlement.id}`,
-      originalAmount: settlement.codCollected || settlement.codExpected,
+      originalAmount: settlement.codCollected || 0,
       allocatedAmount: 0,
-      remainingAmount: settlement.codCollected || settlement.codExpected,
+      remainingAmount: settlement.codCollected || 0,
       status: "OPEN",
       issueDate: new Date("2026-10-01T00:00:00.000Z"),
       idempotencyKey: `NCM_COD_SALE:${settlement.id}`,
@@ -63,6 +63,8 @@ const makeHarness = ({
         id,
         orderId: `order-${state.settlements.find((settlement) => settlement.deliveryOrderId === id)?.id}`,
         ncmDeliveryCharge: state.deliveryNcmCharges[id] ?? null,
+        ncmPaymentStatus: "COMPLETED",
+        ncmPaymentStatusSyncedAt: new Date(),
       })),
     },
     accountingParty: {
@@ -363,7 +365,7 @@ test("NCM settlement candidates use the recorded NCM delivery charge when the se
         ncmPaymentStatus: "COMPLETED",
         ncmReconciliationRequired: false,
         ncmDeliveryCharge: "72.50",
-        lastSyncedAt: new Date(),
+        ncmPaymentStatusSyncedAt: new Date(),
         deliveredAt: new Date("2026-10-01T10:00:00Z"),
       }],
     },
@@ -373,6 +375,7 @@ test("NCM settlement candidates use the recorded NCM delivery charge when the se
         deliveryOrderId: "delivery-ncm-fee",
         settlementState: "PENDING",
         codExpected: 1000,
+        codCollected: 1000,
         deliveryFeeExpected: 100,
         deliveryFeeActual: 0,
         deliveryFeeDiscount: 0,
@@ -459,7 +462,7 @@ test("NCM settlement candidates show delivered return and exchange logistics pay
   assert.equal(byType.get("EXCHANGE_LOGISTICS_PAYABLE").eligible, false);
 });
 
-test("delivered NCM COD remains eligible when carrier payment sync is stale or pending", async () => {
+test("delivered NCM COD is ineligible until fresh NCM remittance confirmation", async () => {
   const result = await listNcmSettlementCandidates({
     startDate: "2026-10-01",
     endDate: "2026-10-02",
@@ -472,7 +475,7 @@ test("delivered NCM COD remains eligible when carrier payment sync is stale or p
           ncmOrderId: 108,
           ncmPaymentStatus: "COMPLETED",
           ncmReconciliationRequired: false,
-          lastSyncedAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+          ncmPaymentStatusSyncedAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
           deliveredAt: new Date("2026-10-02T10:00:00Z"),
         },
         {
@@ -481,8 +484,17 @@ test("delivered NCM COD remains eligible when carrier payment sync is stale or p
           ncmOrderId: 109,
           ncmPaymentStatus: "COD TRANSFER PENDING",
           ncmReconciliationRequired: false,
-          lastSyncedAt: new Date(),
+          ncmPaymentStatusSyncedAt: new Date(),
           deliveredAt: new Date("2026-10-02T09:00:00Z"),
+        },
+        {
+          id: "delivery-confirmed-payment",
+          orderId: "order-confirmed-payment",
+          ncmOrderId: 110,
+          ncmPaymentStatus: "COMPLETED",
+          ncmReconciliationRequired: false,
+          ncmPaymentStatusSyncedAt: new Date(),
+          deliveredAt: new Date("2026-10-02T08:00:00Z"),
         },
       ],
     },
@@ -504,6 +516,14 @@ test("delivered NCM COD remains eligible when carrier payment sync is stale or p
           codCollected: 3550,
           deliveryFeeActual: 149,
         },
+        {
+          id: "settlement-confirmed-payment",
+          deliveryOrderId: "delivery-confirmed-payment",
+          settlementState: "COD_RECEIVED",
+          codExpected: 3550,
+          codCollected: 3550,
+          deliveryFeeActual: 149,
+        },
       ],
     },
     orderExchangeRequest: { findMany: async () => [] },
@@ -511,15 +531,19 @@ test("delivered NCM COD remains eligible when carrier payment sync is stale or p
     customerReturn: { findMany: async () => [] },
   });
 
-  assert.equal(result.candidates.length, 2);
-  assert.ok(result.candidates.every((candidate) => candidate.eligible));
-  assert.ok(result.candidates.every((candidate) => candidate.candidateType === "DELIVERY_COD"));
+  assert.equal(result.candidates.length, 3);
+  assert.equal(result.candidates.find(({ id }) => id === "settlement-stale-payment").eligible, false);
+  assert.equal(result.candidates.find(({ id }) => id === "settlement-stale-payment").candidateType, "DELIVERY_COD_PENDING_PAYMENT");
+  assert.equal(result.candidates.find(({ id }) => id === "settlement-pending-payment").eligible, false);
+  assert.equal(result.candidates.find(({ id }) => id === "settlement-pending-payment").candidateType, "DELIVERY_COD_PENDING_PAYMENT");
+  assert.equal(result.candidates.find(({ id }) => id === "settlement-confirmed-payment").eligible, true);
+  assert.equal(result.candidates.find(({ id }) => id === "settlement-confirmed-payment").candidateType, "DELIVERY_COD");
   assert.ok(result.candidates.every((candidate) => candidate.settlementState === "COD_RECEIVED"));
   assert.equal(result.candidates.find(({ id }) => id === "settlement-stale-payment").ncmPaymentStatus, "PAYMENT_STATUS_SYNC_STALE");
   assert.equal(result.candidates.find(({ id }) => id === "settlement-pending-payment").ncmPaymentStatus, "COD TRANSFER PENDING");
 });
 
-test("NCM settlement selection allows delivered COD without current carrier payment status", async () => {
+test("NCM settlement selection requires a fresh completed carrier payment status", async () => {
   let deliveryFilter;
   const selection = await validateNcmSettlementSelection({
     settlementIds: ["settlement-delivered"],
@@ -531,12 +555,17 @@ test("NCM settlement selection allows delivered COD without current carrier paym
         id: "settlement-delivered",
         deliveryOrderId: "delivery-delivered",
         settlementState: "COD_RECEIVED",
+        codCollected: 100,
       }],
     },
     deliveryOrder: {
       findMany: async ({ where }) => {
         deliveryFilter = where;
-        return [{ id: "delivery-delivered" }];
+        return [{
+          id: "delivery-delivered",
+          ncmPaymentStatus: "COMPLETED",
+          ncmPaymentStatusSyncedAt: new Date(),
+        }];
       },
     },
   });
@@ -545,6 +574,54 @@ test("NCM settlement selection allows delivered COD without current carrier paym
   assert.equal(deliveryFilter.state, "DELIVERED");
   assert.equal(deliveryFilter.ncmReconciliationRequired, false);
   assert.equal(deliveryFilter.ncmPaymentStatus, undefined);
+});
+
+test("NCM settlement selection rejects stale, pending, or uncollected COD", async () => {
+  const cases = [
+    {
+      id: "pending-transfer",
+      codCollected: 100,
+      ncmPaymentStatus: "COD TRANSFER PENDING",
+    },
+    {
+      id: "stale-completed",
+      codCollected: 100,
+      ncmPaymentStatus: "COMPLETED",
+      ncmPaymentStatusSyncedAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+    },
+    {
+      id: "expected-only",
+      codCollected: 0,
+      ncmPaymentStatus: "COMPLETED",
+    },
+  ];
+  for (const scenario of cases) {
+    await assert.rejects(
+      validateNcmSettlementSelection({
+        settlementIds: [scenario.id],
+        startDate: "2026-10-01",
+        endDate: "2026-10-02",
+      }, {
+        deliveryFinancialSettlement: {
+          findMany: async () => [{
+            id: scenario.id,
+            deliveryOrderId: `delivery-${scenario.id}`,
+            settlementState: "PENDING",
+            codExpected: 100,
+            codCollected: scenario.codCollected,
+          }],
+        },
+        deliveryOrder: {
+          findMany: async () => [{
+            id: `delivery-${scenario.id}`,
+            ncmPaymentStatus: scenario.ncmPaymentStatus,
+            ncmPaymentStatusSyncedAt: scenario.ncmPaymentStatusSyncedAt || new Date(),
+          }],
+        },
+      }),
+      (error) => error.code === "NCM_COD_REMITTANCE_UNCONFIRMED",
+    );
+  }
 });
 
 test("NCM settlement selection allows multiple delivered COD waybills", async () => {
@@ -558,10 +635,15 @@ test("NCM settlement selection allows multiple delivered COD waybills", async ()
         id,
         deliveryOrderId: `delivery-${id}`,
         settlementState: "COD_RECEIVED",
+        codCollected: 100,
       })),
     },
     deliveryOrder: {
-      findMany: async ({ where }) => where.id.in.map((id) => ({ id })),
+      findMany: async ({ where }) => where.id.in.map((id) => ({
+        id,
+        ncmPaymentStatus: "COMPLETED",
+        ncmPaymentStatusSyncedAt: new Date(),
+      })),
     },
   });
 
@@ -1086,14 +1168,14 @@ test("NCM batch requires a bank reference before recording remittance", async ()
   assert.equal(harness.state.cashCreates.length, 0);
 });
 
-test("NCM remittance aggregation preserves fractional NPR amounts as decimal strings", async () => {
+test("NCM remittance aggregation preserves fractional collected COD as decimal strings", async () => {
   const harness = makeHarness({
     settlements: [{
       id: "fractional",
       deliveryOrderId: "delivery-fractional",
       settlementState: "PENDING",
       codExpected: 100.35,
-      codCollected: 0,
+      codCollected: 100.35,
       deliveryFeeExpected: 5.1,
       deliveryFeeActual: 5.1,
       deliveryFeeDiscount: 0,

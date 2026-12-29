@@ -26,9 +26,5 @@ export const getSerializedUnitCodesForItem = (serializedUnitSales, item, exchang
       .filter(Boolean);
   }
 
-  const quantity = Math.max(0, Math.floor(Number(item?.quantity ?? 1) || 0));
-  return matchingSales
-    .slice(0, quantity)
-    .map((sale) => sale.inventoryUnit?.unitCode)
-    .filter(Boolean);
+  return [];
 };

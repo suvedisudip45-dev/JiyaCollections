@@ -193,6 +193,7 @@ const parseRequestOrderItems = (items) => {
 };
 
 const requestOrderItemKey = (item) => [
+  String(item.orderId || ""),
   String(item.productId || item._id || item.id || ""),
   String(item.size || "").trim().toLowerCase(),
   String(item.color || "").trim().toLowerCase(),
@@ -1308,22 +1309,22 @@ export const AdminOrderDetail = ({ token }) => {
   const [paymentBusy, setPaymentBusy] = useState(false);
   const [customerReturnRequests, setCustomerReturnRequests] = useState([]);
   const [customerExchangeRequests, setCustomerExchangeRequests] = useState([]);
+  const [requestHistoryOrderReferences, setRequestHistoryOrderReferences] = useState({});
   const [returnExchangeRequestsLoading, setReturnExchangeRequestsLoading] = useState(false);
   const [returnExchangeRequestsError, setReturnExchangeRequestsError] = useState("");
   const [requestDialogType, setRequestDialogType] = useState("");
+  const [requestCheckoutGroupId, setRequestCheckoutGroupId] = useState(null);
+  const [requestOrders, setRequestOrders] = useState([]);
   const [requestEligibleItems, setRequestEligibleItems] = useState([]);
+  const [requestSelections, setRequestSelections] = useState({});
+  const [requestKey, setRequestKey] = useState("");
   const [replacementProductSearch, setReplacementProductSearch] = useState("");
   const [replacementProductResults, setReplacementProductResults] = useState([]);
-  const [replacementProductSelection, setReplacementProductSelection] = useState(null);
+  const [replacementProductSelections, setReplacementProductSelections] = useState({});
   const [replacementProductsLoading, setReplacementProductsLoading] = useState(false);
   const [requestForm, setRequestForm] = useState({
-    itemKey: "",
-    quantity: 1,
     reason: "",
     reasonCode: "SIZE_OR_FIT",
-    replacementProductId: "",
-    replacementSize: "",
-    replacementColor: "",
   });
   const [requestBusy, setRequestBusy] = useState(false);
   const requestHistoryLoadId = useRef(0);
@@ -1353,33 +1354,54 @@ export const AdminOrderDetail = ({ token }) => {
     setCustomerReturnRequests([]);
     setCustomerExchangeRequests([]);
     try {
-      const [returnsResponse, exchangesResponse] = await Promise.all([
+      const historyOrders = [
+        { id: orderId, orderReference: order?.orderReference },
+        ...requestOrders,
+      ];
+      const uniqueHistoryOrders = [...new Map(
+        historyOrders.filter((historyOrder) => historyOrder?.id).map((historyOrder) => [
+          historyOrder.id,
+          historyOrder,
+        ]),
+      ).values()];
+      const historyOrderReferences = Object.fromEntries(uniqueHistoryOrders.map((historyOrder) => [
+        historyOrder.id,
+        historyOrder.orderReference || historyOrder.id,
+      ]));
+      const [returnsResponses, exchangesResponses] = await Promise.all([
         canReadReturns
-          ? axios.get(`${backendUrl}/api/returns/customer/admin/requests/order/${encodeURIComponent(orderId)}`, {
-              headers: { token },
-              params: { page: 1, limit: 100 },
-            })
-          : Promise.resolve({ data: { success: true, returns: [] } }),
+          ? Promise.all(uniqueHistoryOrders.map((historyOrder) =>
+              axios.get(`${backendUrl}/api/returns/customer/admin/requests/order/${encodeURIComponent(historyOrder.id)}`, {
+                headers: { token },
+                params: { page: 1, limit: 100 },
+              }),
+            ))
+          : Promise.resolve([]),
         canReadExchanges
-          ? axios.get(`${backendUrl}/api/returns/exchange/admin/order/${encodeURIComponent(orderId)}`, {
-              headers: { token },
-              params: { page: 1, limit: 100 },
-            })
-          : Promise.resolve({ data: { success: true, requests: [] } }),
+          ? Promise.all(uniqueHistoryOrders.map((historyOrder) =>
+              axios.get(`${backendUrl}/api/returns/exchange/admin/order/${encodeURIComponent(historyOrder.id)}`, {
+                headers: { token },
+                params: { page: 1, limit: 100 },
+              }),
+            ))
+          : Promise.resolve([]),
       ]);
       if (requestHistoryLoadId.current !== loadId) return;
-      if (!returnsResponse.data.success || !exchangesResponse.data.success) {
-        throw new Error(returnsResponse.data.message || exchangesResponse.data.message || "Request history could not be loaded.");
+      const failedResponse = [...returnsResponses, ...exchangesResponses]
+        .find((response) => !response.data.success);
+      if (failedResponse) {
+        throw new Error(failedResponse.data.message || "Request history could not be loaded.");
       }
-      setCustomerReturnRequests(returnsResponse.data.returns || []);
-      setCustomerExchangeRequests(exchangesResponse.data.requests || []);
+      setCustomerReturnRequests(returnsResponses.flatMap((response) => response.data.returns || []));
+      setCustomerExchangeRequests(exchangesResponses.flatMap((response) => response.data.requests || []));
+      setRequestHistoryOrderReferences(historyOrderReferences);
     } catch (error) {
       if (requestHistoryLoadId.current !== loadId) return;
       setReturnExchangeRequestsError(error.response?.data?.message || error.message || "Request history could not be loaded.");
     } finally {
       if (requestHistoryLoadId.current === loadId) setReturnExchangeRequestsLoading(false);
     }
-  }, [canReadExchanges, canReadReturns, orderId, requestHistoryLoadId, token]);
+  }, [canReadExchanges, canReadReturns, order?.orderReference, orderId, requestHistoryLoadId, requestOrders, token]);
 
   useEffect(() => {
     fetchOrderReturnExchangeRequests();
@@ -1422,46 +1444,76 @@ export const AdminOrderDetail = ({ token }) => {
   }, [replacementProductSearch, requestDialogType, token]);
 
   const openOrderRequestDialog = async (type) => {
-    let items = [];
     try {
       const { data } = await axios.get(
-        `${backendUrl}/api/returns/customer/admin/order/${encodeURIComponent(orderId)}`,
+        `${backendUrl}/api/returns/customer/admin/checkout-group/${encodeURIComponent(orderId)}`,
         { headers: { token } },
       );
       if (!data.success) throw new Error(data.message || "Request eligibility could not be checked.");
-      items = data.items || [];
+      const eligibleOrders = Array.isArray(data.orders) ? data.orders : [];
+      const items = eligibleOrders.flatMap(({ order: childOrder, items: childItems }) =>
+        (childItems || []).map((item) => ({
+          ...item,
+          orderId: childOrder.id,
+          orderReference: childOrder.orderReference,
+          distributorName: childOrder.assignedDistributor?.name ||
+            childOrder.distributorAssignment?.distributor?.name ||
+            childOrder.distributorDelivery?.distributor?.name ||
+            "Assigned hub",
+          deliveryRoute: childOrder.deliveryRoute,
+        })),
+      );
+      if (!items.length) {
+        const eligibilityMessages = eligibleOrders
+          .map(({ order: childOrder }) => childOrder.eligibilityMessage)
+          .filter(Boolean);
+        toast.info(eligibilityMessages.length
+          ? eligibilityMessages.join(" ")
+          : type === "RETURN"
+            ? "No delivered hub orders have remaining quantities eligible for return."
+            : "No delivered hub orders have remaining quantities eligible for exchange.");
+        return;
+      }
+      setRequestCheckoutGroupId(data.checkoutGroupId || null);
+      setRequestOrders(eligibleOrders.map(({ order: childOrder }) => childOrder));
+      setRequestEligibleItems(items);
+      setRequestSelections(Object.fromEntries(items.map((item) => [
+        requestOrderItemKey(item),
+        {
+          quantity: 0,
+          replacementProductId: "",
+          replacementSize: String(item.size || ""),
+          replacementColor: String(item.color || ""),
+        },
+      ])));
+      setReplacementProductSelections({});
+      setReplacementProductSearch("");
+      setReplacementProductResults([]);
+      setRequestKey(crypto.randomUUID());
+      setRequestForm({ reason: "", reasonCode: "SIZE_OR_FIT" });
+      setRequestDialogType(type);
     } catch (error) {
       toast.error(error.response?.data?.message || error.message || "Request eligibility could not be checked.");
-      return;
     }
-    if (!items.length) {
-      toast.info(type === "RETURN" ? "This order has no remaining quantities eligible for return." : "This order has no items available for exchange.");
-      return;
-    }
-    const firstItem = items[0];
-    setReplacementProductSearch("");
-    setReplacementProductResults([]);
-    setReplacementProductSelection(null);
-    setRequestEligibleItems(items);
-    setRequestForm({
-      itemKey: requestOrderItemKey(firstItem),
-      quantity: 1,
-      reason: "",
-      reasonCode: "SIZE_OR_FIT",
-      replacementProductId: "",
-      replacementSize: String(firstItem.size || ""),
-      replacementColor: String(firstItem.color || ""),
-    });
-    setRequestDialogType(type);
   };
 
   const submitOrderRequest = async (event) => {
     event.preventDefault();
     if (requestBusy || !requestDialogType) return;
-    const selectedItem = requestEligibleItems.find((item) => requestOrderItemKey(item) === requestForm.itemKey);
-    const quantity = Number(requestForm.quantity);
-    if (!selectedItem || !Number.isInteger(quantity) || quantity < 1 || quantity > Number(selectedItem.availableQuantity ?? selectedItem.quantity ?? 0)) {
-      toast.error("Choose a valid order item quantity.");
+    const selections = requestEligibleItems
+      .map((item) => ({
+        item,
+        selection: requestSelections[requestOrderItemKey(item)] || {},
+        quantity: Number(requestSelections[requestOrderItemKey(item)]?.quantity || 0),
+      }))
+      .filter(({ quantity }) => quantity > 0);
+    if (!selections.length) {
+      toast.error("Select a positive quantity for at least one purchased item.");
+      return;
+    }
+    if (selections.some(({ item, quantity }) =>
+      !Number.isInteger(quantity) || quantity > Number(item.availableQuantity ?? item.quantity ?? 0))) {
+      toast.error("One or more selected quantities exceed the remaining eligible order quantity.");
       return;
     }
     if (requestDialogType === "RETURN" && requestForm.reason.trim().length < 3) {
@@ -1474,48 +1526,73 @@ export const AdminOrderDetail = ({ token }) => {
     }
 
     setRequestBusy(true);
-    const requestedItem = {
-      productId: String(selectedItem.productId || selectedItem._id || selectedItem.id),
-      size: String(selectedItem.size || ""),
-      color: String(selectedItem.color || ""),
-      quantity,
-    };
-    const replacementItem = requestForm.replacementProductId
-      ? {
-          productId: requestForm.replacementProductId,
-          size: requestForm.replacementSize.trim(),
-          color: requestForm.replacementColor.trim(),
+    const shipmentsByOrderId = new Map();
+    for (const { item, selection, quantity } of selections) {
+      const shipment = shipmentsByOrderId.get(item.orderId) || {
+        orderId: item.orderId,
+        items: [],
+        replacementItems: [],
+      };
+      const requestedItem = {
+        productId: String(item.productId || item._id || item.id),
+        size: String(item.size || ""),
+        color: String(item.color || ""),
+        quantity,
+      };
+      shipment.items.push(requestedItem);
+      if (requestDialogType === "EXCHANGE") {
+        shipment.replacementItems.push({
+          productId: String(selection.replacementProductId || requestedItem.productId),
+          size: String(selection.replacementSize || "").trim(),
+          color: String(selection.replacementColor || "").trim(),
           quantity,
-        }
-      : {
-          ...requestedItem,
-          size: requestForm.replacementSize.trim(),
-          color: requestForm.replacementColor.trim(),
-        };
+        });
+      }
+      shipmentsByOrderId.set(item.orderId, shipment);
+    }
+    const shipments = [...shipmentsByOrderId.values()];
+    if (shipments.length > 1 && !requestCheckoutGroupId) {
+      toast.error("Selected order items are not part of the same multi-hub checkout.");
+      return;
+    }
     try {
       const isReturn = requestDialogType === "RETURN";
-      const { data } = await axios.post(
-        `${backendUrl}/api/returns/${isReturn ? "customer/create" : "exchange/admin"}`,
-        isReturn
-          ? {
-              orderId,
-              requestKey: crypto.randomUUID(),
-              reason: requestForm.reason.trim(),
-              items: [requestedItem],
-            }
+      const isMultiHub = shipments.length > 1;
+      const endpoint = isReturn
+        ? isMultiHub ? "/api/returns/customer/admin/multi-hub" : "/api/returns/customer/create"
+        : isMultiHub ? "/api/returns/exchange/admin/multi-hub" : "/api/returns/exchange/admin";
+      const body = isReturn
+        ? isMultiHub
+          ? { orderId, requestKey, reason: requestForm.reason.trim(), shipments }
           : {
-              orderId,
-              requestKey: crypto.randomUUID(),
-              reasonCode: requestForm.reasonCode,
-              reasonDetails: requestForm.reason.trim(),
-              items: [requestedItem],
-              replacementItems: [replacementItem],
-            },
-        { headers: { token } },
-      );
+            orderId: shipments[0].orderId,
+            requestKey,
+            reason: requestForm.reason.trim(),
+            items: shipments[0].items,
+          }
+        : isMultiHub
+          ? {
+            orderId,
+            requestKey,
+            reasonCode: requestForm.reasonCode,
+            reasonDetails: requestForm.reason.trim(),
+            shipments,
+          }
+          : {
+            orderId: shipments[0].orderId,
+            requestKey,
+            reasonCode: requestForm.reasonCode,
+            reasonDetails: requestForm.reason.trim(),
+            items: shipments[0].items,
+            replacementItems: shipments[0].replacementItems,
+          };
+      const { data } = await axios.post(`${backendUrl}${endpoint}`, body, { headers: { token } });
       if (!data.success) throw new Error(data.message || "The request could not be created.");
-      toast.success(isReturn ? "Return request created for review." : "Exchange request created for review.");
+      toast.success(isMultiHub
+        ? `${isReturn ? "Return" : "Exchange"} request created across ${shipments.length} hub orders; each case will be reviewed and processed separately.`
+        : isReturn ? "Return request created for review." : "Exchange request created for review.");
       setRequestDialogType("");
+      setRequestKey("");
       await fetchOrderReturnExchangeRequests();
     } catch (error) {
       toast.error(error.response?.data?.message || error.message || "The request could not be created.");
@@ -2008,7 +2085,7 @@ export const AdminOrderDetail = ({ token }) => {
                 <p className="mt-1 text-[11px] text-slate-500">Requests created by either the customer or Admin are shown with their current status.</p>
               </div>
               <div className="flex flex-wrap gap-2">
-                {orderIsDelivered && canCreateReturns && (
+                {(orderIsDelivered || order.checkoutGroupId) && canCreateReturns && (
                   <button
                     type="button"
                     onClick={() => openOrderRequestDialog("RETURN")}
@@ -2017,7 +2094,7 @@ export const AdminOrderDetail = ({ token }) => {
                     Request return
                   </button>
                 )}
-                {orderIsDelivered && canCreateExchanges && (
+                {(orderIsDelivered || order.checkoutGroupId) && canCreateExchanges && (
                   <button
                     type="button"
                     onClick={() => openOrderRequestDialog("EXCHANGE")}
@@ -2049,6 +2126,9 @@ export const AdminOrderDetail = ({ token }) => {
                     {customerReturnRequests.length ? customerReturnRequests.map((request) => {
                       const originEvent = request.events?.find((event) => ["REQUESTED", "AUTO_APPROVED_BY_POLICY"].includes(event.eventType));
                       const origin = String(originEvent?.metadata?.requestedByRole || originEvent?.actorRole || "UNKNOWN").toLowerCase();
+                      const relatedOrderLabel = request.orderId && request.orderId !== orderId
+                        ? ` · Order #${requestHistoryOrderReferences[request.orderId] || request.orderId.slice(0, 8)}`
+                        : "";
                       const items = parseRequestOrderItems(request.items);
                       return (
                         <article key={request.id} className="rounded-lg border border-rose-100 bg-rose-50/40 p-3 text-xs">
@@ -2056,17 +2136,17 @@ export const AdminOrderDetail = ({ token }) => {
                             <strong className="font-mono text-slate-900">RMA-{request.id.slice(0, 8).toUpperCase()}</strong>
                             <span className="rounded-full border border-rose-200 bg-white px-2 py-0.5 text-[10px] font-bold uppercase text-rose-800">{String(request.lifecycleStatus || "REQUESTED").replace(/_/g, " ")}</span>
                           </div>
-                          <p className="mt-1 text-[11px] text-slate-500">Requested by {origin} · {dateTime(request.createdAt)}</p>
+                          <p className="mt-1 text-[11px] text-slate-500">Requested by {origin} · {dateTime(request.createdAt)}{relatedOrderLabel}</p>
                           <p className="mt-1 text-slate-700">{request.reason || "No reason recorded"}</p>
                           {items.map((item, index) => (
                             <p key={`${request.id}-item-${index}`} className="mt-1 text-[11px] text-slate-600">
                               {item.name || item.productId || "Product"} · {[item.size, item.color].filter(Boolean).join(" / ") || "variant not specified"} · Qty {item.quantity}
-                              {getSerializedUnitCodesForItem(order.serializedUnitSales, item).length > 0 && ` · Unit code(s): ${getSerializedUnitCodesForItem(order.serializedUnitSales, item).join(", ")}`}
+                              {(!request.orderId || request.orderId === orderId) && getSerializedUnitCodesForItem(order.serializedUnitSales, item).length > 0 && ` · Unit code(s): ${getSerializedUnitCodesForItem(order.serializedUnitSales, item).join(", ")}`}
                             </p>
                           ))}
                         </article>
                       );
-                    }) : <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-500">No return requests for this order.</p>}
+                    }) : <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-500">No return requests found.</p>}
                   </div>
                 )}
                 {canReadExchanges && (
@@ -2075,6 +2155,9 @@ export const AdminOrderDetail = ({ token }) => {
                     {customerExchangeRequests.length ? customerExchangeRequests.map((request) => {
                       const originEvent = request.events?.find((event) => event.eventType === "REQUESTED");
                       const origin = String(originEvent?.actorRole || "UNKNOWN").toLowerCase();
+                      const relatedOrderLabel = request.orderId && request.orderId !== orderId
+                        ? ` · Order #${requestHistoryOrderReferences[request.orderId] || request.orderId.slice(0, 8)}`
+                        : "";
                       const items = parseRequestOrderItems(request.items);
                       const replacementItems = parseRequestOrderItems(request.replacementItems);
                       return (
@@ -2083,23 +2166,23 @@ export const AdminOrderDetail = ({ token }) => {
                             <strong className="font-mono text-slate-900">EX-{request.id.slice(0, 8).toUpperCase()}</strong>
                             <span className="rounded-full border border-blue-200 bg-white px-2 py-0.5 text-[10px] font-bold uppercase text-blue-800">{String(request.status || "REQUESTED").replace(/_/g, " ")}</span>
                           </div>
-                          <p className="mt-1 text-[11px] text-slate-500">Requested by {origin} · {dateTime(request.createdAt)}</p>
+                          <p className="mt-1 text-[11px] text-slate-500">Requested by {origin} · {dateTime(request.createdAt)}{relatedOrderLabel}</p>
                           <p className="mt-1 text-slate-700">{String(request.reasonCode || "No reason recorded").replace(/_/g, " ")}{request.reasonDetails ? ` · ${request.reasonDetails}` : ""}</p>
                           {items.map((item, index) => (
                             <p key={`${request.id}-item-${index}`} className="mt-1 text-[11px] text-slate-600">
                               Return: {item.name || item.productId || "Product"} · {[item.size, item.color].filter(Boolean).join(" / ") || "variant not specified"} · Qty {item.quantity}
-                              {getSerializedUnitCodesForItem(order.serializedUnitSales, item).length > 0 && ` · Unit code(s): ${getSerializedUnitCodesForItem(order.serializedUnitSales, item).join(", ")}`}
+                              {(!request.orderId || request.orderId === orderId) && getSerializedUnitCodesForItem(order.serializedUnitSales, item).length > 0 && ` · Unit code(s): ${getSerializedUnitCodesForItem(order.serializedUnitSales, item).join(", ")}`}
                             </p>
                           ))}
                           {replacementItems.map((item, index) => (
                             <p key={`${request.id}-replacement-${index}`} className="text-[11px] text-slate-600">
                               Replacement: {item.name || item.productId || "Product"} · {[item.size, item.color].filter(Boolean).join(" / ") || "variant not specified"} · Qty {item.quantity}
-                              {getSerializedUnitCodesForItem(order.serializedUnitSales, item, request.id).length > 0 && ` · Unit code(s): ${getSerializedUnitCodesForItem(order.serializedUnitSales, item, request.id).join(", ")}`}
+                              {(!request.orderId || request.orderId === orderId) && getSerializedUnitCodesForItem(order.serializedUnitSales, item, request.id).length > 0 && ` · Unit code(s): ${getSerializedUnitCodesForItem(order.serializedUnitSales, item, request.id).join(", ")}`}
                             </p>
                           ))}
                         </article>
                       );
-                    }) : <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-500">No exchange requests for this order.</p>}
+                    }) : <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-500">No exchange requests found.</p>}
                   </div>
                 )}
               </div>
@@ -2310,12 +2393,12 @@ export const AdminOrderDetail = ({ token }) => {
               <p className="mt-1 text-xs text-slate-500">Order requests from customers and Admins, with current status and requester.</p>
             </div>
             <div className="flex flex-wrap gap-2">
-              {(String(order.status || "").toLowerCase() === "delivered" || String(order.deliveryOrder?.state || order.delivery?.state || "").toUpperCase() === "DELIVERED") && canCreateReturns && (
+              {(String(order.status || "").toLowerCase() === "delivered" || String(order.deliveryOrder?.state || order.delivery?.state || "").toUpperCase() === "DELIVERED" || order.checkoutGroupId) && canCreateReturns && (
                 <button type="button" onClick={() => openOrderRequestDialog("RETURN")} className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
                   Request return
                 </button>
               )}
-              {(String(order.status || "").toLowerCase() === "delivered" || String(order.deliveryOrder?.state || order.delivery?.state || "").toUpperCase() === "DELIVERED") && canCreateExchanges && (
+              {(String(order.status || "").toLowerCase() === "delivered" || String(order.deliveryOrder?.state || order.delivery?.state || "").toUpperCase() === "DELIVERED" || order.checkoutGroupId) && canCreateExchanges && (
                 <button type="button" onClick={() => openOrderRequestDialog("EXCHANGE")} className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-800">
                   Request exchange
                 </button>
@@ -2336,8 +2419,11 @@ export const AdminOrderDetail = ({ token }) => {
                   {customerReturnRequests.length ? customerReturnRequests.map((request) => {
                     const event = request.events?.find((item) => ["REQUESTED", "AUTO_APPROVED_BY_POLICY"].includes(item.eventType));
                     const origin = event?.metadata?.requestedByRole || event?.actorRole || "UNKNOWN";
-                    return <p key={request.id} className="rounded-lg bg-rose-50 p-3 text-xs text-slate-700">RMA-{request.id.slice(0, 8).toUpperCase()} · {String(request.lifecycleStatus || "REQUESTED").replace(/_/g, " ")} · by {String(origin).toLowerCase()} · {request.reason || "No reason recorded"}</p>;
-                  }) : <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-500">No return requests for this order.</p>}
+                    const orderLabel = request.orderId && request.orderId !== orderId
+                      ? ` · Order #${requestHistoryOrderReferences[request.orderId] || request.orderId.slice(0, 8)}`
+                      : "";
+                    return <p key={request.id} className="rounded-lg bg-rose-50 p-3 text-xs text-slate-700">RMA-{request.id.slice(0, 8).toUpperCase()} · {String(request.lifecycleStatus || "REQUESTED").replace(/_/g, " ")} · by {String(origin).toLowerCase()}{orderLabel}{request.checkoutRequestId ? ` · Group ${request.checkoutRequestId.slice(0, 8).toUpperCase()}` : ""} · {request.reason || "No reason recorded"}</p>;
+                  }) : <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-500">No return requests found.</p>}
                 </div>
               )}
               {canReadExchanges && (
@@ -2345,8 +2431,11 @@ export const AdminOrderDetail = ({ token }) => {
                   <h3 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Exchanges</h3>
                   {customerExchangeRequests.length ? customerExchangeRequests.map((request) => {
                     const event = request.events?.find((item) => item.eventType === "REQUESTED");
-                    return <p key={request.id} className="rounded-lg bg-blue-50 p-3 text-xs text-slate-700">EX-{request.id.slice(0, 8).toUpperCase()} · {String(request.status || "REQUESTED").replace(/_/g, " ")} · by {String(event?.actorRole || "UNKNOWN").toLowerCase()} · {String(request.reasonCode || "No reason recorded").replace(/_/g, " ")}</p>;
-                  }) : <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-500">No exchange requests for this order.</p>}
+                    const orderLabel = request.orderId && request.orderId !== orderId
+                      ? ` · Order #${requestHistoryOrderReferences[request.orderId] || request.orderId.slice(0, 8)}`
+                      : "";
+                    return <p key={request.id} className="rounded-lg bg-blue-50 p-3 text-xs text-slate-700">EX-{request.id.slice(0, 8).toUpperCase()} · {String(request.status || "REQUESTED").replace(/_/g, " ")} · by {String(event?.actorRole || "UNKNOWN").toLowerCase()}{orderLabel}{request.checkoutRequestId ? ` · Group ${request.checkoutRequestId.slice(0, 8).toUpperCase()}` : ""} · {String(request.reasonCode || "No reason recorded").replace(/_/g, " ")}</p>;
+                  }) : <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-500">No exchange requests found.</p>}
                 </div>
               )}
             </div>
@@ -2361,55 +2450,45 @@ export const AdminOrderDetail = ({ token }) => {
                 <h2 className="text-base font-bold text-slate-900">
                   Create customer {requestDialogType === "RETURN" ? "return" : "exchange"} request
                 </h2>
-                <p className="mt-1 text-xs text-slate-500">This creates a request for the normal review, logistics, and accounting workflow. It does not complete a return or issue a refund.</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {requestCheckoutGroupId
+                    ? `One submission can cover eligible items across this checkout's hub orders; each hub case keeps its own review, route, logistics, and accounting.`
+                    : "This creates a request for the normal review, logistics, and accounting workflow. It does not complete a return or issue a refund."}
+                </p>
               </div>
               <button type="button" onClick={() => setRequestDialogType("")} className="rounded-lg px-2 py-1 text-sm text-slate-500 hover:bg-slate-100" aria-label="Close request form">×</button>
             </div>
-            <label className="block text-xs font-semibold text-slate-700">
-              Purchased item
-              <select
-                required
-                value={requestForm.itemKey}
-                onChange={(event) => {
-                  const selected = requestEligibleItems.find((item) => requestOrderItemKey(item) === event.target.value);
-                  setReplacementProductSelection(null);
-                  setReplacementProductSearch("");
-                  setReplacementProductResults([]);
-                  setRequestForm((current) => ({
-                    ...current,
-                    itemKey: event.target.value,
-                    quantity: 1,
-                    replacementProductId: "",
-                    replacementSize: String(selected?.size || ""),
-                    replacementColor: String(selected?.color || ""),
-                  }));
-                }}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-normal"
-              >
-                {requestEligibleItems.map((item) => (
-                  <option key={requestOrderItemKey(item)} value={requestOrderItemKey(item)}>
-                    {item.name || item.productId} · {[item.size, item.color].filter(Boolean).join(" / ") || "variant not specified"} · available {item.availableQuantity ?? item.quantity}
-                  </option>
+            <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-900">
+              Admin may create a case after the customer return window, but only for confirmed-delivered, unclaimed quantities. This action opens a case; it does not approve a refund, move inventory, or dispatch a parcel.
+            </p>
+            {requestOrders.some((childOrder) => childOrder.eligibilityMessage) && (
+              <div className="space-y-1 rounded-lg border border-slate-200 bg-slate-50 p-3 text-[10px] text-slate-600">
+                {requestOrders.filter((childOrder) => childOrder.eligibilityMessage).map((childOrder) => (
+                  <p key={childOrder.id}>Order #{childOrder.orderReference}: {childOrder.eligibilityMessage}</p>
                 ))}
-              </select>
-            </label>
-            <label className="block text-xs font-semibold text-slate-700">
-              Quantity
-              <input
-                type="number"
-                min="1"
-                max={requestEligibleItems.find((item) => requestOrderItemKey(item) === requestForm.itemKey)?.availableQuantity
-                  ?? requestEligibleItems.find((item) => requestOrderItemKey(item) === requestForm.itemKey)?.quantity
-                  ?? 1}
-                step="1"
-                required
-                value={requestForm.quantity}
-                onChange={(event) => setRequestForm((current) => ({ ...current, quantity: event.target.value }))}
-                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-normal"
-              />
-            </label>
+              </div>
+            )}
             {requestDialogType === "EXCHANGE" && (
-              <>
+              <div className="space-y-2 rounded-lg border border-slate-200 p-3">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Search replacement products
+                  <input
+                    value={replacementProductSearch}
+                    onChange={(event) => setReplacementProductSearch(event.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-normal"
+                    placeholder="Search products to exchange for"
+                  />
+                </label>
+                <p className="text-[10px] text-slate-500">
+                  {replacementProductsLoading
+                    ? "Searching catalog..."
+                    : replacementProductSearch.trim().length < 2
+                      ? "Leave a line on its purchased product or search a different replacement for each selected item."
+                      : replacementProductResults.length
+                        ? `${replacementProductResults.length} product(s) found.`
+                        : "No active products found."}
+                </p>
+                <p className="text-[10px] text-slate-500">Replacement stock is confirmed and reserved by the assigned hub during its normal review workflow.</p>
                 <label className="block text-xs font-semibold text-slate-700">
                   Exchange reason
                   <select
@@ -2426,111 +2505,116 @@ export const AdminOrderDetail = ({ token }) => {
                     <option value="OTHER">Other</option>
                   </select>
                 </label>
-                <div className="space-y-2 rounded-lg border border-slate-200 p-3">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Replacement product (optional)
-                    <input
-                      value={replacementProductSearch}
-                      onChange={(event) => setReplacementProductSearch(event.target.value)}
-                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-normal"
-                      placeholder="Search products to exchange for"
-                    />
-                  </label>
-                  <p className="text-[10px] text-slate-500">
-                    {replacementProductsLoading
-                      ? "Searching catalog..."
-                      : replacementProductSearch.trim().length < 2
-                        ? "Leave blank to keep the purchased product."
-                        : replacementProductResults.length
-                          ? `${replacementProductResults.length} product(s) found.`
-                          : "No active products found."}
-                  </p>
-                  <select
-                    value={requestForm.replacementProductId}
-                    onChange={(event) => {
-                      const selectedProduct = replacementProductResults.find(
-                        (product) => String(product._id || product.id) === event.target.value,
-                      ) || null;
-                      setReplacementProductSelection(selectedProduct);
-                      if (selectedProduct) {
-                        const variants = Array.isArray(selectedProduct.variants) ? selectedProduct.variants : [];
-                        const firstAvailable = variants.find((variant) => Number(variant.quantity || 0) > 0) || variants[0] || {};
-                        setRequestForm((current) => ({
-                          ...current,
-                          replacementProductId: String(selectedProduct._id || selectedProduct.id),
-                          replacementSize: String(firstAvailable.size || ""),
-                          replacementColor: String(firstAvailable.color || ""),
-                        }));
-                      } else {
-                        const selectedItem = requestEligibleItems.find((item) => requestOrderItemKey(item) === requestForm.itemKey);
-                        setRequestForm((current) => ({
-                          ...current,
-                          replacementProductId: "",
-                          replacementSize: String(selectedItem?.size || ""),
-                          replacementColor: String(selectedItem?.color || ""),
-                        }));
-                      }
-                    }}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-normal"
-                  >
-                    <option value="">Same as purchased product</option>
-                    {replacementProductResults.map((product) => (
-                      <option key={product._id || product.id} value={product._id || product.id}>
-                        {product.name} · {currency}{Number(product.price || 0).toLocaleString()}
-                      </option>
-                    ))}
-                    {replacementProductSelection &&
-                      !replacementProductResults.some((product) =>
-                        String(product._id || product.id) === String(replacementProductSelection._id || replacementProductSelection.id),
-                      ) && (
-                        <option value={replacementProductSelection._id || replacementProductSelection.id}>
-                          {replacementProductSelection.name} · selected
-                        </option>
-                      )}
-                  </select>
-                  {replacementProductSelection && Array.isArray(replacementProductSelection.variants) && replacementProductSelection.variants.length > 0 && (
-                    <label className="block text-xs font-semibold text-slate-700">
-                      Available replacement variant
-                      <select
-                        value={`${requestForm.replacementSize}|${requestForm.replacementColor}`}
-                        onChange={(event) => {
-                          const [size, color] = event.target.value.split("|");
-                          setRequestForm((current) => ({ ...current, replacementSize: size, replacementColor: color }));
-                        }}
-                        className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-normal"
-                      >
-                        {replacementProductSelection.variants.map((variant, index) => (
-                          <option key={`${variant.size}-${variant.color}-${index}`} value={`${variant.size || ""}|${variant.color || ""}`}>
-                            {variant.size || "One size"}{variant.color ? ` · ${variant.color}` : ""} · stock {Number(variant.quantity || 0)}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
-                  {replacementProductSelection && (!Array.isArray(replacementProductSelection.variants) || !replacementProductSelection.variants.length) && (
-                    <p className="text-[10px] text-amber-700">This product has no listed size/color variants. Confirm the replacement variant during review.</p>
-                  )}
-                </div>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Replacement size
-                    <input
-                      value={requestForm.replacementSize}
-                      onChange={(event) => setRequestForm((current) => ({ ...current, replacementSize: event.target.value }))}
-                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-normal"
-                    />
-                  </label>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Replacement color
-                    <input
-                      value={requestForm.replacementColor}
-                      onChange={(event) => setRequestForm((current) => ({ ...current, replacementColor: event.target.value }))}
-                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-normal"
-                    />
-                  </label>
-                </div>
-              </>
+              </div>
             )}
+            <div className="max-h-[45vh] space-y-2 overflow-y-auto pr-1">
+              {requestEligibleItems.map((item) => {
+                const itemKey = requestOrderItemKey(item);
+                const selection = requestSelections[itemKey] || {};
+                const selectedProduct = replacementProductSelections[itemKey] ||
+                  replacementProductResults.find((product) =>
+                    String(product._id || product.id) === String(selection.replacementProductId || ""),
+                  ) || null;
+                const selectedProductId = String(selectedProduct?._id || selectedProduct?.id || "");
+                const variants = Array.isArray(selectedProduct?.variants) ? selectedProduct.variants : [];
+                const maxQuantity = Number(item.availableQuantity ?? item.quantity ?? 0);
+                return (
+                  <div key={itemKey} className="rounded-lg border border-slate-200 p-3">
+                    <p className="text-[10px] font-bold uppercase tracking-wide text-slate-600">
+                      Order #{item.orderReference} · {item.distributorName}
+                    </p>
+                    <p className="mt-1 text-xs font-semibold text-slate-800">
+                      {item.name || item.productId} · {[item.size, item.color].filter(Boolean).join(" / ") || "variant not specified"}
+                    </p>
+                    <div className="mt-2 grid gap-3 sm:grid-cols-[1fr_100px]">
+                      <div className="space-y-2">
+                        {requestDialogType === "EXCHANGE" && (
+                          <>
+                            <label className="block text-[10px] font-semibold text-slate-600">
+                              Replacement product
+                              <select
+                                value={selection.replacementProductId || ""}
+                                onChange={(event) => {
+                                  const product = replacementProductResults.find((candidate) =>
+                                    String(candidate._id || candidate.id) === event.target.value,
+                                  ) || null;
+                                  const firstAvailable = product?.variants?.find((variant) => Number(variant.quantity || 0) > 0) ||
+                                    product?.variants?.[0] || {};
+                                  setReplacementProductSelections((current) => ({
+                                    ...current,
+                                    [itemKey]: product,
+                                  }));
+                                  setRequestSelections((current) => ({
+                                    ...current,
+                                    [itemKey]: {
+                                      ...current[itemKey],
+                                      replacementProductId: product ? String(product._id || product.id) : "",
+                                      replacementSize: product ? String(firstAvailable.size || "") : String(item.size || ""),
+                                      replacementColor: product ? String(firstAvailable.color || "") : String(item.color || ""),
+                                    },
+                                  }));
+                                }}
+                                className="mt-1 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 font-normal"
+                              >
+                                <option value="">Same as purchased product</option>
+                                {replacementProductResults.map((product) => (
+                                  <option key={product._id || product.id} value={product._id || product.id}>
+                                    {product.name} · {currency}{Number(product.price || 0).toLocaleString()}
+                                  </option>
+                                ))}
+                                {selectedProductId && !replacementProductResults.some((product) =>
+                                  String(product._id || product.id) === selectedProductId,
+                                ) && <option value={selectedProductId}>{selectedProduct?.name || "Selected product"}</option>}
+                              </select>
+                            </label>
+                            {selectedProductId && variants.length > 0 && (
+                              <label className="block text-[10px] font-semibold text-slate-600">
+                                Replacement variant
+                                <select
+                                  value={`${selection.replacementSize || ""}|${selection.replacementColor || ""}`}
+                                  onChange={(event) => {
+                                    const [size, color] = event.target.value.split("|");
+                                    setRequestSelections((current) => ({
+                                      ...current,
+                                      [itemKey]: { ...current[itemKey], replacementSize: size, replacementColor: color },
+                                    }));
+                                  }}
+                                  className="mt-1 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 font-normal"
+                                >
+                                  {variants.map((variant, index) => (
+                                    <option key={`${variant.size}-${variant.color}-${index}`} value={`${variant.size || ""}|${variant.color || ""}`}>
+                                      {variant.size || "One size"}{variant.color ? ` · ${variant.color}` : ""} · stock {Number(variant.quantity || 0)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            )}
+                            {selectedProductId && variants.length === 0 && (
+                              <p className="text-[10px] text-amber-700">No variants are listed; confirm this replacement during review.</p>
+                            )}
+                          </>
+                        )}
+                      </div>
+                      <label className="block text-[10px] font-semibold text-slate-600">
+                        Quantity · {maxQuantity} remaining
+                        <input
+                          type="number"
+                          min="0"
+                          max={maxQuantity}
+                          step="1"
+                          value={selection.quantity ?? 0}
+                          onChange={(event) => setRequestSelections((current) => ({
+                            ...current,
+                            [itemKey]: { ...current[itemKey], quantity: event.target.value },
+                          }))}
+                          className="mt-1 w-full rounded-md border border-slate-200 px-2 py-1.5 text-sm font-normal"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
             <label className="block text-xs font-semibold text-slate-700">
               {requestDialogType === "RETURN" ? "Return reason" : "Additional details"}
               <textarea

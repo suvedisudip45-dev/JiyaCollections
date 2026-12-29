@@ -1,4 +1,6 @@
 import { prisma } from "../config/db.js";
+import { addDecimals } from "../services/accountingDecimal.js";
+import { readOrderPricingSnapshot } from "../services/checkoutPricingService.js";
 import { recordSystemAudit } from "../services/auditService.js";
 import { validateFulfillmentTransition, parseNotes } from "../services/fulfillmentStateMachine.js";
 import { getPlatformFeatures } from "../services/platformFeatureService.js";
@@ -134,14 +136,37 @@ export const canManufacturerRejectAssignment = ({ status, hasDeliveryOrder = fal
   return ["assigned", "pending_acceptance", "pending_assignment"].includes(normalized) || normalized === "";
 };
 
-const buildFulfillmentBenefits = (order, items = []) => {
+export const buildFulfillmentBenefits = (order, items = []) => {
   const reward = parseJSON(order?.rewardApplied, {}) || {};
-  const productDiscount = items.reduce((total, item) => {
+  const pricingSnapshot = readOrderPricingSnapshot(order?.locationPricingSnapshot);
+  const legacyProductDiscount = items.reduce((total, item) => {
     const original = Number(item.originalUnitPrice || 0);
     const purchased = Number(item.purchasedUnitPrice ?? item.price ?? 0);
     return total + Math.max(0, (original - purchased) * Number(item.quantity || 1));
   }, 0);
-  const loyaltyDiscount = Number(order?.loyaltyDiscount || reward.discountAmount || 0);
+  const snapshotDiscountBySource = (source) => addDecimals(
+    ...(pricingSnapshot?.version === 3
+      ? pricingSnapshot.adjustments
+        .filter((adjustment) => adjustment.kind === "DISCOUNT" && adjustment.source === source)
+        .map((adjustment) => adjustment.amount)
+      : []),
+  ).toString();
+  const productDiscountDecimal = pricingSnapshot?.version === 3
+    ? pricingSnapshot.totals.lineDiscountTotal
+    : legacyProductDiscount.toFixed(2);
+  const loyaltyDiscountDecimal = pricingSnapshot?.version === 3
+    ? snapshotDiscountBySource("LOYALTY")
+    : String(order?.loyaltyDiscount || (reward.source === "LOYALTY" ? reward.discountAmount : 0) || 0);
+  const marketingCardDiscountDecimal = pricingSnapshot?.version === 3
+    ? snapshotDiscountBySource("MARKETING_CARD")
+    : String(reward.source === "MARKETING_CARD" ? reward.discountAmount || 0 : 0);
+  const orderDiscountDecimal = pricingSnapshot?.version === 3
+    ? pricingSnapshot.totals.orderDiscountTotal
+    : addDecimals(loyaltyDiscountDecimal, marketingCardDiscountDecimal).toString();
+  const totalDiscountDecimal = addDecimals(productDiscountDecimal, orderDiscountDecimal).toString();
+  const productDiscount = Number(productDiscountDecimal);
+  const loyaltyDiscount = Number(loyaltyDiscountDecimal);
+  const marketingCardDiscount = Number(marketingCardDiscountDecimal);
   const offerItems = items
     .filter((item) => Number(item.discountPercentage || 0) > 0 || item.offerTag || item.offerTitle)
     .map((item) => ({
@@ -157,8 +182,13 @@ const buildFulfillmentBenefits = (order, items = []) => {
     rewardDescription: reward.description || "",
     rewardUsage: reward.usage || reward.usageBadge || "",
     loyaltyDiscount,
-    productDiscount: Number(productDiscount.toFixed(2)),
-    totalDiscount: Number((loyaltyDiscount + productDiscount).toFixed(2)),
+    loyaltyDiscountDecimal,
+    marketingCardDiscount,
+    marketingCardDiscountDecimal,
+    productDiscount,
+    productDiscountDecimal,
+    totalDiscount: Number(totalDiscountDecimal),
+    totalDiscountDecimal,
     freeShipping: Boolean(reward.freeShipping),
     giftAmount: Number(order?.assignedGift?.priceValue || 0),
     giftDescription: order?.assignedGift?.name || "",

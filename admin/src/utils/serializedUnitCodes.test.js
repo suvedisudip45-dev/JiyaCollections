@@ -18,6 +18,7 @@ const makeSale = (id, unitCode, exchangeRequestId = null) => ({
 
 test("admin item codes are bound to the exact unit IDs", () => {
   const sales = [
+    makeSale("first-unit", "UNIT-FIRST"),
     makeSale("scanned-unit", "UNIT-SCANNED"),
     makeSale("same-sku-unit", "UNIT-OTHER"),
     makeSale("replacement-unit", "UNIT-REPLACEMENT", "exchange-1"),
@@ -32,5 +33,17 @@ test("admin item codes are bound to the exact unit IDs", () => {
       inventoryUnitIds: ["scanned-unit"],
     }),
     ["UNIT-SCANNED"],
+  );
+});
+
+test("admin items without explicit unit IDs do not inherit the first same-variant code", () => {
+  assert.deepEqual(
+    getSerializedUnitCodesForItem([makeSale("first-unit", "UNIT-FIRST")], {
+      productId: "product-1",
+      size: "M",
+      color: "Navy",
+      quantity: 1,
+    }),
+    [],
   );
 });

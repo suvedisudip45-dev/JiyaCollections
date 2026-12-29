@@ -438,23 +438,35 @@ const NcmSettlementBatchManager = ({ token, onClose, onSettled }) => {
                         </>
                       )}
                     </td>
-                    <td className="px-3 py-3 text-right tabular-nums">{row.candidateType === "NCM_RETURN_REFUND_OFFSET" || isLogisticsPayable(row) ? "—" : `NPR ${money(row.codAmount)}`}</td>
+                    <td className="px-3 py-3 text-right tabular-nums">{row.candidateType === "NCM_RETURN_REFUND_OFFSET" || isLogisticsPayable(row)
+                      ? "—"
+                      : row.candidateType === "DELIVERY_COD_PENDING_PAYMENT"
+                        ? `Unconfirmed · expected NPR ${money(row.expectedCodAmount)}`
+                        : `NPR ${money(row.codAmount)}`}</td>
                     <td className="px-3 py-3 text-right tabular-nums">{row.candidateType === "NCM_RETURN_REFUND_OFFSET" ? "—" : `NPR ${money(row.carrierFee)}`}</td>
-                    <td className="px-3 py-3 text-right font-medium tabular-nums">{isLogisticsPayable(row) ? "Separate payable" : `NPR ${money(row.calculatedNetDeposit)}`}</td>
+                    <td className="px-3 py-3 text-right font-medium tabular-nums">{isLogisticsPayable(row)
+                      ? "Separate payable"
+                      : row.candidateType === "DELIVERY_COD_PENDING_PAYMENT"
+                        ? "—"
+                        : `NPR ${money(row.calculatedNetDeposit)}`}</td>
                     <td className="px-3 py-3 text-xs">
                       {row.candidateType === "NCM_RETURN_REFUND_OFFSET"
                         ? "Carrier-confirmed refund credit · available for remittance offset"
                         : isLogisticsPayable(row)
                           ? `Separate Accounts Payable · ${row.settlementState}`
                         : row.eligible === false
-                        ? "Not eligible · delivery reconciliation required"
+                        ? row.ncmPaymentStatus === "PAYMENT_STATUS_SYNC_STALE"
+                          ? "Not eligible · refresh NCM payment status"
+                          : row.candidateType === "DELIVERY_COD_PENDING_PAYMENT"
+                            ? `Not eligible · NCM payment status ${row.ncmPaymentStatus || "not confirmed"}`
+                            : "Not eligible · delivery reconciliation required"
                         : row.candidateType === "EXCHANGE_COD"
                           ? "COD receivable"
                           : row.ncmTicketId
-                            ? `Ticket #${row.ncmTicketId} · local ${row.settlementState} · NCM COD received`
+                            ? `Ticket #${row.ncmTicketId} · local ${row.settlementState} · NCM remittance confirmed`
                             : row.settlementState
-                              ? `Local ${row.settlementState} · NCM COD received · NCM payment status ${row.ncmPaymentStatus || "not reported"}`
-                              : `NCM COD received · payment status ${row.ncmPaymentStatus || "not reported"}`}
+                              ? `Local ${row.settlementState} · NCM remittance confirmed · payment status ${row.ncmPaymentStatus || "not reported"}`
+                              : `NCM remittance confirmed · payment status ${row.ncmPaymentStatus || "not reported"}`}
                     </td>
                   </tr>
                 ))}

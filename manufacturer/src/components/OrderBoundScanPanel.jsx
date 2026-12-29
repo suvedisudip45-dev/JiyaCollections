@@ -182,6 +182,9 @@ const OrderBoundScanPanel = ({
                       {line?.size}/{line?.color}{scan.condition ? ` · ${scan.condition.toLowerCase()}` : ""}
                       <Trash2 className="h-3 w-3 text-rose-600" />
                     </button>
+                    <span className="break-all font-mono text-[8px] text-slate-500">
+                      Scanned code: {scan.scanCode}
+                    </span>
                     {scan.purchaser && (
                       <span className="text-[8px] text-slate-500">
                         Purchased by {scan.purchaser.name || "Customer"}

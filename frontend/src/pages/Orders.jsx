@@ -4,6 +4,8 @@ import { Link } from "react-router-dom";
 import { ShopContext } from "../context/ShopContext";
 import { getStorefrontName } from "../constants/storefrontContent";
 import { clearAuthTokens } from "../auth/tokenStorage";
+import { getOrderFinancialSummary } from "../utils/orderAmount";
+import { logFrontendWarning, runLoggedApiRequest, trackFrontendEvent } from "../utils/apiLogger";
 import Title from "../components/Title";
 import axios from "axios";
 import { toast } from "react-toastify";
@@ -61,21 +63,25 @@ const getCustomerPaymentDisplay = (order, currency, hasDeliveryOccurred, returnR
   }
 
   const isCod = /cod|cash/i.test(String(order.paymentMethod || ""));
-  const amountDue = `${currency}${Number(order.amount || 0).toLocaleString()}`;
-  const isDeliveredNcmCod = isCod &&
+  const ncmCodStillDue = isCod &&
     order.deliveryOrder?.ncmOrderId !== null &&
     order.deliveryOrder?.ncmOrderId !== undefined &&
-    String(order.deliveryOrder?.state || "").toUpperCase() === "DELIVERED";
-  const isSelfDelivery = String(order.distributorDelivery?.deliveryType || "").toUpperCase() === "SELF_DELIVERY";
-  const distributorReportedCollection = isCod &&
-    isSelfDelivery &&
-    ["PENDING_VERIFICATION", "VERIFIED", "POSTED"].includes(String(order.distributorCollectionStatus || "").toUpperCase());
-  if (order.payment || isDeliveredNcmCod || distributorReportedCollection) {
+    Number(order.deliveryOrder?.codAmount || 0) > 0;
+  const ncmPaymentStatusSyncedAt = Date.parse(order.deliveryOrder?.ncmPaymentStatusSyncedAt || "");
+  const ncmCollectionConfirmed = ncmCodStillDue &&
+    ["COD TRANSFER PENDING", "COMPLETED"].includes(String(order.deliveryOrder?.ncmPaymentStatus || "").trim().toUpperCase()) &&
+    Number.isFinite(ncmPaymentStatusSyncedAt) &&
+    ncmPaymentStatusSyncedAt <= Date.now();
+  const paymentConfirmed = ncmCodStillDue ? ncmCollectionConfirmed : Boolean(order.payment);
+  const amountDue = `${currency}${Number(
+    ncmCodStillDue ? order.deliveryOrder.codAmount : order.amount || 0
+  ).toLocaleString()}`;
+  if (paymentConfirmed) {
     return {
       label: isCod ? "COD paid" : "Paid",
-      detail: !order.payment && isDeliveredNcmCod
+      detail: ncmCollectionConfirmed
         ? "Collected by NCM"
-        : !order.payment && distributorReportedCollection
+        : isCod && String(order.distributorCollectionStatus || "").toUpperCase() === "POSTED"
           ? "Collected by the distributor"
           : "Payment received",
       paid: true,
@@ -132,6 +138,8 @@ const toCustomerDisplayItems = (items = []) => {
 
 const getOrderItemKey = (item) => `${item.productId || item._id || item.id}|${item.size || ""}|${item.color || ""}`;
 const getOrderLineKey = (item, index) => `${getOrderItemKey(item)}|${index}`;
+const getCheckoutLineKey = (item, index) => `${item.checkoutOrderId || item.orderId || ""}|${getOrderLineKey(item, index)}`;
+const getCheckoutVariantKey = (item) => `${item.checkoutOrderId || item.orderId || ""}|${getOrderItemKey(item)}`;
 const getRequestClaimKey = (item) => [
   String(item.productId || item._id || item.id || ""),
   String(item.size || "").trim().toLowerCase(),
@@ -232,7 +240,7 @@ const getAvailableOrderItems = (order, returnRequests, exchangeRequests) => {
   ));
 };
 const getInitialItemQuantities = (items = []) => Object.fromEntries(
-  items.map((item, index) => [getOrderLineKey(item, index), index === 0 ? 1 : 0])
+  items.map((item, index) => [getCheckoutLineKey(item, index), index === 0 ? 1 : 0])
 );
 const parseArray = (value) => {
   if (Array.isArray(value)) return value;
@@ -243,47 +251,6 @@ const parseArray = (value) => {
   } catch {
     return value.split(",").map((item) => item.trim()).filter(Boolean);
   }
-};
-const getOrderDiscountLines = (order) => {
-  const pricingSnapshot = order?.pricingSnapshot;
-  const snapshotAdjustments = Array.isArray(pricingSnapshot?.adjustments)
-    ? pricingSnapshot.adjustments
-      .filter((adjustment) => adjustment?.kind === "DISCOUNT")
-      .filter((adjustment) => Number.isFinite(Number(adjustment.amount)) && Number(adjustment.amount) > 0)
-    : [];
-  const reward = order?.parsedReward || order?.rewardApplied || {};
-  const snapshotDiscountTotal = pricingSnapshot?.totals?.orderDiscountTotal
-    ?? pricingSnapshot?.totals?.discountTotal;
-
-  if (snapshotAdjustments.length) {
-    return snapshotAdjustments.map((adjustment, index) => ({
-      key: `${adjustment.source || "discount"}-${adjustment.sourceId || index}`,
-      label: adjustment.source === "LOYALTY"
-        ? "Loyalty reward"
-        : adjustment.source === "MARKETING_CARD"
-          ? "Marketing card discount"
-          : "Reward discount",
-      amount: Number(adjustment.amount),
-    }));
-  }
-
-  const discountAmount = snapshotDiscountTotal !== undefined && Number.isFinite(Number(snapshotDiscountTotal))
-    ? Number(snapshotDiscountTotal)
-    : Math.max(
-      Number(order?.loyaltyDiscount || 0),
-      Number(reward.discountAmount || 0),
-    );
-  if (discountAmount <= 0) return [];
-
-  return [{
-    key: "order-reward-discount",
-    label: reward.source === "MARKETING_CARD"
-      ? "Marketing card discount"
-      : reward.source === "LOYALTY" || Number(order?.loyaltyDiscount || 0) > 0
-        ? "Loyalty reward"
-        : "Reward discount",
-    amount: discountAmount,
-  }];
 };
 const getProductId = (product) => product?._id || product?.id || "";
 const getProductVariants = (product) => parseArray(product?.variants);
@@ -328,6 +295,12 @@ const isDeliveredOrder = (order) => String(order.status || "").toLowerCase() ===
   String(order.distributorDelivery?.status || "").toLowerCase() === "delivered" ||
   String((order.deliveryOrder || order.delivery)?.state || "").toUpperCase() === "DELIVERED";
 
+const getExchangeRouteLabel = (order) => order.deliveryOrder?.ncmOrderId
+  ? "NCM courier"
+  : order.distributorDelivery?.deliveryType === "SELF_DELIVERY"
+    ? "Distributor self-delivery"
+    : "Route confirmed during review";
+
 const Orders = () => {
   const { backendUrl, token, setToken, currency, navigate, storefrontContent } = useContext(ShopContext);
   const storeName = getStorefrontName(storefrontContent);
@@ -364,9 +337,9 @@ const Orders = () => {
   const [replacementVariants, setReplacementVariants] = useState({});
   const [exchangeMode, setExchangeMode] = useState("VARIANT_SWAP");
   const [exchangeProductSearch, setExchangeProductSearch] = useState("");
-  const [exchangeProducts, setExchangeProducts] = useState([]);
-  const [exchangeVariantsByProductId, setExchangeVariantsByProductId] = useState({});
-  const [exchangeOptionsDistributor, setExchangeOptionsDistributor] = useState(null);
+  const [exchangeProductsByOrderId, setExchangeProductsByOrderId] = useState({});
+  const [exchangeVariantsByOrderId, setExchangeVariantsByOrderId] = useState({});
+  const [exchangeDistributorsByOrderId, setExchangeDistributorsByOrderId] = useState({});
   const [exchangeProductsLoading, setExchangeProductsLoading] = useState(false);
   const [replacementProducts, setReplacementProducts] = useState({});
   const [exchangeRequestKey, setExchangeRequestKey] = useState("");
@@ -379,6 +352,9 @@ const Orders = () => {
       Math.round(Number(exchangeViewRequest.customerExchangeCharge || 0) * 100)) / 100
     : 0;
   const [actionLoading, setActionLoading] = useState(false);
+  const invoiceFinancialSummary = invoiceOrder
+    ? getOrderFinancialSummary(invoiceOrder)
+    : null;
 
   const loadOrderData = async (isManualRefresh = false) => {
     if (!token) {
@@ -390,14 +366,19 @@ const Orders = () => {
     if (isManualRefresh) setRefreshing(true);
 
     try {
-      const response = await axios.post(
-        `${backendUrl}/api/order/userorders`,
-        {},
-        { headers: { token }, params: { page, limit: 10 } }
-      );
+      const response = await runLoggedApiRequest({
+        operation: "orders.list",
+        method: "POST",
+        request: () => axios.post(
+          `${backendUrl}/api/order/userorders`,
+          {},
+          { headers: { token }, params: { page, limit: 10 } }
+        ),
+      });
 
       if (response.data.success) {
         if (!Array.isArray(response.data.orders)) {
+          logFrontendWarning("orders.list.invalid-response");
           throw new Error("The orders response did not contain a valid order list.");
         }
         // Keep orders intact as individual order records (do NOT flatten items)
@@ -431,12 +412,20 @@ const Orders = () => {
         setOrders(formattedOrders);
         setPagination(response.data.pagination || null);
         try {
-          const exchangeResponse = await axios.get(`${backendUrl}/api/returns/exchange/customer`, { headers: { token } });
+          const exchangeResponse = await runLoggedApiRequest({
+            operation: "exchange-requests.list",
+            method: "GET",
+            request: () => axios.get(`${backendUrl}/api/returns/exchange/customer`, { headers: { token } }),
+          });
           if (exchangeResponse.data.success) setExchangeRequests(exchangeResponse.data.requests || []);
-          const returnResponse = await axios.get(`${backendUrl}/api/returns/customer/requests`, { headers: { token } });
+          const returnResponse = await runLoggedApiRequest({
+            operation: "return-requests.list",
+            method: "GET",
+            request: () => axios.get(`${backendUrl}/api/returns/customer/requests`, { headers: { token } }),
+          });
           if (returnResponse.data.success) setReturnRequests(returnResponse.data.returns || []);
-        } catch (exchangeError) {
-          console.error("loadReturnExchangeRequests error:", exchangeError);
+        } catch {
+          logFrontendWarning("orders.supporting-requests.unavailable");
         }
       } else {
         const msg = (response.data.message || "").toLowerCase();
@@ -454,7 +443,6 @@ const Orders = () => {
         toast.error(response.data.message || "Failed to load orders");
       }
     } catch (error) {
-      console.error("loadOrderData error:", error);
       if (error.response?.status !== 401) {
         toast.error(error.response?.data?.message || "Failed to load orders");
       }
@@ -476,43 +464,51 @@ const Orders = () => {
 
   useEffect(() => {
     if (!exchangeOrderTarget) {
-      setExchangeProducts([]);
-      setExchangeVariantsByProductId({});
-      setExchangeOptionsDistributor(null);
+      setExchangeProductsByOrderId({});
+      setExchangeVariantsByOrderId({});
+      setExchangeDistributorsByOrderId({});
       setExchangeProductsLoading(false);
       return undefined;
     }
     const search = exchangeMode === "DIFFERENT_PRODUCT" && exchangeProductSearch.trim().length >= 2
       ? exchangeProductSearch.trim()
       : "";
+    const exchangeOrders = exchangeOrderTarget.orders || [];
     let active = true;
     const timeout = setTimeout(async () => {
       setExchangeProductsLoading(true);
       try {
-        const response = await axios.get(`${backendUrl}/api/returns/exchange/customer/replacement-options`, {
-          headers: { token },
-          params: { orderId: exchangeOrderTarget.id, search },
-        });
-        if (active && response.data.success) {
+        const responses = await Promise.all(exchangeOrders.map(async (order) => {
+          const response = await runLoggedApiRequest({
+            operation: "exchange-replacement-options.list",
+            method: "GET",
+            request: () => axios.get(`${backendUrl}/api/returns/exchange/customer/replacement-options`, {
+              headers: { token },
+              params: { orderId: order.id, search },
+            }),
+          });
+          if (!response.data.success) throw new Error(response.data.message || "Unable to load replacement stock.");
           const products = response.data.products || [];
-          setExchangeProducts(products);
-          setExchangeVariantsByProductId(Object.fromEntries(products.map((product) => [
-            getProductId(product),
-            getProductVariants(product),
-          ])));
-          setExchangeOptionsDistributor(response.data.distributor || null);
-        }
-        else if (active) {
-          setExchangeProducts([]);
-          setExchangeVariantsByProductId({});
-          setExchangeOptionsDistributor(null);
-          toast.error(response.data.message || "Unable to load available replacement stock");
+          return {
+            orderId: order.id,
+            products,
+            variants: Object.fromEntries(products.map((product) => [
+              getProductId(product),
+              getProductVariants(product),
+            ])),
+            distributor: response.data.distributor || null,
+          };
+        }));
+        if (active) {
+          setExchangeProductsByOrderId(Object.fromEntries(responses.map((result) => [result.orderId, result.products])));
+          setExchangeVariantsByOrderId(Object.fromEntries(responses.map((result) => [result.orderId, result.variants])));
+          setExchangeDistributorsByOrderId(Object.fromEntries(responses.map((result) => [result.orderId, result.distributor])));
         }
       } catch (error) {
         if (active) {
-          setExchangeProducts([]);
-          setExchangeVariantsByProductId({});
-          setExchangeOptionsDistributor(null);
+          setExchangeProductsByOrderId({});
+          setExchangeVariantsByOrderId({});
+          setExchangeDistributorsByOrderId({});
           toast.error(error.response?.data?.message || "Unable to load available replacement stock");
         }
       } finally {
@@ -532,12 +528,17 @@ const Orders = () => {
     if (!cancelOrderTarget || actionLoading) return;
     setActionLoading(true);
     try {
-      const response = await axios.post(
-        `${backendUrl}/api/order/${cancelOrderTarget.id}/cancel`,
-        { reason: cancelReason },
-        { headers: { token } }
-      );
+      const response = await runLoggedApiRequest({
+        operation: "order.cancel",
+        method: "POST",
+        request: () => axios.post(
+          `${backendUrl}/api/order/${cancelOrderTarget.id}/cancel`,
+          { reason: cancelReason },
+          { headers: { token } }
+        ),
+      });
       if (!response.data.success) throw new Error(response.data.message || "Cancellation failed");
+      trackFrontendEvent("order.cancel.succeeded");
       toast.success(response.data.message || "Order cancelled");
       setCancelOrderTarget(null);
       setCancelReason("");
@@ -554,12 +555,17 @@ const Orders = () => {
     if (!reviewOrderTarget || actionLoading) return;
     setActionLoading(true);
     try {
-      const response = await axios.post(
-        `${backendUrl}/api/review/distributor/${reviewOrderTarget.id}`,
-        { rating: reviewRating, comment: reviewComment },
-        { headers: { token } }
-      );
+      const response = await runLoggedApiRequest({
+        operation: "distributor-review.submit",
+        method: "POST",
+        request: () => axios.post(
+          `${backendUrl}/api/review/distributor/${reviewOrderTarget.id}`,
+          { rating: reviewRating, comment: reviewComment },
+          { headers: { token } }
+        ),
+      });
       if (!response.data.success) throw new Error(response.data.message || "Review submission failed");
+      trackFrontendEvent("distributor-review.succeeded");
       toast.success(response.data.message || "Hub review saved");
       setReviewOrderTarget(null);
       setReviewComment("");
@@ -576,11 +582,13 @@ const Orders = () => {
     if (!exchangeOrderTarget || actionLoading) return;
     const items = (exchangeOrderTarget.items || [])
       .map((item, index) => ({
-        lineKey: getOrderLineKey(item, index),
+        lineKey: getCheckoutLineKey(item, index),
+        orderId: item.checkoutOrderId,
         productId: item.productId || item._id || item.id,
         size: item.size || "",
         color: item.color || "",
-        quantity: Number(exchangeQuantities[getOrderLineKey(item, index)] || 0),
+        quantity: Number(exchangeQuantities[getCheckoutLineKey(item, index)] || 0),
+        sourceItem: item,
       }))
       .filter((item) => item.quantity > 0);
     const replacementItems = items.map((item) => {
@@ -593,22 +601,27 @@ const Orders = () => {
           quantity: item.quantity,
         };
       }
-      const key = `${item.productId}|${item.size}|${item.color}`;
+      const key = getCheckoutVariantKey(item.sourceItem);
       const replacement = replacementVariants[key];
-      const availableVariants = exchangeVariantsByProductId[item.productId] || [];
+      const availableVariants = exchangeVariantsByOrderId[item.orderId]?.[item.productId] || [];
       const selectedVariant = (replacement
         ? availableVariants.find((variant) => variant.size === replacement.size && variant.color === replacement.color)
         : null) ||
         availableVariants.find((variant) => variant.size === item.size && variant.color === item.color) ||
         availableVariants[0];
-      return { ...item, size: selectedVariant?.size || "", color: selectedVariant?.color || "" };
+      return {
+        productId: item.productId,
+        size: selectedVariant?.size || "",
+        color: selectedVariant?.color || "",
+        quantity: item.quantity,
+      };
     });
     if (!items.length) return toast.warn("Select at least one product quantity to exchange.");
     if (replacementItems.some((item) => !item.productId)) return toast.warn("Choose an active replacement product for every selected item.");
     if (exchangeMode === "VARIANT_SWAP" && items.some((item) => {
-      const key = `${item.productId}|${item.size}|${item.color}`;
+      const key = getCheckoutVariantKey(item.sourceItem);
       const replacement = replacementVariants[key];
-      const availableVariants = exchangeVariantsByProductId[item.productId] || [];
+      const availableVariants = exchangeVariantsByOrderId[item.orderId]?.[item.productId] || [];
       const selectedVariant = (replacement
         ? availableVariants.find((variant) => variant.size === replacement.size && variant.color === replacement.color)
         : null) ||
@@ -628,16 +641,45 @@ const Orders = () => {
 
     setActionLoading(true);
     try {
-      const response = await axios.post(`${backendUrl}/api/returns/exchange/customer`, {
-        orderId: exchangeOrderTarget.id,
-        requestKey: exchangeRequestKey,
-        reasonCode: exchangeReasonCode,
-        reasonDetails: exchangeReasonDetails,
-        items: items.map(({ lineKey, ...item }) => item),
-        replacementItems,
-      }, { headers: { token } });
+      const shipments = exchangeOrderTarget.orders
+        .map((order) => {
+          const orderItems = items.filter((item) => item.orderId === order.id);
+          if (!orderItems.length) return null;
+          return {
+            orderId: order.id,
+            items: orderItems.map(({ lineKey, orderId, sourceItem, ...item }) => item),
+            replacementItems: replacementItems
+              .filter((_, index) => items[index].orderId === order.id)
+              .map(({ productId, size, color, quantity }) => ({ productId, size, color, quantity })),
+          };
+        })
+        .filter(Boolean);
+      const isMultiHub = shipments.length > 1;
+      const response = await runLoggedApiRequest({
+        operation: isMultiHub ? "exchange-request.submit-multi-hub" : "exchange-request.submit",
+        method: "POST",
+        request: () => isMultiHub
+          ? axios.post(`${backendUrl}/api/returns/exchange/customer/multi-hub`, {
+            orderId: exchangeOrderTarget.anchorOrderId,
+            requestKey: exchangeRequestKey,
+            reasonCode: exchangeReasonCode,
+            reasonDetails: exchangeReasonDetails,
+            shipments,
+          }, { headers: { token } })
+          : axios.post(`${backendUrl}/api/returns/exchange/customer`, {
+            orderId: shipments[0].orderId,
+            requestKey: exchangeRequestKey,
+            reasonCode: exchangeReasonCode,
+            reasonDetails: exchangeReasonDetails,
+            items: shipments[0].items,
+            replacementItems: shipments[0].replacementItems,
+          }, { headers: { token } }),
+      });
       if (!response.data.success) throw new Error(response.data.message || "Exchange request failed");
-      toast.success("Exchange request submitted for admin review.");
+      trackFrontendEvent("exchange-request.succeeded");
+      toast.success(isMultiHub
+        ? `Exchange submitted across ${shipments.length} hub orders. Each hub will process its own parcel.`
+        : "Exchange request submitted for admin review.");
       setExchangeOrderTarget(null);
       setExchangeReasonDetails("");
       setExchangeQuantities({});
@@ -645,6 +687,9 @@ const Orders = () => {
       setExchangeProductSearch("");
       setExchangeMode("VARIANT_SWAP");
       setExchangeRequestKey("");
+      setExchangeProductsByOrderId({});
+      setExchangeVariantsByOrderId({});
+      setExchangeDistributorsByOrderId({});
       await loadOrderData(true);
     } catch (error) {
       toast.error(error.response?.data?.message || error.message || "Unable to submit exchange request");
@@ -653,30 +698,78 @@ const Orders = () => {
     }
   };
 
-  const openExchangeRequest = (order) => {
-    const availableItems = getAvailableOrderItems(order, returnRequests, exchangeRequests);
-    if (!availableItems.length) {
-      toast.info("No unclaimed items remain within the customer return and exchange period.");
-      return;
+  const getEligibleCheckoutOrders = async (order) => {
+    let checkoutOrders = [order];
+    let checkoutGroupId = order.checkoutGroupId || null;
+    if (checkoutGroupId) {
+      const response = await runLoggedApiRequest({
+        operation: "checkout-group.orders.list",
+        method: "GET",
+        request: () => axios.get(
+          `${backendUrl}/api/returns/customer/checkout-group/${encodeURIComponent(order.id)}`,
+          { headers: { token } },
+        ),
+      });
+      if (!response.data.success || !Array.isArray(response.data.orders)) {
+        throw new Error(response.data.message || "Unable to load this checkout's hub shipments.");
+      }
+      checkoutOrders = response.data.orders;
+      checkoutGroupId = response.data.checkoutGroupId;
     }
-    const availableOrder = { ...order, items: availableItems };
-    setExchangeOrderTarget(availableOrder);
-    setExchangeMode("VARIANT_SWAP");
-    setExchangeProductSearch("");
-    setExchangeProducts([]);
-    setExchangeVariantsByProductId({});
-    setExchangeOptionsDistributor(null);
-    setReplacementProducts({});
-    setExchangeReasonCode("SIZE_OR_FIT");
-    setExchangeReasonDetails("");
-    setExchangeQuantities(getInitialItemQuantities(availableItems));
-    setReplacementVariants({});
-    setReplacementVariants(Object.fromEntries(availableItems.map((item) => {
-      const productId = item.productId || item._id || item.id;
-      const key = `${productId}|${item.size || ""}|${item.color || ""}`;
-      return [key, { size: item.size || "", color: item.color || "" }];
-    })));
-    setExchangeRequestKey(crypto.randomUUID());
+    const eligibleOrders = checkoutOrders
+      .filter(isDeliveredOrder)
+      .map((childOrder) => ({
+        ...childOrder,
+        items: getAvailableOrderItems(childOrder, returnRequests, exchangeRequests),
+      }))
+      .filter((childOrder) => childOrder.items.length > 0);
+    return { checkoutGroupId, eligibleOrders };
+  };
+
+  const openExchangeRequest = async (order) => {
+    setActionLoading(true);
+    try {
+      const { checkoutGroupId, eligibleOrders } = await getEligibleCheckoutOrders(order);
+      const items = eligibleOrders.flatMap((childOrder) => childOrder.items.map((item) => ({
+        ...item,
+        checkoutOrderId: childOrder.id,
+        checkoutOrderReference: childOrder.orderReference,
+        checkoutDistributorName: childOrder.distributorDelivery?.distributor?.name ||
+          childOrder.distributorAssignment?.distributor?.name ||
+          childOrder.assignedDistributor?.name ||
+          "Assigned hub",
+      })));
+      if (!items.length) {
+        toast.info("No unclaimed items remain within the delivered hub orders' return and exchange periods.");
+        return;
+      }
+      setExchangeOrderTarget({
+        ...order,
+        id: order.id,
+        anchorOrderId: order.id,
+        checkoutGroupId,
+        orders: eligibleOrders,
+        items,
+      });
+      setExchangeMode("VARIANT_SWAP");
+      setExchangeProductSearch("");
+      setExchangeProductsByOrderId({});
+      setExchangeVariantsByOrderId({});
+      setExchangeDistributorsByOrderId({});
+      setReplacementProducts({});
+      setExchangeReasonCode("SIZE_OR_FIT");
+      setExchangeReasonDetails("");
+      setExchangeQuantities(getInitialItemQuantities(items));
+      setReplacementVariants(Object.fromEntries(items.map((item) => {
+        const key = getCheckoutVariantKey(item);
+        return [key, { size: item.size || "", color: item.color || "" }];
+      })));
+      setExchangeRequestKey(crypto.randomUUID());
+    } catch (error) {
+      toast.error(error.response?.data?.message || error.message || "Unable to load this checkout's hub shipments.");
+    } finally {
+      setActionLoading(false);
+    }
   };
 
   const submitReturnRequest = async (event) => {
@@ -684,10 +777,11 @@ const Orders = () => {
     if (!returnOrderTarget || actionLoading) return;
     const items = (returnOrderTarget.items || [])
       .map((item, index) => ({
+        orderId: item.checkoutOrderId,
         productId: item.productId || item._id || item.id,
         size: item.size || "",
         color: item.color || "",
-        quantity: Number(returnQuantities[getOrderLineKey(item, index)] || 0),
+        quantity: Number(returnQuantities[getCheckoutLineKey(item, index)] || 0),
       }))
       .filter((item) => item.quantity > 0);
     if (!items.length) return toast.warn("Select at least one product quantity to return.");
@@ -695,14 +789,36 @@ const Orders = () => {
 
     setActionLoading(true);
     try {
-      const response = await axios.post(`${backendUrl}/api/returns/customer/request`, {
-        orderId: returnOrderTarget.id,
-        requestKey: returnRequestKey,
-        reason: returnReason.trim(),
-        items,
-      }, { headers: { token } });
+      const shipments = returnOrderTarget.orders
+        .map((order) => ({
+          orderId: order.id,
+          items: items.filter((item) => item.orderId === order.id)
+            .map(({ orderId, ...item }) => item),
+        }))
+        .filter((shipment) => shipment.items.length > 0);
+      const isMultiHub = shipments.length > 1;
+      const response = await runLoggedApiRequest({
+        operation: isMultiHub ? "return-request.submit-multi-hub" : "return-request.submit",
+        method: "POST",
+        request: () => isMultiHub
+          ? axios.post(`${backendUrl}/api/returns/customer/multi-hub`, {
+            orderId: returnOrderTarget.anchorOrderId,
+            requestKey: returnRequestKey,
+            reason: returnReason.trim(),
+            shipments,
+          }, { headers: { token } })
+          : axios.post(`${backendUrl}/api/returns/customer/request`, {
+            orderId: shipments[0].orderId,
+            requestKey: returnRequestKey,
+            reason: returnReason.trim(),
+            items: shipments[0].items,
+          }, { headers: { token } }),
+      });
       if (!response.data.success) throw new Error(response.data.message || "Return request failed");
-      toast.success("Return request submitted for admin review.");
+      trackFrontendEvent("return-request.succeeded");
+      toast.success(isMultiHub
+        ? `Return submitted across ${shipments.length} hub orders. Each hub will process its own parcel.`
+        : "Return request submitted for admin review.");
       setReturnOrderTarget(null);
       setReturnReason("");
       setReturnQuantities({});
@@ -715,16 +831,39 @@ const Orders = () => {
     }
   };
 
-  const openReturnRequest = (order) => {
-    const availableItems = getAvailableOrderItems(order, returnRequests, exchangeRequests);
-    if (!availableItems.length) {
-      toast.info("No unclaimed items remain within the customer return and exchange period.");
-      return;
+  const openReturnRequest = async (order) => {
+    setActionLoading(true);
+    try {
+      const { checkoutGroupId, eligibleOrders } = await getEligibleCheckoutOrders(order);
+      const items = eligibleOrders.flatMap((childOrder) => childOrder.items.map((item) => ({
+        ...item,
+        checkoutOrderId: childOrder.id,
+        checkoutOrderReference: childOrder.orderReference,
+        checkoutDistributorName: childOrder.distributorDelivery?.distributor?.name ||
+          childOrder.distributorAssignment?.distributor?.name ||
+          childOrder.assignedDistributor?.name ||
+          "Assigned hub",
+      })));
+      if (!items.length) {
+        toast.info("No unclaimed items remain within the delivered hub orders' return and exchange periods.");
+        return;
+      }
+      setReturnOrderTarget({
+        ...order,
+        id: order.id,
+        anchorOrderId: order.id,
+        checkoutGroupId,
+        orders: eligibleOrders,
+        items,
+      });
+      setReturnReason("");
+      setReturnQuantities(getInitialItemQuantities(items));
+      setReturnRequestKey(crypto.randomUUID());
+    } catch (error) {
+      toast.error(error.response?.data?.message || error.message || "Unable to load this checkout's hub shipments.");
+    } finally {
+      setActionLoading(false);
     }
-    setReturnOrderTarget({ ...order, items: availableItems });
-    setReturnReason("");
-    setReturnQuantities(getInitialItemQuantities(availableItems));
-    setReturnRequestKey(crypto.randomUUID());
   };
 
 
@@ -797,6 +936,7 @@ const Orders = () => {
 
   // Open Tracking Modal
   const handleOpenTracking = async (order) => {
+    trackFrontendEvent("order.tracking.opened");
     setTrackingOrder(order);
     const isSelfDelivery = order.distributorDelivery?.deliveryType === "SELF_DELIVERY";
     setActiveDeliveryData(isSelfDelivery ? order.distributorDelivery : order.delivery || null);
@@ -810,14 +950,20 @@ const Orders = () => {
     if (lookupId) {
       setTrackingLoading(true);
       try {
-        const response = await axios.get(`${backendUrl}/api/delivery/customer/${lookupId}`, {
-          headers: { token },
+        const response = await runLoggedApiRequest({
+          operation: "customer-delivery.track",
+          method: "GET",
+          request: () => axios.get(`${backendUrl}/api/delivery/customer/${lookupId}`, {
+            headers: { token },
+          }),
         });
         if (response.data.success && response.data.delivery) {
           setActiveDeliveryData(response.data.delivery);
+        } else {
+          logFrontendWarning("customer-delivery.tracking.no-delivery-data");
         }
-      } catch (err) {
-        // Keep fallback data from order.delivery
+      } catch {
+        logFrontendWarning("customer-delivery.tracking.using-order-snapshot");
       } finally {
         setTrackingLoading(false);
       }
@@ -963,13 +1109,13 @@ const Orders = () => {
     ? returnRequests.filter((request) => request.orderId === invoiceOrder.id)
     : [];
   const exchangePriceSummary = useMemo(() => {
-    if (!exchangeOrderTarget) return { original: 0, replacement: 0, complete: false };
+    if (!exchangeOrderTarget) return { orders: [], complete: false };
     const selectedItems = (exchangeOrderTarget.items || [])
       .map((item, index) => ({
         item,
-        lineKey: getOrderLineKey(item, index),
-        claimKey: getRequestClaimKey(item),
-        quantity: Number(exchangeQuantities[getOrderLineKey(item, index)] || 0),
+        lineKey: getCheckoutLineKey(item, index),
+        claimKey: `${item.checkoutOrderId}|${getRequestClaimKey(item)}`,
+        quantity: Number(exchangeQuantities[getCheckoutLineKey(item, index)] || 0),
       }))
       .filter(({ quantity }) => quantity > 0);
     const selectedByClaimKey = new Map();
@@ -977,37 +1123,62 @@ const Orders = () => {
       const current = selectedByClaimKey.get(selected.claimKey) || {
         quantity: 0,
         claimedQuantity: Number(selected.item.claimedQuantity || 0),
+        orderId: selected.item.checkoutOrderId,
       };
       current.quantity += selected.quantity;
       selectedByClaimKey.set(selected.claimKey, current);
     }
-    const originalCents = [...selectedByClaimKey.entries()].reduce((total, [claimKey, selection]) => {
+    const originalCentsByOrder = new Map();
+    for (const [claimKey, selection] of selectedByClaimKey.entries()) {
       const matchingOrderItems = (exchangeOrderTarget.items || [])
-        .filter((item) => getRequestClaimKey(item) === claimKey);
+        .filter((item) => `${item.checkoutOrderId}|${getRequestClaimKey(item)}` === claimKey);
       const lineTotalCents = matchingOrderItems.reduce((sum, item) => sum + getAcceptedLineNetCents(item), 0);
       const lineQuantity = matchingOrderItems.reduce((sum, item) => sum + Number(item.quantity || 0), 0);
-      return total + allocateLineValueInCents(
+      const lineCreditCents = allocateLineValueInCents(
         lineTotalCents,
         lineQuantity,
         selection.claimedQuantity,
         selection.quantity,
       );
-    }, 0);
-    const original = originalCents / 100;
-    if (exchangeMode !== "DIFFERENT_PRODUCT") {
-      return { original, replacement: original, complete: selectedItems.length > 0 };
+      originalCentsByOrder.set(
+        selection.orderId,
+        (originalCentsByOrder.get(selection.orderId) || 0) + lineCreditCents,
+      );
     }
-    const complete = selectedItems.every(({ lineKey }) => Boolean(replacementProducts[lineKey]?.id));
-    const replacement = selectedItems.reduce((total, { lineKey, quantity }) =>
-      total + Number(replacementProducts[lineKey]?.price || 0) * quantity, 0);
-    return { original, replacement, complete };
+    const complete = selectedItems.length > 0 &&
+      (exchangeMode !== "DIFFERENT_PRODUCT" ||
+        selectedItems.every(({ lineKey }) => Boolean(replacementProducts[lineKey]?.id)));
+    const replacementCentsByOrder = new Map();
+    if (exchangeMode === "DIFFERENT_PRODUCT") {
+      for (const { item, lineKey, quantity } of selectedItems) {
+        replacementCentsByOrder.set(
+          item.checkoutOrderId,
+          (replacementCentsByOrder.get(item.checkoutOrderId) || 0) +
+            Math.round(Number(replacementProducts[lineKey]?.price || 0) * quantity * 100),
+        );
+      }
+    }
+    const orders = (exchangeOrderTarget.orders || [])
+      .filter((order) => originalCentsByOrder.has(order.id))
+      .map((order) => {
+        const originalCents = originalCentsByOrder.get(order.id) || 0;
+        const replacementCents = exchangeMode === "DIFFERENT_PRODUCT"
+          ? replacementCentsByOrder.get(order.id) || 0
+          : originalCents;
+        return {
+          orderId: order.id,
+          orderReference: order.orderReference,
+          distributorName: order.distributorDelivery?.distributor?.name ||
+            order.distributorAssignment?.distributor?.name ||
+            "Assigned hub",
+          routeLabel: getExchangeRouteLabel(order),
+          original: originalCents / 100,
+          replacement: replacementCents / 100,
+          difference: (replacementCents - originalCents) / 100,
+        };
+      });
+    return { orders, complete };
   }, [exchangeOrderTarget, exchangeMode, exchangeQuantities, replacementProducts]);
-  const exchangePriceDifference = exchangePriceSummary.replacement - exchangePriceSummary.original;
-  const exchangeRouteLabel = exchangeOrderTarget?.deliveryOrder?.ncmOrderId
-    ? "NCM courier"
-    : exchangeOrderTarget?.distributorDelivery?.deliveryType === "SELF_DELIVERY"
-      ? "Distributor self-delivery"
-      : "Delivery route confirmed during review";
 
   return (
     <div className="min-h-screen bg-slate-50/50 py-10 px-4 sm:px-6 lg:px-8 border-t">
@@ -1175,7 +1346,7 @@ const Orders = () => {
           </div>
         ) : (
           <div className="space-y-6">
-            <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-xs">
+            <div className="hidden overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-xs md:block">
               <table className="w-full min-w-[1050px] border-collapse text-left">
                 <thead className="bg-slate-50 text-[10px] uppercase tracking-wider text-slate-500">
                   <tr>
@@ -1210,7 +1381,81 @@ const Orders = () => {
                   })}
                 </tbody>
               </table>
-            </div>            <Pagination
+            </div>
+            <div className="space-y-3 md:hidden">
+              {filteredOrders.map((order) => {
+                const statusBadge = getStatusBadge(order.status, order.fulfillmentStatus, order);
+                const displayItems = order.displayItems || toCustomerDisplayItems(order.items || []);
+                const deliveredAt = order.distributorDelivery?.deliveredAt || order.deliveryOrder?.deliveredAt || order.delivery?.deliveredAt;
+                const hasDeliveryOccurred = Boolean(deliveredAt) ||
+                  String(order.status || "").toLowerCase() === "delivered" ||
+                  String(order.distributorDelivery?.status || "").toLowerCase() === "delivered";
+                const paymentDisplay = getCustomerPaymentDisplay(order, currency, hasDeliveryOccurred, returnRequests);
+
+                return (
+                  <article key={order.id} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Order reference</p>
+                        <p className="mt-0.5 break-all font-mono text-sm font-bold text-slate-900">#{order.orderReference}</p>
+                        <p className="mt-1 text-[11px] text-slate-500">
+                          {new Date(order.dateNum).toLocaleDateString("en-US", { dateStyle: "medium" })}
+                        </p>
+                      </div>
+                      <span className={`inline-flex max-w-[45%] shrink-0 items-center gap-1.5 whitespace-normal rounded-full border px-2 py-1 text-right text-[10px] font-bold leading-tight ${statusBadge.bg}`}>
+                        <span className={`h-1.5 w-1.5 rounded-full ${statusBadge.dot}`} />
+                        {statusBadge.label}
+                      </span>
+                    </div>
+
+                    <div className="mt-3 border-t border-slate-100 pt-3">
+                      <p className="break-words text-xs font-semibold text-slate-800">{displayItems[0]?.name || "Order items"}</p>
+                      {displayItems.length > 1 && (
+                        <p className="mt-0.5 text-[11px] text-slate-500">
+                          +{displayItems.length - 1} more item{displayItems.length === 2 ? "" : "s"}
+                        </p>
+                      )}
+                      {order.assignedGift && (
+                        <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                          <Gift className="h-3 w-3" /> Gift included
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="mt-3 grid grid-cols-2 gap-3 border-t border-slate-100 pt-3">
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Total</p>
+                        <p className="mt-0.5 text-sm font-bold text-slate-900">{currency}{Number(order.amount || 0).toLocaleString()}</p>
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Payment</p>
+                        <p className={`mt-0.5 text-xs font-semibold ${paymentDisplay.refunded ? "text-purple-700" : paymentDisplay.paid ? "text-emerald-700" : "text-amber-700"}`}>
+                          {paymentDisplay.label}
+                        </p>
+                        <p className="text-[10px] text-slate-500">{paymentDisplay.detail}</p>
+                      </div>
+                      {deliveredAt && (
+                        <div className="col-span-2 min-w-0">
+                          <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Delivered</p>
+                          <p className="mt-0.5 text-xs text-slate-700">
+                            {new Date(deliveredAt).toLocaleDateString("en-US", { dateStyle: "medium" })}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setInvoiceOrder(order)}
+                      className="mt-3 min-h-11 w-full rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-700"
+                    >
+                      View order details
+                    </button>
+                  </article>
+                );
+              })}
+            </div>
+            <Pagination
               page={pagination?.page || page}
               totalPages={pagination?.totalPages || 0}
               total={pagination?.total || 0}
@@ -1281,14 +1526,14 @@ const Orders = () => {
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={() => !actionLoading && setExchangeOrderTarget(null)}>
           <form onSubmit={submitExchangeRequest} onClick={(event) => event.stopPropagation()} className="w-full max-w-xl max-h-[90vh] overflow-y-auto bg-white rounded-2xl shadow-2xl p-5 space-y-4">
             <div className="flex items-start justify-between gap-3">
-              <div><h2 className="text-base font-bold text-slate-900">Request an exchange</h2><p className="text-xs text-slate-500 mt-1">Order #{exchangeOrderTarget.orderReference}</p></div>
+              <div><h2 className="text-base font-bold text-slate-900">Request an exchange</h2><p className="text-xs text-slate-500 mt-1">Checkout group · {exchangeOrderTarget.orders.length} delivered hub order{exchangeOrderTarget.orders.length === 1 ? "" : "s"}</p></div>
               <button type="button" disabled={actionLoading} onClick={() => setExchangeOrderTarget(null)} className="p-1 text-slate-400 hover:text-slate-800" aria-label="Close"><X className="w-5 h-5" /></button>
             </div>
-            <p className="text-xs text-slate-600">The first product and its purchased size/color are selected by default. Set another product’s quantity to choose it; you can include multiple items. Admin approval is required. The marketing card must remain unscanned through pickup of the original product.</p>
+            <p className="text-xs text-slate-600">Choose items from one or more delivered hub orders. Each hub will process its own return and replacement leg. The first product is selected by default; Admin approval is required.</p>
             <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-900">Your replacement variant is recorded and stock-checked. NCM&apos;s exchange endpoint accepts only the original order ID, so the admin must verify the generated replacement waybill matches your selected variant.</p>
-            {exchangeOptionsDistributor?.name && (
+            {Object.values(exchangeDistributorsByOrderId).some((distributor) => distributor?.name) && (
               <p className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-[11px] font-semibold text-emerald-900">
-                Available replacement stock is limited to {exchangeOptionsDistributor.name}, the distributor who delivered your order.
+                Replacement availability is checked separately at each original hub: {[...new Set(Object.values(exchangeDistributorsByOrderId).map((distributor) => distributor?.name).filter(Boolean))].join(", ")}.
               </p>
             )}
             <div className="grid grid-cols-2 gap-2 rounded-lg bg-slate-100 p-1">
@@ -1297,23 +1542,26 @@ const Orders = () => {
             </div>
             {exchangeMode === "DIFFERENT_PRODUCT" && (
               <div className="space-y-2 rounded-lg border border-slate-200 p-3">
-                <label className="block text-xs font-semibold text-slate-700">Search products available from your distributor
+                <label className="block text-xs font-semibold text-slate-700">Search products available from each selected item&apos;s original hub
                   <input value={exchangeProductSearch} onChange={(event) => setExchangeProductSearch(event.target.value)} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-normal" placeholder="Enter at least 2 characters" />
                 </label>
-                <p className="text-[10px] text-slate-500">{exchangeProductsLoading ? "Searching available distributor stock..." : exchangeProductSearch.trim().length < 2 ? "Enter at least 2 characters to search." : exchangeProducts.length ? `${exchangeProducts.length} products with available stock found.` : "No products with available stock found."}</p>
+                <p className="text-[10px] text-slate-500">{exchangeProductsLoading ? "Searching each hub's available stock..." : exchangeProductSearch.trim().length < 2 ? "Enter at least 2 characters to search." : Object.values(exchangeProductsByOrderId).some((products) => products.length) ? "Replacement products are listed only for hubs that have the selected stock." : "No replacement products with available stock were found at the selected hubs."}</p>
               </div>
             )}
             <div className="space-y-2">
               {(exchangeOrderTarget.items || []).map((item, index) => {
-                const key = getOrderItemKey(item);
-                const lineKey = getOrderLineKey(item, index);
+                const lineKey = getCheckoutLineKey(item, index);
                 const selected = Number(exchangeQuantities[lineKey] || 0) > 0;
                 const requestedQuantity = Number(exchangeQuantities[lineKey] || 0);
                 const requiredVariantQuantity = Math.max(1, requestedQuantity);
                 const productId = String(item.productId || item._id || item.id || "");
-                const availableVariants = (exchangeVariantsByProductId[productId] || [])
+                const orderId = item.checkoutOrderId;
+                const orderProducts = exchangeProductsByOrderId[orderId] || [];
+                const orderVariants = exchangeVariantsByOrderId[orderId] || {};
+                const availableVariants = (orderVariants[productId] || [])
                   .filter((variant) => Number(variant.quantity || 0) >= requiredVariantQuantity);
-                const replacement = replacementVariants[key] ||
+                const variantKey = getCheckoutVariantKey(item);
+                const replacement = replacementVariants[variantKey] ||
                   availableVariants.find((variant) => variant.size === (item.size || "") && variant.color === (item.color || "")) ||
                   availableVariants[0] ||
                   { size: item.size || "", color: item.color || "" };
@@ -1322,8 +1570,9 @@ const Orders = () => {
                   .filter((variant) => Number(variant.quantity || 0) >= requiredVariantQuantity);
                 const replacementStock = getAvailableVariantQuantity(replacementProduct, replacementProduct?.size, replacementProduct?.color);
                 return (
-                  <div key={`${key}-${index}`} className={`grid gap-3 rounded-lg border p-3 transition-colors sm:grid-cols-[1fr_92px] ${selected ? "border-blue-300 bg-blue-50/40" : "border-slate-200"}`}>
+                  <div key={lineKey} className={`grid gap-3 rounded-lg border p-3 transition-colors sm:grid-cols-[1fr_92px] ${selected ? "border-blue-300 bg-blue-50/40" : "border-slate-200"}`}>
                     <div>
+                      <p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-blue-700">Order #{item.checkoutOrderReference} · {item.checkoutDistributorName}</p>
                       <p className="text-xs font-semibold text-slate-800">{item.name || "Product"}</p>
                       <p className="text-[11px] text-slate-500">Purchased {item.size || "One size"}{item.color ? ` · ${item.color}` : ""} · Qty {Number(item.quantity || 1)}</p>
                       <p className="text-[10px] text-slate-500">Eligible through {new Date(item.returnExchangeExpiresAt).toLocaleDateString("en-US", { dateStyle: "medium" })}</p>
@@ -1337,7 +1586,7 @@ const Orders = () => {
                                 value={availableVariants.find((variant) => variant.size === replacement.size && variant.color === replacement.color)?.inventorySkuId || ""}
                                 onChange={(event) => {
                                   const variant = availableVariants.find((candidate) => candidate.inventorySkuId === event.target.value);
-                                  if (variant) setReplacementVariants((current) => ({ ...current, [key]: { size: variant.size, color: variant.color } }));
+                                  if (variant) setReplacementVariants((current) => ({ ...current, [variantKey]: { size: variant.size, color: variant.color } }));
                                 }}
                                 className="mt-1 w-full border border-slate-300 rounded-md px-2 py-1.5 text-xs text-slate-900"
                               >
@@ -1350,7 +1599,7 @@ const Orders = () => {
                             </label>
                           ) : (
                             <p className="rounded-md bg-amber-50 p-2 text-[10px] text-amber-800">
-                              No replacement variants have enough available stock at {exchangeOptionsDistributor?.name || "the original distributor"} for this quantity.
+                            No replacement variants have enough available stock at {exchangeDistributorsByOrderId[orderId]?.name || "the original distributor"} for this quantity.
                             </p>
                           )}
                         </div>
@@ -1358,7 +1607,7 @@ const Orders = () => {
                         <div className="mt-2 space-y-2">
                           <label className="block text-[10px] font-semibold text-slate-500">Replacement product
                             <select value={replacementProduct?.id || ""} onChange={(event) => {
-                              const product = exchangeProducts.find((candidate) =>
+                              const product = orderProducts.find((candidate) =>
                                 getProductId(candidate) === event.target.value &&
                                 getProductVariants(candidate).some((variant) => Number(variant.quantity || 0) >= requiredVariantQuantity)
                               );
@@ -1385,7 +1634,7 @@ const Orders = () => {
                               }));
                             }} className="mt-1 w-full border border-slate-300 rounded-md px-2 py-1.5 text-xs text-slate-900">
                               <option value="">Choose available product</option>
-                              {exchangeProducts.filter((product) => getProductVariants(product)
+                              {orderProducts.filter((product) => getProductVariants(product)
                                 .some((variant) => Number(variant.quantity || 0) >= requiredVariantQuantity))
                                 .map((product) => <option key={getProductId(product)} value={getProductId(product)}>{product.name} · {currency}{Number(product.price || 0).toLocaleString()} · available {Number(product.stockQuantity || 0)}</option>)}
                             </select>
@@ -1410,22 +1659,43 @@ const Orders = () => {
                         </div>
                       )}
                     </div>
-                    <label className="text-[10px] font-semibold text-slate-500">Qty<input type="number" min="0" max={Number(item.availableQuantity ?? item.quantity ?? 1)} step="1" value={exchangeQuantities[lineKey] ?? 0} onChange={(event) => setExchangeQuantities({ ...exchangeQuantities, [lineKey]: event.target.value })} className="mt-1 w-full border border-slate-300 rounded-md px-2 py-1.5 text-xs text-slate-900" /></label>
+                    <label className="text-[10px] font-semibold text-slate-500">Qty<input type="number" min="0" max={Number(item.availableQuantity ?? item.quantity ?? 1)} step="1" value={exchangeQuantities[lineKey] ?? 0} onChange={(event) => setExchangeQuantities((current) => ({ ...current, [lineKey]: event.target.value }))} className="mt-1 w-full border border-slate-300 rounded-md px-2 py-1.5 text-xs text-slate-900" /></label>
                   </div>
                 );
               })}
             </div>
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
-              <p className="font-bold text-slate-800">Exchange value estimate</p>
-              <div className="mt-2 grid grid-cols-2 gap-2 text-slate-600">
-                <p>Original item credit<br /><span className="font-semibold text-slate-900">{currency}{exchangePriceSummary.original.toLocaleString("en-NP")}</span></p>
-                <p>Replacement value<br /><span className="font-semibold text-slate-900">{exchangePriceSummary.complete ? `${currency}${exchangePriceSummary.replacement.toLocaleString("en-NP")}` : "Select replacement product(s)"}</span></p>
+              <p className="font-bold text-slate-800">Per-hub exchange value estimate</p>
+              <div className="mt-2 space-y-2">
+                {exchangePriceSummary.orders.map((order) => {
+                  const differenceLabel = order.difference > 0
+                    ? order.routeLabel === "NCM courier"
+                      ? "Estimated NCM COD due at replacement delivery"
+                      : order.routeLabel === "Distributor self-delivery"
+                        ? "Estimated amount due for this hub order"
+                        : "Estimated amount due after route review"
+                    : order.difference < 0
+                      ? order.routeLabel === "NCM courier"
+                        ? "Estimated refund from this order's assigned distributor"
+                        : "Estimated refund/credit for this hub order"
+                      : "No price difference for this hub order";
+                  return (
+                    <div key={order.orderId} className="rounded-md border border-slate-200 bg-white p-2">
+                      <p className="font-semibold text-slate-700">Order #{order.orderReference} · {order.distributorName} · {order.routeLabel}</p>
+                      <div className="mt-1 grid grid-cols-2 gap-2 text-slate-600">
+                        <p>Original item credit<br /><span className="font-semibold text-slate-900">{currency}{order.original.toLocaleString("en-NP")}</span></p>
+                        <p>Replacement value<br /><span className="font-semibold text-slate-900">{exchangePriceSummary.complete ? `${currency}${order.replacement.toLocaleString("en-NP")}` : "Select replacement product(s)"}</span></p>
+                      </div>
+                      {exchangePriceSummary.complete && <p className="mt-1 font-semibold text-slate-900">{differenceLabel}{order.difference ? `: ${currency}${Math.abs(order.difference).toLocaleString("en-NP")}` : ""}</p>}
+                    </div>
+                  );
+                })}
               </div>
-              {exchangePriceSummary.complete && <p className="mt-2 font-semibold text-slate-900">{exchangePriceDifference > 0 ? `${exchangeRouteLabel === "NCM courier" ? "Estimated NCM COD due at replacement delivery" : "Estimated amount due at delivery"}: ${currency}${exchangePriceDifference.toLocaleString("en-NP")}` : exchangePriceDifference < 0 ? `${exchangeRouteLabel === "NCM courier" ? "Estimated refund from distributor" : "Estimated refund/credit"}: ${currency}${Math.abs(exchangePriceDifference).toLocaleString("en-NP")}` : "No price difference"}</p>}
-              <p className="mt-1 text-[10px] text-slate-500">This is the item-price difference only. Admin sets a separate customer exchange charge during review; it may be NPR 0. The final amount due or refund is shown after review.</p>
-              <p className="mt-1 text-[10px] text-slate-500">Route: {exchangeRouteLabel}. Any carrier charge is confirmed during Admin review and is not included in this estimate.</p>
-              {exchangeRouteLabel === "NCM courier" && exchangePriceDifference > 0 && <p className="mt-1 text-[10px] text-slate-500">After Admin approval, NCM collects this upgrade difference as COD when delivering the replacement. The return pickup has no COD.</p>}
-              {exchangeRouteLabel === "NCM courier" && exchangePriceDifference < 0 && <p className="mt-1 text-[10px] text-slate-500">For a downgrade, the assigned distributor refunds the difference and submits payment proof for Admin verification.</p>}
+              <p className="mt-2 text-[10px] text-slate-500">Each hub order settles independently; a credit from one hub does not offset an amount due to another. These are item-price differences only. Admin sets any separate exchange charge during review, and carrier charges are confirmed separately. Final amounts appear after review.</p>
+              {exchangePriceSummary.orders.some((order) => order.routeLabel === "NCM courier" && order.difference > 0) &&
+                <p className="mt-1 text-[10px] text-slate-500">For NCM orders, Admin-approved upgrade COD is collected on that child order&apos;s replacement waybill. Each return pickup has no COD.</p>}
+              {exchangePriceSummary.orders.some((order) => order.routeLabel === "NCM courier" && order.difference < 0) &&
+                <p className="mt-1 text-[10px] text-slate-500">For an NCM-routed price decrease, the assigned distributor refunds the difference and submits proof for Admin verification.</p>}
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="text-xs font-semibold text-slate-700">Cause
@@ -1437,7 +1707,7 @@ const Orders = () => {
                 <textarea value={exchangeReasonDetails} onChange={(event) => setExchangeReasonDetails(event.target.value)} required={exchangeReasonCode === "OTHER"} maxLength={1000} rows={2} className="mt-1 w-full border border-slate-300 rounded-lg p-2.5 font-normal" placeholder="Add details for the admin" />
               </label>
             </div>
-            <div className="flex gap-2"><button type="button" disabled={actionLoading} onClick={() => setExchangeOrderTarget(null)} className="flex-1 py-2.5 border border-slate-300 rounded-lg text-xs font-bold">Back</button><button type="submit" disabled={actionLoading} className="flex-1 py-2.5 bg-slate-900 text-white rounded-lg text-xs font-bold disabled:opacity-50">{actionLoading ? "Submitting..." : "Submit for review"}</button></div>
+            <div className="flex gap-2"><button type="button" disabled={actionLoading} onClick={() => setExchangeOrderTarget(null)} className="flex-1 py-2.5 border border-slate-300 rounded-lg text-xs font-bold">Back</button><button type="submit" disabled={actionLoading} className="flex-1 py-2.5 bg-slate-900 text-white rounded-lg text-xs font-bold disabled:opacity-50">{actionLoading ? "Submitting..." : "Submit across selected hubs"}</button></div>
           </form>
         </div>
       )}
@@ -1446,20 +1716,20 @@ const Orders = () => {
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={() => !actionLoading && setReturnOrderTarget(null)}>
           <form onSubmit={submitReturnRequest} onClick={(event) => event.stopPropagation()} className="w-full max-w-xl max-h-[90vh] overflow-y-auto bg-white rounded-2xl shadow-2xl p-5 space-y-4">
             <div className="flex items-start justify-between gap-3">
-              <div><h2 className="text-base font-bold text-slate-900">Request a return</h2><p className="text-xs text-slate-500 mt-1">Order #{returnOrderTarget.orderReference}</p></div>
+              <div><h2 className="text-base font-bold text-slate-900">Request a return</h2><p className="text-xs text-slate-500 mt-1">Checkout group · {returnOrderTarget.orders.length} delivered hub order{returnOrderTarget.orders.length === 1 ? "" : "s"}</p></div>
               <button type="button" disabled={actionLoading} onClick={() => setReturnOrderTarget(null)} className="p-1 text-slate-400 hover:text-slate-800" aria-label="Close"><X className="w-5 h-5" /></button>
             </div>
-            <p className="text-xs text-slate-600">Your request must be approved by an admin. Refund and stock adjustments happen only after the parcel is received and inspected.</p>
+            <p className="text-xs text-slate-600">Select items from one or more delivered hub orders. Admin approval is required; each hub processes its parcel, inspection, refund, and stock adjustment separately.</p>
             <p className="text-[11px] text-slate-500">The first product and its purchased size/color are selected by default. Change quantities to choose another product or include more than one.</p>
             <div className="space-y-2">
               {(returnOrderTarget.items || []).map((item, index) => {
                 const key = getOrderItemKey(item);
-                const lineKey = getOrderLineKey(item, index);
+                const lineKey = getCheckoutLineKey(item, index);
                 const selected = Number(returnQuantities[lineKey] || 0) > 0;
                 return (
-                  <div key={`${key}-${index}`} className={`grid grid-cols-[1fr_92px] items-center gap-3 rounded-lg border p-3 transition-colors ${selected ? "border-rose-300 bg-rose-50/40" : "border-slate-200"}`}>
-                    <div><p className="text-xs font-semibold text-slate-800">{item.name || "Product"}</p><p className="text-[11px] text-slate-500">{item.size || "One size"}{item.color ? ` · ${item.color}` : ""} · Purchased {Number(item.quantity || 1)}</p><p className="text-[10px] text-slate-500">Eligible through {new Date(item.returnExchangeExpiresAt).toLocaleDateString("en-US", { dateStyle: "medium" })}</p></div>
-                    <label className="text-[10px] font-semibold text-slate-500">Qty<input type="number" min="0" max={Number(item.availableQuantity ?? item.quantity ?? 1)} step="1" value={returnQuantities[lineKey] ?? 0} onChange={(event) => setReturnQuantities({ ...returnQuantities, [lineKey]: event.target.value })} className="mt-1 w-full border border-slate-300 rounded-md px-2 py-1.5 text-xs text-slate-900" /></label>
+                  <div key={`${item.checkoutOrderId}-${key}-${index}`} className={`grid grid-cols-[1fr_92px] items-center gap-3 rounded-lg border p-3 transition-colors ${selected ? "border-rose-300 bg-rose-50/40" : "border-slate-200"}`}>
+                    <div><p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-rose-700">Order #{item.checkoutOrderReference} · {item.checkoutDistributorName}</p><p className="text-xs font-semibold text-slate-800">{item.name || "Product"}</p><p className="text-[11px] text-slate-500">{item.size || "One size"}{item.color ? ` · ${item.color}` : ""} · Purchased {Number(item.quantity || 1)}</p><p className="text-[10px] text-slate-500">Eligible through {new Date(item.returnExchangeExpiresAt).toLocaleDateString("en-US", { dateStyle: "medium" })}</p></div>
+                    <label className="text-[10px] font-semibold text-slate-500">Qty<input type="number" min="0" max={Number(item.availableQuantity ?? item.quantity ?? 1)} step="1" value={returnQuantities[lineKey] ?? 0} onChange={(event) => setReturnQuantities((current) => ({ ...current, [lineKey]: event.target.value }))} className="mt-1 w-full border border-slate-300 rounded-md px-2 py-1.5 text-xs text-slate-900" /></label>
                   </div>
                 );
               })}
@@ -1467,7 +1737,7 @@ const Orders = () => {
             <label className="block text-xs font-semibold text-slate-700">Cause of return
               <textarea required minLength={5} maxLength={2000} value={returnReason} onChange={(event) => setReturnReason(event.target.value)} rows={3} className="mt-1 w-full border border-slate-300 rounded-lg p-3 font-normal" placeholder="Describe why you are returning these items" />
             </label>
-            <div className="flex gap-2"><button type="button" disabled={actionLoading} onClick={() => setReturnOrderTarget(null)} className="flex-1 py-2.5 border border-slate-300 rounded-lg text-xs font-bold">Back</button><button type="submit" disabled={actionLoading} className="flex-1 py-2.5 bg-rose-700 text-white rounded-lg text-xs font-bold disabled:opacity-50">{actionLoading ? "Submitting..." : "Submit for review"}</button></div>
+            <div className="flex gap-2"><button type="button" disabled={actionLoading} onClick={() => setReturnOrderTarget(null)} className="flex-1 py-2.5 border border-slate-300 rounded-lg text-xs font-bold">Back</button><button type="submit" disabled={actionLoading} className="flex-1 py-2.5 bg-rose-700 text-white rounded-lg text-xs font-bold disabled:opacity-50">{actionLoading ? "Submitting..." : "Submit across selected hubs"}</button></div>
           </form>
         </div>
       )}
@@ -1856,54 +2126,61 @@ const Orders = () => {
       {/* Detailed Order Receipt / Invoice Modal */}
       {invoiceOrder && (
         <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-50 flex items-end justify-center overflow-y-auto bg-black/60 backdrop-blur-xs sm:items-center sm:p-4"
           onClick={() => setInvoiceOrder(null)}
         >
           <div
-            className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl overflow-hidden my-8"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="order-details-title"
+            className="my-0 flex max-h-[100dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:my-4 sm:max-h-[calc(100dvh-2rem)] sm:rounded-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header / Actions */}
-            <div className="p-4 bg-slate-900 text-white flex items-center justify-between print:hidden">
-              <div className="flex items-center gap-2">
-                <FileText className="w-5 h-5 text-emerald-400" />
-                <span className="font-bold text-sm">Order Details & Receipt</span>
+            <div className="flex shrink-0 items-center justify-between gap-3 bg-slate-900 p-3 text-white print:hidden sm:p-4">
+              <div className="flex min-w-0 items-center gap-2">
+                <FileText className="h-5 w-5 shrink-0 text-emerald-400" />
+                <span id="order-details-title" className="truncate text-sm font-bold">Order details</span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2">
                 <button
+                  type="button"
                   onClick={() => window.print()}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold rounded-lg transition cursor-pointer"
+                  className="flex min-h-10 items-center gap-1.5 rounded-lg bg-slate-800 px-2.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-700 sm:px-3"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  <span>Print Receipt</span>
+                  <span className="hidden sm:inline">Print receipt</span>
+                  <span className="sm:hidden">Print</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => setInvoiceOrder(null)}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+                  aria-label="Close order details"
+                  className="flex min-h-10 min-w-10 items-center justify-center rounded-lg text-slate-300 transition hover:bg-slate-800 hover:text-white"
                 >
-                  <X className="w-5 h-5" />
+                  <X className="h-5 w-5" />
                 </button>
               </div>
             </div>
 
             {/* Printable Invoice Area */}
-            <div className="p-6 sm:p-8 space-y-6 text-xs text-slate-700" id="printable-invoice">
+            <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 text-sm text-slate-700 sm:space-y-6 sm:p-6 md:p-8" id="printable-invoice">
               {/* Brand & Invoice Details */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-200">
                 <div>
-                  <h2 className="text-2xl font-black tracking-tight text-slate-900">{storeName}</h2>
+                  <h2 className="text-xl font-black tracking-tight text-slate-900 sm:text-2xl">{storeName}</h2>
                   <p className="text-xs text-slate-500">Premium Apparel & Sustainable Nepalese Fashion</p>
-                  <p className="text-[11px] text-slate-400 mt-1">Kathmandu, Nepal | support@aamaclothings.com</p>
+                  <p className="mt-1 break-words text-[11px] text-slate-400">Kathmandu, Nepal | support@aamaclothings.com</p>
                 </div>
                 <div className="text-left sm:text-right">
                   <p className="text-[10px] uppercase font-bold tracking-wider text-slate-400">Order Reference</p>
-                  <p className="text-base font-mono font-bold text-slate-900">
+                  <p className="break-all font-mono text-sm font-bold text-slate-900 sm:text-base">
                     #{invoiceOrder.orderReference}
                   </p>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
+                  <p className="mt-0.5 text-xs text-slate-500">
                     Date: {new Date(invoiceOrder.dateNum).toLocaleDateString()}
                   </p>
-                  <p className="text-[11px] font-bold">
+                  <p className="mt-1 text-xs font-bold leading-relaxed">
                     {(() => {
                       const hasDeliveryOccurred = Boolean(
                         invoiceOrder.distributorDelivery?.deliveredAt ||
@@ -1924,26 +2201,26 @@ const Orders = () => {
               </div>
 
               {/* Customer & Shipping Information */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 bg-slate-50 rounded-xl border border-slate-200/80">
+              <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200/80 bg-slate-50 p-3 sm:grid-cols-2 sm:gap-4 sm:p-4">
                 <div>
                   <h4 className="font-bold text-slate-900 uppercase text-[10px] tracking-wider mb-1">
                     Billed / Delivered To:
                   </h4>
-                  <p className="font-bold text-slate-900">
+                  <p className="break-words font-bold text-slate-900">
                     {invoiceOrder.address?.firstName} {invoiceOrder.address?.lastName}
                   </p>
-                  <p className="text-slate-600">Phone: {invoiceOrder.address?.phone || "N/A"}</p>
-                  <p className="text-slate-600">Email: {invoiceOrder.address?.email || "N/A"}</p>
+                  <p className="break-words text-slate-600">Phone: {invoiceOrder.address?.phone || "N/A"}</p>
+                  <p className="break-words text-slate-600">Email: {invoiceOrder.address?.email || "N/A"}</p>
                 </div>
                 <div>
                   <h4 className="font-bold text-slate-900 uppercase text-[10px] tracking-wider mb-1">
                     Delivery Address:
                   </h4>
-                  <p className="text-slate-600">{invoiceOrder.address?.street}</p>
-                  <p className="text-slate-600">
+                  <p className="break-words text-slate-600">{invoiceOrder.address?.street}</p>
+                  <p className="break-words text-slate-600">
                     {invoiceOrder.address?.city}, {invoiceOrder.address?.state} {invoiceOrder.address?.zipcode}
                   </p>
-                  <p className="text-slate-600">{invoiceOrder.address?.country || "Nepal"}</p>
+                  <p className="break-words text-slate-600">{invoiceOrder.address?.country || "Nepal"}</p>
                 </div>
               </div>
 
@@ -1958,8 +2235,8 @@ const Orders = () => {
               )}
 
               {/* Itemized Table */}
-              <div>
-                <table className="w-full text-left border-collapse">
+              <div className="hidden overflow-x-auto sm:block">
+                <table className="w-full min-w-[560px] border-collapse text-left">
                   <thead>
                     <tr className="border-b-2 border-slate-200 text-[11px] uppercase tracking-wider text-slate-400">
                       <th className="py-2.5">Item Description</th>
@@ -1994,9 +2271,32 @@ const Orders = () => {
                   </tbody>
                 </table>
               </div>
+              <div className="space-y-2.5 sm:hidden">
+                <h3 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Items in this order</h3>
+                {(invoiceOrder.displayItems || toCustomerDisplayItems(invoiceOrder.items)).map((item, idx) => {
+                  const unitPrice = Number(item.purchasedUnitPrice ?? item.price ?? 0);
+                  const quantity = Number(item.quantity || 1);
+                  const lineTotal = Number(item.lineTotal || unitPrice * quantity);
+                  const variant = [item.size, item.color].filter(Boolean).join(" · ");
+
+                  return (
+                    <article key={`${item.productId || item.id || "item"}-${idx}`} className="rounded-xl border border-slate-200 p-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <p className="min-w-0 break-words text-sm font-semibold text-slate-900">{item.name || "Product"}</p>
+                        <p className="shrink-0 text-sm font-bold text-slate-900">{currency}{lineTotal.toLocaleString()}</p>
+                      </div>
+                      {variant && <p className="mt-1 text-xs text-slate-600">{variant}</p>}
+                      <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                        <span>Qty: {quantity}</span>
+                        <span>Unit: {currency}{unitPrice.toLocaleString()}</span>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
 
               {/* Financial Calculation */}
-              <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+              <div className="flex flex-col items-start justify-between gap-4 border-t border-slate-200 pt-4 sm:flex-row sm:items-center">
                 <div className="text-[11px] text-slate-500 max-w-xs">
                   <p>Thank you for choosing {storeName}.</p>
                   <p>Return and exchange eligibility varies by product. Check your order history for each item&apos;s deadline.</p>
@@ -2006,40 +2306,65 @@ const Orders = () => {
                   <div className="flex justify-between text-slate-600">
                     <span>Items Subtotal:</span>
                     <span className="font-mono">
-                      {currency}
-                      {Number(invoiceOrder.pricingSnapshot?.totals?.subtotal
-                        ?? (invoiceOrder.displayItems || toCustomerDisplayItems(invoiceOrder.items))
-                          .reduce((sum, item) => sum + Number(item.lineTotal || (Number(item.purchasedUnitPrice ?? item.price ?? 0) * Number(item.quantity || 1))), 0))
-                        .toLocaleString()}
+                      {currency}{invoiceFinancialSummary.itemsSubtotal.toLocaleString()}
                     </span>
                   </div>
 
                   <div className="flex justify-between text-slate-600">
                     <span>Delivery Charge:</span>
                     <span className="font-mono">
-                      {currency}{Number(invoiceOrder.deliveryFeeDecimal ?? invoiceOrder.deliveryFee ?? 0).toLocaleString()}
+                      {currency}{invoiceFinancialSummary.deliveryFee.toLocaleString()}
                     </span>
                   </div>
 
-                  {getOrderDiscountLines(invoiceOrder).map((discount) => (
+                  {invoiceFinancialSummary.otherAdjustment !== 0 && (
+                    <div className="flex justify-between text-slate-600">
+                      <span>Other adjustment:</span>
+                      <span className="font-mono">
+                        {invoiceFinancialSummary.otherAdjustment > 0 ? "+" : "-"}
+                        {currency}{Math.abs(invoiceFinancialSummary.otherAdjustment).toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+
+                  {invoiceFinancialSummary.discountLines.map((discount) => (
                     <div key={discount.key} className="flex justify-between text-emerald-600 font-semibold">
                       <span>{discount.label}:</span>
                       <span className="font-mono">-{currency}{discount.amount.toLocaleString()}</span>
                     </div>
                   ))}
 
+                  {invoiceFinancialSummary.roundingAdjustment !== 0 && (
+                    <div className="flex justify-between text-slate-600">
+                      <span>Rounding adjustment:</span>
+                      <span className="font-mono">
+                        {invoiceFinancialSummary.roundingAdjustment > 0 ? "+" : "-"}
+                        {currency}{Math.abs(invoiceFinancialSummary.roundingAdjustment).toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+
+                  {invoiceFinancialSummary.unclassifiedCharge > 0 && (
+                    <div className="flex justify-between text-slate-600">
+                      <span>Other order adjustment:</span>
+                      <span className="font-mono">
+                        +{currency}{invoiceFinancialSummary.unclassifiedCharge.toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+
                   <div className="flex justify-between font-black text-base text-slate-900 pt-2 border-t border-slate-200">
                     <span>Grand Total:</span>
                     <span className="font-mono text-emerald-600">
-                      {currency}{Number(invoiceOrder.amountDecimal ?? invoiceOrder.amount ?? 0).toLocaleString()}
+                      {currency}{invoiceFinancialSummary.finalPayable.toLocaleString()}
                     </span>
                   </div>
                 </div>
               </div>
             </div>
 
-            <div className="border-t border-slate-200 bg-slate-50 p-4 print:hidden">
-              <div className="flex flex-wrap gap-2">
+            <div className="min-h-0 max-h-[45dvh] overflow-y-auto border-t border-slate-200 bg-slate-50 p-3 pb-6 print:hidden sm:max-h-none sm:shrink-0 sm:overflow-visible sm:p-4">
+              <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
                 <button
                   type="button"
                   onClick={() => {
@@ -2047,7 +2372,7 @@ const Orders = () => {
                     setInvoiceOrder(null);
                     handleOpenTracking(order);
                   }}
-                  className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-700"
+                  className="flex min-h-11 items-center justify-center rounded-lg bg-slate-900 px-3 py-2 text-center text-xs font-bold text-white hover:bg-slate-700 sm:w-auto"
                 >
                   <span className="inline-flex items-center gap-1.5"><Truck className="h-3.5 w-3.5" />Track order</span>
                 </button>
@@ -2059,7 +2384,7 @@ const Orders = () => {
                       setCancelReason("");
                       setInvoiceOrder(null);
                     }}
-                    className="rounded-lg border border-rose-200 bg-white px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50"
+                    className="min-h-11 rounded-lg border border-rose-200 bg-white px-3 py-2 text-center text-xs font-bold text-rose-700 hover:bg-rose-50 sm:w-auto"
                   >
                     Cancel order
                   </button>
@@ -2071,7 +2396,7 @@ const Orders = () => {
                       openExchangeRequest(invoiceOrder);
                       setInvoiceOrder(null);
                     }}
-                    className="rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-bold text-blue-800 hover:bg-blue-50"
+                    className="min-h-11 rounded-lg border border-blue-200 bg-white px-3 py-2 text-center text-xs font-bold text-blue-800 hover:bg-blue-50 sm:w-auto"
                   >
                     Request exchange
                   </button>
@@ -2083,7 +2408,7 @@ const Orders = () => {
                       openReturnRequest(invoiceOrder);
                       setInvoiceOrder(null);
                     }}
-                    className="rounded-lg border border-rose-200 bg-white px-3 py-2 text-xs font-bold text-rose-800 hover:bg-rose-50"
+                    className="min-h-11 rounded-lg border border-rose-200 bg-white px-3 py-2 text-center text-xs font-bold text-rose-800 hover:bg-rose-50 sm:w-auto"
                   >
                     Request return
                   </button>
@@ -2097,7 +2422,7 @@ const Orders = () => {
                       setReviewComment(invoiceOrder.distributorReview?.comment || "");
                       setInvoiceOrder(null);
                     }}
-                    className="rounded-lg border border-amber-200 bg-white px-3 py-2 text-xs font-bold text-amber-800 hover:bg-amber-50"
+                    className="min-h-11 rounded-lg border border-amber-200 bg-white px-3 py-2 text-center text-xs font-bold text-amber-800 hover:bg-amber-50 sm:w-auto"
                   >
                     {invoiceOrder.distributorReview ? "View / edit hub rating" : "Rate hub"}
                   </button>
@@ -2110,7 +2435,7 @@ const Orders = () => {
                       setExchangeViewRequest(request);
                       setInvoiceOrder(null);
                     }}
-                    className="rounded-lg border border-indigo-200 bg-white px-3 py-2 text-xs font-bold text-indigo-800 hover:bg-indigo-50"
+                    className="min-h-11 rounded-lg border border-indigo-200 bg-white px-3 py-2 text-center text-xs font-bold text-indigo-800 hover:bg-indigo-50 sm:w-auto"
                   >
                     View exchange · {String(request.status || "REQUESTED").replace(/_/g, " ")}
                   </button>
@@ -2129,7 +2454,7 @@ const Orders = () => {
                 <button
                   type="button"
                   onClick={() => setInvoiceOrder(null)}
-                  className="rounded-xl bg-slate-900 px-5 py-2 text-xs font-bold text-white transition hover:bg-slate-800"
+                  className="min-h-11 w-full rounded-xl bg-slate-900 px-5 py-2 text-xs font-bold text-white transition hover:bg-slate-800 sm:w-auto"
                 >
                   Close
                 </button>

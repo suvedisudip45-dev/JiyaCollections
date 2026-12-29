@@ -1,3 +1,5 @@
+import { runLoggedFetch } from "../api/apiLogger";
+
 const isLoopback = (hostname) =>
   hostname === "localhost" ||
   hostname === "127.0.0.1" ||
@@ -27,9 +29,13 @@ export const encryptPassword = async (password, purpose, backendUrl) => {
   }
 
   const backend = assertSecureOrigins(backendUrl);
-  const keyResponse = await fetch(new URL("/api/auth/password-encryption-key", backend), {
-    cache: "no-store",
-    credentials: "omit",
+  const keyResponse = await runLoggedFetch({
+    operation: "auth.password-encryption-key",
+    method: "GET",
+    request: () => fetch(new URL("/api/auth/password-encryption-key", backend), {
+      cache: "no-store",
+      credentials: "omit",
+    }),
   });
   const keyPayload = await keyResponse.json().catch(() => null);
   if (!keyResponse.ok || !keyPayload?.success || keyPayload.version !== 1 || !keyPayload.publicKey || !keyPayload.keyId) {
