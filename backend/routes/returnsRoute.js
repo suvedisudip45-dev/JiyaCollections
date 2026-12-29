@@ -57,6 +57,7 @@ import {
   adminCreateNcmExchangeWaybills,
   customerCreateExchangeRequest,
   customerListExchangeRequests,
+  customerListExchangeReplacementOptions,
   distributorProcessExchangeRequest,
   distributorSubmitNcmExchange,
   distributorListExchangeRequests,
@@ -97,6 +98,7 @@ const requireAdminRole = (req, res, next) => {
 
 returnsRouter.post("/exchange/customer", authenticate, authorize("exchange:customer_request"), customerCreateExchangeRequest);
 returnsRouter.get("/exchange/customer", authenticate, authorize("exchange:customer_read"), customerListExchangeRequests);
+returnsRouter.get("/exchange/customer/replacement-options", authenticate, authorize("exchange:customer_read"), customerListExchangeReplacementOptions);
 returnsRouter.get("/exchange/distributor", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorListExchangeRequests);
 returnsRouter.post("/exchange/distributor/:id/delivery-otp", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorRequestExchangeDeliveryOtp);
 returnsRouter.post("/exchange/distributor/:id/process", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorProcessExchangeRequest);

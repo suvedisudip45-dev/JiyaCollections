@@ -401,7 +401,7 @@ test("driver manifests are scoped to active assignment, distributor, and self-de
           paymentMethod: "COD",
           payment: false,
           locationPricingSnapshot: null,
-          address: { city: "Kathmandu" },
+          address: { city: "Kathmandu", deliveryInstruction: "Call before delivery and leave at the front desk." },
         }];
       },
     },
@@ -423,6 +423,7 @@ test("driver manifests are scoped to active assignment, distributor, and self-de
   assert.equal(manifests[0].stops.length, 1);
   assert.equal(manifests[0].stops[0].order.orderId, "order-1");
   assert.equal(manifests[0].stops[0].order.codAmountDue, "750.00");
+  assert.equal(manifests[0].stops[0].deliveryInstructions, "Call before delivery and leave at the front desk.");
   assert.equal(Object.hasOwn(manifests[0].stops[0].order.items[0], "price"), false);
 });
 
