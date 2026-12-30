@@ -5,11 +5,32 @@ import {
   getAdminSelfDeliveryDetails,
   getKathmanduDateRange,
   listAdminNcmDeliveries,
+  listAdminSelfDeliveries,
   listAdminSelfDeliveryDistributors,
   recordAdminNcmDeliveryPricing,
 } from "../services/adminDeliveryMonitoringService.js";
+import { encryptPii } from "../utils/piiEncryption.js";
 
 const asISO = (value) => value.toISOString();
+const installPiiTestEnv = (t) => {
+  const env = {
+    PII_ENCRYPTION_ENABLED: "true",
+    PII_ENCRYPTION_ACTIVE_KEY_ID: "test-v1",
+    PII_ENCRYPTION_KEYS: JSON.stringify({
+      "test-v1": Buffer.alloc(32, 1).toString("base64"),
+    }),
+    PII_BLIND_INDEX_KEY: Buffer.alloc(32, 2).toString("base64"),
+  };
+  const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  return env;
+};
 
 test("Kathmandu today range uses local midnight boundaries", () => {
   const range = getKathmanduDateRange({
@@ -55,6 +76,33 @@ test("invalid and reversed custom ranges are rejected", () => {
 
 test("all-time range does not constrain database dates", () => {
   assert.equal(getKathmanduDateRange({ range: "all" }), null);
+});
+
+test("self-delivery raw SQL decrypts customer and distributor names and searches decrypted addresses", async (t) => {
+  const env = installPiiTestEnv(t);
+  const address = {
+    firstName: encryptPii(JSON.stringify("Ada"), { context: "Order.address.firstName", env }),
+    phone: encryptPii(JSON.stringify("9800000000"), { context: "Order.address.phone", env }),
+    city: "Kathmandu",
+    province: "Bagmati",
+  };
+  const client = {
+    $queryRaw: async () => [{
+      assignmentId: "assignment-1",
+      orderId: "order-1",
+      createdAt: "2026-10-15T00:00:00.000Z",
+      address,
+      customerName: encryptPii("Ada Lovelace", { context: "User.name", env }),
+      distributorName: encryptPii("Haven Hub", { context: "Distributor.name", env }),
+    }],
+  };
+
+  const result = await listAdminSelfDeliveries({ range: "all", search: "ada" }, client);
+
+  assert.equal(result.deliveries.length, 1);
+  assert.equal(result.deliveries[0].customerName, "Ada Lovelace");
+  assert.equal(result.deliveries[0].distributorName, "Haven Hub");
+  assert.equal(result.deliveries[0].deliveryLocation, "Kathmandu, Bagmati");
 });
 
 test("NCM list returns compact customer and location fields with bounded pagination", async () => {

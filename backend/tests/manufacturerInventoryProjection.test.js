@@ -6,6 +6,7 @@ import {
   buildAdminInventoryItem,
   getAllInventory,
 } from '../controllers/manufacturerInventoryController.js';
+import { encryptPii } from '../utils/piiEncryption.js';
 
 const stubMethod = (t, target, name, implementation) => {
   const original = target[name];
@@ -27,6 +28,26 @@ const createResponse = () => ({
     return this;
   },
 });
+
+const installPiiTestEnv = (t) => {
+  const env = {
+    PII_ENCRYPTION_ENABLED: 'true',
+    PII_ENCRYPTION_ACTIVE_KEY_ID: 'test-v1',
+    PII_ENCRYPTION_KEYS: JSON.stringify({
+      'test-v1': Buffer.alloc(32, 1).toString('base64'),
+    }),
+    PII_BLIND_INDEX_KEY: Buffer.alloc(32, 2).toString('base64'),
+  };
+  const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  return env;
+};
 
 test('buildAdminInventoryItem projects hub and SKU ledger balances for the monitor', () => {
   const result = buildAdminInventoryItem(
@@ -95,6 +116,7 @@ test('buildAdminInventoryItem does not report negative available stock for incon
 });
 
 test('getAllInventory returns per-SKU ledger rows for manufacturer, distributor, and Admin Hub locations', async (t) => {
+  const env = installPiiTestEnv(t);
   stubMethod(t, prisma, '$queryRaw', async (query) => {
     assert.match(query.sql, /InventoryBalance/);
     assert.match(query.sql, /InventoryLocation/);
@@ -114,7 +136,7 @@ test('getAllInventory returns per-SKU ledger rows for manufacturer, distributor,
         locationName: 'Factory',
         hubType: 'FACTORY',
         hubId: 'manufacturer_1',
-        hubName: 'Factory One',
+        hubName: encryptPii('Factory One', { context: 'Manufacturer.name', env }),
         hubCity: 'Kathmandu',
         quantity: 15n,
         reservedQty: 4n,
@@ -129,7 +151,7 @@ test('getAllInventory returns per-SKU ledger rows for manufacturer, distributor,
         locationName: 'Distributor stock',
         hubType: 'DISTRIBUTOR',
         hubId: 'distributor_1',
-        hubName: 'Distributor One',
+        hubName: encryptPii('Distributor One', { context: 'Distributor.name', env }),
         hubCity: 'Lalitpur',
         quantity: 6n,
         reservedQty: 1n,

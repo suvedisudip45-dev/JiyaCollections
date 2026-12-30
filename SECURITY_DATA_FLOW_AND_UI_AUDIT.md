@@ -8,17 +8,23 @@
 
 Implementation status updated on 2026-12-30.
 
-The backend now has an opt-in AES-256-GCM Prisma path for a bounded set of
-JSON address snapshots and operational audit, notification, delivery, and
-provider payloads, plus a staging-only backfill/verification script. This
-implementation is incomplete: scalar customer and portal identity/contact
-columns, `User.addresses`, other historical PII copies, direct/raw SQL paths,
-and database/storage/backup encryption are not covered. Production rejects
-enabling this partial feature but continues its existing startup behavior when
-the feature is disabled. The backfill has not been run against any database.
-Do not report customer or portal data as encrypted or approve production
-rollout until the remaining fields and query paths are migrated and staging
-recovery/feature tests pass.
+The backend now has an AES-256-GCM Prisma path for mapped identity/contact
+fields, customer and portal profiles, OTP and notification destinations,
+authentication identifiers, return/exchange/accounting snapshots, delivery
+recipients, portal pickup/address instructions, distributor street/landmark
+details, driver license/vehicle identifiers, and selected PII-bearing JSON
+snapshots. Exact matching uses separate keyed HMAC blind indexes. Prisma
+results are decrypted before business logic uses them; raw SQL bypasses this
+middleware and needs explicit handling. The SMS/email provider receives the
+decrypted destination to perform delivery.
+
+Production startup now fails closed unless encryption is enabled and all keys
+are valid. This code change is not proof of a completed deployment: apply the
+identity-field migration first, run and verify the guarded backfill on an
+isolated staging database if it contains data, and exercise login, messaging,
+search, and recovery flows before production rollout. No database migration or
+backfill was run for this change. Application encryption does not replace
+database, storage, or backup encryption.
 
 ### Portal API configuration and authentication
 

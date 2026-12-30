@@ -4,6 +4,7 @@ import validator from "validator";
 import { prisma } from "../config/db.js";
 import { ALL_FUNCTION_PERMISSION, hasPermission, invalidatePermissionCache, resolveAccountPermissions } from "./rbacService.js";
 import { isValidMobileNumber, normalizePhoneNumber } from "../utils/socialCustomerProfile.js";
+import { matchesPiiSearch } from "../utils/orderAdminSearch.js";
 import { recordSystemAudit } from "./auditService.js";
 
 const PORTALS = new Set(["ADMIN", "CUSTOMER", "MANUFACTURER", "MARKETING_PARTNER"]);
@@ -177,28 +178,6 @@ const serializeAccount = (account, portal) => {
   };
 };
 
-const buildSearchWhere = (portal, search) => {
-  const where = { role: portal };
-  if (!search) return where;
-  const contains = { contains: search };
-  const profileSearch = {
-    ADMIN: [
-      { adminProfile: { is: { displayName: contains } } },
-      { adminProfile: { is: { firstName: contains } } },
-      { adminProfile: { is: { lastName: contains } } },
-    ],
-    CUSTOMER: [
-      { customerProfile: { is: { name: contains } } },
-      { customerProfile: { is: { firstName: contains } } },
-      { customerProfile: { is: { lastName: contains } } },
-    ],
-    MANUFACTURER: [{ manufacturerProfile: { is: { name: contains } } }],
-    MARKETING_PARTNER: [{ marketingPartnerProfile: { is: { name: contains } } }],
-  }[portal];
-  where.OR = [{ email: contains }, { phone: contains }, ...profileSearch];
-  return where;
-};
-
 const audit = async (client, {
   actorAccountId,
   actorContext = {},
@@ -323,17 +302,40 @@ export const listPortalUsers = async ({ portal: rawPortal, search = "", page = 1
   const portal = normalizePortal(rawPortal);
   const normalizedPage = normalizePage(page, 1);
   const normalizedLimit = Math.min(normalizePage(limit, 10), MAX_PAGE_SIZE);
-  const where = buildSearchWhere(portal, String(search || "").trim());
-  const [accounts, total] = await Promise.all([
-    client.authAccount.findMany({
-      where,
-      select: getAccountSelect(portal),
-      orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+  const term = String(search || "").trim();
+  const where = { role: portal };
+  const accountRows = await client.authAccount.findMany({
+    where,
+    select: getAccountSelect(portal),
+    orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+    ...(term ? {} : {
       skip: (normalizedPage - 1) * normalizedLimit,
       take: normalizedLimit,
     }),
-    client.authAccount.count({ where }),
-  ]);
+  });
+  const matchingAccounts = term
+    ? accountRows.filter((account) => {
+        const profile = account.customerProfile
+          || account.adminProfile
+          || account.manufacturerProfile
+          || account.distributorProfile
+          || account.marketingPartnerProfile
+          || account.deliveryDriverProfile
+          || {};
+        return matchesPiiSearch([
+          account.email,
+          account.phone,
+          profile.name,
+          profile.displayName,
+          profile.firstName,
+          profile.lastName,
+        ], term);
+      })
+    : accountRows;
+  const accounts = term
+    ? matchingAccounts.slice((normalizedPage - 1) * normalizedLimit, normalizedPage * normalizedLimit)
+    : matchingAccounts;
+  const total = term ? matchingAccounts.length : await client.authAccount.count({ where });
   return {
     users: accounts.map((account) => serializeAccount(account, portal)).filter(Boolean),
     pagination: {

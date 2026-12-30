@@ -4,12 +4,15 @@
 
 Portal builds require `VITE_BACKEND_URL`, a public endpoint configured by each deployment; production builds require HTTPS. Backend CORS uses only the exact origins configured in `CORS_ALLOWED_ORIGINS`. No browser-shared HMAC secret is used: portal APIs rely on session-aware JWTs, workspace context, and backend RBAC. Passwords use a server-public-key envelope, with its private key kept in backend-only secret storage. Never put credentials or private keys in `VITE_` variables.
 
-Application-level PII encryption is only partially implemented for selected
-JSON snapshots and operational payloads. Scalar customer/portal identity and
-contact columns, some historical copies, and database/backups are not yet
-covered. Partial encryption opt-in is rejected in production, while the
-existing startup behavior is preserved with it disabled. Do not treat this
-partial JSON encryption work as production protection.
+Application-level PII encryption uses AES-256-GCM through Prisma for mapped
+identity/contact fields, customer and portal profiles, OTP and notification
+destinations, authentication identifiers, return/exchange/accounting snapshots,
+delivery recipients, and selected JSON snapshots. Production requires the
+feature and valid backend-only encryption/blind-index keys. Apply the schema
+migration and validate/backfill existing records in isolated staging before
+deployment. Raw SQL requires explicit handling, messaging providers receive
+decrypted destinations, and database/storage/backup encryption remains a
+separate requirement.
 
 ## 1. Project Summary
 

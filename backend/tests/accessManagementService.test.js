@@ -77,7 +77,7 @@ test("audit CSV export escapes spreadsheet formulas and caps exported rows", asy
   assert.match(result.content, /'=HYPERLINK/);
 });
 
-test("portal user listing is filtered, searched, and paginated server-side", async () => {
+test("portal user listing searches decrypted account fields before paginating", async () => {
   let query;
   const client = {
     authAccount: {
@@ -107,13 +107,12 @@ test("portal user listing is filtered, searched, and paginated server-side", asy
     },
   };
 
-  const result = await listPortalUsers({ portal: "CUSTOMER", search: "one", page: 2, limit: 500 }, { client });
+  const result = await listPortalUsers({ portal: "CUSTOMER", search: "one", page: 1, limit: 500 }, { client });
   assert.equal(query.where.role, "CUSTOMER");
-  assert.ok(query.where.OR.some((condition) => condition.customerProfile));
-  assert.equal(query.skip, 100);
-  assert.equal(query.take, 100);
+  assert.equal(query.skip, undefined);
+  assert.equal(query.take, undefined);
   assert.equal(result.users[0].displayName, "Customer One");
-  assert.deepEqual(result.pagination, { page: 2, limit: 100, total: 1, totalPages: 1 });
+  assert.deepEqual(result.pagination, { page: 1, limit: 100, total: 1, totalPages: 1 });
 });
 
 test("Admin user management refuses self-edits before touching persistence", async () => {

@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import {
+  createPiiBlindIndex,
   decryptPii,
   encryptPii,
   isPiiCiphertext,
@@ -23,14 +24,16 @@ const PII_JSON_FIELDS = new Set([
   "OfflineDeliverySyncDraft.payloadSnapshot",
   "Order.address",
   "OrderExchangeEvent.metadata",
+  "ProfitDistribution.partnerBreakdown",
   "ReturnExchangeNcmAttempt.requestJson",
   "ReturnExchangeNcmAttempt.responseJson",
   "SystemAuditLog.afterState",
   "SystemAuditLog.beforeState",
   "SystemAuditOutbox.event",
   "User.inactiveProfileData",
+  "User.addresses",
 ]);
-const SELECTIVE_JSON_FIELDS = new Set(["Order.address"]);
+const SELECTIVE_JSON_FIELDS = new Set(["Order.address", "User.addresses"]);
 const SENSITIVE_JSON_KEYS = new Set([
   "address",
   "address1",
@@ -38,21 +41,29 @@ const SENSITIVE_JSON_KEYS = new Set([
   "addressline1",
   "addressline2",
   "addressline",
+  "billingaddress",
   "customer",
   "customername",
   "customerphone",
   "customeremail",
+  "contactnumber",
+  "contactperson",
   "contactphone",
+  "customercontact",
   "contactemail",
+  "deliveryemail",
+  "deliveryphone",
   "deliveryinstructions",
   "email",
   "emailaddress",
+  "recipientemail",
   "firstname",
   "fullname",
   "givenname",
   "lastname",
   "familyname",
   "landmark",
+  "mailingaddress",
   "mobile",
   "mobilenumber",
   "name",
@@ -63,7 +74,13 @@ const SENSITIVE_JSON_KEYS = new Set([
   "recipientphone",
   "street",
   "streetaddress",
+  "shippingaddress",
   "telephone",
+  "useremail",
+  "billingemail",
+  "billingphone",
+  "shippingemail",
+  "shippingphone",
   "line1",
   "line2",
   "postcode",
@@ -71,6 +88,137 @@ const SENSITIVE_JSON_KEYS = new Set([
   "zipcode",
 ]);
 const JSON_FIELD_CONTEXT = (modelName, fieldName) => `${modelName}.${fieldName}`;
+const SCALAR_PII_FIELDS = {
+  AuthAccount: {
+    email: { index: "emailBlindIndex", normalize: normalizeEmail },
+    phone: { index: "phoneBlindIndex", normalize: normalizePhone },
+  },
+  OtpChallenge: {
+    destination: { index: "destinationBlindIndex", normalize: normalizeText },
+  },
+  AuthAuditLog: {
+    identifier: { index: "identifierBlindIndex", normalize: normalizeText },
+  },
+  Notification: {
+    recipientName: { normalize: normalizeText },
+    recipientAddress: { normalize: normalizeText },
+  },
+  StorefrontContentConfig: {
+    contactPhone: { normalize: normalizePhone },
+    contactEmail: { normalize: normalizeEmail },
+  },
+  Review: {
+    userName: { index: "userNameBlindIndex", normalize: normalizeText },
+    userEmail: { index: "userEmailBlindIndex", normalize: normalizeEmail },
+  },
+  CustomerLetterImage: {
+    userEmail: { index: "userEmailBlindIndex", normalize: normalizeEmail },
+  },
+  User: {
+    firstName: { index: "firstNameBlindIndex", normalize: normalizeText },
+    lastName: { index: "lastNameBlindIndex", normalize: normalizeText },
+    phone: { index: "phoneBlindIndex", normalize: normalizePhone },
+    name: { index: "nameBlindIndex", normalize: normalizeText },
+    email: { index: "emailBlindIndex", normalize: normalizeEmail },
+    socialCustomerPhone: { index: "socialCustomerPhoneBlindIndex", normalize: normalizePhone },
+  },
+  Admin: {
+    displayName: { index: "displayNameBlindIndex", normalize: normalizeText },
+    firstName: { index: "firstNameBlindIndex", normalize: normalizeText },
+    lastName: { index: "lastNameBlindIndex", normalize: normalizeText },
+    email: { index: "emailBlindIndex", normalize: normalizeEmail },
+    phone: { index: "phoneBlindIndex", normalize: normalizePhone },
+  },
+  Manufacturer: {
+    name: { index: "nameBlindIndex", normalize: normalizeText },
+    email: { index: "emailBlindIndex", normalize: normalizeEmail },
+    phone: { index: "phoneBlindIndex", normalize: normalizePhone },
+    pickupAddress: { normalize: normalizeText },
+    pickupContactName: { index: "pickupContactNameBlindIndex", normalize: normalizeText },
+    pickupContactPhone: { index: "pickupContactPhoneBlindIndex", normalize: normalizePhone },
+    address: { normalize: normalizeText },
+    returnInstructions: { normalize: normalizeText },
+  },
+  Distributor: {
+    name: { index: "nameBlindIndex", normalize: normalizeText },
+    phone: { index: "phoneBlindIndex", normalize: normalizePhone },
+    address: { normalize: normalizeText },
+    street: { normalize: normalizeText },
+    landmark: { normalize: normalizeText },
+    pickupAddress: { normalize: normalizeText },
+    pickupContactName: { index: "pickupContactNameBlindIndex", normalize: normalizeText },
+    pickupContactPhone: { index: "pickupContactPhoneBlindIndex", normalize: normalizePhone },
+    returnInstructions: { normalize: normalizeText },
+  },
+  DeliveryDriver: {
+    name: { index: "nameBlindIndex", normalize: normalizeText },
+    phone: { index: "phoneBlindIndex", normalize: normalizePhone },
+    licenseNumber: { normalize: normalizeText },
+    vehicleRegistration: { normalize: normalizeText },
+  },
+  MarketingPartner: {
+    name: { index: "nameBlindIndex", normalize: normalizeText },
+    email: { index: "emailBlindIndex", normalize: normalizeEmail },
+    contactPhone: { index: "contactPhoneBlindIndex", normalize: normalizePhone },
+    address: { normalize: normalizeText },
+  },
+  PartnerEquity: {
+    partnerName: { index: "partnerNameBlindIndex", normalize: normalizeText },
+    email: { index: "emailBlindIndex", normalize: normalizeEmail },
+    phone: { index: "phoneBlindIndex", normalize: normalizePhone },
+  },
+  InvestorLiability: {
+    investorName: { index: "investorNameBlindIndex", normalize: normalizeText },
+    contactPhone: { index: "contactPhoneBlindIndex", normalize: normalizePhone },
+    contactEmail: { index: "contactEmailBlindIndex", normalize: normalizeEmail },
+  },
+  CompanyValuation: {
+    leadInvestor: { index: "leadInvestorBlindIndex", normalize: normalizeText },
+  },
+  ShareTransaction: {
+    fromPartnerName: { index: "fromPartnerNameBlindIndex", normalize: normalizeText },
+    toPartnerName: { index: "toPartnerNameBlindIndex", normalize: normalizeText },
+  },
+  StockTransferShipment: {
+    deliveryContactPhone: { index: "deliveryContactPhoneBlindIndex", normalize: normalizePhone },
+  },
+  SettlementReversion: {
+    revertedByEmail: { index: "revertedByEmailBlindIndex", normalize: normalizeEmail },
+  },
+  CustomerReturn: {
+    customerName: { index: "customerNameBlindIndex", normalize: normalizeText },
+    customerPhone: { index: "customerPhoneBlindIndex", normalize: normalizePhone },
+  },
+  OrderExchangeRequest: {
+    customerName: { index: "customerNameBlindIndex", normalize: normalizeText },
+    customerPhone: { index: "customerPhoneBlindIndex", normalize: normalizePhone },
+  },
+  JournalLine: {
+    customerName: { index: "customerNameBlindIndex", normalize: normalizeText },
+    supplierName: { index: "supplierNameBlindIndex", normalize: normalizeText },
+  },
+  DeliveryManifestStop: {
+    recipientNameSnapshot: { index: "recipientNameSnapshotBlindIndex", normalize: normalizeText },
+  },
+  DeliveryProofOfDelivery: {
+    recipientName: { index: "recipientNameBlindIndex", normalize: normalizeText },
+  },
+  DeliveryAttempt: {
+    recipientName: { index: "recipientNameBlindIndex", normalize: normalizeText },
+  },
+};
+
+function normalizeText(value) {
+  return String(value).trim().toLowerCase();
+}
+
+function normalizeEmail(value) {
+  return String(value).trim().toLowerCase();
+}
+
+function normalizePhone(value) {
+  return String(value).trim().replace(/\s+/g, "");
+}
 
 const models = new Map(
   Prisma.dmmf.datamodel.models.map((model) => [
@@ -94,7 +242,78 @@ export const getPiiJsonFieldNames = (modelName) => {
     .map(([fieldName]) => fieldName);
 };
 
+export const getPiiScalarFields = (modelName) => ({
+  ...(SCALAR_PII_FIELDS[modelName] || {}),
+});
+
+export const transformPiiScalarsForBackfill = (modelName, data, env = process.env) =>
+  transformScalarWrites(modelName, data, env);
+
+export const hasPiiScalarsBackfillWork = (modelName, row, env = process.env) =>
+  Object.entries(SCALAR_PII_FIELDS[modelName] || {}).some(([fieldName, config]) => {
+    const value = row[fieldName];
+    if (value === null || value === undefined) {
+      return config.index && row[config.index] !== null && row[config.index] !== undefined;
+    }
+    if (typeof value !== "string" || !isPiiCiphertext(value)) return true;
+    const plaintext = decryptPii(value, { context: `${modelName}.${fieldName}`, env });
+    const expectedIndex = config.index
+      ? createPiiBlindIndex(plaintext, {
+          context: `${modelName}.${fieldName}`,
+          env,
+          normalize: config.normalize,
+        })
+      : null;
+    return config.index && row[config.index] !== expectedIndex;
+  });
+
 const normalizeJsonKey = (key) => String(key).replace(/[-_]/g, "").toLowerCase();
+
+const hasSelectiveJsonBackfillWork = (value, path, env) => {
+  if (Array.isArray(value)) {
+    return value.some((entry) => hasSelectiveJsonBackfillWork(entry, path, env));
+  }
+  if (!value || typeof value !== "object") return false;
+  for (const [key, child] of Object.entries(value)) {
+    const childPath = `${path}.${key}`;
+    if (SENSITIVE_JSON_KEYS.has(normalizeJsonKey(key))) {
+      if (child === null || child === undefined) continue;
+      if (!isPiiCiphertext(child)) return true;
+      decryptPii(child, { context: childPath, env });
+      continue;
+    }
+    if (hasSelectiveJsonBackfillWork(child, childPath, env)) return true;
+  }
+  return false;
+};
+
+export const hasPiiJsonBackfillWork = (modelName, row, env = process.env) =>
+  getPiiJsonFieldNames(modelName).some((fieldName) => {
+    const value = row[fieldName];
+    if (value === null || value === undefined) return false;
+    const context = `${modelName}.${fieldName}`;
+    if (SELECTIVE_JSON_FIELDS.has(context)) {
+      if (typeof value === "string" && isPiiCiphertext(value)) {
+        return hasSelectiveJsonBackfillWork(
+          decryptPii(value, { context, env }),
+          context,
+          env,
+        );
+      }
+      let parsed = value;
+      if (typeof value === "string") {
+        try {
+          parsed = JSON.parse(value);
+        } catch {
+          return true;
+        }
+      }
+      return hasSelectiveJsonBackfillWork(parsed, context, env);
+    }
+    if (!isPiiCiphertext(value)) return true;
+    decryptPii(value, { context, env });
+    return false;
+  });
 
 const transformSelectiveValue = (value, context, direction, env) => {
   if (value === null || value === undefined) return value;
@@ -194,6 +413,128 @@ const transformJson = (value, modelName, fieldName, direction, env) => {
   }
 };
 
+const transformScalarValue = (value, modelName, fieldName, direction, env) => {
+  if (value === null || value === undefined) return value;
+  const context = `${modelName}.${fieldName}`;
+  if (direction === "encrypt") {
+    if (typeof value !== "string") {
+      throw Object.assign(new Error(`PII field ${context} must be a string.`), {
+        code: "PII_ENCRYPTION_VALUE_INVALID",
+      });
+    }
+    if (isPiiCiphertext(value)) {
+      decryptPii(value, { context, env });
+      return value;
+    }
+    return encryptPii(value, { context, env });
+  }
+  return decryptPii(value, { context, env });
+};
+
+const transformFilterScalar = (value, modelName, fieldName, config, env) => {
+  const index = (item) => item === null
+    ? null
+    : createPiiBlindIndex(String(item), {
+        context: `${modelName}.${fieldName}`,
+        env,
+        normalize: config.normalize,
+      });
+  if (value === null || typeof value === "string") return index(value);
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw Object.assign(new Error(`PII filter ${modelName}.${fieldName} is invalid.`), {
+      code: "PII_FILTER_UNSUPPORTED",
+    });
+  }
+
+  const transformed = {};
+  for (const [operator, operand] of Object.entries(value)) {
+    if (["equals", "not"].includes(operator)) {
+      transformed[operator] = operand === null ? null : index(operand);
+    } else if (["in", "notIn"].includes(operator)) {
+      transformed[operator] = Array.isArray(operand) ? operand.map(index) : operand;
+    } else {
+      throw Object.assign(new Error(
+        `Filter operator "${operator}" is not supported on encrypted field ${modelName}.${fieldName}.`,
+      ), { code: "PII_FILTER_UNSUPPORTED" });
+    }
+  }
+  return transformed;
+};
+
+const transformWhere = (modelName, where, direction, env) => {
+  if (Array.isArray(where)) return where.map((item) => transformWhere(modelName, item, direction, env));
+  if (!where || typeof where !== "object") return where;
+  const model = models.get(modelName);
+  if (!model) return where;
+  const transformed = { ...where };
+  for (const [fieldName, value] of Object.entries(transformed)) {
+    if (["AND", "OR", "NOT"].includes(fieldName)) {
+      transformed[fieldName] = transformWhere(modelName, value, direction, env);
+      continue;
+    }
+    const scalarConfig = SCALAR_PII_FIELDS[modelName]?.[fieldName];
+    if (scalarConfig) {
+      if (!scalarConfig.index) {
+        throw Object.assign(new Error(
+          `Filtering encrypted field ${modelName}.${fieldName} is not supported.`,
+        ), { code: "PII_FILTER_UNSUPPORTED" });
+      }
+      delete transformed[fieldName];
+      transformed[scalarConfig.index] = transformFilterScalar(
+        value,
+        modelName,
+        fieldName,
+        scalarConfig,
+        env,
+      );
+      continue;
+    }
+    const field = model.fields.get(fieldName);
+    if (field?.kind === "object" && value && typeof value === "object") {
+      const relationOps = field.isList ? ["some", "every", "none"] : ["is", "isNot"];
+      const relation = { ...value };
+      for (const operation of relationOps) {
+        if (Object.prototype.hasOwnProperty.call(relation, operation)) {
+          relation[operation] = transformWhere(field.type, relation[operation], direction, env);
+        }
+      }
+      transformed[fieldName] = relation;
+    }
+  }
+  return transformed;
+};
+
+const transformScalarWrites = (modelName, data, env) => {
+  if (Array.isArray(data)) return data.map((item) => transformScalarWrites(modelName, item, env));
+  if (!data || typeof data !== "object" || data instanceof Date) return data;
+  const transformed = { ...data };
+  for (const [fieldName, config] of Object.entries(SCALAR_PII_FIELDS[modelName] || {})) {
+    if (!Object.prototype.hasOwnProperty.call(transformed, fieldName)) continue;
+    const value = transformed[fieldName];
+    const scalarValue = value && typeof value === "object" && !Array.isArray(value)
+      && Object.keys(value).length === 1 && Object.prototype.hasOwnProperty.call(value, "set")
+      ? value.set
+      : value;
+    transformed[fieldName] = value && typeof value === "object" && !Array.isArray(value)
+      && Object.keys(value).length === 1 && Object.prototype.hasOwnProperty.call(value, "set")
+      ? { set: transformScalarValue(scalarValue, modelName, fieldName, "encrypt", env) }
+      : transformScalarValue(scalarValue, modelName, fieldName, "encrypt", env);
+    if (config.index) {
+      const plaintext = typeof scalarValue === "string" && isPiiCiphertext(scalarValue)
+        ? decryptPii(scalarValue, { context: `${modelName}.${fieldName}`, env })
+        : scalarValue;
+      transformed[config.index] = plaintext == null
+        ? null
+        : createPiiBlindIndex(String(plaintext), {
+            context: `${modelName}.${fieldName}`,
+            env,
+            normalize: config.normalize,
+          });
+    }
+  }
+  return transformed;
+};
+
 const assertNoEncryptedJsonFilters = (modelName, where) => {
   if (!where || typeof where !== "object") return;
   const model = models.get(modelName);
@@ -234,7 +575,9 @@ const transformNestedWrite = (modelName, data, direction, env) => {
 
   const model = models.get(modelName);
   if (!model) return data;
-  const transformed = { ...data };
+  let transformed = direction === "encrypt"
+    ? transformScalarWrites(modelName, data, env)
+    : { ...data };
 
   for (const [fieldName, field] of model.fields) {
     if (!Object.prototype.hasOwnProperty.call(transformed, fieldName)) continue;
@@ -336,6 +679,20 @@ const transformResult = (modelName, result, env) => {
   const model = models.get(modelName);
   if (!model) return result;
   const transformed = { ...result };
+  for (const [fieldName] of Object.entries(SCALAR_PII_FIELDS[modelName] || {})) {
+    if (Object.prototype.hasOwnProperty.call(transformed, fieldName)) {
+      transformed[fieldName] = transformScalarValue(
+        transformed[fieldName],
+        modelName,
+        fieldName,
+        "decrypt",
+        env,
+      );
+    }
+  }
+  for (const config of Object.values(SCALAR_PII_FIELDS[modelName] || {})) {
+    if (config.index) delete transformed[config.index];
+  }
   for (const [fieldName, field] of model.fields) {
     if (!Object.prototype.hasOwnProperty.call(transformed, fieldName)) continue;
     const value = transformed[fieldName];
@@ -358,13 +715,61 @@ const writeActions = new Set([
   "upsert",
 ]);
 
+const prepareEncryptedOrderBy = (modelName, orderBy) => {
+  const modelFields = SCALAR_PII_FIELDS[modelName] || {};
+  const items = Array.isArray(orderBy) ? orderBy : orderBy ? [orderBy] : [];
+  const piiOrder = [];
+  const databaseOrder = [];
+  for (const item of items) {
+    if (!item || typeof item !== "object") {
+      databaseOrder.push(item);
+      continue;
+    }
+    const remaining = {};
+    for (const [fieldName, direction] of Object.entries(item)) {
+      if (modelFields[fieldName]) piiOrder.push([fieldName, direction]);
+      else remaining[fieldName] = direction;
+    }
+    if (Object.keys(remaining).length) databaseOrder.push(remaining);
+  }
+  return {
+    databaseOrder: Array.isArray(orderBy) ? databaseOrder : databaseOrder[0],
+    piiOrder,
+  };
+};
+
+const compareValues = (left, right) => {
+  if (left === right) return 0;
+  if (left === null || left === undefined) return -1;
+  if (right === null || right === undefined) return 1;
+  if (typeof left === "number" && typeof right === "number") return left - right;
+  return String(left).localeCompare(String(right));
+};
+
 export const createPiiPrismaMiddleware = ({ env = process.env } = {}) =>
   async (params, next) => {
     if (env.PII_ENCRYPTION_ENABLED !== "true" || !params.model || !models.has(params.model)) {
       return next(params);
     }
 
-    assertNoEncryptedJsonFilters(params.model, params.args?.where);
+    if (params.args?.where) {
+      params.args.where = transformWhere(params.model, params.args.where, "encrypt", env);
+      assertNoEncryptedJsonFilters(params.model, params.args.where);
+    }
+    let encryptedOrdering = [];
+    let originalSkip;
+    let originalTake;
+    if (params.action === "findMany" && params.args?.orderBy) {
+      const prepared = prepareEncryptedOrderBy(params.model, params.args.orderBy);
+      encryptedOrdering = prepared.piiOrder;
+      if (encryptedOrdering.length) {
+        originalSkip = params.args.skip;
+        originalTake = params.args.take;
+        params.args.orderBy = prepared.databaseOrder;
+        delete params.args.skip;
+        delete params.args.take;
+      }
+    }
     if (writeActions.has(params.action) && params.args?.data !== undefined) {
       params.args.data = transformNestedWrite(params.model, params.args.data, "encrypt", env);
     }
@@ -373,8 +778,23 @@ export const createPiiPrismaMiddleware = ({ env = process.env } = {}) =>
       params.args.update = transformNestedWrite(params.model, params.args.update, "encrypt", env);
     }
 
-    const result = await next(params);
-    return transformResult(params.model, result, env);
+    const result = transformResult(params.model, await next(params), env);
+    if (!encryptedOrdering.length || !Array.isArray(result)) return result;
+    const ordered = [...result].sort((left, right) => {
+      for (const [fieldName, direction] of encryptedOrdering) {
+        if (!Object.prototype.hasOwnProperty.call(left, fieldName)) {
+          throw Object.assign(new Error(
+            `Cannot sort encrypted field ${params.model}.${fieldName} when it is not selected.`,
+          ), { code: "PII_ORDER_FIELD_NOT_SELECTED" });
+        }
+        const comparison = compareValues(left[fieldName], right[fieldName]);
+        if (comparison) return direction === "desc" ? -comparison : comparison;
+      }
+      return 0;
+    });
+    const start = Number.isInteger(originalSkip) ? originalSkip : 0;
+    const end = originalTake === undefined ? undefined : start + originalTake;
+    return ordered.slice(start, end);
   };
 
 export const piiPrismaMiddleware = createPiiPrismaMiddleware();
@@ -385,11 +805,11 @@ export const assertPiiEncryptionRuntimePolicy = (env = process.env) => {
   const nodeEnvironment = String(env.NODE_ENV || "").trim().toLowerCase();
   const production = ["production", "prod"].includes(appEnvironment)
     || (["production", "prod"].includes(nodeEnvironment) && appEnvironment !== "staging");
-  if (production && enabled) {
+  if (production && !enabled) {
     throw Object.assign(new Error(
-      "Partial PII JSON encryption cannot be enabled in production until scalar PII, query paths, and raw database access are fully migrated.",
+      "PII_ENCRYPTION_ENABLED=true is required in production.",
     ), {
-      code: "PII_ENCRYPTION_ROLLOUT_INCOMPLETE",
+      code: "PII_ENCRYPTION_REQUIRED",
     });
   }
   if (enabled) validatePiiEncryptionConfig(env);

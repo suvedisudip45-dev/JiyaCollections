@@ -4,7 +4,11 @@ import { assertMaintenanceDatabaseSafety } from "../utils/integrationDatabaseSaf
 import {
   assertPiiEncryptionRuntimePolicy,
   getPiiJsonFieldNames,
+  getPiiScalarFields,
+  hasPiiJsonBackfillWork,
+  hasPiiScalarsBackfillWork,
   transformPiiJsonForBackfill,
+  transformPiiScalarsForBackfill,
 } from "../utils/piiPrismaMiddleware.js";
 
 const BATCH_SIZE = 200;
@@ -65,12 +69,13 @@ const getWhereUnique = (model, row) => {
   return { [unique.name]: row[unique.name] };
 };
 
-const jsonModels = Prisma.dmmf.datamodel.models
+const piiModels = Prisma.dmmf.datamodel.models
   .map((model) => ({
     ...model,
     jsonFields: getPiiJsonFieldNames(model.name),
+    scalarFields: Object.keys(getPiiScalarFields(model.name)),
   }))
-  .filter((model) => model.jsonFields.length > 0);
+  .filter((model) => model.jsonFields.length > 0 || model.scalarFields.length > 0);
 
 let totalUpdated = 0;
 let totalPending = 0;
@@ -101,7 +106,7 @@ try {
   ) {
     throw new Error("Connected database identity does not match the independently verified PII staging profile.");
   }
-  for (const model of jsonModels) {
+  for (const model of piiModels) {
     const delegateName = `${model.name[0].toLowerCase()}${model.name.slice(1)}`;
     const delegate = prisma[delegateName];
     if (!delegate) throw new Error(`Prisma delegate ${delegateName} is unavailable.`);
@@ -119,6 +124,10 @@ try {
       const select = Object.fromEntries([
         ...keyFields,
         ...model.jsonFields,
+        ...model.scalarFields,
+        ...Object.values(getPiiScalarFields(model.name))
+          .map(({ index }) => index)
+          .filter(Boolean),
         ...(model.fields.some((field) => field.name === "updatedAt") ? ["updatedAt"] : []),
       ].map((field) => [field, true]));
       const rows = await delegate.findMany({
@@ -132,14 +141,24 @@ try {
       const updates = [];
       let pendingInBatch = 0;
       for (const row of rows) {
-        const data = transformPiiJsonForBackfill(
+        const data = {
+          ...transformPiiJsonForBackfill(
           model.name,
           Object.fromEntries(model.jsonFields.map((field) => [field, row[field]])),
-        );
-        const hasChanges = model.jsonFields.some(
-          (field) => JSON.stringify(data[field]) !== JSON.stringify(row[field]),
-        );
-        if (!hasChanges) continue;
+          ),
+          ...transformPiiScalarsForBackfill(
+            model.name,
+            Object.fromEntries([
+              ...model.scalarFields,
+              ...Object.values(getPiiScalarFields(model.name))
+                .map(({ index }) => index)
+                .filter(Boolean),
+            ].map((field) => [field, row[field]])),
+          ),
+        };
+        const hasJsonChanges = hasPiiJsonBackfillWork(model.name, row);
+        const hasScalarChanges = hasPiiScalarsBackfillWork(model.name, row);
+        if (!hasJsonChanges && !hasScalarChanges) continue;
         if (verifyOnly) {
           pendingInBatch += 1;
           continue;
@@ -170,15 +189,15 @@ try {
         totalUpdated += affected;
       }
     }
-    console.log(`${verifyOnly ? "Unencrypted JSON records" : "Encrypted JSON records"} for ${model.name}: ${verifyOnly ? modelPending : modelUpdated}`);
+    console.log(`${verifyOnly ? "Unencrypted PII records" : "Encrypted PII records"} for ${model.name}: ${verifyOnly ? modelPending : modelUpdated}`);
   }
   if (verifyOnly && totalPending > 0) {
     throw new Error(`PII JSON verification found ${totalPending} records that still need encryption.`);
   }
   console.log(
     verifyOnly
-      ? "PII JSON verification passed; no unencrypted records were found."
-      : `PII JSON backfill complete. Updated ${totalUpdated} records.`,
+      ? "PII verification passed; no unencrypted records were found."
+      : `PII backfill complete. Updated ${totalUpdated} records.`,
   );
 } finally {
   await prisma.$disconnect();

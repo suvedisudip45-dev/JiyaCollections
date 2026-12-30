@@ -7,6 +7,7 @@ import {
   buildManufacturerStockMovements,
   normalizeStockAdjustmentReason,
 } from "../services/manufacturerInventoryAudit.js";
+import { decryptPii } from "../utils/piiEncryption.js";
 
 // Helper to safely parse JSON
 const parseJSON = (val, fallback = []) => {
@@ -495,8 +496,14 @@ const getAllInventory = async (req, res) => {
       if (!product) {
         throw new Error(`Inventory balance references missing product (${row.productId}).`);
       }
+      const hubName = row.hubType === "FACTORY"
+        ? decryptPii(row.hubName, { context: "Manufacturer.name" })
+        : row.hubType === "DISTRIBUTOR"
+          ? decryptPii(row.hubName, { context: "Distributor.name" })
+          : row.hubName;
       return buildAdminInventoryItem({
         ...row,
+        hubName,
         productName: product.name,
         productImage: product.image,
         productPrice: product.price,

@@ -27,3 +27,11 @@ export const matchesAdminSelfDeliverySearch = (record, rawSearch) => {
     String(value || "").toLowerCase().includes(search),
   );
 };
+
+export const matchesPiiSearch = (values, rawSearch) => {
+  const search = String(rawSearch || "").trim().toLowerCase();
+  if (!search) return true;
+  return values.some((value) =>
+    typeof value === "string" && value.toLowerCase().includes(search),
+  );
+};

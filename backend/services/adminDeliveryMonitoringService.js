@@ -3,7 +3,8 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { recordSystemAudit } from "./auditService.js";
 import { decryptPiiJsonForBackfill } from "../utils/piiPrismaMiddleware.js";
-import { matchesAdminSelfDeliverySearch } from "../utils/orderAdminSearch.js";
+import { decryptPii } from "../utils/piiEncryption.js";
+import { matchesAdminSelfDeliverySearch, matchesPiiSearch } from "../utils/orderAdminSearch.js";
 
 const KATHMANDU_OFFSET_MS = 345 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -917,12 +918,17 @@ export const listAdminSelfDeliveries = async (query = {}, client = prisma) => {
         `),
       ]);
   const [candidateRecords, countRows] = await recordsAndCount;
+  const decryptedRecords = candidateRecords.map((record) => ({
+    ...record,
+    customerName: decryptPii(record.customerName, { context: "User.name" }),
+    distributorName: decryptPii(record.distributorName, { context: "Distributor.name" }),
+  }));
   const searchedRecords = search
-    ? candidateRecords.filter((record) => {
+    ? decryptedRecords.filter((record) => {
         const address = decryptPiiJsonForBackfill("Order", { address: record.address }).address;
         return matchesAdminSelfDeliverySearch({ ...record, address }, search);
       })
-    : candidateRecords;
+    : decryptedRecords;
   const records = search
     ? searchedRecords.slice((page - 1) * limit, page * limit)
     : searchedRecords;
@@ -946,28 +952,20 @@ export const listAdminSelfDeliveries = async (query = {}, client = prisma) => {
 export const listAdminSelfDeliveryDistributors = async (query = {}, client = prisma) => {
   const { page, limit } = getPagination({ page: query.page, limit: query.limit || 100 });
   const search = normalizeSearchText(query.search);
-  const where = {
-    assignments: { some: { deliveryType: "SELF_DELIVERY" } },
-    ...(search
-      ? {
-          OR: [
-            { name: { contains: search } },
-            { district: { contains: search } },
-            { province: { contains: search } },
-          ],
-        }
-      : {}),
-  };
-  const [distributors, total] = await Promise.all([
-    client.distributor.findMany({
+  const where = { assignments: { some: { deliveryType: "SELF_DELIVERY" } } };
+  const candidateDistributors = await client.distributor.findMany({
       where,
       select: { id: true, name: true, province: true, district: true },
-      orderBy: [{ name: "asc" }, { id: "asc" }],
-      skip: (page - 1) * limit,
-      take: limit,
-    }),
-    client.distributor.count({ where }),
-  ]);
+      orderBy: [{ id: "asc" }],
+    });
+  const matchingDistributors = candidateDistributors
+    .filter((distributor) => matchesPiiSearch(
+      [distributor.name, distributor.district, distributor.province],
+      search,
+    ))
+    .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+  const distributors = matchingDistributors.slice((page - 1) * limit, page * limit);
+  const total = matchingDistributors.length;
   return {
     success: true,
     distributors,
