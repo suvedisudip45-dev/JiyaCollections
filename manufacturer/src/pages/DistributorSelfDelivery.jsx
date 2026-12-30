@@ -909,14 +909,6 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
               />
             </div>
           )}
-          {!isNcmExchange && request.inspectedAt && (
-            <p className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-[10px] font-semibold text-emerald-900">
-              Original item received after replacement delivery · {returnInspectionItems.map((item) =>
-                `${item.quantity} ${item.name || item.productId} ${item.size || "Standard"}/${item.color || "Standard"}: ${item.condition === "DAMAGED" ? "damaged" : "restockable"}${item.conditionNotes ? ` (${item.conditionNotes})` : ""}`
-              ).join("; ") || request.inspectionResult}. Restockable units return to distributor stock; damaged units are held with an open discrepancy.
-            </p>
-          )}
-
           <button
             onClick={loadOrders}
             className="p-2 text-[#575757] hover:text-[#171717] bg-[#ffffff] border border-[#dedbd3] rounded-xl"
@@ -1596,6 +1588,13 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
                     Returned item inspected · {returnInspectionItems.map((item) =>
                       `${item.quantity} ${item.name || item.productId} ${item.size || "Standard"}/${item.color || "Standard"}: ${item.condition}${item.conditionNotes ? ` (${item.conditionNotes})` : ""}`
                     ).join("; ") || request.inspectionResult}. Good units are restocked to your hub; damaged units are held in the damaged location with an open discrepancy. Admin reconciles NCM carrier status.
+                  </p>
+                )}
+                {!isNcmExchange && request.inspectedAt && (
+                  <p className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-[10px] font-semibold text-emerald-900">
+                    Original item received after replacement delivery · {returnInspectionItems.map((item) =>
+                      `${item.quantity} ${item.name || item.productId} ${item.size || "Standard"}/${item.color || "Standard"}: ${item.condition === "DAMAGED" ? "damaged" : "restockable"}${item.conditionNotes ? ` (${item.conditionNotes})` : ""}`
+                    ).join("; ") || request.inspectionResult}. Restockable units return to distributor stock; damaged units are held with an open discrepancy.
                   </p>
                 )}
                 {!isNcmExchange && !request.replacementStockConsumedAt && (
