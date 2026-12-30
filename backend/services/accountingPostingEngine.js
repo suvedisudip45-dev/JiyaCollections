@@ -3867,20 +3867,26 @@ export const postOrderExchangeAccounting = async ({ exchangeRequest, client = pr
   const recordedCodAmount = new Prisma.Decimal(String(
     exchangeRequest.priceDifferenceCodAmount ?? expectedSettlementAmount,
   )).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-  const ncmUpgradeWaived = exchangeRequest.deliveryRoute === "NCM" &&
+  const ncmSettlementWaived = exchangeRequest.deliveryRoute === "NCM" &&
     expectedSettlementAmount.isPositive() &&
     !legacyNcmUpgradeCollection;
   if (
-    ncmUpgradeWaived &&
+    ncmSettlementWaived &&
     (recordedCodAmount.isNegative() || recordedCodAmount.greaterThan(expectedSettlementAmount))
   ) {
     throw new Error("Recorded NCM exchange COD must be between zero and the approved net customer exchange amount.");
   }
   let accountingProductDifference = itemPriceDifference;
   let accountingExchangeCharge = customerExchangeCharge;
-  if (ncmUpgradeWaived && itemPriceDifference.isPositive()) {
-    accountingProductDifference = Prisma.Decimal.min(itemPriceDifference, recordedCodAmount);
-    accountingExchangeCharge = recordedCodAmount.minus(accountingProductDifference);
+  if (ncmSettlementWaived) {
+    ({
+      accountingProductDifference,
+      accountingExchangeCharge,
+    } = allocateExchangeSettlementOverride({
+      itemPriceDifference,
+      customerExchangeCharge,
+      settlementAmount: recordedCodAmount,
+    }));
   } else if (hasSettlementOverride) {
     ({
       accountingProductDifference,

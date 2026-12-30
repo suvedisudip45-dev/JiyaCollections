@@ -484,6 +484,9 @@ test("dispatch consumes reserved stock without issuing another bill", async (t) 
       deliveryRoute: "NCM",
       status: "INSPECTED",
       inspectedAt: new Date("2026-12-10T10:00:00.000Z"),
+      priceDifference: 100,
+      customerExchangeCharge: 0,
+      priceDifferenceCodAmount: 100,
       ncmReturnOrderId: 8122,
       ncmReplacementOrderId: 8123,
       replacementStatus: "DELIVERED",
@@ -546,6 +549,9 @@ test("dispatch consumes reserved stock without issuing another bill", async (t) 
       deliveryRoute: "NCM",
       status: "INSPECTED",
       inspectedAt: new Date(),
+      priceDifference: 100,
+      customerExchangeCharge: 0,
+      priceDifferenceCodAmount: 100,
       ncmReturnOrderId: 8122,
       ncmReplacementOrderId: 8123,
       replacementStatus: "DELIVERED",
@@ -587,6 +593,9 @@ test("dispatch consumes reserved stock without issuing another bill", async (t) 
       replacementStatus: "DELIVERED",
       ncmReplacementOrderId: 8123,
       ncmPaymentStatus: "COMPLETED",
+      priceDifference: 100,
+      customerExchangeCharge: 0,
+      priceDifferenceCodAmount: 100,
     };
     const tx = {
       orderExchangeRequest: {
@@ -619,6 +628,73 @@ test("dispatch consumes reserved stock without issuing another bill", async (t) 
     assert.equal(event.eventType, "NCM_PAYMENT_STATUS_SYNCED");
     assert.equal(event.metadata.ncmReplacementOrderId, 8123);
     assert.match(event.idempotencyKey, new RegExp(`^EXCHANGE:${request.id}:NCM_PAYMENT_STATUS_SYNCED:`));
+  });
+
+  test("NCM exchange with zero approved COD completes without waiting for payment", async (t) => {
+    const request = {
+      id: "ncm-exchange-zero-cod",
+      orderId: "order-ncm-zero-cod",
+      distributorId: "dist-1",
+      deliveryRoute: "NCM",
+      status: "INSPECTED",
+      inspectedAt: new Date("2026-12-10T10:00:00.000Z"),
+      ncmReturnOrderId: 8122,
+      ncmReplacementOrderId: 8123,
+      replacementStatus: "DELIVERED",
+      replacementDeliveredAt: null,
+      priceDifference: -50,
+      customerExchangeCharge: 100,
+      priceDifferenceCodAmount: 0,
+    };
+    let codPostingCount = 0;
+    let accountingPostingCount = 0;
+    const tx = {
+      orderExchangeRequest: {
+        findFirst: async () => request,
+        update: async ({ data }) => ({ ...request, ...data }),
+      },
+      orderExchangeEvent: { create: async ({ data }) => data },
+    };
+    stubMethod(t, prisma, "$transaction", (callback) => callback(tx));
+
+    const result = await processDistributorExchange({
+      requestId: request.id,
+      distributorId: "dist-1",
+      actorId: "account-1",
+      action: "DELIVER",
+      postExchangeCod: async () => {
+        codPostingCount += 1;
+      },
+      postExchangeAccounting: async () => {
+        accountingPostingCount += 1;
+      },
+      createLogisticsPayable: async () => null,
+      fetchOrder: async (ncmOrderId) => ({
+        data: {
+          orderid: ncmOrderId,
+          delivery_charge: "25.00",
+          payment_status: "Pending",
+        },
+      }),
+    });
+
+    assert.equal(result.status, "COMPLETED");
+    assert.equal(result.ncmPaymentStatus, "NOT_REQUIRED");
+    assert.equal(codPostingCount, 0);
+    assert.equal(accountingPostingCount, 1);
+
+    stubMethod(t, prisma.orderExchangeRequest, "findFirst", async () => ({
+      ...request,
+      status: "COMPLETED",
+      replacementStatus: "DELIVERED",
+    }));
+    await assert.rejects(processDistributorExchange({
+      requestId: request.id,
+      distributorId: "dist-1",
+      actorId: "account-1",
+      action: "SYNC_PAYMENT_STATUS",
+      fetchOrder: async () => assert.fail("A zero-COD exchange must not query NCM for payment."),
+    }), { code: "NCM_EXCHANGE_PAYMENT_NOT_REQUIRED" });
   });
 
   assert.equal(result.replacementStatus, "DISPATCHED");

@@ -1284,6 +1284,7 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
               const difference = Number(request.priceDifference || 0);
               const exchangeCharge = Number(request.customerExchangeCharge || 0);
               const settlementAmount = getExchangeSettlementAmount(request);
+              const ncmCodAmount = Number(request.priceDifferenceCodAmount ?? Math.max(settlementAmount, 0));
               const hasAdminSettlementOverride = request.customerSettlementAmountOverride !== null &&
                 request.customerSettlementAmountOverride !== undefined;
               const hasSettlementAmount = settlementAmount !== 0;
@@ -1684,16 +1685,19 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
                 {isNcmExchange && request.status === "COMPLETED" && request.ncmReplacementOrderId && (
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     <p className="text-[10px] text-slate-600">
-                      NCM payment: {request.ncmPaymentStatus || "Not reported"} · checked {request.ncmPaymentStatusSyncedAt ? new Date(request.ncmPaymentStatusSyncedAt).toLocaleString() : "not yet"}
+                      NCM payment: {ncmCodAmount > 0 ? request.ncmPaymentStatus || "Not reported" : "Not required"}
+                      {ncmCodAmount > 0 && ` · checked ${request.ncmPaymentStatusSyncedAt ? new Date(request.ncmPaymentStatusSyncedAt).toLocaleString() : "not yet"}`}
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => handleExchangeAction(request, "SYNC_PAYMENT_STATUS")}
-                      disabled={updatingId === request.id}
-                      className="rounded-lg border border-slate-300 px-3 py-2 text-[10px] font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                    >
-                      {updatingId === request.id ? "Refreshing..." : "Refresh NCM payment status"}
-                    </button>
+                    {ncmCodAmount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleExchangeAction(request, "SYNC_PAYMENT_STATUS")}
+                        disabled={updatingId === request.id}
+                        className="rounded-lg border border-slate-300 px-3 py-2 text-[10px] font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        {updatingId === request.id ? "Refreshing..." : "Refresh NCM payment status"}
+                      </button>
+                    )}
                   </div>
                 )}
               </article>

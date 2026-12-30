@@ -62,7 +62,9 @@ waybill payment status from the exchange dashboard. NCM exchange COD settlement
 requires the latest reported status to be `COMPLETED` and synced within 24
 hours; stale, missing, or future-dated sync records are not eligible. The
 refresh records the provider status and an exchange audit event without
-changing the exchange amount or posting accounting entries.
+changing the exchange amount or posting accounting entries. Exchanges with
+zero approved replacement COD are marked `NOT_REQUIRED` and do not wait for an
+NCM payment-status refresh.
 
 ## Driver-to-distributor COD cash handover
 
@@ -202,8 +204,13 @@ credit-note adjustments. Electronic bills remain pending until an IRD provider
 acknowledgement is recorded. Existing ledger-backed
 returns restock good units in sellable hub inventory, where they can serve
 later online allocations or counter sales, and keep damaged units quarantined
-with discrepancy records. Online order pick/pack requires scans of the exact
-order variants and quantities before the final packing checklist. Approved
+with discrepancy records. Self-delivery return processing moves each scanned
+unit through a return-inspection hold before moving inspected-good units back
+to sellable stock; damaged units move from that hold to the damaged location.
+The movements retain stable return-specific idempotency keys and update the
+storefront stock projection in the same transaction. Online order pick/pack
+requires scans of the exact order variants and quantities before the final
+packing checklist. Approved
 customer returns, NCM returns after confirmed warehouse receipt, and exchange
 returns are scanned against their approved request; the good/damaged choice
 for each scan must match the submitted inspection quantities. Each workflow
