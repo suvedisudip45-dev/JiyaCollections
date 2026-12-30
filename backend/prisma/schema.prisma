@@ -10,8 +10,10 @@ datasource db {
 
 model AuthAccount {
   id           String  @id @default(uuid())
-  email        String  @unique @db.VarChar(255)
-  phone        String? @unique @db.VarChar(32)
+  email        String  @unique @db.VarChar(512)
+  emailBlindIndex String? @unique @db.VarChar(43)
+  phone        String? @unique @db.VarChar(512)
+  phoneBlindIndex String? @unique @db.VarChar(43)
   passwordHash String  @db.VarChar(255)
   role         String  @default("CUSTOMER") // Legacy primary role; active workspace grants are stored in AuthAccountRoleMapping.
   status       String  @default("ACTIVE") // ACTIVE | PENDING_APPROVAL | SUSPENDED | REJECTED | INACTIVE
@@ -50,9 +52,9 @@ model AuthAccount {
   accessManagementEvents      AccessManagementAuditLog[]   @relation("AccessManagementActor")
   accessManagementTargets     AccessManagementAuditLog[]   @relation("AccessManagementTarget")
 
+  @@index([role, status])
   @@index([email])
   @@index([phone])
-  @@index([role, status])
 }
 
 model Role {
@@ -138,7 +140,8 @@ model AuthSession {
 model OtpChallenge {
   id            String    @id @default(uuid())
   accountId     String?
-  destination   String    @db.VarChar(255)
+  destination   String    @db.VarChar(512)
+  destinationBlindIndex String? @db.VarChar(43)
   channel       String    @default("SMS") // SMS | EMAIL
   purpose       String    @default("LOGIN") // LOGIN | SIGNUP | PASSWORD_RESET | CHANGE_PHONE
   codeHash      String    @db.VarChar(255)
@@ -152,7 +155,7 @@ model OtpChallenge {
 
   account AuthAccount? @relation(fields: [accountId], references: [id], onDelete: Cascade)
 
-  @@index([destination, purpose, isInvalidated])
+  @@index([destinationBlindIndex, purpose, isInvalidated])
   @@index([expiresAt])
 }
 
@@ -187,7 +190,8 @@ model AdminTwoFactorChallenge {
 model AuthAuditLog {
   id            String   @id @default(uuid())
   accountId     String?
-  identifier    String   @db.VarChar(255)
+  identifier    String   @db.VarChar(512)
+  identifierBlindIndex String? @db.VarChar(43)
   action        String
   role          String?
   portal        String?
@@ -200,7 +204,7 @@ model AuthAuditLog {
 
   account AuthAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
 
-  @@index([identifier, createdAt])
+  @@index([identifierBlindIndex, createdAt])
   @@index([action, createdAt])
   @@index([accountId])
 }
@@ -265,8 +269,8 @@ model Notification {
   notificationType  String    @default("GENERAL") @db.VarChar(64)
   channel           String    @db.VarChar(16)
   status            String    @default("PENDING") @db.VarChar(32)
-  recipientName     String?   @db.VarChar(160)
-  recipientAddress  String    @db.VarChar(255)
+  recipientName     String?   @db.VarChar(512)
+  recipientAddress  String    @db.VarChar(512)
   subject           String?   @db.VarChar(255)
   template          String?   @db.VarChar(120)
   payload           Json?
@@ -433,15 +437,21 @@ model User {
   disabledAt          DateTime?
   disabledBy          String?
   disabledReason      String?      @db.Text
-  firstName           String?      @default("")
-  lastName            String?      @default("")
-  phone               String?      @default("")
+  firstName           String?      @default("") @db.VarChar(512)
+  firstNameBlindIndex String?      @db.VarChar(43)
+  lastName            String?      @default("") @db.VarChar(512)
+  lastNameBlindIndex  String?      @db.VarChar(43)
+  phone               String?      @default("") @db.VarChar(512)
+  phoneBlindIndex     String?      @db.VarChar(43)
   gender              String?      @default("PREFER_NOT_TO_SAY") // MALE | FEMALE | OTHER | PREFER_NOT_TO_SAY
-  name                String
-  email               String       @unique
+  name                String       @db.VarChar(512)
+  nameBlindIndex      String?      @db.VarChar(43)
+  email               String       @unique @db.VarChar(512)
+  emailBlindIndex     String?      @unique @db.VarChar(43)
   password            String?      @default("")
   socialCustomerCode  String?      @unique
-  socialCustomerPhone String?      @default("")
+  socialCustomerPhone String?      @default("") @db.VarChar(512)
+  socialCustomerPhoneBlindIndex String? @db.VarChar(43)
   loyaltyTier         String?      @default("")
   isInactiveProfile   Boolean      @default(false)
   inactiveProfileData Json         @default("{}")
@@ -908,11 +918,13 @@ model Color {
 }
 
 model Review {
-  id        String  @id @default(uuid())
-  productId String
-  userId    String
-  userName  String
-  userEmail String
+  id                 String  @id @default(uuid())
+  productId          String
+  userId             String
+  userName           String  @db.VarChar(512)
+  userNameBlindIndex String? @db.VarChar(43)
+  userEmail          String  @db.VarChar(512)
+  userEmailBlindIndex String? @db.VarChar(43)
   rating    Int
   title     String? @default("")
   comment   String  @db.Text
@@ -957,7 +969,7 @@ model PlatformFeatureConfig {
 
 model StorefrontContentConfig {
   id                    String   @id @default("default")
-  storeName             String   @default("Haven") @db.VarChar(120)
+  storeName               String   @default("Pokhara Threads") @db.VarChar(120)
   announcementPrimary   String   @default("Free shipping on orders over Rs 3,000") @db.VarChar(180)
   announcementSecondary String   @default("Made for everyday movement") @db.VarChar(180)
   announcements         Json?
@@ -965,8 +977,8 @@ model StorefrontContentConfig {
   logoImageLight        String?  @db.Text
   logoImageDark         String?  @db.Text
   footerDescription     String   @db.Text
-  contactPhone          String   @default("") @db.VarChar(80)
-  contactEmail          String   @default("") @db.VarChar(254)
+  contactPhone          String   @default("") @db.VarChar(512)
+  contactEmail          String   @default("") @db.VarChar(512)
   heroCarousel          Json?
   benefits              Json
   aboutPage             Json?
@@ -1312,7 +1324,8 @@ model PurchaseRewardOutcome {
 model CustomerLetterImage {
   id        String   @id @default(uuid())
   userId    String
-  userEmail String?
+  userEmail String?  @db.VarChar(512)
+  userEmailBlindIndex String? @db.VarChar(43)
   imageUrl  String
   title     String?  @default("Letter / Handwritten Note")
   notes     String?  @db.Text
@@ -1394,12 +1407,17 @@ model Admin {
   id          String       @id @default(uuid())
   accountId   String?      @unique
   account     AuthAccount? @relation(fields: [accountId], references: [id], onDelete: Cascade)
-  displayName String       @default("") @db.VarChar(160)
-  firstName   String?      @db.VarChar(80)
-  lastName    String?      @db.VarChar(80)
-  email       String       @unique
+  displayName String       @default("") @db.VarChar(512)
+  displayNameBlindIndex String? @db.VarChar(43)
+  firstName   String?      @db.VarChar(512)
+  firstNameBlindIndex String? @db.VarChar(43)
+  lastName    String?      @db.VarChar(512)
+  lastNameBlindIndex String? @db.VarChar(43)
+  email       String       @unique @db.VarChar(512)
+  emailBlindIndex String?  @unique @db.VarChar(43)
   password    String?      @default("") // bcrypt-hashed
-  phone       String?
+  phone       String?      @db.VarChar(512)
+  phoneBlindIndex String?  @db.VarChar(43)
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
 }
@@ -1629,9 +1647,12 @@ model FixedAssetDepreciationEntry {
 
 model PartnerEquity {
   id                         String   @id @default(uuid())
-  partnerName                String
-  email                      String   @unique
-  phone                      String?  @default("")
+  partnerName                String   @db.VarChar(512)
+  partnerNameBlindIndex      String?  @db.VarChar(43)
+  email                      String   @unique @db.VarChar(512)
+  emailBlindIndex            String?  @unique @db.VarChar(43)
+  phone                      String?  @default("") @db.VarChar(512)
+  phoneBlindIndex            String?  @db.VarChar(43)
   role                       String   @default("PARTNER") // FOUNDER, CO_FOUNDER, ANGEL_INVESTOR, INSTITUTIONAL_INVESTOR, PARTNER
   shareCount                 Float    @default(0) // Number of shares held
   sharePrice                 Float    @default(100) // Price per share at issuance / acquisition
@@ -1660,7 +1681,8 @@ model CompanyValuation {
   totalPostShares    Float    @default(0)
   sharePrice         Float    @default(100)
   valuationMethod    String   @default("EQUITY_ROUND") // EQUITY_ROUND, DCF, MULTIPLE, BOOK_VALUE, MANUAL_REVALUATION
-  leadInvestor       String?  @default("")
+  leadInvestor       String?  @default("") @db.VarChar(512)
+  leadInvestorBlindIndex String? @db.VarChar(43)
   notes              String?  @db.Text
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
@@ -1672,9 +1694,11 @@ model ShareTransaction {
   requestPayloadHash          String?  @db.VarChar(64)
   transactionType             String // PRIMARY_ISSUANCE, SECONDARY_TRANSFER, SHARE_BUYBACK, FOUNDER_ALLOCATION, DILUTION_REBALANCE
   fromPartnerId               String? // null if PRIMARY_ISSUANCE or FOUNDER_ALLOCATION
-  fromPartnerName             String?  @default("")
+  fromPartnerName             String?  @default("") @db.VarChar(512)
+  fromPartnerNameBlindIndex   String?  @db.VarChar(43)
   toPartnerId                 String? // null if SHARE_BUYBACK
-  toPartnerName               String?  @default("")
+  toPartnerName               String?  @default("") @db.VarChar(512)
+  toPartnerNameBlindIndex     String?  @db.VarChar(43)
   shareCount                  Float
   sharePrice                  Float    @default(100)
   totalAmount                 Float    @default(0)
@@ -1706,9 +1730,12 @@ model ProfitDistribution {
 
 model InvestorLiability {
   id                      String    @id @default(uuid())
-  investorName            String
-  contactPhone            String?   @default("")
-  contactEmail            String?   @default("")
+  investorName            String    @db.VarChar(512)
+  investorNameBlindIndex  String?   @db.VarChar(43)
+  contactPhone            String?   @default("") @db.VarChar(512)
+  contactPhoneBlindIndex  String?   @db.VarChar(43)
+  contactEmail            String?   @default("") @db.VarChar(512)
+  contactEmailBlindIndex  String?   @db.VarChar(43)
   type                    String // EQUITY_INVESTOR, LONG_TERM_LOAN, SHORT_TERM_BORROWING, CREDIT_LINE
   loanType                String?   @default("TERM_LOAN") // TERM_LOAN, WORKING_CAPITAL, REVOLVING_CREDIT, PROMISSORY_NOTE
   principalAmount         Float
@@ -1757,8 +1784,10 @@ model CustomerReturn {
   manufacturerId                    String?
   distributorId                     String?
   deliveryRoute                     String?                    @db.VarChar(32)
-  customerName                      String
-  customerPhone                     String?                    @default("")
+  customerName                      String                     @db.VarChar(512)
+  customerNameBlindIndex            String?                    @db.VarChar(43)
+  customerPhone                     String?                    @default("") @db.VarChar(512)
+  customerPhoneBlindIndex           String?                    @db.VarChar(43)
   returnDate                        DateTime                   @default(now())
   items                             Json                       @default("[]") // [{ productId, name, size, color, quantity, unitPrice, refundAmount, condition: 'RESTOCKABLE' | 'DAMAGED' }]
   totalRefundAmount                 Float                      @default(0)
@@ -1824,8 +1853,10 @@ model OrderExchangeRequest {
   requestHash                      String                     @db.Char(64)
   orderId                          String
   customerId                       String?
-  customerName                     String
-  customerPhone                    String?                    @default("")
+  customerName                     String                     @db.VarChar(512)
+  customerNameBlindIndex           String?                    @db.VarChar(43)
+  customerPhone                    String?                    @default("") @db.VarChar(512)
+  customerPhoneBlindIndex          String?                    @db.VarChar(43)
   manufacturerId                   String?
   distributorId                    String?
   settlementDistributorId          String?
@@ -2558,9 +2589,11 @@ model JournalLine {
   credit            Decimal          @default(0) @db.Decimal(20, 2)
   description       String?          @db.Text
   customerId        String?
-  customerName      String?          @default("")
+  customerName      String?          @default("") @db.VarChar(512)
+  customerNameBlindIndex String?     @db.VarChar(43)
   supplierId        String?
-  supplierName      String?          @default("")
+  supplierName      String?          @default("") @db.VarChar(512)
+  supplierNameBlindIndex String?     @db.VarChar(43)
   productId         String?
   assetId           String?
   costCenter        String?          @default("")
@@ -2802,19 +2835,24 @@ model Manufacturer {
   id                           String                           @id @default(uuid())
   accountId                    String?                          @unique
   account                      AuthAccount?                     @relation(fields: [accountId], references: [id], onDelete: Cascade)
-  name                         String
+  name                         String                           @db.VarChar(512)
+  nameBlindIndex               String?                          @db.VarChar(43)
   taxIdType                    String?                          @db.VarChar(8) // PAN | VAT
   taxIdNumber                  String?                          @unique @db.VarChar(9)
-  email                        String                           @unique
+  email                        String                           @unique @db.VarChar(512)
+  emailBlindIndex              String?                          @unique @db.VarChar(43)
   password                     String?                          @default("") // bcrypt hashed
-  phone                        String
+  phone                        String                           @db.VarChar(512)
+  phoneBlindIndex              String?                          @db.VarChar(43)
   city                         String // e.g. "Kathmandu", "Pokhara", "Biratnagar"
   ncmPickupBranch              String?                          @default("") // Assigned NCM pickup branch for this manufacturer; used for ready-for-pickup submissions
   pickupBranchStatus           String?                          @default("UNVERIFIED") // UNVERIFIED | VERIFIED | REJECTED
   pickupBranchVerifiedAt       DateTime?
   pickupAddress                String?                          @db.Text
-  pickupContactName            String?                          @default("")
-  pickupContactPhone           String?                          @default("")
+  pickupContactName            String?                          @default("") @db.VarChar(512)
+  pickupContactNameBlindIndex  String?                          @db.VarChar(43)
+  pickupContactPhone           String?                          @default("") @db.VarChar(512)
+  pickupContactPhoneBlindIndex String?                          @db.VarChar(43)
   pickupWindow                 String?                          @default("")
   returnInstructions           String?                          @db.Text
   address                      String?                          @db.Text
@@ -2861,7 +2899,8 @@ model Distributor {
   id                      String       @id @default(uuid())
   accountId               String?      @unique
   account                 AuthAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
-  name                    String
+  name                    String       @db.VarChar(512)
+  nameBlindIndex          String?      @db.VarChar(43)
   storeCode               String?      @unique @db.VarChar(64)
   initialStockLimit       Int          @default(0)
   maximumStockLimit       Int          @default(0)
@@ -2872,23 +2911,26 @@ model Distributor {
   hubSaleReturnWindowDays Int          @default(7)
   depositStatus           String       @default("NOT_REQUIRED") @db.VarChar(24) // NOT_REQUIRED | PENDING | HELD | REFUND_PENDING | REFUNDED | REJECTED
   depositAmount           Decimal      @default(0) @db.Decimal(20, 2)
-  phone                   String?      @db.VarChar(40)
+  phone                   String?      @db.VarChar(512)
+  phoneBlindIndex         String?      @db.VarChar(43)
   address                 String?      @db.Text
   city                    String?      @db.VarChar(120)
   province                String?      @db.VarChar(120)
   district                String?      @db.VarChar(120)
   qualityRating           Float        @default(0)
   ratingCount             Int          @default(0)
-  street                  String?      @db.VarChar(191)
-  landmark                String?      @db.VarChar(191)
+  street                  String?      @db.VarChar(512)
+  landmark                String?      @db.VarChar(512)
   status                  String       @default("PENDING_APPROVAL") // PENDING_APPROVAL | ACTIVE | SUSPENDED | REJECTED
   isActive                Boolean      @default(false)
   ncmPickupBranch         String?      @default("")
   pickupBranchStatus      String?      @default("UNVERIFIED") // UNVERIFIED | VERIFIED | REJECTED
   pickupBranchVerifiedAt  DateTime?
   pickupAddress           String?      @db.Text
-  pickupContactName       String?      @default("")
-  pickupContactPhone      String?      @default("")
+  pickupContactName       String?      @default("") @db.VarChar(512)
+  pickupContactNameBlindIndex String?  @db.VarChar(43)
+  pickupContactPhone      String?      @default("") @db.VarChar(512)
+  pickupContactPhoneBlindIndex String? @db.VarChar(43)
   pickupWindow            String?      @default("")
   returnInstructions      String?      @db.Text
   contractStartDate       DateTime?
@@ -2997,11 +3039,13 @@ model DeliveryDriver {
   id                  String                  @id @default(uuid())
   distributorId       String
   accountId           String?                 @unique @db.VarChar(191)
-  name                String                  @db.VarChar(120)
-  phone               String                  @db.VarChar(40)
-  licenseNumber       String?                 @db.VarChar(64)
+  name                String                  @db.VarChar(512)
+  nameBlindIndex      String?                 @db.VarChar(43)
+  phone               String                  @db.VarChar(512)
+  phoneBlindIndex     String?                 @db.VarChar(43)
+  licenseNumber       String?                 @db.VarChar(512)
   vehicleType         String?                 @db.VarChar(64)
-  vehicleRegistration String?                 @db.VarChar(64)
+  vehicleRegistration String?                 @db.VarChar(512)
   status              String                  @default("ACTIVE") // ACTIVE | INACTIVE | SUSPENDED
   createdAt           DateTime                @default(now())
   updatedAt           DateTime                @updatedAt
@@ -3012,6 +3056,7 @@ model DeliveryDriver {
   deliveryAttempts    DeliveryAttempt[]
 
   @@index([distributorId, status])
+  @@index([phoneBlindIndex])
   @@index([phone])
 }
 
@@ -3051,7 +3096,8 @@ model DeliveryManifestStop {
   priority              String                     @default("NORMAL")
   timeWindowStart       DateTime?
   timeWindowEnd         DateTime?
-  recipientNameSnapshot String?                    @db.VarChar(191)
+  recipientNameSnapshot String?                    @db.VarChar(512)
+  recipientNameSnapshotBlindIndex String?          @db.VarChar(43)
   addressSnapshot       Json?
   parcelCount           Int                        @default(1)
   dispatchedAt          DateTime?
@@ -3076,7 +3122,8 @@ model DeliveryProofOfDelivery {
   id              String               @id @default(uuid())
   stopId          String               @unique
   outcome         String               @db.VarChar(32) // DELIVERED | PARTIAL | FAILED
-  recipientName   String               @db.VarChar(191)
+  recipientName   String               @db.VarChar(512)
+  recipientNameBlindIndex String?      @db.VarChar(43)
   signaturePath   String?              @db.Text
   photoPath       String?              @db.Text
   latitude        Decimal?             @db.Decimal(10, 7)
@@ -3103,7 +3150,8 @@ model DeliveryAttempt {
   outcome         String               @db.VarChar(32) // FAILED | RESCHEDULED | PARTIAL | DELIVERED | RETURNED_TO_CUSTODY
   reasonCode      String?              @db.VarChar(64)
   reasonDetails   String?              @db.Text
-  recipientName   String?              @db.VarChar(191)
+  recipientName   String?              @db.VarChar(512)
+  recipientNameBlindIndex String?       @db.VarChar(43)
   photoPath       String?              @db.Text
   signaturePath   String?              @db.Text
   latitude        Decimal?             @db.Decimal(10, 7)
@@ -4080,7 +4128,8 @@ model StockTransferShipment {
   bookingIdempotencyKey   String?                      @unique @db.VarChar(191)
   bookingRequestHash      String?                      @db.VarChar(64)
   deliveryPartner         String?                      @db.VarChar(191)
-  deliveryContactPhone    String?                      @db.VarChar(32)
+  deliveryContactPhone    String?                      @db.VarChar(512)
+  deliveryContactPhoneBlindIndex String?                @db.VarChar(43)
   trackingNumber          String?                      @db.VarChar(191)
   externalReference       String?                      @db.VarChar(191)
   ncmOrderId              String?                      @unique @db.VarChar(64)
@@ -4565,12 +4614,15 @@ model MarketingPartner {
   accountId                String?                      @unique
   account                  AuthAccount?                 @relation(fields: [accountId], references: [id], onDelete: Cascade)
   code                     String                       @unique @db.VarChar(32)
-  name                     String
+  name                     String                       @db.VarChar(512)
+  nameBlindIndex           String?                      @db.VarChar(43)
   description              String?                      @db.Text
   status                   String                       @default("ACTIVE") // PENDING | ACTIVE | INACTIVE
-  email                    String?                      @unique @db.VarChar(255) // Portal login email
+  email                    String?                      @unique @db.VarChar(512) // Portal login email
+  emailBlindIndex          String?                      @unique @db.VarChar(43)
   passwordHash             String?                      @db.VarChar(255) // bcrypt hash for portal login
-  contactPhone             String?                      @db.VarChar(32)
+  contactPhone             String?                      @db.VarChar(512)
+  contactPhoneBlindIndex   String?                      @db.VarChar(43)
   website                  String?                      @db.VarChar(255)
   address                  String?                      @db.Text
   createdAt                DateTime                     @default(now())
@@ -5807,7 +5859,8 @@ model SettlementReversion {
   priorRemainingBalance  Decimal  @default(0) @db.Decimal(20, 2)
   // Admin audit
   revertedByAdminId      String?  @db.VarChar(191)
-  revertedByEmail        String?  @db.VarChar(255)
+  revertedByEmail        String?  @db.VarChar(512)
+  revertedByEmailBlindIndex String? @db.VarChar(43)
   revertReason           String   @db.Text
   correctionMode         String?  @db.VarChar(24) // VOID_NOT_EXECUTED | RETURNED_FUNDS
   evidenceReference      String?  @db.VarChar(191)

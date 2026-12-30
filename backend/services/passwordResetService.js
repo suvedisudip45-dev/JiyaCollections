@@ -311,7 +311,7 @@ export const requestPasswordResetOtp = async ({
       payload: {
         ...(method === "EMAIL" ? { subject: "Password reset verification code" } : {}),
         secureContent: encryptNotificationText(
-          `Your Aashrit Corner password reset code is ${otp}. It expires in ${expiryMinutes} minutes. Do not share this code.`,
+          `Your Pokhara Threads password reset code is ${otp}. It expires in ${expiryMinutes} minutes. Do not share this code.`,
           secret,
         ),
       },
@@ -492,7 +492,7 @@ export const resendPasswordResetOtp = async ({
       payload: {
         ...(method === "EMAIL" ? { subject: "Password reset verification code" } : {}),
         secureContent: encryptNotificationText(
-          `Your Aashrit Corner password reset code is ${otp}. It expires in ${expiryMinutes} minutes. Do not share this code.`,
+          `Your Pokhara Threads password reset code is ${otp}. It expires in ${expiryMinutes} minutes. Do not share this code.`,
           secret,
         ),
       },

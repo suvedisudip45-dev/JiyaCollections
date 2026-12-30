@@ -5,14 +5,10 @@ import { clearAuthTokens, getAccessToken, revokeAuthSession, storeAuthTokens } f
 
 const AuthContext = createContext(null);
 
-const TOKEN_KEY   = "mp_token";
-const PARTNER_KEY = "mp_partner";
-const DEFAULT_STOREFRONT_BRANDING = { storeName: "Haven", logoImage: "" };
+const DEFAULT_STOREFRONT_BRANDING = { storeName: "Pokhara Threads", logoImage: "" };
 
 export const AuthProvider = ({ children }) => {
-  const [partner,         setPartner]         = useState(() => {
-    try { return JSON.parse(localStorage.getItem(PARTNER_KEY)) || null; } catch { return null; }
-  });
+  const [partner,         setPartner]         = useState(null);
   const [token,           setToken]           = useState(() => getAccessToken() || null);
   const [loading,         setLoading]         = useState(true); // initial session restore
   const [authError,       setAuthError]       = useState(null);
@@ -25,40 +21,34 @@ export const AuthProvider = ({ children }) => {
       if (event.detail?.accessToken) setToken(event.detail.accessToken);
     };
     const clearToken = () => setToken(null);
+    const finishSessionRestore = () => setLoading(false);
     window.addEventListener("auth:tokens-updated", updateToken);
     window.addEventListener("auth:tokens-cleared", clearToken);
+    window.addEventListener("auth:session-restore-failed", finishSessionRestore);
     return () => {
       window.removeEventListener("auth:tokens-updated", updateToken);
       window.removeEventListener("auth:tokens-cleared", clearToken);
+      window.removeEventListener("auth:session-restore-failed", finishSessionRestore);
     };
   }, []);
-
-  // ── Persist token ──────────────────────────────────────
-  useEffect(() => {
-    if (token) {
-      localStorage.setItem(TOKEN_KEY, token);
-    } else {
-      clearAuthTokens();
-      localStorage.removeItem(PARTNER_KEY);
-    }
-  }, [token]);
 
   // ── Restore session on mount ───────────────────────────
   const refreshUser = useCallback(async () => {
     const storedToken = getAccessToken();
     if (!storedToken) { setLoading(false); return; }
+    setLoading(true);
     try {
       const res = await authApi.getProfile();
       if (res.data?.success && res.data?.partner) {
         setPartner(res.data.partner);
-        localStorage.setItem(PARTNER_KEY, JSON.stringify(res.data.partner));
         setToken(storedToken);
       } else {
-        // Token invalid
+        clearAuthTokens();
         setToken(null);
         setPartner(null);
       }
     } catch {
+      clearAuthTokens();
       setToken(null);
       setPartner(null);
     } finally {
@@ -66,7 +56,7 @@ export const AuthProvider = ({ children }) => {
     }
   }, []);
 
-  useEffect(() => { refreshUser(); }, [refreshUser]);
+  useEffect(() => { refreshUser(); }, [token, refreshUser]);
 
   const refreshStorefrontBranding = useCallback(async () => {
     try {
@@ -121,8 +111,6 @@ export const AuthProvider = ({ children }) => {
         const newToken = storeAuthTokens(res.data);
         const profileResponse = await authApi.getProfile();
         const newPartner = profileResponse.data?.partner || res.data.account;
-        localStorage.setItem(TOKEN_KEY, newToken);
-        localStorage.setItem(PARTNER_KEY, JSON.stringify(newPartner));
         setToken(newToken);
         setPartner(newPartner);
         return { success: true };
@@ -147,8 +135,6 @@ export const AuthProvider = ({ children }) => {
       const newToken = storeAuthTokens(response.data);
       const profileResponse = await authApi.getProfile();
       const newPartner = profileResponse.data?.partner || response.data.account;
-      localStorage.setItem(TOKEN_KEY, newToken);
-      localStorage.setItem(PARTNER_KEY, JSON.stringify(newPartner));
       setToken(newToken);
       setPartner(newPartner);
       return { success: true };
@@ -163,7 +149,6 @@ export const AuthProvider = ({ children }) => {
     setToken(null);
     setPartner(null);
     clearAuthTokens();
-    localStorage.removeItem(PARTNER_KEY);
   };
 
   const value = {

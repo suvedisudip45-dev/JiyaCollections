@@ -8,6 +8,7 @@ export const IMAGE_MIME_TYPES = new Set([
   "image/webp",
   "image/avif",
 ]);
+export const CUSTOMER_EVIDENCE_IMAGE_MIME_TYPES = new Set(["image/jpeg", "image/png"]);
 export const PDF_MIME_TYPES = new Set(["application/pdf"]);
 export const CAMPAIGN_MEDIA_MIME_TYPES = new Set([
   ...IMAGE_MIME_TYPES,

@@ -12,6 +12,7 @@ import {
 } from "../services/financialDashboardCosting.js";
 import { addDecimals } from "../services/accountingDecimal.js";
 import { exactPricingApiFields, pricingSnapshotAmounts } from "../services/checkoutPricingService.js";
+import { decryptPii } from "../utils/piiEncryption.js";
 
 // Helper to safely parse JSON arrays
 const parseJson = (val, fallback = []) => {
@@ -593,25 +594,59 @@ export const searchAdminCustomers = async (req, res) => {
     const district = String(req.query.district || "").trim();
     const pagination = getPagination(req.query);
     const conditions = [];
-    if (query) {
-      const searchPattern = `%${query}%`;
-      conditions.push(Prisma.sql`(
-        u.name LIKE ${searchPattern}
-        OR CONCAT_WS(' ', COALESCE(u.firstName, ''), COALESCE(u.lastName, '')) LIKE ${searchPattern}
-        OR COALESCE(u.firstName, '') LIKE ${searchPattern}
-        OR COALESCE(u.lastName, '') LIKE ${searchPattern}
-        OR u.email LIKE ${searchPattern}
-        OR COALESCE(u.phone, '') LIKE ${searchPattern}
-        OR COALESCE(u.socialCustomerPhone, '') LIKE ${searchPattern}
-        OR COALESCE(u.socialCustomerCode, '') LIKE ${searchPattern}
-        OR JSON_SEARCH(u.addresses, 'one', ${searchPattern}, NULL, '$[*].phone') IS NOT NULL
-      )`);
-    }
     if (status) conditions.push(Prisma.sql`u.isDisabled = ${status === "disabled"}`);
     if (province) conditions.push(Prisma.sql`${customerProvinceExpression} = ${province}`);
     if (district) conditions.push(Prisma.sql`${customerDistrictExpression} = ${district}`);
     if (dateRange.start) {
       conditions.push(Prisma.sql`a.createdAt >= ${dateRange.start} AND a.createdAt < ${dateRange.end}`);
+    }
+    if (query) {
+      const baseCondition = conditions.length
+        ? Prisma.join(conditions, " AND ")
+        : Prisma.sql`1 = 1`;
+      const candidates = await prisma.$queryRaw(Prisma.sql`
+        SELECT u.id
+        FROM \`User\` u
+        LEFT JOIN \`AuthAccount\` a ON a.id = u.accountId
+        WHERE ${baseCondition}
+      `);
+      const candidateIds = candidates.map(({ id }) => id);
+      const profiles = candidateIds.length
+        ? await prisma.user.findMany({
+            where: { id: { in: candidateIds } },
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              name: true,
+              email: true,
+              phone: true,
+              socialCustomerPhone: true,
+              socialCustomerCode: true,
+              addresses: true,
+            },
+          })
+        : [];
+      const needle = query.toLowerCase();
+      const matchingIds = profiles.filter((profile) => {
+        const addressPhones = Array.isArray(profile.addresses)
+          ? profile.addresses.map((address) => address?.phone)
+          : [];
+        return [
+          profile.firstName,
+          profile.lastName,
+          profile.name,
+          `${profile.firstName || ""} ${profile.lastName || ""}`.trim(),
+          profile.email,
+          profile.phone,
+          profile.socialCustomerPhone,
+          profile.socialCustomerCode,
+          ...addressPhones,
+        ].some((value) => typeof value === "string" && value.toLowerCase().includes(needle));
+      }).map(({ id }) => id);
+      conditions.push(matchingIds.length
+        ? Prisma.sql`u.id IN (${Prisma.join(matchingIds.map((id) => Prisma.sql`${id}`))})`
+        : Prisma.sql`1 = 0`);
     }
     const whereCondition = conditions.length ? Prisma.join(conditions, " AND ") : Prisma.sql`1 = 1`;
 
@@ -659,7 +694,20 @@ export const searchAdminCustomers = async (req, res) => {
       `),
     ]);
     const total = Number(countRows[0]?.total || 0);
-    const formattedCustomers = customers.map((customer) => ({
+    const formattedCustomers = customers.map((row) => {
+      const customer = {
+        ...row,
+        firstName: decryptPii(row.firstName, { context: "User.firstName" }),
+        lastName: decryptPii(row.lastName, { context: "User.lastName" }),
+        name: decryptPii(row.name, { context: "User.name" }),
+        email: decryptPii(row.email, { context: "User.email" }),
+        phone: decryptPii(row.phone, { context: "User.phone" }),
+        socialCustomerPhone: decryptPii(row.socialCustomerPhone, {
+          context: "User.socialCustomerPhone",
+        }),
+        addressPhone: decryptPii(row.addressPhone, { context: "User.addresses.phone" }),
+      };
+      return ({
       id: customer.id,
       firstName: customer.firstName || "",
       lastName: customer.lastName || "",
@@ -674,7 +722,8 @@ export const searchAdminCustomers = async (req, res) => {
       totalOrders: Number(customer.totalOrders || 0),
       exchangeCount: Number(customer.exchangeCount || 0),
       latestOrderDate: customer.latestOrderDate == null ? null : Number(customer.latestOrderDate),
-    }));
+      });
+    });
     return res.json(paginatedResponse("customers", formattedCustomers, pagination, total));
   } catch (error) {
     console.error("Error searching customers:", error);

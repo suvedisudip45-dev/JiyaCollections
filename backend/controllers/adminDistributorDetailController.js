@@ -12,6 +12,7 @@ import {
   reviewDistributorGrowthRecommendation,
 } from "../services/distributorGrowthService.js";
 import { getPagination, getPaginationMeta, paginatedResponse } from "../utils/pagination.js";
+import { matchesPiiSearch } from "../utils/orderAdminSearch.js";
 
 const sendError = (res, error, action) => {
   console.error(`${action} error:`, error);
@@ -418,49 +419,45 @@ export const listAdminDistributors = async (req, res) => {
     if (query.length < 2) {
       return res.json(paginatedResponse("distributors", [], pagination, 0));
     }
-    const where = query
-      ? {
-          OR: [
-            { name: { contains: query } },
-            { phone: { contains: query } },
-            { city: { contains: query } },
-            { district: { contains: query } },
-            { account: { email: { contains: query } } },
-          ],
-        }
-      : {};
-
-    const [distributors, total] = await prisma.$transaction([
-      prisma.distributor.findMany({
-        where,
-        orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
-        skip: pagination.skip,
-        take: pagination.limit,
-        select: {
-          id: true,
-          accountId: true,
-          name: true,
-          phone: true,
-          address: true,
-          city: true,
-          province: true,
-          district: true,
-          status: true,
-          isActive: true,
-          qualityRating: true,
-          createdAt: true,
-          updatedAt: true,
-          account: { select: { email: true, lastLoginAt: true } },
-          assignments: {
-            take: 1,
-            orderBy: [{ assignedAt: "desc" }],
-            select: { assignedAt: true },
-          },
-          _count: { select: { assignments: true, destinationTransfers: true } },
+    const distributorRows = await prisma.distributor.findMany({
+      orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
+      ...(query ? {} : { skip: pagination.skip, take: pagination.limit }),
+      select: {
+        id: true,
+        accountId: true,
+        name: true,
+        phone: true,
+        address: true,
+        city: true,
+        province: true,
+        district: true,
+        status: true,
+        isActive: true,
+        qualityRating: true,
+        createdAt: true,
+        updatedAt: true,
+        account: { select: { email: true, lastLoginAt: true } },
+        assignments: {
+          take: 1,
+          orderBy: [{ assignedAt: "desc" }],
+          select: { assignedAt: true },
         },
-      }),
-      prisma.distributor.count({ where }),
-    ]);
+        _count: { select: { assignments: true, destinationTransfers: true } },
+      },
+    });
+    const matchingRows = query
+      ? distributorRows.filter((distributor) => matchesPiiSearch([
+          distributor.name,
+          distributor.phone,
+          distributor.city,
+          distributor.district,
+          distributor.account?.email,
+        ], query))
+      : distributorRows;
+    const distributors = query
+      ? matchingRows.slice(pagination.skip, pagination.skip + pagination.limit)
+      : matchingRows;
+    const total = query ? matchingRows.length : await prisma.distributor.count();
 
     return res.json(paginatedResponse("distributors", distributors, pagination, total));
   } catch (error) {
@@ -472,20 +469,8 @@ export const getAdminDistributorSettlementPositions = async (req, res) => {
   try {
     const pagination = getPagination(req.query);
     const query = String(req.query.q || "").trim().slice(0, 120);
-    const distributorWhere = query
-      ? {
-          OR: [
-            { name: { contains: query } },
-            { phone: { contains: query } },
-            { city: { contains: query } },
-            { district: { contains: query } },
-            { province: { contains: query } },
-          ],
-        }
-      : {};
-    const distributors = await prisma.distributor.findMany({
-      where: distributorWhere,
-      orderBy: [{ name: "asc" }, { id: "asc" }],
+    const distributorRows = await prisma.distributor.findMany({
+      orderBy: [{ id: "asc" }],
       select: {
         id: true,
         name: true,
@@ -496,6 +481,15 @@ export const getAdminDistributorSettlementPositions = async (req, res) => {
         status: true,
       },
     });
+    const distributors = distributorRows.filter((distributor) => matchesPiiSearch([
+      distributor.name,
+      distributor.phone,
+      distributor.city,
+      distributor.district,
+      distributor.province,
+    ], query)).sort((left, right) =>
+      left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
+    );
 
     if (!distributors.length) {
       return res.json({

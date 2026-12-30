@@ -42,6 +42,21 @@ export const validateBenefitAllocationTotal = (benefits) => {
   }
 };
 
+export const normalizeMarketingBenefitValue = (benefitType, value) => {
+  const type = String(benefitType || "CUSTOM").toUpperCase();
+  const normalizedValue = Number(value || 0);
+  if (!Number.isFinite(normalizedValue) || normalizedValue < 0) {
+    throw new Error("Benefit value must be a non-negative number.");
+  }
+  if (type === "DISCOUNT" && (normalizedValue <= 0 || normalizedValue > 100)) {
+    throw new Error("Discount benefit value must be greater than zero and at most 100 percent.");
+  }
+  if (["GIFT", "VOUCHER"].includes(type) && normalizedValue <= 0) {
+    throw new Error("Gift and voucher benefit values must be greater than zero.");
+  }
+  return normalizedValue;
+};
+
 export const assertCampaignAcceptingCardDistribution = (campaign, now = new Date()) => {
   if (!campaign || !ACTIVE_CAMPAIGN_STATUSES.has(campaign.status)) {
     throw new Error("Only active campaigns can generate or assign cards.");
@@ -164,7 +179,7 @@ export const campaignMeetsMinimumOrderValue = (campaign, order) => (
   ) >= 0
 );
 
-const normalizeCode = (value, fallback = "AAMA") => {
+const normalizeCode = (value, fallback = "PKR") => {
   const code = String(value || fallback).toUpperCase().replace(/[^A-Z0-9]/g, "");
   return code.slice(0, 16) || fallback;
 };
@@ -447,7 +462,7 @@ export const createCampaign = async ({
       name: String(benefit.name).trim(),
       description: benefit.description || null,
       benefitType,
-      value: Number(benefit.value || 0),
+      value: normalizeMarketingBenefitValue(benefitType, benefit.value),
       maxDiscountAmount,
       ...allocation,
       productTier: ownStore ? normalizedProductTier.tier : "ALL",
@@ -457,7 +472,6 @@ export const createCampaign = async ({
     };
   });
   validateBenefitAllocationTotal(campaignBenefits);
-  if (campaignBenefits.some((benefit) => !Number.isFinite(benefit.value) || benefit.value < 0)) throw new Error("Benefit value must be a non-negative number.");
   return prisma.$transaction(async (tx) => {
     const campaignData = {
       marketingPartnerId: partner?.id || null,
@@ -512,8 +526,7 @@ export const updateOwnStoreCampaignBenefits = async ({ campaignId, benefits, cli
       }
       const normalizedProductTier = normalizeRewardProductTier(benefit.productTier);
       if (!normalizedProductTier.valid) throw new Error(normalizedProductTier.message);
-      const value = Number(benefit.value || 0);
-      if (!Number.isFinite(value) || value < 0) throw new Error("Benefit value must be a non-negative number.");
+      const value = normalizeMarketingBenefitValue(benefitType, benefit.value);
       return {
         name: String(benefit.name).trim(),
         description: benefit.description || null,
@@ -672,6 +685,7 @@ export const generateBatch = async ({ campaignId, quantity, actorId }) => {
     });
     const normalizedActiveBenefits = activeBenefits.map((benefit) => ({
       ...benefit,
+      value: normalizeMarketingBenefitValue(benefit.benefitType, benefit.value),
       ...normalizeBenefitAllocation(benefit),
     }));
     validateBenefitAllocationTotal(normalizedActiveBenefits);
@@ -705,7 +719,7 @@ export const generateBatch = async ({ campaignId, quantity, actorId }) => {
     const cards = [];
     for (let index = 1; index <= count; index += 1) {
       const serial = String(campaign.generatedQuantity + index).padStart(5, "0");
-      const cardCode = `AAMA-${geographyCode(campaign)}-${normalizeCode(partnerCode).slice(0, 3)}-${batchSegment}B${serial}`;
+      const cardCode = `PKR-${geographyCode(campaign)}-${normalizeCode(partnerCode).slice(0, 3)}-${batchSegment}B${serial}`;
       const assignedBenefitId = benefitAssignments[index - 1] || null;
       const cardId = crypto.randomUUID();
       const token = marketingCardQrTokenForCard(cardId);

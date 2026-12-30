@@ -22,10 +22,7 @@ export const getOrderDeliveredAt = (order) => (
 );
 
 export const snapshotReturnExchangeWindow = async ({ client, order, items }) => {
-  const deliveredAt = getOrderDeliveredAt(order);
-  if (!deliveredAt) {
-    throw fail("The delivered order has no valid delivery date for return or exchange eligibility.", "RETURN_EXCHANGE_DELIVERY_DATE_MISSING");
-  }
+  const orderDeliveredAt = getOrderDeliveredAt(order);
 
   const missingProductIds = [...new Set(items
     .filter((item) => item.returnExchangeWindowDays === undefined || item.returnExchangeWindowDays === null)
@@ -40,6 +37,10 @@ export const snapshotReturnExchangeWindow = async ({ client, order, items }) => 
   const windowsByProductId = new Map(products.map((product) => [product.id, product.returnExchangeWindowDays]));
 
   return items.map((item) => {
+    const deliveredAt = toDate(item.returnExchangeDeliveredAt) || orderDeliveredAt;
+    if (!deliveredAt) {
+      throw fail("The delivered order has no valid delivery date for return or exchange eligibility.", "RETURN_EXCHANGE_DELIVERY_DATE_MISSING");
+    }
     const rawDays = item.returnExchangeWindowDays ??
       windowsByProductId.get(String(item.productId || "")) ??
       DEFAULT_RETURN_EXCHANGE_WINDOW_DAYS;

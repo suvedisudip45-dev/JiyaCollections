@@ -2130,6 +2130,7 @@ export const AdminOrderDetail = ({ token }) => {
                         ? ` · Order #${requestHistoryOrderReferences[request.orderId] || request.orderId.slice(0, 8)}`
                         : "";
                       const items = parseRequestOrderItems(request.items);
+                      const evidenceImages = (request.events || []).flatMap((event) => event.metadata?.evidence || []);
                       return (
                         <article key={request.id} className="rounded-lg border border-rose-100 bg-rose-50/40 p-3 text-xs">
                           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2144,6 +2145,18 @@ export const AdminOrderDetail = ({ token }) => {
                               {(!request.orderId || request.orderId === orderId) && getSerializedUnitCodesForItem(order.serializedUnitSales, item).length > 0 && ` · Unit code(s): ${getSerializedUnitCodesForItem(order.serializedUnitSales, item).join(", ")}`}
                             </p>
                           ))}
+                          {evidenceImages.length > 0 && (
+                            <div className="mt-2 border-t border-rose-100 pt-2">
+                              <p className="mb-1 font-bold text-slate-600">Product evidence ({evidenceImages.length})</p>
+                              <div className="flex flex-wrap gap-2">
+                                {evidenceImages.map((image, index) => (
+                                  <a key={`${request.id}-evidence-${index}`} href={image.url} target="_blank" rel="noreferrer" className="rounded border border-slate-200 bg-white p-1">
+                                    <img src={image.url} alt={`Return evidence ${index + 1}`} className="h-14 w-14 rounded object-cover" />
+                                  </a>
+                                ))}
+                              </div>
+                            </div>
+                          )}
                         </article>
                       );
                     }) : <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-500">No return requests found.</p>}
@@ -2160,6 +2173,7 @@ export const AdminOrderDetail = ({ token }) => {
                         : "";
                       const items = parseRequestOrderItems(request.items);
                       const replacementItems = parseRequestOrderItems(request.replacementItems);
+                      const evidenceImages = (request.events || []).flatMap((event) => event.metadata?.evidence || []);
                       return (
                         <article key={request.id} className="rounded-lg border border-blue-100 bg-blue-50/40 p-3 text-xs">
                           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2180,6 +2194,18 @@ export const AdminOrderDetail = ({ token }) => {
                               {(!request.orderId || request.orderId === orderId) && getSerializedUnitCodesForItem(order.serializedUnitSales, item, request.id).length > 0 && ` · Unit code(s): ${getSerializedUnitCodesForItem(order.serializedUnitSales, item, request.id).join(", ")}`}
                             </p>
                           ))}
+                          {evidenceImages.length > 0 && (
+                            <div className="mt-2 border-t border-blue-100 pt-2">
+                              <p className="mb-1 font-bold text-slate-600">Product evidence ({evidenceImages.length})</p>
+                              <div className="flex flex-wrap gap-2">
+                                {evidenceImages.map((image, index) => (
+                                  <a key={`${request.id}-evidence-${index}`} href={image.url} target="_blank" rel="noreferrer" className="rounded border border-slate-200 bg-white p-1">
+                                    <img src={image.url} alt={`Exchange evidence ${index + 1}`} className="h-14 w-14 rounded object-cover" />
+                                  </a>
+                                ))}
+                              </div>
+                            </div>
+                          )}
                         </article>
                       );
                     }) : <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-500">No exchange requests found.</p>}

@@ -3,6 +3,7 @@ import { useLocationLookups } from "../utils/locationLookups";
 import axios from "axios";
 import { backendUrl } from "../App";
 import { useBranding } from "../context/BrandingContext";
+import { getAccessToken } from "../auth/tokenStorage";
 
 const ShippingLabelModal = ({ order, orders = [], currency, onClose }) => {
   const { lookups: locationLookups, lookupError } = useLocationLookups(backendUrl);
@@ -22,7 +23,7 @@ const ShippingLabelModal = ({ order, orders = [], currency, onClose }) => {
 
   // Form state for creating/editing sender
   const [senderForm, setSenderForm] = useState({
-    name: "Haven",
+    name: "Pokhara Threads",
     phone: "",
     street: "",
     city: "Kathmandu",
@@ -34,7 +35,7 @@ const ShippingLabelModal = ({ order, orders = [], currency, onClose }) => {
 
   useEffect(() => {
     setSenderForm((previous) => (
-      !previous.name || previous.name === "Haven" || previous.name === "Aashrit Corner"
+      !previous.name || ["Pokhara Threads", "Haven", "Aashrit Corner", "Aama Clothings Inc."].includes(previous.name)
         ? { ...previous, name: storeName }
         : previous
     ));
@@ -44,7 +45,7 @@ const ShippingLabelModal = ({ order, orders = [], currency, onClose }) => {
   useEffect(() => {
     const fetchLoyalty = async () => {
       try {
-        const token = localStorage.getItem("token") || "";
+        const token = getAccessToken();
         if (!token) return;
         const res = await axios.get(`${backendUrl}/api/customer/list`, {
           headers: { token },
@@ -233,7 +234,7 @@ const ShippingLabelModal = ({ order, orders = [], currency, onClose }) => {
           <div className="flex items-center justify-between border-b-2 border-black pb-1.5">
             <div>
               <h1 className="text-base font-black tracking-tight uppercase leading-none">
-                {activeSender?.name === "Haven" || activeSender?.name === "Aashrit Corner" ? storeName : activeSender?.name || storeName}
+                {["Pokhara Threads", "Haven", "Aashrit Corner", "Aama Clothings Inc."].includes(activeSender?.name) ? storeName : activeSender?.name || storeName}
               </h1>
               <p className="text-[9px] font-bold tracking-wider text-gray-700 uppercase mt-0.5">
                 Domestic Courier & Delivery Slip
@@ -281,7 +282,7 @@ const ShippingLabelModal = ({ order, orders = [], currency, onClose }) => {
                 FROM (Shipper / Warehouse):
               </p>
               <p className="font-bold text-[11px] leading-tight">
-                {activeSender?.name === "Haven" || activeSender?.name === "Aashrit Corner" ? storeName : activeSender?.name || storeName}
+                {["Pokhara Threads", "Haven", "Aashrit Corner", "Aama Clothings Inc."].includes(activeSender?.name) ? storeName : activeSender?.name || storeName}
               </p>
               {logoImage && <img src={logoImage} alt="" className="my-1 h-7 max-w-20 object-contain object-left" />}
               <p className="leading-tight text-gray-800">{activeSender?.street}</p>

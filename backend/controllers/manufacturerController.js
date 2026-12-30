@@ -17,6 +17,7 @@ import {
   validateNcmLocationSelection,
 } from "../services/locationLookupService.js";
 import { normalizeManufacturerTaxIdentity } from "../services/manufacturerTaxIdentity.js";
+import { matchesPiiSearch } from "../utils/orderAdminSearch.js";
 
 let ncmBranchesCache = { expiresAt: 0, branches: [] };
 const NCM_BRANCH_CACHE_MS = 10 * 60 * 1000;
@@ -426,30 +427,26 @@ const listManufacturers = async (req, res) => {
   try {
     const pagination = getPagination(req.query);
     const { manufacturerId, search } = req.query;
-    const where = manufacturerId
-      ? { id: manufacturerId }
-      : search
-        ? {
-          OR: [
-            { name: { contains: search } },
-            { email: { contains: search } },
-            { city: { contains: search } },
-          ],
-        }
-        : {};
-    const [manufacturers, total] = await prisma.$transaction([
-      prisma.manufacturer.findMany({
-        where,
-        orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
-        skip: pagination.skip,
-        take: pagination.limit,
-        include: {
-          account: { select: { email: true, phone: true, status: true, lastLoginAt: true, createdAt: true } },
-          _count: { select: { assignments: true, inventory: true } },
-        },
-      }),
-      prisma.manufacturer.count({ where }),
-    ]);
+    const where = manufacturerId ? { id: manufacturerId } : {};
+    const manufacturerRows = await prisma.manufacturer.findMany({
+      where,
+      orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
+      ...(search ? {} : { skip: pagination.skip, take: pagination.limit }),
+      include: {
+        account: { select: { email: true, phone: true, status: true, lastLoginAt: true, createdAt: true } },
+        _count: { select: { assignments: true, inventory: true } },
+      },
+    });
+    const matchingManufacturers = search
+      ? manufacturerRows.filter((manufacturer) => matchesPiiSearch(
+          [manufacturer.name, manufacturer.email, manufacturer.city],
+          search,
+        ))
+      : manufacturerRows;
+    const manufacturers = search
+      ? matchingManufacturers.slice(pagination.skip, pagination.skip + pagination.limit)
+      : matchingManufacturers;
+    const total = search ? matchingManufacturers.length : await prisma.manufacturer.count({ where });
     const safe = manufacturers.map(({ password, ...m }) => ({
       ...m,
       businessName: m.name,

@@ -2,6 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { adminConfirmSettlement } from "../controllers/deliveryController.js";
 import deliveryRouter from "../routes/deliveryRoute.js";
+import {
+  isNcmReturnCancellationStatus,
+  normalizeDeliveryStatus,
+} from "../services/deliveryService.js";
+
+test("NCM return cancellation and rejection statuses are distinguished from pending returns", () => {
+  assert.equal(isNcmReturnCancellationStatus("Return Cancelled"), true);
+  assert.equal(isNcmReturnCancellationStatus("update received", "return_request_rejected"), true);
+  assert.equal(isNcmReturnCancellationStatus("Returned", ""), false);
+  assert.equal(normalizeDeliveryStatus("Returned").deliveryState, "RETURN_REQUESTED");
+});
 
 test("delivery routes accept NCM callbacks but expose no Admin webhook simulator", () => {
   const routes = deliveryRouter.stack

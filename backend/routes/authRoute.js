@@ -34,6 +34,7 @@ import {
   passwordResetCompleteRateLimit,
 } from "../middleware/authRateLimit.js";
 import { googleCustomerAuth } from "../controllers/googleAuthController.js";
+import { requireTrustedOrigin } from "../middleware/requireTrustedOrigin.js";
 
 const authRouter = express.Router();
 const limitGoogleCustomerRegistration = (req, res, next) => (
@@ -44,7 +45,7 @@ const limitGoogleCustomerRegistration = (req, res, next) => (
 authRouter.get("/password-encryption-key", getPasswordEncryptionPublicKey);
 authRouter.post("/login", loginRateLimit, resetLoginRateLimitOnSuccess, login);
 authRouter.post("/google/customer", loginRateLimit, limitGoogleCustomerRegistration, googleCustomerAuth);
-authRouter.post("/refresh", refresh);
+authRouter.post("/refresh", requireTrustedOrigin, refresh);
 authRouter.post("/workspace", authenticate, switchWorkspace);
 authRouter.post("/2fa/send", sendPortalTwoFactor);
 authRouter.post("/2fa/resend", resendPortalTwoFactor);

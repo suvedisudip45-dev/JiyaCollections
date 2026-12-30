@@ -14,6 +14,7 @@ import {
 } from "../services/portalNotificationService.js";
 import { decryptPasswordEnvelope } from "../utils/passwordEncryption.js";
 import { validateStrongPassword } from "../utils/passwordPolicy.js";
+import { matchesPiiSearch } from "../utils/orderAdminSearch.js";
 
 const clean = (value) => String(value || "").trim();
 
@@ -816,27 +817,25 @@ export const listDistributorApplications = async (req, res) => {
     const where = {
       ...(status ? { status } : {}),
       ...(req.query?.linkedAccountsOnly === "true" ? { accountId: { not: null } } : {}),
-      ...(search ? {
-        OR: [
-          { name: { contains: search } },
-          { phone: { contains: search } },
-          { account: { is: { email: { contains: search } } } },
-          { account: { is: { phone: { contains: search } } } },
-        ],
-      } : {}),
     };
-    const [applications, total] = await prisma.$transaction([
-      prisma.distributor.findMany({
-        where,
-        include: {
-          account: { select: { id: true, email: true, phone: true, role: true, status: true, lastLoginAt: true } },
-        },
-        orderBy: { appliedAt: "desc" },
-        skip: (page - 1) * limit,
-        take: limit,
-      }),
-      prisma.distributor.count({ where }),
-    ]);
+    const distributorRows = await prisma.distributor.findMany({
+      where,
+      include: {
+        account: { select: { id: true, email: true, phone: true, role: true, status: true, lastLoginAt: true } },
+      },
+      orderBy: { appliedAt: "desc" },
+      ...(search ? {} : { skip: (page - 1) * limit, take: limit }),
+    });
+    const matchingRows = search
+      ? distributorRows.filter((distributor) => matchesPiiSearch([
+          distributor.name,
+          distributor.phone,
+          distributor.account?.email,
+          distributor.account?.phone,
+        ], search))
+      : distributorRows;
+    const applications = search ? matchingRows.slice((page - 1) * limit, page * limit) : matchingRows;
+    const total = search ? matchingRows.length : await prisma.distributor.count({ where });
     return res.json({ success: true, applications, page, limit, total });
   } catch (error) {
     return sendFailure(res, error, "listDistributorApplications");

@@ -1,7 +1,7 @@
 /* eslint-disable react/prop-types */
 import { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
-import { clearAuthTokens } from "./auth/tokenStorage";
+import { clearAuthTokens, getAccessToken, getRefreshTokenExpiresAt } from "./auth/tokenStorage";
 import { PermissionsProvider, usePermissions } from "./auth/PermissionsContext";
 import Navbar from "./components/Navbar";
 import CookieConsent from "./components/CookieConsent";
@@ -100,41 +100,43 @@ const withPermission = (path, element) => (
 
 const App = () => {
   const navigate = useNavigate();
-  // Retrieve the token from localStorage only on the initial render
-  const [token, setToken] = useState(() => localStorage.getItem("token") || "");
+  const [token, setToken] = useState(() => getAccessToken());
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const closeSidebar = useCallback(() => setSidebarOpen(false), []);
-  const [authLoading, setAuthLoading] = useState(() => Boolean(localStorage.getItem("token")));
+  const [authLoading, setAuthLoading] = useState(() => getRefreshTokenExpiresAt() > Date.now());
   const [sessionAccount, setSessionAccount] = useState(null);
   const [permissions, setPermissions] = useState([]);
   const [passwordChangeRequired, setPasswordChangeRequired] = useState(false);
   const sessionValidated = useRef(false);
 
-  // Store token in localStorage whenever it changes
-  useEffect(() => {
-    if (token) {
-      localStorage.setItem("token", token);
-    } else {
-      localStorage.removeItem("token"); // Optionally, clear the token if it's removed
-    }
-  }, [token]);
-
   useEffect(() => {
     const updateToken = (event) => {
       if (event.detail?.accessToken) setToken(event.detail.accessToken);
     };
-    const clearToken = () => setToken("");
+    const clearToken = () => {
+      setToken("");
+      setAuthLoading(false);
+    };
+    const finishSessionRestore = () => setAuthLoading(false);
     window.addEventListener("auth:tokens-updated", updateToken);
     window.addEventListener("auth:tokens-cleared", clearToken);
+    window.addEventListener("auth:session-restore-failed", finishSessionRestore);
     return () => {
       window.removeEventListener("auth:tokens-updated", updateToken);
       window.removeEventListener("auth:tokens-cleared", clearToken);
+      window.removeEventListener("auth:session-restore-failed", finishSessionRestore);
     };
   }, []);
 
   useEffect(() => {
     let active = true;
     if (!token) {
+      if (getRefreshTokenExpiresAt() > Date.now()) {
+        setAuthLoading(true);
+        return () => {
+          active = false;
+        };
+      }
       sessionValidated.current = false;
       setSessionAccount(null);
       setPermissions([]);

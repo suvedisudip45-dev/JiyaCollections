@@ -5,6 +5,7 @@ import { PDFDocument } from "pdf-lib";
 import {
   ALL_SUPPORTED_UPLOAD_MIME_TYPES,
   CAMPAIGN_MEDIA_MIME_TYPES,
+  CUSTOMER_EVIDENCE_IMAGE_MIME_TYPES,
   IMAGE_MIME_TYPES,
   PDF_MIME_TYPES,
   validateUploadBuffer,
@@ -76,6 +77,18 @@ test("enforces exact MIME types, matching extensions, and a single extension", (
     { originalname: "image.svg", mimetype: "image/svg+xml" },
     ALL_SUPPORTED_UPLOAD_MIME_TYPES,
   ), /not allowed/i);
+  assert.equal(validateUploadMetadata(
+    { originalname: "proof.png", mimetype: "image/png" },
+    CUSTOMER_EVIDENCE_IMAGE_MIME_TYPES,
+  ), "");
+  assert.match(validateUploadMetadata(
+    { originalname: "proof.webp", mimetype: "image/webp" },
+    CUSTOMER_EVIDENCE_IMAGE_MIME_TYPES,
+  ), /not allowed/i);
+  assert.match(validateUploadMetadata(
+    { originalname: "proof.png", mimetype: "image/jpeg" },
+    CUSTOMER_EVIDENCE_IMAGE_MIME_TYPES,
+  ), /extension does not match/i);
 });
 
 test("decodes supported image formats and rejects truncated or corrupt image content", async () => {

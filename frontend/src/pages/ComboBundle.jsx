@@ -73,7 +73,7 @@ const ComboBundle = () => {
   const bundleCanonicalUrl = getAbsoluteSiteUrl(bundleCanonicalPath);
   const bundleSeoDescription = cleanSeoText(
     comboBundle.description ||
-      `Explore the ${comboBundle.name} clothing bundle at Aashrit Corner in Nepal.`
+      `Explore the ${comboBundle.name} clothing bundle at Pokhara Threads in Nepal.`
   );
   const bundleStructuredData = [
     {
@@ -83,7 +83,7 @@ const ComboBundle = () => {
       description: bundleSeoDescription,
       ...(heroImage ? { image: [heroImage] } : {}),
       ...(categoryLabel ? { category: categoryLabel } : {}),
-      brand: { "@type": "Brand", name: "Aashrit Corner" },
+      brand: { "@type": "Brand", name: "Pokhara Threads" },
       offers: {
         "@type": "Offer",
         url: bundleCanonicalUrl,
@@ -94,7 +94,7 @@ const ComboBundle = () => {
             ? "https://schema.org/InStock"
             : "https://schema.org/OutOfStock",
         itemCondition: "https://schema.org/NewCondition",
-        seller: { "@type": "Organization", name: "Aashrit Corner" },
+        seller: { "@type": "Organization", name: "Pokhara Threads" },
       },
     },
     {
@@ -128,8 +128,8 @@ const ComboBundle = () => {
     return (
       <>
         <SeoHead
-          title="Clothing bundle | Aashrit Corner"
-          description="Explore curated clothing bundles at Aashrit Corner in Nepal."
+          title="Clothing bundle | Pokhara Threads"
+          description="Explore curated clothing bundles at Pokhara Threads in Nepal."
           path={`/combo-bundles/${encodeURIComponent(slug)}`}
         />
         <div className="flex min-h-[55vh] items-center justify-center text-xs font-bold uppercase tracking-[0.14em] text-[var(--muted)]"><Loader2 size={18} className="mr-2 animate-spin" />Loading combo bundle</div>
@@ -141,8 +141,8 @@ const ComboBundle = () => {
     return (
       <>
         <SeoHead
-          title="Clothing bundle unavailable | Aashrit Corner"
-          description="This Aashrit Corner clothing bundle is no longer available."
+          title="Clothing bundle unavailable | Pokhara Threads"
+          description="This Pokhara Threads clothing bundle is no longer available."
           path={`/combo-bundles/${encodeURIComponent(slug)}`}
           noindex
         />
@@ -154,7 +154,7 @@ const ComboBundle = () => {
   return (
     <>
     <SeoHead
-      title={`${comboBundle.name} | Clothing Bundle in Nepal | Aashrit Corner`}
+      title={`${comboBundle.name} | Clothing Bundle in Nepal | Pokhara Threads`}
       description={bundleSeoDescription}
       path={bundleCanonicalPath}
       image={heroImage}

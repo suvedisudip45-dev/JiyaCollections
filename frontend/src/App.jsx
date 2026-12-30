@@ -66,8 +66,8 @@ const App = () => {
     <div className="fashion-shell min-h-screen">
       {privatePageName && (
         <SeoHead
-          title={`${privatePageName} | Aashrit Corner`}
-          description="Customer account page for Aashrit Corner."
+          title={`${privatePageName} | Pokhara Threads`}
+          description="Customer account page for Pokhara Threads."
           path={pathname}
           noindex
         />

@@ -5,7 +5,7 @@ export const backendUrl = import.meta.env.VITE_BACKEND_URL;
 
 /**
  * Central axios instance for the marketing portal.
- * Automatically attaches `token` header from localStorage.
+ * Automatically attaches the in-memory access token and restores sessions through the refresh cookie.
  * Handles 401 globally → redirects to /login.
  */
 const api = axios.create({

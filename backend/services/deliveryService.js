@@ -25,6 +25,10 @@ import { transitionOrderProductionAllocations } from "./manufacturerProductionSe
 import { accrueCollaborationSalesForOrder } from "./collaborationSalesService.js";
 import { applyExchangeNcmStatus } from "./orderExchangeService.js";
 import { applyCustomerReturnNcmStatus } from "./customerReturnWorkflowService.js";
+import {
+  restoreMarketingCardRewardAfterReturnRejection,
+  suspendMarketingCardRewardForReturn,
+} from "./marketingCardRewardSuspensionService.js";
 import { applyGiftDeliveryTransition } from "./giftService.js";
 import { consumeDistributorOrderInventory } from "./distributorOrderInventoryService.js";
 import { includeScannedOrderPickUnitIds } from "./distributorOrderScanService.js";
@@ -342,6 +346,52 @@ const createEvent = async (tx, data) => {
   }
 };
 
+const deliveryReturnRewardEventKey = (returnId) => `DELIVERY_RETURN_REWARD_SUSPENDED:${returnId}`;
+
+export const suspendDeliveryReturnMarketingCardReward = async (tx, delivery, returnRecord) => {
+  if (!delivery.order?.userId) return null;
+  const rewardSnapshot = await suspendMarketingCardRewardForReturn({
+    client: tx,
+    orderId: delivery.orderId,
+    customerId: delivery.order.userId,
+    returnId: returnRecord.id,
+  });
+  if (!rewardSnapshot) return null;
+
+  await createEvent(tx, {
+    deliveryOrderId: delivery.id,
+    orderId: delivery.orderId,
+    source: "SYSTEM",
+    eventType: "MARKETING_CARD_RETURN_REWARD_SUSPENDED",
+    fromState: delivery.state,
+    toState: delivery.state,
+    actorId: "SYSTEM",
+    payloadJson: { returnId: returnRecord.id, marketingCardReward: rewardSnapshot },
+    idempotencyKey: deliveryReturnRewardEventKey(returnRecord.id),
+  });
+  return rewardSnapshot;
+};
+
+export const restoreDeliveryReturnMarketingCardReward = async (tx, delivery, returnRecord) => {
+  const event = await tx.deliveryEvent.findFirst({
+    where: { idempotencyKey: deliveryReturnRewardEventKey(returnRecord.id) },
+    select: { payloadJson: true },
+  });
+  const rewardSnapshot = parseJson(event?.payloadJson, {})?.marketingCardReward;
+  return restoreMarketingCardRewardAfterReturnRejection({
+    client: tx,
+    rewardSnapshot,
+    returnId: returnRecord.id,
+  });
+};
+
+export const isNcmReturnCancellationStatus = (status, event) =>
+  [status, event].some((value) => {
+    const normalized = normalizeNcmStatusText(value);
+    return normalized.includes("return") &&
+      (normalized.includes("cancel") || normalized.includes("reject"));
+  });
+
 const syncSummary = (state) => {
   const summary = {
     NCM_CREATED: "ncm_created",
@@ -354,6 +404,94 @@ const syncSummary = (state) => {
     RETURN_REQUESTED: "return_requested",
   };
   return summary[state] || null;
+};
+
+export const cancelPendingNcmDeliveryReturn = async ({
+  tx,
+  delivery,
+  returnRecord,
+  payload,
+  source,
+  actorId,
+  eventKey,
+}) => {
+  const currentReturn = await tx.deliveryReturn.findUnique({
+    where: { deliveryOrderId: delivery.id },
+  });
+  if (!currentReturn || currentReturn.id !== returnRecord.id || currentReturn.state !== "RETURN_REQUESTED") {
+    throw Object.assign(new Error("The NCM return is no longer pending cancellation."), {
+      code: "NCM_RETURN_CANCELLATION_CONFLICT",
+      statusCode: 409,
+    });
+  }
+  const requestEvent = await tx.deliveryEvent.findFirst({
+    where: { deliveryOrderId: delivery.id, toState: "RETURN_REQUESTED" },
+    orderBy: [{ occurredAt: "desc" }, { id: "desc" }],
+    select: { fromState: true },
+  });
+  const previousState = requestEvent?.fromState;
+  const previousSummary = syncSummary(previousState);
+  if (!previousSummary) {
+    throw Object.assign(new Error("The prior delivery state is unavailable for NCM return cancellation."), {
+      code: "NCM_RETURN_PRIOR_STATE_MISSING",
+      statusCode: 409,
+    });
+  }
+
+  const restored = await tx.deliveryOrder.updateMany({
+    where: { id: delivery.id, state: "RETURN_REQUESTED" },
+    data: {
+      state: previousState,
+      ncmStatus: String(payload.status || payload.event || "Return Cancelled").trim().slice(0, 191),
+      lastSyncedAt: new Date(),
+      nextSyncAt: null,
+      ncmReconciliationRequired: false,
+      ncmReconciliationReason: null,
+      lastSyncError: null,
+    },
+  });
+  if (restored.count !== 1) {
+    throw Object.assign(new Error("The NCM delivery changed while cancelling its return."), {
+      code: "NCM_RETURN_CANCELLATION_CONFLICT",
+      statusCode: 409,
+    });
+  }
+  const cancelled = await tx.deliveryReturn.updateMany({
+    where: { id: returnRecord.id, state: "RETURN_REQUESTED" },
+    data: { state: "RETURN_CANCELLED" },
+  });
+  if (cancelled.count !== 1) {
+    throw Object.assign(new Error("The NCM return changed while it was being cancelled."), {
+      code: "NCM_RETURN_CANCELLATION_CONFLICT",
+      statusCode: 409,
+    });
+  }
+
+  await tx.order.update({
+    where: { id: delivery.orderId },
+    data: { fulfillmentStatus: previousSummary },
+  });
+  await tx.orderAssignment.updateMany({
+    where: { orderId: delivery.orderId },
+    data: { status: previousState === "NCM_CREATED" ? "ready_for_pickup" : previousSummary },
+  });
+  await restoreDeliveryReturnMarketingCardReward(tx, delivery, returnRecord);
+  await createEvent(tx, {
+    deliveryOrderId: delivery.id,
+    orderId: delivery.orderId,
+    source,
+    eventType: String(payload.event || "NCM_RETURN_CANCELLED").slice(0, 64),
+    fromState: "RETURN_REQUESTED",
+    toState: previousState,
+    ncmStatus: String(payload.status || payload.event || "Return Cancelled").trim().slice(0, 191),
+    payloadJson: sanitizeNcmWebhookPayload(payload),
+    actorId,
+    occurredAt: payload.timestamp && !Number.isNaN(new Date(payload.timestamp).getTime())
+      ? new Date(payload.timestamp)
+      : new Date(),
+    idempotencyKey: `NCM_STATUS:${eventKey}`,
+  });
+  return { previousState, returnRecordId: returnRecord.id };
 };
 
 export const getCarrierBookingAssignmentStatus = ({ success, currentStatus, previousStatus }) => {
@@ -445,7 +583,7 @@ const findDeliveryOrdersForNcmId = async (ncmId) => {
   return prisma.deliveryOrder.findMany({
     where: { OR: candidates },
     include: {
-      order: { select: { id: true, items: true, paymentMethod: true, payment: true, address: true } },
+      order: { select: { id: true, userId: true, items: true, paymentMethod: true, payment: true, address: true } },
       events: {
         where: { source: { in: ["NCM_WEBHOOK", "ADMIN_RECONCILIATION", "SCHEDULED_RECONCILIATION", "ADMIN_RECONCILIATION_DECISION"] } },
         orderBy: { occurredAt: "desc" },
@@ -1287,6 +1425,41 @@ export const applyNcmStatus = async ({
       continue;
     }
 
+    if (isNcmReturnCancellationStatus(payload.status, payload.event)) {
+      const currentReturn = await prisma.deliveryReturn.findUnique({
+        where: { deliveryOrderId: delivery.id },
+      });
+      if (currentReturn?.state === "RETURN_CANCELLED") {
+        results.push({ ncmId: trimmedId, deliveryReturn: true, replayed: true });
+        continue;
+      }
+      if (delivery.state === "RETURN_REQUESTED") {
+        const eventKey = statusEventKey({
+          orderId: trimmedId,
+          status: normalizeNcmStatusText(payload.status),
+          timestamp: payload.timestamp,
+          event: normalizeNcmStatusText(payload.event),
+        });
+        if (!currentReturn) {
+          throw Object.assign(new Error("The pending NCM return record is unavailable."), {
+            code: "NCM_RETURN_RECORD_MISSING",
+            statusCode: 409,
+          });
+        }
+        await prisma.$transaction((tx) => cancelPendingNcmDeliveryReturn({
+          tx,
+          delivery,
+          returnRecord: currentReturn,
+          payload,
+          source,
+          actorId,
+          eventKey,
+        }));
+        results.push({ ncmId: trimmedId, deliveryReturn: true, cancelled: true });
+        continue;
+      }
+    }
+
     const { deliveryState, assignmentStatus, fulfillmentStatus, canonicalStatus, destinationBranchName } = normalizeDeliveryStatus(
       payload.status,
       payload.event
@@ -1472,7 +1645,7 @@ export const applyNcmStatus = async ({
       }
 
       if (deliveryState === "RETURN_REQUESTED" && shouldApplyStatus) {
-        await tx.deliveryReturn.upsert({
+        const returnRecord = await tx.deliveryReturn.upsert({
           where: { deliveryOrderId: delivery.id },
           create: {
             deliveryOrderId: delivery.id,
@@ -1488,6 +1661,7 @@ export const applyNcmStatus = async ({
             ncmReturnComment: payload.comment || payload.reason || payload.message || undefined,
           },
         });
+        await suspendDeliveryReturnMarketingCardReward(tx, delivery, returnRecord);
         await recordNcmReturnPendingSettlement(tx, delivery, {
           deliveryFeeActual: ncmPricing?.actualCharge,
           deliveryFeeDiscount: ncmPricing?.discountAmount,
@@ -2109,17 +2283,25 @@ export const reconcileDueActiveDeliveries = async ({
 export const requestDeliveryReturn = async ({ deliveryId, manufacturerId, distributorId, reason }) => {
   const delivery = await prisma.deliveryOrder.findUnique({
     where: { id: deliveryId },
-    include: { order: { select: { paymentMethod: true, payment: true } } },
+    include: { order: { select: { userId: true, paymentMethod: true, payment: true } } },
   });
   const ownsDelivery = (manufacturerId && delivery?.manufacturerId === manufacturerId) ||
     (distributorId && delivery?.distributorId === distributorId);
   if (!delivery || !ownsDelivery || !delivery.ncmOrderId) throw new Error("Delivery not found or not eligible for return");
   const existing = await prisma.deliveryReturn.findUnique({ where: { deliveryOrderId: deliveryId } });
-  if (existing) return existing;
+  if (existing) {
+    if (existing.state === "RETURN_REQUESTED") {
+      await runTransaction((tx) =>
+        suspendDeliveryReturnMarketingCardReward(tx, delivery, existing)
+      );
+    }
+    return existing;
+  }
   const response = await requestOrderReturn({ pk: delivery.ncmOrderId, comment: reason });
   return runTransaction(async (tx) => {
     const returned = await tx.deliveryReturn.create({ data: { deliveryOrderId: deliveryId, orderId: delivery.orderId, manufacturerId: delivery.manufacturerId, distributorId: delivery.distributorId, returnReason: reason, ncmReturnComment: reason, ncmReturnRequestedAt: new Date(), state: "RETURN_REQUESTED" } });
     await tx.deliveryOrder.update({ where: { id: deliveryId }, data: { state: "RETURN_REQUESTED", ncmStatus: "Return Requested" } });
+    await suspendDeliveryReturnMarketingCardReward(tx, delivery, returned);
     const wasDelivered = Boolean(delivery.deliveredAt || delivery.state === "DELIVERED");
     await tx.order.update({
       where: { id: delivery.orderId },

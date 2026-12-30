@@ -1,4 +1,4 @@
-import logo from './aashrit-corner.svg'
+import logo from './pokhara-threads.svg'
 import add_icon from './add_icon.png'
 import order_icon from './order_icon.png'
 import upload_area from './upload_area.png'

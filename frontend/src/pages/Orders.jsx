@@ -48,6 +48,8 @@ const parseOrderItems = (items) => {
     : [];
 };
 
+const getCustomerItemProductCode = (item) => item?.productCode || item?.skuCode || item?.product?.skuCode || null;
+
 const parseObject = (value) => {
   if (value && typeof value === "object" && !Array.isArray(value)) return value;
   if (typeof value !== "string") return {};
@@ -293,7 +295,7 @@ const toCustomerDisplayItems = (items = []) => {
   return displayItems;
 };
 
-const getOrderItemKey = (item) => `${item.productId || item._id || item.id}|${item.size || ""}|${item.color || ""}`;
+const getOrderItemKey = (item) => `${item.productId || item._id || item.id}|${item.size || ""}|${item.color || ""}|${item.sourceExchangeRequestId || ""}`;
 const getOrderLineKey = (item, index) => `${getOrderItemKey(item)}|${index}`;
 const getCheckoutLineKey = (item, index) => `${item.checkoutOrderId || item.orderId || ""}|${getOrderLineKey(item, index)}`;
 const getCheckoutVariantKey = (item) => `${item.checkoutOrderId || item.orderId || ""}|${getOrderItemKey(item)}`;
@@ -301,6 +303,7 @@ const getRequestClaimKey = (item) => [
   String(item.productId || item._id || item.id || ""),
   String(item.size || "").trim().toLowerCase(),
   String(item.color || "").trim().toLowerCase(),
+  String(item.sourceExchangeRequestId || ""),
 ].join("|");
 const toCurrencyCents = (value) => {
   const amount = Number(value);
@@ -324,7 +327,8 @@ const getAcceptedLineNetCents = (item) => toCurrencyCents(
   (Number(item.purchasedUnitPrice ?? item.price ?? 0) * Number(item.quantity || 0)),
 );
 const getReturnExchangeDeadline = (order, item) => {
-  const deliveredAt = order.delivery?.deliveredAt ||
+  const deliveredAt = item.returnExchangeDeliveredAt ||
+    order.delivery?.deliveredAt ||
     order.distributorDelivery?.deliveredAt ||
     order.deliveryOrder?.deliveredAt ||
     order.dateNum ||
@@ -362,23 +366,31 @@ const getAvailableOrderItems = (order, returnRequests, exchangeRequests) => {
   addClaims(returnRequests, true);
   addClaims(exchangeRequests, false);
 
-  const availableByKey = new Map();
-  for (const item of order.items || []) {
-    const key = getRequestClaimKey(item);
-    availableByKey.set(key, (availableByKey.get(key) || 0) + Math.max(0, Number(item.quantity || 0)));
-  }
-  for (const [key, quantity] of claims) {
-    availableByKey.set(key, Math.max(0, (availableByKey.get(key) || 0) - quantity));
+  const currentItems = (order.items || []).map((item) => ({ ...item }));
+  for (const request of exchangeRequests) {
+    if (request.orderId !== order.id || !request.replacementDeliveredAt) continue;
+    for (const item of parseArray(request.replacementItems)) {
+      const quantity = Number(item.quantity || 0);
+      if (!Number.isInteger(quantity) || quantity <= 0) continue;
+      const unitPrice = Number(item.unitPrice ?? item.purchasedUnitPrice ?? item.price ?? 0);
+      currentItems.push({
+        ...item,
+        quantity,
+        price: unitPrice,
+        purchasedUnitPrice: unitPrice,
+        returnableNetLineTotal: Math.round(unitPrice * 100) * quantity / 100,
+        returnExchangeWindowDays: Number(item.returnExchangeWindowDays ?? 7),
+        sourceExchangeRequestId: request.id,
+        returnExchangeDeliveredAt: request.replacementDeliveredAt,
+      });
+    }
   }
 
   const now = Date.now();
-  return (order.items || []).map((item) => {
+  return currentItems.map((item) => {
     const key = getRequestClaimKey(item);
-    const availableQuantity = Math.min(
-      Math.max(0, Number(item.quantity || 0)),
-      availableByKey.get(key) || 0,
-    );
-    availableByKey.set(key, Math.max(0, (availableByKey.get(key) || 0) - availableQuantity));
+    const claimedQuantity = claims.get(key) || 0;
+    const availableQuantity = Math.max(0, Number(item.quantity || 0) - claimedQuantity);
     const returnExchangeExpiresAt = getReturnExchangeDeadline(order, item);
     const configuredWindowDays = item.returnExchangeWindowDays ?? item.product?.returnExchangeWindowDays;
     return {
@@ -500,10 +512,14 @@ const Orders = () => {
   const [exchangeProductsLoading, setExchangeProductsLoading] = useState(false);
   const [replacementProducts, setReplacementProducts] = useState({});
   const [exchangeRequestKey, setExchangeRequestKey] = useState("");
+  const [exchangeEvidenceFiles, setExchangeEvidenceFiles] = useState([]);
   const [returnOrderTarget, setReturnOrderTarget] = useState(null);
   const [returnReason, setReturnReason] = useState("");
   const [returnQuantities, setReturnQuantities] = useState({});
   const [returnRequestKey, setReturnRequestKey] = useState("");
+  const [returnEvidenceFiles, setReturnEvidenceFiles] = useState([]);
+  const [followupEvidenceFiles, setFollowupEvidenceFiles] = useState({});
+  const [followupEvidenceKeys, setFollowupEvidenceKeys] = useState({});
   const exchangeViewSettlementAmount = exchangeViewRequest
     ? getExchangeCustomerSettlementCents(exchangeViewRequest) / 100
     : 0;
@@ -746,6 +762,7 @@ const Orders = () => {
         size: item.size || "",
         color: item.color || "",
         quantity: Number(exchangeQuantities[getCheckoutLineKey(item, index)] || 0),
+        ...(item.sourceExchangeRequestId ? { sourceExchangeRequestId: item.sourceExchangeRequestId } : {}),
         sourceItem: item,
       }))
       .filter((item) => item.quantity > 0);
@@ -775,6 +792,7 @@ const Orders = () => {
       };
     });
     if (!items.length) return toast.warn("Select at least one product quantity to exchange.");
+    if (!exchangeEvidenceFiles.length) return toast.warn("Add at least one clear product image for Admin review.");
     if (replacementItems.some((item) => !item.productId)) return toast.warn("Choose an active replacement product for every selected item.");
     if (exchangeMode === "VARIANT_SWAP" && items.some((item) => {
       const key = getCheckoutVariantKey(item.sourceItem);
@@ -813,25 +831,24 @@ const Orders = () => {
         })
         .filter(Boolean);
       const isMultiHub = shipments.length > 1;
+      const formData = new FormData();
+      formData.append("orderId", isMultiHub ? exchangeOrderTarget.anchorOrderId : shipments[0].orderId);
+      formData.append("requestKey", exchangeRequestKey);
+      formData.append("reasonCode", exchangeReasonCode);
+      formData.append("reasonDetails", exchangeReasonDetails);
+      if (isMultiHub) {
+        formData.append("shipments", JSON.stringify(shipments));
+      } else {
+        formData.append("items", JSON.stringify(shipments[0].items));
+        formData.append("replacementItems", JSON.stringify(shipments[0].replacementItems));
+      }
+      exchangeEvidenceFiles.forEach((file) => formData.append("images", file));
       const response = await runLoggedApiRequest({
         operation: isMultiHub ? "exchange-request.submit-multi-hub" : "exchange-request.submit",
         method: "POST",
         request: () => isMultiHub
-          ? axios.post(`${backendUrl}/api/returns/exchange/customer/multi-hub`, {
-            orderId: exchangeOrderTarget.anchorOrderId,
-            requestKey: exchangeRequestKey,
-            reasonCode: exchangeReasonCode,
-            reasonDetails: exchangeReasonDetails,
-            shipments,
-          }, { headers: { token } })
-          : axios.post(`${backendUrl}/api/returns/exchange/customer`, {
-            orderId: shipments[0].orderId,
-            requestKey: exchangeRequestKey,
-            reasonCode: exchangeReasonCode,
-            reasonDetails: exchangeReasonDetails,
-            items: shipments[0].items,
-            replacementItems: shipments[0].replacementItems,
-          }, { headers: { token } }),
+          ? axios.post(`${backendUrl}/api/returns/exchange/customer/multi-hub`, formData, { headers: { token } })
+          : axios.post(`${backendUrl}/api/returns/exchange/customer`, formData, { headers: { token } }),
       });
       if (!response.data.success) throw new Error(response.data.message || "Exchange request failed");
       trackFrontendEvent("exchange-request.succeeded");
@@ -840,10 +857,12 @@ const Orders = () => {
         : "Exchange request submitted for admin review.");
       setExchangeOrderTarget(null);
       setExchangeReasonDetails("");
+      setExchangeEvidenceFiles([]);
       setExchangeQuantities({});
       setReplacementProducts({});
       setExchangeProductSearch("");
       setExchangeMode("VARIANT_SWAP");
+      setExchangeEvidenceFiles([]);
       setExchangeRequestKey("");
       setExchangeProductsByOrderId({});
       setExchangeVariantsByOrderId({});
@@ -940,10 +959,12 @@ const Orders = () => {
         size: item.size || "",
         color: item.color || "",
         quantity: Number(returnQuantities[getCheckoutLineKey(item, index)] || 0),
+        ...(item.sourceExchangeRequestId ? { sourceExchangeRequestId: item.sourceExchangeRequestId } : {}),
       }))
       .filter((item) => item.quantity > 0);
     if (!items.length) return toast.warn("Select at least one product quantity to return.");
     if (returnReason.trim().length < 5) return toast.warn("Please provide a return reason of at least five characters.");
+    if (!returnEvidenceFiles.length) return toast.warn("Add at least one clear product image for Admin review.");
 
     setActionLoading(true);
     try {
@@ -955,22 +976,19 @@ const Orders = () => {
         }))
         .filter((shipment) => shipment.items.length > 0);
       const isMultiHub = shipments.length > 1;
+      const formData = new FormData();
+      formData.append("orderId", isMultiHub ? returnOrderTarget.anchorOrderId : shipments[0].orderId);
+      formData.append("requestKey", returnRequestKey);
+      formData.append("reason", returnReason.trim());
+      if (isMultiHub) formData.append("shipments", JSON.stringify(shipments));
+      else formData.append("items", JSON.stringify(shipments[0].items));
+      returnEvidenceFiles.forEach((file) => formData.append("images", file));
       const response = await runLoggedApiRequest({
         operation: isMultiHub ? "return-request.submit-multi-hub" : "return-request.submit",
         method: "POST",
         request: () => isMultiHub
-          ? axios.post(`${backendUrl}/api/returns/customer/multi-hub`, {
-            orderId: returnOrderTarget.anchorOrderId,
-            requestKey: returnRequestKey,
-            reason: returnReason.trim(),
-            shipments,
-          }, { headers: { token } })
-          : axios.post(`${backendUrl}/api/returns/customer/request`, {
-            orderId: shipments[0].orderId,
-            requestKey: returnRequestKey,
-            reason: returnReason.trim(),
-            items: shipments[0].items,
-          }, { headers: { token } }),
+          ? axios.post(`${backendUrl}/api/returns/customer/multi-hub`, formData, { headers: { token } })
+          : axios.post(`${backendUrl}/api/returns/customer/request`, formData, { headers: { token } }),
       });
       if (!response.data.success) throw new Error(response.data.message || "Return request failed");
       trackFrontendEvent("return-request.succeeded");
@@ -979,14 +997,54 @@ const Orders = () => {
         : "Return request submitted for admin review.");
       setReturnOrderTarget(null);
       setReturnReason("");
+      setReturnEvidenceFiles([]);
       setReturnQuantities({});
       setReturnRequestKey("");
+      setReturnEvidenceFiles([]);
       await loadOrderData(true);
     } catch (error) {
       toast.error(error.response?.data?.message || error.message || "Unable to submit return request");
     } finally {
       setActionLoading(false);
     }
+  };
+
+  const submitAdditionalEvidence = async (type, request) => {
+    const key = `${type}:${request.id}`;
+    const files = followupEvidenceFiles[key] || [];
+    if (!files.length || actionLoading) return toast.warn("Choose at least one product image.");
+    setActionLoading(true);
+    try {
+      const formData = new FormData();
+      formData.append("requestKey", followupEvidenceKeys[key] || crypto.randomUUID());
+      files.forEach((file) => formData.append("images", file));
+      const endpoint = type === "RETURN"
+        ? `/api/returns/customer/requests/${encodeURIComponent(request.id)}/evidence`
+        : `/api/returns/exchange/customer/${encodeURIComponent(request.id)}/evidence`;
+      const response = await axios.post(`${backendUrl}${endpoint}`, formData, { headers: { token } });
+      if (!response.data.success) throw new Error(response.data.message || "Additional images could not be submitted.");
+      toast.success("Additional product images sent to Admin for review.");
+      setFollowupEvidenceFiles((current) => ({ ...current, [key]: [] }));
+      setFollowupEvidenceKeys((current) => ({ ...current, [key]: "" }));
+      if (type === "EXCHANGE") setExchangeViewRequest(null);
+      await loadOrderData(true);
+    } catch (error) {
+      toast.error(error.response?.data?.message || error.message || "Additional images could not be submitted.");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleEvidenceFileSelection = (event, updateFiles, updateRequestKey) => {
+    const files = Array.from(event.target.files || []);
+    const validExtension = (file) => /\.(jpe?g|png)$/i.test(file.name);
+    if (files.length > 5 || files.some((file) => file.size > 8 * 1024 * 1024 || !validExtension(file))) {
+      toast.warn("Choose up to 5 JPG, JPEG, or PNG images, each no larger than 8 MB.");
+      event.target.value = "";
+      return;
+    }
+    updateFiles(files);
+    if (updateRequestKey) updateRequestKey(crypto.randomUUID());
   };
 
   const openReturnRequest = async (order) => {
@@ -1266,6 +1324,10 @@ const Orders = () => {
   const invoiceReturns = invoiceOrder
     ? returnRequests.filter((request) => request.orderId === invoiceOrder.id)
     : [];
+  const invoiceRequestableItems = invoiceOrder
+    ? getAvailableOrderItems(invoiceOrder, returnRequests, exchangeRequests)
+    : [];
+  const invoiceCanRequestMore = invoiceRequestableItems.length > 0 || Boolean(invoiceOrder?.checkoutGroupId);
   const invoiceSettlementSummaries = invoiceOrder
     ? getCustomerSettlementSummaries(invoiceOrder.id, invoiceReturns, invoiceExchanges, currency)
     : [];
@@ -1892,6 +1954,20 @@ const Orders = () => {
                 <textarea value={exchangeReasonDetails} onChange={(event) => setExchangeReasonDetails(event.target.value)} required={exchangeReasonCode === "OTHER"} maxLength={1000} rows={2} className="mt-1 w-full border border-slate-300 rounded-lg p-2.5 font-normal" placeholder="Add details for the admin" />
               </label>
             </div>
+            <label className="block rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs font-semibold text-blue-950">
+              Product photos for Admin review (required)
+              <input
+                type="file"
+                required
+                multiple
+                accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+                onChange={(event) => handleEvidenceFileSelection(event, setExchangeEvidenceFiles, setExchangeRequestKey)}
+                className="mt-2 block w-full text-xs file:mr-3 file:rounded-md file:border-0 file:bg-white file:px-3 file:py-2 file:text-xs file:font-semibold"
+              />
+              <span className="mt-1 block text-[10px] font-normal text-blue-800">
+                JPG, JPEG, or PNG only; up to 5 images, 8 MB each. {exchangeEvidenceFiles.length} selected.
+              </span>
+            </label>
             <div className="flex gap-2"><button type="button" disabled={actionLoading} onClick={() => setExchangeOrderTarget(null)} className="flex-1 py-2.5 border border-slate-300 rounded-lg text-xs font-bold">Back</button><button type="submit" disabled={actionLoading} className="flex-1 py-2.5 bg-slate-900 text-white rounded-lg text-xs font-bold disabled:opacity-50">{actionLoading ? "Submitting..." : "Submit across selected hubs"}</button></div>
           </form>
         </div>
@@ -1921,6 +1997,20 @@ const Orders = () => {
             </div>
             <label className="block text-xs font-semibold text-slate-700">Cause of return
               <textarea required minLength={5} maxLength={2000} value={returnReason} onChange={(event) => setReturnReason(event.target.value)} rows={3} className="mt-1 w-full border border-slate-300 rounded-lg p-3 font-normal" placeholder="Describe why you are returning these items" />
+            </label>
+            <label className="block rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-950">
+              Product photos for Admin review (required)
+              <input
+                type="file"
+                required
+                multiple
+                accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+                onChange={(event) => handleEvidenceFileSelection(event, setReturnEvidenceFiles, setReturnRequestKey)}
+                className="mt-2 block w-full text-xs file:mr-3 file:rounded-md file:border-0 file:bg-white file:px-3 file:py-2 file:text-xs file:font-semibold"
+              />
+              <span className="mt-1 block text-[10px] font-normal text-rose-800">
+                JPG, JPEG, or PNG only; up to 5 images, 8 MB each. {returnEvidenceFiles.length} selected.
+              </span>
             </label>
             <div className="flex gap-2"><button type="button" disabled={actionLoading} onClick={() => setReturnOrderTarget(null)} className="flex-1 py-2.5 border border-slate-300 rounded-lg text-xs font-bold">Back</button><button type="submit" disabled={actionLoading} className="flex-1 py-2.5 bg-rose-700 text-white rounded-lg text-xs font-bold disabled:opacity-50">{actionLoading ? "Submitting..." : "Submit across selected hubs"}</button></div>
           </form>
@@ -2299,10 +2389,46 @@ const Orders = () => {
                         <span className="absolute -left-[21px] top-1 h-2.5 w-2.5 rounded-full bg-slate-400" />
                         <p className="font-semibold text-slate-800">{String(event.toStatus || event.eventType || "Update").replace(/_/g, " ")}</p>
                         {event.reason && <p className="mt-0.5 text-slate-600">{event.reason}</p>}
+                        {event.metadata?.evidence?.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            {event.metadata.evidence.map((image, imageIndex) => (
+                              <a key={`${index}-${imageIndex}`} href={image.url} target="_blank" rel="noreferrer" className="block rounded-md border border-slate-200 bg-white p-1">
+                                <img src={image.url} alt={`Exchange product evidence ${imageIndex + 1}`} className="h-20 w-20 rounded object-cover" />
+                              </a>
+                            ))}
+                          </div>
+                        )}
                         <p className="mt-0.5 text-[10px] text-slate-400">{event.occurredAt ? new Date(event.occurredAt).toLocaleString() : ""}</p>
                       </li>
                     ))}
                   </ol>
+                </div>
+              )}
+              {exchangeViewRequest.status === "AWAITING_CUSTOMER_EVIDENCE" && (
+                <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3">
+                  <p className="font-bold text-amber-950">Admin requested more product images</p>
+                  <input
+                    type="file"
+                    multiple
+                    accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+                    onChange={(event) => {
+                      const key = `EXCHANGE:${exchangeViewRequest.id}`;
+                      handleEvidenceFileSelection(
+                        event,
+                        (files) => setFollowupEvidenceFiles((current) => ({ ...current, [key]: files })),
+                        (requestKey) => setFollowupEvidenceKeys((current) => ({ ...current, [key]: requestKey })),
+                      );
+                    }}
+                    className="block w-full text-xs text-slate-700 file:mr-3 file:rounded-md file:border-0 file:bg-white file:px-3 file:py-2 file:text-xs file:font-semibold"
+                  />
+                  <button
+                    type="button"
+                    disabled={actionLoading || !(followupEvidenceFiles[`EXCHANGE:${exchangeViewRequest.id}`] || []).length}
+                    onClick={() => submitAdditionalEvidence("EXCHANGE", exchangeViewRequest)}
+                    className="rounded-lg bg-amber-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+                  >
+                    {actionLoading ? "Uploading..." : "Send additional images"}
+                  </button>
                 </div>
               )}
             </div>
@@ -2351,23 +2477,19 @@ const Orders = () => {
             </div>
 
             {/* Printable Invoice Area */}
-            <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 text-sm text-slate-700 sm:space-y-6 sm:p-6 md:p-8" id="printable-invoice">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto bg-slate-50 p-3 text-sm text-slate-700 sm:space-y-5 sm:p-5 md:p-6" id="printable-invoice">
               {/* Brand & Invoice Details */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-200">
+              <div className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:p-5">
                 <div>
-                  <h2 className="text-xl font-black tracking-tight text-slate-900 sm:text-2xl">{storeName}</h2>
-                  <p className="text-xs text-slate-500">Premium Apparel & Sustainable Nepalese Fashion</p>
-                  <p className="mt-1 break-words text-[11px] text-slate-400">Kathmandu, Nepal | support@aamaclothings.com</p>
+                  <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-700">Order receipt</p>
+                  <h2 className="mt-1 text-xl font-black tracking-tight text-slate-900 sm:text-2xl">{storeName}</h2>
+                  <p className="mt-1 text-xs text-slate-500">Premium Apparel · Nepal</p>
                 </div>
-                <div className="text-left sm:text-right">
-                  <p className="text-[10px] uppercase font-bold tracking-wider text-slate-400">Order Reference</p>
-                  <p className="break-all font-mono text-sm font-bold text-slate-900 sm:text-base">
-                    #{invoiceOrder.orderReference}
-                  </p>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    Date: {new Date(invoiceOrder.dateNum).toLocaleDateString()}
-                  </p>
-                  <p className="mt-1 text-xs font-bold leading-relaxed">
+                <div className="min-w-0 sm:text-right">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Reference</p>
+                  <p className="break-all font-mono text-sm font-bold text-slate-900 sm:text-base">#{invoiceOrder.orderReference}</p>
+                  <p className="mt-1 text-xs text-slate-500">{new Date(invoiceOrder.dateNum).toLocaleDateString()}</p>
+                  <p className="mt-2 text-xs font-bold leading-relaxed">
                     {(() => {
                       const hasDeliveryOccurred = Boolean(
                         invoiceOrder.distributorDelivery?.deliveredAt ||
@@ -2378,7 +2500,7 @@ const Orders = () => {
                       );
                       const paymentDisplay = getCustomerPaymentDisplay(invoiceOrder, currency, hasDeliveryOccurred);
                       return (
-                        <span className={paymentDisplay.paid ? "text-emerald-600" : "text-amber-700"}>
+                        <span className={`inline-flex rounded-full px-2.5 py-1 ${paymentDisplay.paid ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-800"}`}>
                           Payment: {paymentDisplay.label} · {paymentDisplay.detail}
                         </span>
                       );
@@ -2388,26 +2510,28 @@ const Orders = () => {
               </div>
 
               {/* Customer & Shipping Information */}
-              <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200/80 bg-slate-50 p-3 sm:grid-cols-2 sm:gap-4 sm:p-4">
-                <div>
-                  <h4 className="font-bold text-slate-900 uppercase text-[10px] tracking-wider mb-1">
-                    Billed / Delivered To:
+              <div className="grid grid-cols-1 gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-2 sm:gap-6 sm:p-5">
+                <div className="min-w-0">
+                  <h4 className="mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Customer
                   </h4>
-                  <p className="break-words font-bold text-slate-900">
+                  <p className="break-words font-semibold text-slate-900">
                     {invoiceOrder.address?.firstName} {invoiceOrder.address?.lastName}
                   </p>
-                  <p className="break-words text-slate-600">Phone: {invoiceOrder.address?.phone || "N/A"}</p>
-                  <p className="break-words text-slate-600">Email: {invoiceOrder.address?.email || "N/A"}</p>
+                  <p className="mt-1 break-words text-xs text-slate-600">{invoiceOrder.address?.phone || "Phone unavailable"}</p>
+                  {invoiceOrder.address?.email && (
+                    <p className="mt-0.5 break-words text-xs text-slate-500">{invoiceOrder.address.email}</p>
+                  )}
                 </div>
-                <div>
-                  <h4 className="font-bold text-slate-900 uppercase text-[10px] tracking-wider mb-1">
-                    Delivery Address:
+                <div className="min-w-0 border-t border-slate-100 pt-4 sm:border-l sm:border-t-0 sm:pl-6 sm:pt-0">
+                  <h4 className="mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Delivery address
                   </h4>
-                  <p className="break-words text-slate-600">{invoiceOrder.address?.street}</p>
-                  <p className="break-words text-slate-600">
+                  <p className="break-words text-xs leading-relaxed text-slate-700">{invoiceOrder.address?.street || "Address unavailable"}</p>
+                  <p className="break-words text-xs leading-relaxed text-slate-600">
                     {invoiceOrder.address?.city}, {invoiceOrder.address?.state} {invoiceOrder.address?.zipcode}
                   </p>
-                  <p className="break-words text-slate-600">{invoiceOrder.address?.country || "Nepal"}</p>
+                  <p className="break-words text-xs leading-relaxed text-slate-600">{invoiceOrder.address?.country || "Nepal"}</p>
                 </div>
               </div>
 
@@ -2422,7 +2546,14 @@ const Orders = () => {
               )}
 
               {/* Itemized Table */}
-              <div className="hidden overflow-x-auto sm:block">
+              <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+                <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3 sm:px-5">
+                  <h3 className="text-sm font-bold text-slate-900">Items in this order</h3>
+                  <span className="text-[11px] text-slate-500">
+                    {(invoiceOrder.displayItems || toCustomerDisplayItems(invoiceOrder.items)).length} line(s)
+                  </span>
+                </div>
+              <div className="hidden overflow-x-auto px-4 sm:block sm:px-5">
                 <table className="w-full min-w-[560px] border-collapse text-left">
                   <thead>
                     <tr className="border-b-2 border-slate-200 text-[11px] uppercase tracking-wider text-slate-400">
@@ -2438,10 +2569,14 @@ const Orders = () => {
                       const unitPrice = Number(item.purchasedUnitPrice ?? item.price ?? 0);
                       const qty = Number(item.quantity || 1);
                       const lineTotal = Number(item.lineTotal || unitPrice * qty);
+                      const productCode = item.isComboBundle ? null : getCustomerItemProductCode(item);
 
                       return (
                         <tr key={idx} className="text-xs">
-                          <td className="py-3 font-semibold text-slate-900">{item.name}</td>
+                          <td className="py-3">
+                            <span className="font-semibold text-slate-900">{item.name}</span>
+                            {productCode && <span className="mt-0.5 block text-[10px] font-medium text-slate-500">Product code: {productCode}</span>}
+                          </td>
                           <td className="py-3 text-center text-slate-600">
                             {[item.size, item.color].filter(Boolean).join(" / ") || "-"}
                           </td>
@@ -2458,13 +2593,13 @@ const Orders = () => {
                   </tbody>
                 </table>
               </div>
-              <div className="space-y-2.5 sm:hidden">
-                <h3 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Items in this order</h3>
+              <div className="space-y-2.5 p-3 sm:hidden">
                 {(invoiceOrder.displayItems || toCustomerDisplayItems(invoiceOrder.items)).map((item, idx) => {
                   const unitPrice = Number(item.purchasedUnitPrice ?? item.price ?? 0);
                   const quantity = Number(item.quantity || 1);
                   const lineTotal = Number(item.lineTotal || unitPrice * quantity);
                   const variant = [item.size, item.color].filter(Boolean).join(" · ");
+                  const productCode = item.isComboBundle ? null : getCustomerItemProductCode(item);
 
                   return (
                     <article key={`${item.productId || item.id || "item"}-${idx}`} className="rounded-xl border border-slate-200 p-3">
@@ -2472,6 +2607,7 @@ const Orders = () => {
                         <p className="min-w-0 break-words text-sm font-semibold text-slate-900">{item.name || "Product"}</p>
                         <p className="shrink-0 text-sm font-bold text-slate-900">{currency}{lineTotal.toLocaleString()}</p>
                       </div>
+                      {productCode && <p className="mt-1 text-[11px] text-slate-500">Product code: <span className="font-medium text-slate-700">{productCode}</span></p>}
                       {variant && <p className="mt-1 text-xs text-slate-600">{variant}</p>}
                       <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-500">
                         <span>Qty: {quantity}</span>
@@ -2481,15 +2617,16 @@ const Orders = () => {
                   );
                 })}
               </div>
+              </section>
 
               {/* Financial Calculation */}
-              <div className="flex flex-col items-start justify-between gap-4 border-t border-slate-200 pt-4 sm:flex-row sm:items-center">
+              <div className="flex flex-col items-start justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:p-5">
                 <div className="text-[11px] text-slate-500 max-w-xs">
                   <p>Thank you for choosing {storeName}.</p>
                   <p>Return and exchange eligibility varies by product. Check your order history for each item&apos;s deadline.</p>
                 </div>
 
-                <div className="w-full sm:w-60 space-y-1.5 text-xs">
+                <div className="w-full space-y-1.5 text-xs sm:w-60">
                   <div className="flex justify-between text-slate-600">
                     <span>Items Subtotal:</span>
                     <span className="font-mono">
@@ -2540,17 +2677,115 @@ const Orders = () => {
                     </div>
                   )}
 
-                  <div className="flex justify-between font-black text-base text-slate-900 pt-2 border-t border-slate-200">
+                  <div className="flex justify-between border-t border-slate-200 pt-2 text-base font-black text-slate-900">
                     <span>Grand Total:</span>
                     <span className="font-mono text-emerald-600">
                       {currency}{invoiceFinancialSummary.finalPayable.toLocaleString()}
                     </span>
                   </div>
                 </div>
+
+                {(invoiceReturns.length > 0 || invoiceExchanges.length > 0 || invoiceSettlementSummaries.length > 0) && (
+                  <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">Return & exchange activity</h3>
+                      <p className="mt-0.5 text-xs text-slate-500">Request status, evidence, and any amount due or payable.</p>
+                    </div>
+                    {invoiceExchanges.map((request) => (
+                      <button
+                        key={request.id}
+                        type="button"
+                        onClick={() => {
+                          setExchangeViewRequest(request);
+                          setInvoiceOrder(null);
+                        }}
+                        className="flex w-full items-center justify-between gap-3 rounded-xl border border-slate-200 p-3 text-left transition hover:border-indigo-200 hover:bg-indigo-50/50"
+                      >
+                        <span>
+                          <span className="block text-xs font-semibold text-slate-900">Exchange request</span>
+                          <span className="mt-0.5 block text-[11px] text-slate-500">Open the request and delivery history</span>
+                        </span>
+                        <span className="shrink-0 rounded-full bg-indigo-50 px-2.5 py-1 text-[10px] font-bold text-indigo-800">
+                          {String(request.status || "REQUESTED").replace(/_/g, " ")}
+                        </span>
+                      </button>
+                    ))}
+                    {invoiceReturns.map((request) => {
+                      const evidenceImages = (request.events || []).flatMap((event) => event.metadata?.evidence || []);
+                      const latestEvidenceRequest = [...(request.events || [])].reverse()
+                        .find((event) => event.eventType === "ADMIN_REQUESTED_EVIDENCE");
+                      const uploadKey = `RETURN:${request.id}`;
+                      return (
+                        <article key={request.id} className="space-y-2 rounded-xl border border-rose-100 bg-rose-50/40 p-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-xs font-semibold text-slate-900">Return request</p>
+                            <span className="rounded-full bg-rose-50 px-2.5 py-1 text-[10px] font-bold text-rose-800">
+                              {String(request.lifecycleStatus || "REQUESTED").replace(/_/g, " ")}
+                            </span>
+                          </div>
+                          {latestEvidenceRequest?.reason && (
+                            <p className="text-xs text-amber-900">Admin note: {latestEvidenceRequest.reason}</p>
+                          )}
+                          {evidenceImages.length > 0 && (
+                            <div className="flex flex-wrap gap-2">
+                              {evidenceImages.map((image, index) => (
+                                <a key={`${request.id}-evidence-${index}`} href={image.url} target="_blank" rel="noreferrer" className="rounded-md border border-slate-200 bg-white p-1">
+                                  <img src={image.url} alt={`Return product evidence ${index + 1}`} className="h-16 w-16 rounded object-cover" />
+                                </a>
+                              ))}
+                            </div>
+                          )}
+                          {request.lifecycleStatus === "AWAITING_CUSTOMER_EVIDENCE" && (
+                            <div className="space-y-2 rounded-lg bg-amber-50 p-2.5">
+                              <p className="text-[11px] font-semibold text-amber-950">Admin requested additional product images.</p>
+                              <input
+                                type="file"
+                                multiple
+                                accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+                                onChange={(event) => handleEvidenceFileSelection(
+                                  event,
+                                  (files) => setFollowupEvidenceFiles((current) => ({ ...current, [uploadKey]: files })),
+                                  (requestKey) => setFollowupEvidenceKeys((current) => ({ ...current, [uploadKey]: requestKey })),
+                                )}
+                                className="block w-full text-xs file:mr-2 file:rounded-md file:border-0 file:bg-white file:px-2 file:py-1.5 file:text-[10px] file:font-semibold"
+                              />
+                              <button
+                                type="button"
+                                disabled={actionLoading || !(followupEvidenceFiles[uploadKey] || []).length}
+                                onClick={() => submitAdditionalEvidence("RETURN", request)}
+                                className="rounded-md bg-amber-800 px-3 py-2 text-[11px] font-bold text-white disabled:opacity-50"
+                              >
+                                {actionLoading ? "Uploading..." : "Send additional images"}
+                              </button>
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
+                    {invoiceSettlementSummaries.length > 0 && (
+                      <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                        <h4 className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Balances</h4>
+                        {invoiceSettlementSummaries.map((summary) => (
+                          <div key={summary.id}>
+                            <p className={`text-xs font-semibold ${summary.amountLabel.startsWith("You owe") ? "text-rose-700" : summary.settled ? "text-emerald-700" : "text-indigo-700"}`}>
+                              {summary.title}: {summary.amountLabel}
+                            </p>
+                            <p className="mt-0.5 text-[10px] text-slate-500">{summary.details}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {isDeliveredOrder(invoiceOrder) && !invoiceCanRequestMore && (
+                      <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                        No items are currently eligible for another return or exchange.
+                      </p>
+                    )}
+                  </section>
+                )}
               </div>
             </div>
 
-            <div className="min-h-0 max-h-[45dvh] overflow-y-auto border-t border-slate-200 bg-slate-50 p-3 pb-6 print:hidden sm:max-h-none sm:shrink-0 sm:overflow-visible sm:p-4">
+            <div className="shrink-0 border-t border-slate-200 bg-white p-3 print:hidden sm:p-4">
               <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
                 <button
                   type="button"
@@ -2576,7 +2811,7 @@ const Orders = () => {
                     Cancel order
                   </button>
                 )}
-                {isDeliveredOrder(invoiceOrder) && (
+                {isDeliveredOrder(invoiceOrder) && invoiceCanRequestMore && (
                   <button
                     type="button"
                     onClick={() => {
@@ -2588,7 +2823,7 @@ const Orders = () => {
                     Request exchange
                   </button>
                 )}
-                {isDeliveredOrder(invoiceOrder) && (
+                {isDeliveredOrder(invoiceOrder) && invoiceCanRequestMore && (
                   <button
                     type="button"
                     onClick={() => {
@@ -2614,33 +2849,7 @@ const Orders = () => {
                     {invoiceOrder.distributorReview ? "View / edit hub rating" : "Rate hub"}
                   </button>
                 )}
-                {invoiceExchanges.map((request) => (
-                  <button
-                    key={request.id}
-                    type="button"
-                    onClick={() => {
-                      setExchangeViewRequest(request);
-                      setInvoiceOrder(null);
-                    }}
-                    className="min-h-11 rounded-lg border border-indigo-200 bg-white px-3 py-2 text-center text-xs font-bold text-indigo-800 hover:bg-indigo-50 sm:w-auto"
-                  >
-                    View exchange · {String(request.status || "REQUESTED").replace(/_/g, " ")}
-                  </button>
-                ))}
               </div>
-              {invoiceSettlementSummaries.length > 0 && (
-                <div className="mt-3 space-y-2 rounded-xl border border-slate-200 p-3">
-                  <h3 className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Return and exchange balances</h3>
-                  {invoiceSettlementSummaries.map((summary) => (
-                    <div key={summary.id}>
-                      <p className={`text-xs font-semibold ${summary.amountLabel.startsWith("You owe") ? "text-rose-700" : summary.settled ? "text-emerald-700" : "text-indigo-700"}`}>
-                        {summary.title}: {summary.amountLabel}
-                      </p>
-                      <p className="mt-0.5 text-[10px] text-slate-500">{summary.details}</p>
-                    </div>
-                  ))}
-                </div>
-              )}
               <div className="mt-3 flex justify-end">
                 <button
                   type="button"

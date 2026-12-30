@@ -4,6 +4,28 @@
 
 ## 1. High-level data flows
 
+### PII encryption rollout status
+
+Implementation status updated on 2026-12-30.
+
+The backend now has an AES-256-GCM Prisma path for mapped identity/contact
+fields, customer and portal profiles, OTP and notification destinations,
+authentication identifiers, return/exchange/accounting snapshots, delivery
+recipients, portal pickup/address instructions, distributor street/landmark
+details, driver license/vehicle identifiers, and selected PII-bearing JSON
+snapshots. Exact matching uses separate keyed HMAC blind indexes. Prisma
+results are decrypted before business logic uses them; raw SQL bypasses this
+middleware and needs explicit handling. The SMS/email provider receives the
+decrypted destination to perform delivery.
+
+Production startup now fails closed unless encryption is enabled and all keys
+are valid. This code change is not proof of a completed deployment: apply the
+identity-field migration first, run and verify the guarded backfill on an
+isolated staging database if it contains data, and exercise login, messaging,
+search, and recovery flows before production rollout. No database migration or
+backfill was run for this change. Application encryption does not replace
+database, storage, or backup encryption.
+
 ### Portal API configuration and authentication
 
 Portals use the public build-time `VITE_BACKEND_URL`; backend CORS permits only exact origins configured through `CORS_ALLOWED_ORIGINS` or configured portal URL fallbacks. No browser-shared request-signing secret is used. Protected APIs rely on session-aware JWT authentication, authenticated workspace context, and backend RBAC; CORS is not an authorization control. Vite variables are public and must never contain credentials or private keys. Portal login passwords use a purpose-bound envelope encrypted to the backend's public RSA key; the corresponding private key is backend-only. HTTPS remains mandatory outside local development.
@@ -117,6 +139,14 @@ and PDF uploads are capped at 10 MB, delivery/payment evidence at 8 MB, and
 campaign media at 50 MB. The profile-image endpoint still authenticates first,
 allows only active Admin, Manufacturer, or Distributor workspaces, and always
 updates the account in `req.auth`; clients cannot select another account.
+Customer return/exchange product evidence is stricter: only JPG/JPEG/PNG
+extensions with matching MIME types and decoded image content are accepted,
+up to five files at 8 MB each. Assets use authenticated Cloudinary storage;
+only owner-scoped customer reads and permission-protected Admin reads receive
+five-minute signed image URLs. Evidence is append-only in request events, and
+the API never accepts a client-provided evidence URL. Text reasons/notes are
+length-bounded and reject control characters; Prisma parameterizes database
+values and React renders them as text rather than HTML.
 
 The `all:function` permission is a server-side authorization bypass and must remain excluded from ordinary Admin roles. Generic journal reversal is limited to reasoned, authenticated reversals of `MANUAL_JOURNAL` entries, with the reversal posting, original status update, and audit-outbox event in one transaction. Source-backed payment/accounting journals must be corrected by their originating business workflow so operational cash, Treasury, settlement, and subledger records are not left out of sync.
 
@@ -187,10 +217,10 @@ The Admin Audit History screen supports filtering by result (`SUCCESS`, `FAILED`
 - JSON request bodies are capped at 1 MiB without retaining a duplicate raw-body buffer; multipart uploads use separate endpoint-specific limits.
 - Credentials, OTP values, tokens, and full request bodies are not audit event fields. Existing authentication storage may retain an identifier in its separate `AuthAuditLog`; avoid exporting that table broadly.
 - Privileged-portal MFA uses the fixed code `111111` in development, including Marketing Partner. `ADMIN_2FA_DEVELOPMENT_OTP` optionally overrides that development code and is rejected unless `NODE_ENV=development`; all privileged portals use random codes outside development.
-- Driver production recovery is default-off. Even with the opt-in flag and required environment settings, production readiness is not established: the documented SMS endpoint is HTTP, provider delivery has not been verified, the IP limiter is process-local, and no complete recovery operations procedure has been exercised. Keep driver provisioning blocked until these prerequisites are closed.
+- Driver production recovery is default-off. Even with the opt-in flag and required environment settings, production readiness is not established: provider delivery has not been verified and no complete recovery operations procedure has been exercised. Keep driver provisioning blocked until these prerequisites are closed.
 - IP and user-agent context can be personal data. Define access controls and a retention schedule before enabling production collection at scale.
 - Audit rows are append-only by application convention, not cryptographically immutable against a database administrator. Production-grade tamper evidence requires separate restricted storage or an independently controlled archive.
-- The in-memory auth limiter is per backend process. Durable denial events improve observability but do not make the limiter distributed across replicas.
+- Production authentication and marketing-card link/scan/redeem rate limits use Redis shared counters and fail closed if Redis becomes unavailable. Development may use process-local counters; durable denial events improve observability but are not a substitute for shared production enforcement.
 
 ## 3. Security findings and recommended work
 
@@ -199,9 +229,10 @@ The Admin Audit History screen supports filtering by result (`SUCCESS`, `FAILED`
 | High | Driver recovery has a random, challenge-bound OTP implementation, but production delivery and distributed abuse controls are not verified; driver recovery is default-off and admin provisioning remains blocked. | Keep the opt-in disabled until HTTPS SMS delivery, shared/gateway rate limiting, staging end-to-end checks, and an operational recovery procedure are verified. |
 | High | Privileged MFA enforcement is controlled by backend `MFA_ENABLED` and defaults to enabled. Setting it to `false` intentionally permits password-only sign-in for privileged portals; notification settings do not implicitly bypass MFA. | Keep MFA enabled in production unless password-only privileged access is an explicitly accepted policy; configure and verify the notification worker and delivery channels. |
 | Addressed | The former browser-shared HMAC signing secret and storefront `VITE_AES_KEY`/`VITE_AES_IV` settings have been removed. All `VITE_` variables remain public build-time configuration; the backend URL is not a credential. | Keep credentials and private keys in backend-only secret storage, enforce HTTPS, and continue CSP/XSS hardening. Password envelopes do not protect against compromised portal JavaScript or replace TLS. |
-| High | Access tokens are stored in local storage in the portal token helpers. XSS could expose a bearer token. | Reduce XSS risk with a restrictive Content Security Policy and dependency hygiene; plan a migration to short-lived in-memory access tokens and an HttpOnly refresh/session design. |
+| Addressed | Access JWTs were persisted in portal local storage, exposing them to persistent browser-script theft after XSS. | Access JWTs are now held in page memory and restored only via the HttpOnly refresh cookie. Continue restrictive CSP and dependency hardening because same-origin XSS can still act as the current user while the page is open. |
+| Addressed | The cookie-backed refresh endpoint did not independently require an approved browser origin. | Refresh now requires a non-empty Origin from the exact configured CORS allowlist; verify deployed portal origins are configured exactly. |
 | High if misconfigured | A fixed OTP for privileged-portal MFA is available only in development; `ADMIN_2FA_DEVELOPMENT_OTP` overrides `111111` and is rejected outside `NODE_ENV=development`. | Use random codes outside development. Keep any override only in an untracked local development environment and verify the variable is absent from staging/production secrets. |
-| Medium | Authentication rate-limit state is held in per-process `Map`s, capped at 10,000 keys per bucket map, and resets on restart; replicas do not share counters. | Use a shared limiter (for example, Redis) or equivalent gateway enforcement before horizontal scaling; honor trusted-proxy configuration when deriving client IPs. The local cap is only a memory guard, not distributed abuse protection. |
+| Addressed in production | Authentication and marketing-card operation rate limits previously used per-process maps, so replicas did not share counters. | Production startup now requires `REDIS_URL`; login, registration, password-reset, and marketing-card link/scan/redeem limits use shared atomic Redis counters and return 503 rather than silently falling back if Redis fails. Development retains process-local limits. |
 | Medium | Driver offline snapshots include delivery contact/address details and POD evidence in browser IndexedDB, which is not encrypted by the application and may remain on a shared device until cleared. | Use protected device/browser profiles, clear local driver data after reconciliation, and avoid using shared or unmanaged devices for offline delivery work. |
 | Medium | Authentication, RBAC-denial, and rate-limit events that occur outside a business transaction are queued asynchronously to preserve response latency. A process failure before the enqueue completes can lose an event. | Monitor queue/worker health, retain host logs, and decide whether high-severity events need a durable synchronous path or external security event sink. |
 | Medium | The audit outbox retries failures, but production alerting, retention, and archival are not configured by this code change. | Alert on sustained `PENDING`/`FAILED` rows and worker inactivity; define retention, archival, and restricted audit-reader roles. |

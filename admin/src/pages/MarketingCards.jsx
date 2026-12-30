@@ -1518,7 +1518,15 @@ const MarketingCards = ({ token }) => {
                             </div>
                             <div className="sm:col-span-3">
                               <label className="text-[11px] font-bold uppercase text-slate-500">Reward Value</label>
-                              <input type="number" min="0" className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" value={offer.value} onChange={(e) => updateOffer(index, "value", Number(e.target.value))} />
+                              <input
+                                type="number"
+                                min={["DISCOUNT", "GIFT", "VOUCHER"].includes(offer.benefitType) ? "0.01" : "0"}
+                                max={offer.benefitType === "DISCOUNT" ? "100" : undefined}
+                                step="any"
+                                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                                value={offer.value}
+                                onChange={(e) => updateOffer(index, "value", Number(e.target.value))}
+                              />
                             </div>
                             {campaign.isOwnStore && offer.benefitType === "DISCOUNT" && (
                               <div className="sm:col-span-3">

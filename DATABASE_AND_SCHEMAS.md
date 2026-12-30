@@ -6,6 +6,44 @@ Portal API access uses session-aware JWT authentication, workspace context, and 
 
 Portal API origins are supplied through `VITE_BACKEND_URL`; Vite rejects URLs containing credentials, a path, query, or fragment, and production requires HTTPS. `CORS_ALLOWED_ORIGINS` is backend environment configuration. `Admin.phone` has no hardcoded default in the current schema or seed; the baseline migration remains unchanged for checksum compatibility, and the follow-up migration drops its prior database default.
 
+### Application-level PII encryption rollout status
+
+The backend uses versioned AES-256-GCM through Prisma middleware for mapped
+identity/contact fields, customer and portal profiles, OTP and notification
+destinations, authentication identifiers, return/exchange/accounting snapshots,
+delivery recipients, and selected PII-bearing JSON snapshots. Portal pickup
+addresses and instructions, distributor street/landmark details, and driver
+license/vehicle identifiers are included; province, district, and other
+query-critical routing fields remain available to the backend. Prisma writes
+encrypt mapped values and Prisma reads decrypt them. Exact-match fields use
+separate keyed HMAC blind indexes; their values are not searchable by partial
+text in MySQL. Raw SQL bypasses Prisma middleware and requires explicit
+handling. Notification providers necessarily receive the decrypted destination
+to deliver a message.
+
+Production startup requires `PII_ENCRYPTION_ENABLED=true` and a valid key
+configuration. The schema migration must be applied before enabling the runtime.
+For an existing database, use the guarded staging-only backfill and verify every
+mapped scalar and JSON field before deployment; never run it against production
+as part of this task. The backfill requires an explicit maintenance-database
+authorization, an independently verified staging database profile including
+MySQL server UUID, a confirmation token, a maintenance window with customer
+writes paused, and matching `DATABASE_URL`. Use
+`node scripts/backfillPiiJson.js --verify` with
+`PII_JSON_BACKFILL_CONFIRM=VERIFY_STAGING_PII_JSON` for read-only verification;
+write mode requires `PII_JSON_BACKFILL_CONFIRM=ENCRYPT_STAGING_PII_JSON` and
+`PII_JSON_BACKFILL_MAINTENANCE_WINDOW=1`.
+
+Encryption keys are backend-only secrets: `PII_ENCRYPTION_KEYS` is a JSON
+key-ID-to-32-byte-key ring, `PII_ENCRYPTION_ACTIVE_KEY_ID` selects a key in that
+ring, and `PII_BLIND_INDEX_KEY` is a separate 32-byte key. Put actual key
+material in a secret manager or ignored local `.env`, never in source control,
+portal builds, or `.env.example`. `ADMIN_EMAIL`, `ADMIN_SEED_PHONE`, and name
+seed inputs remain plaintext environment inputs; Prisma encrypts the database
+values. Keep prior encryption keys available to decrypt existing records.
+Application encryption does not replace MySQL, storage, or backup encryption.
+This implementation has not been validated against staging or production.
+
 ## 1. Database Engine and ORM
 
 The project uses:

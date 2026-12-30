@@ -143,7 +143,7 @@ Use status strings and IDs consistent with Prisma and the current service layer.
 - Preserve the support for both `Authorization: Bearer ...` and legacy token-header patterns where the code explicitly supports them.
 - Keep RBAC and audit logging in place when changing auth-sensitive endpoints.
 - Write new tests around real behavior, not mock-only assertions.
-- Keep `localStorage` and frontend token behavior consistent with the current auth interceptor pattern.
+- Keep access tokens in page memory, refresh tokens in HttpOnly cookies, and non-secret refresh expiry metadata in localStorage through the existing auth interceptors.
 
 ### Don’t
 
@@ -173,7 +173,7 @@ Use status strings and IDs consistent with Prisma and the current service layer.
 ### 3.3 Frontend constraints
 
 - The frontends are UI layers and should remain thin compared to the backend business logic.
-- Use existing `react-toastify`, localStorage token handling, and router patterns instead of introducing new auth patterns.
+- Use existing `react-toastify`, in-memory access-token helpers, HttpOnly refresh-cookie flow, and router patterns instead of introducing new auth patterns.
 - Keep route/portal logic aligned with the backend permission names and the admin permission map.
 
 ## 4. Error-Free Development Guidelines

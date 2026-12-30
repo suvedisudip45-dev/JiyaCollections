@@ -83,6 +83,7 @@ import {
 import { requestBodyErrorHandler } from "./middleware/requestBodyErrorHandler.js";
 import { apiErrorHandler } from "./middleware/apiErrorHandler.js";
 import { startRuntimeTelemetry, trackActiveRequest } from "./utils/runtimeTelemetry.js";
+import { closeAuthRateLimitStore, connectAuthRateLimitStore } from "./middleware/authRateLimit.js";
 
 // App Config
 const app = express();
@@ -95,6 +96,7 @@ let stockSyncPromise = null;
 
 const startServer = async () => {
   validateJwtConfig();
+  await connectAuthRateLimitStore();
   const connected = await connectDB();
   if (!connected) throw new Error("Database connection is required before startup.");
   await connectCloudinary();
@@ -365,6 +367,7 @@ const shutdown = (signal) => {
       await Promise.all([
         prisma.$disconnect(),
         closeStorefrontRedisCache(),
+        closeAuthRateLimitStore(),
       ]);
       logger.info("Graceful shutdown completed.", { signal });
     } finally {

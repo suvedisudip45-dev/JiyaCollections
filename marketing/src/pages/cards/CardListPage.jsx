@@ -116,7 +116,7 @@ const CardListPage = () => {
             type="text"
             value={searchCode}
             onChange={(e) => setSearchCode(e.target.value)}
-            placeholder="Search Card Code (e.g. AAMA-NAT)..."
+            placeholder="Search Card Code (e.g. PKR-NAT)..."
             className="w-full pl-9 pr-4 py-2 text-xs rounded-xl border border-[var(--mp-line)] focus:outline-none focus:ring-2 focus:ring-brand-500 transition-all uppercase placeholder:normal-case font-mono"
           />
         </div>

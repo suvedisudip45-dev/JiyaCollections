@@ -38,8 +38,8 @@ const ComboBundleDirectory = () => {
     : "/combo-bundles";
   const directoryDescription = cleanSeoText(
     displayedCategoryName
-      ? `Explore curated ${displayedCategoryName} clothing bundles at Aashrit Corner in Nepal.`
-      : "Explore clothing and attire at Aashrit Corner. Browse curated styles and everyday essentials for Nepal."
+      ? `Explore curated ${displayedCategoryName} clothing bundles at Pokhara Threads in Nepal.`
+      : "Explore clothing and attire at Pokhara Threads. Browse curated styles and everyday essentials for Nepal."
   );
   const bundleStructuredData = comboBundles.length
     ? {
@@ -123,7 +123,7 @@ const ComboBundleDirectory = () => {
   return (
     <main className="mx-auto w-full max-w-[1440px] pb-16">
       <SeoHead
-        title={`${displayedCategoryName ? `${displayedCategoryName} ` : ""}Clothing Bundles in Nepal | Aashrit Corner`}
+        title={`${displayedCategoryName ? `${displayedCategoryName} ` : ""}Clothing Bundles in Nepal | Pokhara Threads`}
         description={directoryDescription}
         path={directoryPath}
         noindex={!loading && (!displayedCategoryName || comboBundles.length === 0)}

@@ -257,6 +257,7 @@ const CustomerReturnRequestsPanel = ({ token }) => {
         const requestEvent = record.events?.find((event) => ["REQUESTED", "AUTO_APPROVED_BY_POLICY"].includes(event.eventType));
         const requestedBy = requestEvent?.metadata?.requestedByRole || requestEvent?.actorRole || "UNKNOWN";
         const marketingCardReward = requestEvent?.metadata?.marketingCardReward;
+        const evidenceImages = (record.events || []).flatMap((event) => event.metadata?.evidence || []);
         const returnDistributor = record.returnDistributor;
         const refundAdjustment = refundAdjustmentForms[record.id] || {
           amount: String(record.approvedRefundAmount ?? record.totalRefundAmount ?? "0.00"),
@@ -651,12 +652,25 @@ const CustomerReturnRequestsPanel = ({ token }) => {
                   )}
                   <button disabled={busyId === record.id || note.trim().length < 3 || (!isNcmRoute && !isDistributorRoute)} onClick={() => postAction(record.id, "decision", { decision: "APPROVE", reason: note, ...(isNcmRoute || isDistributorRoute ? { refundPayer: selectedRefundPayer } : {}) }, isDistributorRoute ? "Return approved and assigned to the distributor" : "Return approved; register the NCM refund waybills")} className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-bold disabled:opacity-50">Approve</button>
                   <button disabled={busyId === record.id || note.trim().length < 3} onClick={() => postAction(record.id, "decision", { decision: "REJECT", reason: note }, "Return rejected")} className="px-3 py-2 rounded-md bg-rose-700 text-white text-xs font-bold disabled:opacity-50">Reject</button>
+                  <button disabled={busyId === record.id || note.trim().length < 3} onClick={() => postAction(record.id, "decision", { decision: "REQUEST_EVIDENCE", reason: note }, "More product images requested from the customer")} className="px-3 py-2 rounded-md border border-amber-300 bg-amber-50 text-amber-900 text-xs font-bold disabled:opacity-50">Request more images</button>
                 </div>
                 {isNcmRoute && (
                   <p className="text-[11px] text-slate-600 sm:col-span-2">
                     The approved customer refund amount can be adjusted after approval and before NCM confirms a successful pickup refund. Admin-funded returns require zero COD on both NCM labels.
                   </p>
                 )}
+              </div>
+            )}
+            {evidenceImages.length > 0 && (
+              <div className="rounded-lg border border-slate-200 bg-white p-3">
+                <p className="mb-2 text-[10px] font-bold uppercase tracking-wide text-slate-500">Customer product evidence ({evidenceImages.length})</p>
+                <div className="flex flex-wrap gap-2">
+                  {evidenceImages.map((image, index) => (
+                    <a key={`${record.id}-evidence-${index}`} href={image.url} target="_blank" rel="noreferrer" className="rounded-md border border-slate-200 p-1">
+                      <img src={image.url} alt={`Return evidence ${index + 1}`} className="h-20 w-20 rounded object-cover" />
+                    </a>
+                  ))}
+                </div>
               </div>
             )}
             {isNcmRoute && record.ncmReturnPickupOrderId && record.refundPayer !== "NCM" && (

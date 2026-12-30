@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { createClient } from "redis";
 import { normalizeIdentifier, resolveTargetPortal } from "../services/authService.js";
 import { recordSystemAudit } from "../services/auditService.js";
 import { logger } from "../utils/logger.js";
@@ -6,6 +7,23 @@ import { TOO_MANY_REQUESTS_MESSAGE } from "../utils/rateLimitMessage.js";
 
 const MAX_BUCKETS_PER_MAP = 10_000;
 const MAX_AUDITED_BLOCKS = 10_000;
+const SHARED_RATE_LIMIT_SCRIPT = `
+local count = redis.call("INCR", KEYS[1])
+if count == 1 then
+  redis.call("PEXPIRE", KEYS[1], ARGV[1])
+end
+if count > tonumber(ARGV[2]) then
+  local ttl = redis.call("PTTL", KEYS[1])
+  if ttl < 0 then
+    redis.call("PEXPIRE", KEYS[1], ARGV[1])
+    return tonumber(ARGV[1])
+  end
+  return ttl
+end
+return 0
+`;
+let sharedRateLimitClient = null;
+let sharedRateLimitReady = false;
 
 const parsePositiveInteger = (env, name, fallback, maximum) => {
   const value = Number(env[name] || fallback);
@@ -26,6 +44,67 @@ export const loadAuthRateLimitConfig = (env = process.env) => ({
 });
 
 const hashKey = (value) => crypto.createHash("sha256").update(String(value)).digest("hex");
+
+export const connectAuthRateLimitStore = async () => {
+  const redisUrl = String(process.env.REDIS_URL || "").trim();
+  if (!redisUrl) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("REDIS_URL is required for shared production authentication rate limits.");
+    }
+    logger.warn("Shared authentication rate limits are unavailable; development uses process-local limits.");
+    return false;
+  }
+  try {
+    if (!sharedRateLimitClient) {
+      sharedRateLimitClient = createClient({
+        url: redisUrl,
+        socket: { connectTimeout: 5_000 },
+      });
+      sharedRateLimitClient.on("error", (error) => {
+        logger.error("Shared authentication rate-limit Redis error.", {
+          errorName: error?.name || "RedisError",
+        });
+      });
+    }
+    if (!sharedRateLimitClient.isOpen) await sharedRateLimitClient.connect();
+    sharedRateLimitReady = true;
+    return true;
+  } catch (error) {
+    sharedRateLimitReady = false;
+    sharedRateLimitClient = null;
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("Shared production authentication rate limits require a reachable Redis service.");
+    }
+    logger.warn("Shared authentication rate limits could not connect; development uses process-local limits.", {
+      errorName: error?.name || "RedisError",
+    });
+    return false;
+  }
+};
+
+export const closeAuthRateLimitStore = async () => {
+  if (sharedRateLimitClient?.isOpen) await sharedRateLimitClient.quit();
+  sharedRateLimitReady = false;
+};
+
+const sharedRateLimitStore = {
+  consume: async (bucket, key, limit, windowMs) => {
+    if (!sharedRateLimitReady || !sharedRateLimitClient) return null;
+    const hashedKey = hashKey(`${bucket}:${key}`);
+    const remainingMs = Number(await sharedRateLimitClient.eval(SHARED_RATE_LIMIT_SCRIPT, {
+      keys: [`auth-rate-limit:v1:${hashedKey}`],
+      arguments: [String(windowMs), String(limit)],
+    }));
+    return remainingMs > 0 ? Math.max(1, Math.ceil(remainingMs / 1000)) : 0;
+  },
+  clear: async (bucket, key) => {
+    if (!sharedRateLimitReady || !sharedRateLimitClient) return;
+    await sharedRateLimitClient.del(`auth-rate-limit:v1:${hashKey(`${bucket}:${key}`)}`);
+  },
+};
+
+export const consumeSharedRateLimit = (bucket, key, limit, windowMs) =>
+  sharedRateLimitStore.consume(bucket, key, limit, windowMs);
 
 const getLoginIdentifier = (body = {}) => {
   const rawIdentifier = body.identifier || body.email || body.phone || body.username;
@@ -64,6 +143,7 @@ export const createAuthRateLimiters = (options = {}) => {
     maxBucketsPerMap = MAX_BUCKETS_PER_MAP,
     now = Date.now,
     auditRecorder = recordSystemAudit,
+    sharedStore = null,
   } = options;
   if (!Number.isSafeInteger(maxBucketsPerMap) || maxBucketsPerMap < 1) {
     throw new Error("maxBucketsPerMap must be a positive safe integer.");
@@ -97,16 +177,63 @@ export const createAuthRateLimiters = (options = {}) => {
     return 0;
   };
 
+  const applyLimits = (req, res, next, checks, code, portal) => {
+    if (!sharedStore) {
+      const currentTime = now();
+      for (const check of checks) {
+        const retryAfter = consume(check.bucketMap, check.key, check.limit, currentTime);
+        if (retryAfter) return reject(req, res, code, retryAfter, portal);
+      }
+      return next();
+    }
+
+    void (async () => {
+      for (const check of checks) {
+        const retryAfter = await sharedStore.consume(check.bucketName, check.key, check.limit, windowMs);
+        if (retryAfter) return reject(req, res, code, retryAfter, portal);
+      }
+      return next();
+    })().catch((error) => {
+      logger.error("Shared authentication rate-limit check failed.", {
+        action: code,
+        correlationId: req.correlationId || null,
+        errorName: error?.name || "RedisError",
+      });
+      return res.status(503).json({
+        success: false,
+        message: "Authentication is temporarily unavailable.",
+        code: "AUTH_RATE_LIMIT_UNAVAILABLE",
+      });
+    });
+    return undefined;
+  };
+
   const resetLoginBuckets = ({ identifiers = [], portal, ipAddress = "" }) => {
     for (const identifier of identifiers) {
       if (!identifier) continue;
       const normalized = normalizeIdentifier(String(identifier)).value.slice(0, 255);
       if (normalized && portal) {
-        buckets.username.delete(hashKey(`username:${normalizePortal(portal)}:${normalized}`));
+        const key = `username:${normalizePortal(portal)}:${normalized}`;
+        buckets.username.delete(hashKey(key));
+        if (sharedStore) {
+          void sharedStore.clear("username", key).catch((error) => {
+            logger.warn("Unable to clear a shared login rate-limit bucket.", {
+              errorName: error?.name || "RedisError",
+            });
+          });
+        }
       }
     }
     if (ipAddress && portal) {
-      buckets.loginIp.delete(hashKey(`login-ip:${normalizePortal(portal)}:${ipAddress}`));
+      const key = `login-ip:${normalizePortal(portal)}:${ipAddress}`;
+      buckets.loginIp.delete(hashKey(key));
+      if (sharedStore) {
+        void sharedStore.clear("loginIp", key).catch((error) => {
+          logger.warn("Unable to clear a shared login rate-limit bucket.", {
+            errorName: error?.name || "RedisError",
+          });
+        });
+      }
     }
   };
 
@@ -149,46 +276,46 @@ export const createAuthRateLimiters = (options = {}) => {
   };
 
   const login = (req, res, next, fixedPortal = null) => {
-    const currentTime = now();
-
     const identifier = getLoginIdentifier(req.body);
     const ip = getClientIp(req);
     const portal = normalizePortal(fixedPortal || getRequestedPortal(req.body));
     req.authRateLimitContext = { identifier, ipAddress: ip, portal };
-    let retryAfter = 0;
+    const checks = [];
     if (identifier) {
-      retryAfter = consume(
-        buckets.username,
-        `username:${portal}:${identifier}`,
-        loginUsernameBucketSize,
-        currentTime,
-      );
+      checks.push({
+        bucketName: "username",
+        bucketMap: buckets.username,
+        key: `username:${portal}:${identifier}`,
+        limit: loginUsernameBucketSize,
+      });
     }
-    retryAfter = Math.max(
-      retryAfter,
-      consume(buckets.loginIp, `login-ip:${portal}:${ip}`, loginIpBucketSize, currentTime),
-    );
-    if (retryAfter) return reject(req, res, "LOGIN_RATE_LIMITED", retryAfter, portal);
-    return next();
+    checks.push({
+      bucketName: "loginIp",
+      bucketMap: buckets.loginIp,
+      key: `login-ip:${portal}:${ip}`,
+      limit: loginIpBucketSize,
+    });
+    return applyLimits(req, res, next, checks, "LOGIN_RATE_LIMITED", portal);
   };
 
   const publicRegistration = (req, res, next) => {
     if (hasAuthorizationCredential(req)) return next("route");
 
-    const retryAfter = consume(
-      buckets.registerIp,
-      `register-ip:${getClientIp(req)}`,
-      publicRegisterIpBucketSize,
-      now(),
-    );
-    if (retryAfter) return reject(req, res, "PUBLIC_REGISTRATION_RATE_LIMITED", retryAfter, "PUBLIC");
-    return next();
+    return applyLimits(req, res, next, [{
+      bucketName: "registerIp",
+      bucketMap: buckets.registerIp,
+      key: `register-ip:${getClientIp(req)}`,
+      limit: publicRegisterIpBucketSize,
+    }], "PUBLIC_REGISTRATION_RATE_LIMITED", "PUBLIC");
   };
 
-  const makePasswordResetLimiter = (bucket, limit, code) => (req, res, next) => {
-    const retryAfter = consume(bucket, `password-reset:${getClientIp(req)}`, limit, now());
-    if (retryAfter) return reject(req, res, code, retryAfter, "PASSWORD_RESET");
-    return next();
+  const makePasswordResetLimiter = (bucketName, bucketMap, limit, code) => (req, res, next) => {
+    return applyLimits(req, res, next, [{
+      bucketName,
+      bucketMap,
+      key: `password-reset:${getClientIp(req)}`,
+      limit,
+    }], code, "PASSWORD_RESET");
   };
 
   const resetOnSuccessfulLogin = (req, res, next) => {
@@ -218,16 +345,19 @@ export const createAuthRateLimiters = (options = {}) => {
     resetOnSuccessfulLogin,
     resetLoginBuckets,
     passwordResetRequest: makePasswordResetLimiter(
+      "passwordResetRequestIp",
       buckets.passwordResetRequestIp,
       passwordResetRequestIpBucketSize,
       "PASSWORD_RESET_REQUEST_RATE_LIMITED",
     ),
     passwordResetVerify: makePasswordResetLimiter(
+      "passwordResetVerifyIp",
       buckets.passwordResetVerifyIp,
       passwordResetVerifyIpBucketSize,
       "PASSWORD_RESET_VERIFY_RATE_LIMITED",
     ),
     passwordResetComplete: makePasswordResetLimiter(
+      "passwordResetCompleteIp",
       buckets.passwordResetCompleteIp,
       passwordResetCompleteIpBucketSize,
       "PASSWORD_RESET_COMPLETE_RATE_LIMITED",
@@ -238,7 +368,12 @@ export const createAuthRateLimiters = (options = {}) => {
 let defaultLimiters;
 const portalLoginLimiters = new Map();
 const getDefaultLimiters = () => {
-  if (!defaultLimiters) defaultLimiters = createAuthRateLimiters(loadAuthRateLimitConfig());
+  if (!defaultLimiters) {
+    defaultLimiters = createAuthRateLimiters({
+      ...loadAuthRateLimitConfig(),
+      sharedStore: sharedRateLimitReady ? sharedRateLimitStore : null,
+    });
+  }
   return defaultLimiters;
 };
 

@@ -45,13 +45,14 @@ const getCustomerNameForOrder = (order) => [
 
 const getCustomerPhoneForOrder = (order) => String(getOrderAddress(order).phone || "").trim();
 
-const hashGroupRequest = ({ checkoutGroupId, requestType, reason, reasonCode, reasonDetails, shipments }) => (
+const hashGroupRequest = ({ checkoutGroupId, requestType, reason, reasonCode, reasonDetails, shipments, evidenceFingerprints = [] }) => (
   createHash("sha256").update(JSON.stringify({
     checkoutGroupId,
     requestType,
     reason,
     reasonCode,
     reasonDetails,
+    evidenceFingerprints,
     shipments: shipments.map((shipment) => ({
       orderId: shipment.orderId,
       items: canonicalItems(shipment.items),
@@ -317,6 +318,7 @@ const createMultiHubRequest = async ({
   reason,
   reasonCode,
   reasonDetails,
+  evidence = [],
   shipments: rawShipments,
   client = prisma,
   requestCreators = {
@@ -359,6 +361,7 @@ const createMultiHubRequest = async ({
         reasonCode: normalizedReasonCode,
         reasonDetails: normalizedReasonDetails,
         shipments,
+        evidenceFingerprints: evidence.map((image) => image.sha256).sort(),
       });
 
       const duplicate = await loadExistingRequestResult({
@@ -392,6 +395,7 @@ const createMultiHubRequest = async ({
             requestKey: childKey,
             reason: normalizedReason,
             items: shipment.items,
+            evidence,
             client: tx,
             checkoutRequestId: checkoutRequest.id,
           })
@@ -405,6 +409,7 @@ const createMultiHubRequest = async ({
             reasonDetails: normalizedReasonDetails,
             items: shipment.items,
             replacementItems: shipment.replacementItems,
+            evidence,
             customerName: getCustomerNameForOrder(group.orders.find((order) => order.id === shipment.orderId)),
             customerPhone: getCustomerPhoneForOrder(group.orders.find((order) => order.id === shipment.orderId)),
             client: tx,
@@ -437,6 +442,7 @@ const createMultiHubRequest = async ({
           reasonCode: normalizedReasonCode,
           reasonDetails: normalizedReasonDetails,
           shipments,
+          evidenceFingerprints: evidence.map((image) => image.sha256).sort(),
         }),
       });
       if (duplicate) return duplicate;

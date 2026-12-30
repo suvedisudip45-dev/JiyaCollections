@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import {
   ALL_SUPPORTED_UPLOAD_MIME_TYPES,
   CAMPAIGN_MEDIA_MIME_TYPES,
+  CUSTOMER_EVIDENCE_IMAGE_MIME_TYPES,
   IMAGE_MIME_TYPES,
   PDF_MIME_TYPES,
   validateUploadBuffer,
@@ -52,6 +53,11 @@ const createUploader = (allowedMimeTypes, fileSize, fileCount = 1) => multer({
 
 const imageUploader = createUploader(IMAGE_MIME_TYPES, MAX_IMAGE_FILE_SIZE, MAX_TOTAL_FILES);
 const evidenceUploader = createUploader(IMAGE_MIME_TYPES, MAX_EVIDENCE_FILE_SIZE);
+const customerReturnEvidenceUploader = createUploader(
+  CUSTOMER_EVIDENCE_IMAGE_MIME_TYPES,
+  MAX_EVIDENCE_FILE_SIZE,
+  5,
+);
 const profileImageUploader = createUploader(IMAGE_MIME_TYPES, MAX_IMAGE_FILE_SIZE);
 const pdfUploader = createUploader(PDF_MIME_TYPES, MAX_IMAGE_FILE_SIZE);
 const campaignMediaUploader = createUploader(CAMPAIGN_MEDIA_MIME_TYPES, MAX_CAMPAIGN_FILE_SIZE);
@@ -84,7 +90,7 @@ const verifyMagicBytes = async (req, res, next) => {
   }
 
   if (invalidFiles.length > 0) {
-    await Promise.all(invalidFiles.map(({ file }) => unlink(file.path).catch(() => {})));
+    await Promise.all(files.map((file) => unlink(file.path).catch(() => {})));
     return res.status(400).json({
       success: false,
       code: "INVALID_UPLOAD_CONTENT",
@@ -150,6 +156,13 @@ const secureEvidenceUpload = (fieldName = "evidence") => wrapUpload(evidenceUplo
   failed: "Evidence image upload failed.",
 });
 
+const secureCustomerReturnEvidenceUpload = wrapUpload(customerReturnEvidenceUploader.array("images", 5), {
+  tooLarge: "Evidence images must be 8 MB or smaller.",
+  tooLargeCode: "EVIDENCE_IMAGE_TOO_LARGE",
+  tooMany: "You may upload up to 5 evidence images at a time.",
+  failed: "Evidence image upload failed.",
+});
+
 const secureProfileImageUpload = wrapUpload(profileImageUploader.single("image"), {
   tooLarge: "Profile images must be 10 MB or smaller.",
   tooLargeCode: "PROFILE_IMAGE_TOO_LARGE",
@@ -176,6 +189,7 @@ export {
   secureSingleImageUpload,
   secureImageFieldsUpload,
   secureEvidenceUpload,
+  secureCustomerReturnEvidenceUpload,
   secureProfileImageUpload,
   securePdfUpload,
   secureCampaignMediaUpload,

@@ -525,8 +525,8 @@ const Product = () => {
     return (
       <>
         <SeoHead
-          title="Clothing product | Aashrit Corner"
-          description="Explore contemporary clothing at Aashrit Corner in Nepal."
+          title="Clothing product | Pokhara Threads"
+          description="Explore contemporary clothing at Pokhara Threads in Nepal."
           path={`/product/${encodeURIComponent(productId)}`}
           noindex={Boolean(productLoadError)}
         />
@@ -617,7 +617,7 @@ const Product = () => {
   const productCanonicalUrl = getAbsoluteSiteUrl(productCanonicalPath);
   const productSeoDescription = cleanSeoText(
     productBio ||
-      `${productData.name} from Aashrit Corner. Explore contemporary clothing online in Nepal.`,
+      `${productData.name} from Pokhara Threads. Explore contemporary clothing online in Nepal.`,
     160
   );
   const productStructuredData = [
@@ -631,7 +631,7 @@ const Product = () => {
       ...(productData.category
         ? { category: productData.category }
         : {}),
-      brand: { "@type": "Brand", name: "Aashrit Corner" },
+      brand: { "@type": "Brand", name: "Pokhara Threads" },
       offers: {
         "@type": "Offer",
         url: productCanonicalUrl,
@@ -641,7 +641,7 @@ const Product = () => {
           ? "https://schema.org/OutOfStock"
           : "https://schema.org/InStock",
         itemCondition: "https://schema.org/NewCondition",
-        seller: { "@type": "Organization", name: "Aashrit Corner" },
+        seller: { "@type": "Organization", name: "Pokhara Threads" },
       },
       ...(reviewStats.totalReviews > 0 && reviewStats.averageRating > 0
         ? {
@@ -669,7 +669,7 @@ const Product = () => {
   return (
     <>
     <SeoHead
-      title={`${productData.name}${productData.category ? ` | ${productData.category}` : ""} | Aashrit Corner`}
+      title={`${productData.name}${productData.category ? ` | ${productData.category}` : ""} | Pokhara Threads`}
       description={productSeoDescription}
       path={productCanonicalPath}
       image={imageList[0] || ""}

@@ -113,10 +113,13 @@ export const deletePrivateEvidenceImage = async (publicId) => {
   }
 };
 
-export const getPrivateEvidenceDownloadUrl = (publicId, kind = "photo") => {
+export const getPrivateEvidenceDownloadUrl = (publicId, kind = "photo", imageFormat = "jpg") => {
   if (!publicId) return null;
+  const normalizedFormat = ["jpg", "jpeg", "png"].includes(String(imageFormat).toLowerCase())
+    ? String(imageFormat).toLowerCase().replace("jpeg", "jpg")
+    : "jpg";
   const expiresAt = Math.floor(Date.now() / 1000) + 300;
-  return cloudinary.utils.private_download_url(publicId, kind === "signature" ? "png" : "jpg", {
+  return cloudinary.utils.private_download_url(publicId, kind === "signature" ? "png" : normalizedFormat, {
     type: "authenticated",
     attachment: false,
     expires_at: expiresAt,

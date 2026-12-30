@@ -2,6 +2,7 @@ import { getPagination } from "../utils/pagination.js";
 import {
   createAdminExchangeRequest,
   createCustomerExchangeRequest,
+  addCustomerExchangeEvidence,
   decideCustomerExchangeRequest,
   confirmExchangeOriginalItemDelivered,
   dispatchExchangeOriginalItemToCustomer,
@@ -27,6 +28,32 @@ import {
   submitDistributorExchangePaymentEvidence,
 } from "../services/distributorExchangePaymentService.js";
 import { deleteEvidenceImage, uploadEvidenceImage } from "../utils/evidenceImageUpload.js";
+import {
+  deleteCustomerReturnExchangeEvidence,
+  exposeCustomerReturnExchangeEvidence,
+  redactCustomerReturnExchangeEvidence,
+  uploadCustomerReturnExchangeEvidence,
+} from "../utils/customerReturnExchangeEvidence.js";
+
+const parseJsonArrayField = (value, fieldName) => {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== "string") {
+    throw Object.assign(new Error(`A valid ${fieldName} list is required.`), {
+      code: "INVALID_EXCHANGE_REQUEST",
+      statusCode: 400,
+    });
+  }
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed)) return parsed;
+  } catch {
+    // The request is rejected below; malformed JSON is never treated as an empty list.
+  }
+  throw Object.assign(new Error(`A valid ${fieldName} list is required.`), {
+    code: "INVALID_EXCHANGE_REQUEST",
+    statusCode: 400,
+  });
+};
 
 const sendError = (res, error) => res.status(error.statusCode || error.status || 400).json({
   success: false,
@@ -34,19 +61,62 @@ const sendError = (res, error) => res.status(error.statusCode || error.status ||
   message: error.message || "Exchange request failed.",
 });
 
+const exposeExchangeRequestResult = (result) => ({
+  ...result,
+  ...(result?.request ? { request: exposeCustomerReturnExchangeEvidence(result.request) } : {}),
+});
+
 export const customerCreateExchangeRequest = async (req, res) => {
+  let evidence = [];
   try {
+    evidence = await uploadCustomerReturnExchangeEvidence(
+      req.files,
+      `customer-return-exchange-evidence/${req.userId}`,
+    );
     const result = await createCustomerExchangeRequest({
       customerId: req.userId,
       orderId: req.body.orderId,
       requestKey: req.body.requestKey,
       reasonCode: req.body.reasonCode,
       reasonDetails: req.body.reasonDetails,
-      items: req.body.items,
-      replacementItems: req.body.replacementItems,
+      items: parseJsonArrayField(req.body.items, "items"),
+      replacementItems: parseJsonArrayField(req.body.replacementItems, "replacement items"),
+      evidence,
     });
-    return res.status(result.duplicate ? 200 : 201).json({ success: true, ...result });
+    if (result.duplicate) await deleteCustomerReturnExchangeEvidence(evidence);
+    return res.status(result.duplicate ? 200 : 201).json({
+      success: true,
+      ...result,
+      request: exposeCustomerReturnExchangeEvidence(result.request),
+    });
   } catch (error) {
+    await deleteCustomerReturnExchangeEvidence(evidence);
+    return sendError(res, error);
+  }
+};
+
+export const customerSubmitExchangeEvidence = async (req, res) => {
+  let evidence = [];
+  try {
+    evidence = await uploadCustomerReturnExchangeEvidence(
+      req.files,
+      `customer-return-exchange-evidence/${req.userId}`,
+    );
+    const result = await addCustomerExchangeEvidence({
+      exchangeRequestId: req.params.id,
+      customerId: req.userId,
+      requestKey: req.body.requestKey,
+      evidence,
+      note: req.body.note,
+    });
+    if (result.duplicate) await deleteCustomerReturnExchangeEvidence(evidence);
+    return res.status(200).json({
+      success: true,
+      ...result,
+      request: exposeCustomerReturnExchangeEvidence(result.request),
+    });
+  } catch (error) {
+    await deleteCustomerReturnExchangeEvidence(evidence);
     return sendError(res, error);
   }
 };
@@ -54,7 +124,7 @@ export const customerCreateExchangeRequest = async (req, res) => {
 export const customerListExchangeRequests = async (req, res) => {
   try {
     const requests = await listCustomerExchangeRequests({ customerId: req.userId, orderId: req.query.orderId });
-    return res.json({ success: true, requests });
+    return res.json({ success: true, requests: exposeCustomerReturnExchangeEvidence(requests) });
   } catch (error) {
     return sendError(res, error);
   }
@@ -76,7 +146,7 @@ export const customerListExchangeReplacementOptions = async (req, res) => {
 export const distributorListExchangeRequests = async (req, res) => {
   try {
     const requests = await listDistributorExchangeRequests({ distributorId: req.distributorId });
-    return res.json({ success: true, requests });
+    return res.json({ success: true, requests: redactCustomerReturnExchangeEvidence(requests) });
   } catch (error) {
     return sendError(res, error);
   }
@@ -93,7 +163,7 @@ export const distributorProcessExchangeRequest = async (req, res) => {
       notes: req.body.notes,
       deliveryOtpCode: req.body.deliveryOtpCode,
     });
-    return res.json({ success: true, request });
+    return res.json({ success: true, request: redactCustomerReturnExchangeEvidence(request) });
   } catch (error) {
     return sendError(res, error);
   }
@@ -125,7 +195,11 @@ export const distributorSubmitNcmExchange = async (req, res) => {
       actorId: req.auth?.accountId || req.auth?.userId,
       packageDetails: req.body?.packageDetails,
     });
-    return res.json({ success: true, request, ncmSubmission: "NCM_SUBMITTED" });
+    return res.json({
+      success: true,
+      request: redactCustomerReturnExchangeEvidence(request),
+      ncmSubmission: "NCM_SUBMITTED",
+    });
   } catch (error) {
     return sendError(res, error);
   }
@@ -185,7 +259,7 @@ export const adminListExchangeRequests = async (req, res) => {
     });
     return res.json({
       success: true,
-      requests: result.requests,
+      requests: exposeCustomerReturnExchangeEvidence(result.requests),
       pagination: { ...pagination, total: result.total, totalPages: Math.ceil(result.total / pagination.limit) },
     });
   } catch (error) {
@@ -203,7 +277,7 @@ export const adminDecideExchangeRequest = async (req, res) => {
       customerExchangeCharge: req.body.customerExchangeCharge,
       replacementCodAmount: req.body.replacementCodAmount,
     });
-    return res.json({ success: true, ...result });
+    return res.json({ success: true, ...exposeExchangeRequestResult(result) });
   } catch (error) {
     return sendError(res, error);
   }
@@ -225,7 +299,7 @@ export const adminAdjustExchangeSettlementAmount = async (req, res) => {
         correlationId: req.correlationId || null,
       },
     });
-    return res.json({ success: true, request });
+    return res.json({ success: true, request: exposeCustomerReturnExchangeEvidence(request) });
   } catch (error) {
     return sendError(res, error);
   }
@@ -234,7 +308,7 @@ export const adminAdjustExchangeSettlementAmount = async (req, res) => {
 export const adminRetryExchangeSubmission = async (req, res) => {
   try {
     const request = await submitApprovedExchange(req.params.id, { adminNormalizationOnly: true });
-    return res.json({ success: true, request });
+    return res.json({ success: true, request: exposeCustomerReturnExchangeEvidence(request) });
   } catch (error) {
     return sendError(res, error);
   }
@@ -251,7 +325,7 @@ export const adminCreateNcmExchangeWaybills = async (req, res) => {
 export const adminReconcileExchange = async (req, res) => {
   try {
     const result = await reconcileCustomerExchange(req.params.id, { refreshNcmCharges: true });
-    return res.json({ success: true, ...result });
+    return res.json({ success: true, ...exposeExchangeRequestResult(result) });
   } catch (error) {
     return sendError(res, error);
   }
@@ -265,7 +339,7 @@ export const adminRecordExchangeInspection = async (req, res) => {
       result: req.body.result,
       notes: req.body.notes,
     });
-    return res.json({ success: true, request });
+    return res.json({ success: true, request: exposeCustomerReturnExchangeEvidence(request) });
   } catch (error) {
     return sendError(res, error);
   }
@@ -288,7 +362,7 @@ export const adminResolveExchangeException = async (req, res) => {
       reason: req.body?.reason,
       evidenceReference: req.body?.evidenceReference,
     });
-    return res.json({ success: true, ...result });
+    return res.json({ success: true, ...exposeExchangeRequestResult(result) });
   } catch (error) {
     return sendError(res, error);
   }
@@ -313,7 +387,7 @@ export const adminRecordExchangeReplacementRecovery = async (req, res) => {
       evidenceReference: req.body?.evidenceReference,
       actorContext: exchangeActorContext(req),
     });
-    return res.json({ success: true, ...result });
+    return res.json({ success: true, ...exposeExchangeRequestResult(result) });
   } catch (error) {
     return sendError(res, error);
   }
@@ -329,7 +403,7 @@ export const adminDispatchExchangeOriginalItem = async (req, res) => {
       reason: req.body?.reason,
       actorContext: exchangeActorContext(req),
     });
-    return res.json({ success: true, ...result });
+    return res.json({ success: true, ...exposeExchangeRequestResult(result) });
   } catch (error) {
     return sendError(res, error);
   }
@@ -344,7 +418,7 @@ export const adminConfirmExchangeOriginalItemDelivered = async (req, res) => {
       reason: req.body?.reason,
       actorContext: exchangeActorContext(req),
     });
-    return res.json({ success: true, ...result });
+    return res.json({ success: true, ...exposeExchangeRequestResult(result) });
   } catch (error) {
     return sendError(res, error);
   }
@@ -361,7 +435,7 @@ export const adminResolveUnknownExchange = async (req, res) => {
       returnPickupMode: req.body.returnPickupMode,
       reason: req.body.reason,
     });
-    return res.json({ success: true, request });
+    return res.json({ success: true, request: exposeCustomerReturnExchangeEvidence(request) });
   } catch (error) {
     return sendError(res, error);
   }
@@ -378,7 +452,7 @@ export const adminRegisterExchangeNcmWaybills = async (req, res) => {
       replacementItemsVerified: req.body.replacementItemsVerified,
       reason: req.body.reason,
     });
-    return res.json({ success: true, request });
+    return res.json({ success: true, request: exposeCustomerReturnExchangeEvidence(request) });
   } catch (error) {
     return sendError(res, error);
   }
@@ -392,7 +466,7 @@ export const adminVerifyExchangeNcmReplacement = async (req, res) => {
       reason: req.body.reason,
       verifiedInNcmPortal: req.body.verifiedInNcmPortal,
     });
-    return res.json({ success: true, ...result });
+    return res.json({ success: true, ...exposeExchangeRequestResult(result) });
   } catch (error) {
     return sendError(res, error);
   }

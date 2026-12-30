@@ -4,10 +4,12 @@ import {
   expireCampaignCards,
   getActivePartnerCardRejection,
   isMarketingCardRejected,
+  normalizeMarketingBenefitValue,
 } from "./marketingCardService.js";
 import { postMarketingCpaRedemptionAccounting } from "./accountingPostingEngine.js";
 import { getPagination, paginatedResponse } from "../utils/pagination.js";
 import { isMarketingBenefitClaimable } from "../utils/marketingRewardExpiry.js";
+import { decryptPii } from "../utils/piiEncryption.js";
 
 const HISTORICALLY_REDEEMED_WHERE = {
   OR: [
@@ -136,15 +138,20 @@ export const getAdminMarketingPartnerDetail = async (partnerId) => {
       scannedCards: asCount(scanCounts.get(campaign.id)?.scannedCards),
       rewardsClaimed: asCount(rewardCounts.get(campaign.id)?.rewardsClaimed),
     })),
-    distributors: distributorStats.map((row) => ({
-      id: row.id,
-      name: row.name,
-      province: row.province,
-      district: row.district,
-      totalCards: asCount(row.totalCards),
-      attachedCards: asCount(row.attachedCards),
-      rewardsClaimed: asCount(row.rewardsClaimed),
-    })),
+    distributors: distributorStats
+      .map((row) => ({
+        id: row.id,
+        name: decryptPii(row.name, { context: "Distributor.name" }),
+        province: row.province,
+        district: row.district,
+        totalCards: asCount(row.totalCards),
+        attachedCards: asCount(row.attachedCards),
+        rewardsClaimed: asCount(row.rewardsClaimed),
+      }))
+      .sort((left, right) =>
+        right.totalCards - left.totalCards
+        || left.name.localeCompare(right.name)
+        || left.id.localeCompare(right.id)),
     scanLocations: scanLocations.map((row) => ({
       province: row.province,
       district: row.district,
@@ -572,6 +579,7 @@ export const redeemPartnerBenefit = async (
       throw new Error("This card does not carry any claimable benefit. Better luck next time!");
     }
     const benefit = card.benefit;
+    normalizeMarketingBenefitValue(benefit.benefitType, benefit.value);
     if (!isMarketingBenefitClaimable(benefit)) {
       throw new Error("Benefit is not currently valid.");
     }

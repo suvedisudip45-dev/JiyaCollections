@@ -17,12 +17,12 @@ const activeConfig = {
 };
 
 test("incoming SMS parser validates bounded fields and hashes payload without storing a raw copy", () => {
-  const incoming = normalizeIncomingSms({ from: "9800000000", to: "AAMA", keyword: "ORDER", text: "Status?" });
+  const incoming = normalizeIncomingSms({ from: "9800000000", to: "PKR", keyword: "ORDER", text: "Status?" });
   assert.equal(incoming.fromNumber, "9800000000");
   assert.equal(incoming.text, "Status?");
   assert.equal(incoming.payloadHash.length, 64);
-  assert.equal(normalizeIncomingSms({ from: ["9800000000"], to: "AAMA", text: "x" }), null);
-  assert.equal(normalizeIncomingSms({ from: "9800000000", to: "AAMA", text: "x".repeat(161) }), null);
+  assert.equal(normalizeIncomingSms({ from: ["9800000000"], to: "PKR", text: "x" }), null);
+  assert.equal(normalizeIncomingSms({ from: "9800000000", to: "PKR", text: "x".repeat(161) }), null);
 });
 
 test("incoming SMS route is disabled by default and does not access persistence", async () => {
@@ -48,7 +48,7 @@ test("incoming SMS requires exact source IP and deduplicates persisted messages"
     },
   };
   const handler = createIncomingSmsHandler({ client, getConfig: () => activeConfig });
-  const query = { from: "9800000000", to: "AAMA", text: "help" };
+  const query = { from: "9800000000", to: "PKR", text: "help" };
 
   const blockedResponse = createResponse();
   await handler({ socket: { remoteAddress: "198.51.100.1" }, query }, blockedResponse);

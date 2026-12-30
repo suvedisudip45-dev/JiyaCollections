@@ -37,6 +37,7 @@ import {
 import { resolveLocationProductPrices } from "../services/locationPricingService.js";
 import { getAddressProvince } from "../services/deliveryLocationService.js";
 import { isNcmCustomerCodCollectionConfirmed } from "../services/ncmClient.js";
+import { matchesAdminOrderSearch } from "../utils/orderAdminSearch.js";
 import { campaignMatchesOrder } from "../services/marketingCardService.js";
 import {
   isCardOrderEligible,
@@ -1517,6 +1518,41 @@ const placeOrder = async (req, res) => {
   }
 };
 
+const fetchAdminOrderPage = async ({ where, search, pagination, orderBy, include }) => {
+  if (!search) {
+    const [rawOrders, total] = await prisma.$transaction([
+      prisma.order.findMany({
+        where,
+        orderBy,
+        include,
+        skip: pagination.skip,
+        take: pagination.limit,
+      }),
+      prisma.order.count({ where }),
+    ]);
+    return { rawOrders, total };
+  }
+
+  const candidates = await prisma.order.findMany({
+    where,
+    orderBy,
+    select: { id: true, orderReference: true, address: true },
+  });
+  const needle = search.toLowerCase();
+  const matchingIds = candidates
+    .filter((candidate) => matchesAdminOrderSearch(candidate, needle))
+    .map(({ id }) => id);
+  const pageIds = matchingIds.slice(pagination.skip, pagination.skip + pagination.limit);
+  const rawOrders = pageIds.length
+    ? await prisma.order.findMany({
+        where: { ...where, id: { in: pageIds } },
+        orderBy,
+        include,
+      })
+    : [];
+  return { rawOrders, total: matchingIds.length };
+};
+
 // All Orders data for Admin Panel (monitor all orders - read-only context)
 const allOrders = async (req, res) => {
   try {
@@ -1525,67 +1561,54 @@ const allOrders = async (req, res) => {
     const fulfillmentStatus = String(req.query.fulfillmentStatus || "").trim();
     const orderId = String(req.query.orderId || "").trim();
     const search = String(req.query.search || "").trim();
-    const searchWhere = search
-      ? {
-          OR: [
-            { id: { contains: search } },
-            { orderReference: { contains: search } },
-            ...["firstName", "lastName", "phone", "city"].map((field) => ({
-              address: { path: [field], string_contains: search },
-            })),
-          ],
-        }
-      : {};
     const where = {
       orderType: { not: "ADMIN_DIRECT" },
       ...(orderId ? { id: orderId } : {}),
       ...(status && status !== "all" ? { status } : {}),
       ...(fulfillmentStatus && fulfillmentStatus !== "all" ? { fulfillmentStatus } : {}),
-      ...(!orderId ? searchWhere : {}),
     };
-    const [rawOrders, total] = await prisma.$transaction([
-      prisma.order.findMany({
-        where,
-        orderBy: [{ updatedAt: "desc" }, { date: "desc" }],
-        include: {
-          assignedGift: true,
-          serializedUnitSales: {
-            orderBy: { soldAt: "asc" },
+    const orderBy = [{ updatedAt: "desc" }, { date: "desc" }];
+    const include = {
+      assignedGift: true,
+      serializedUnitSales: {
+        orderBy: { soldAt: "asc" },
+        select: {
+          id: true,
+          soldAt: true,
+          exchangeRequestId: true,
+          inventoryUnit: {
             select: {
               id: true,
-              soldAt: true,
-              exchangeRequestId: true,
-              inventoryUnit: {
-                select: {
-                  id: true,
-                  unitCode: true,
-                  inventorySku: { select: { id: true, productId: true, size: true, color: true } },
-                },
-              },
-            },
-          },
-          deliveryOrder: {
-            select: {
-              id: true,
-              ncmOrderId: true,
-              codAmount: true,
-              state: true,
-              ncmStatus: true,
-              ncmPaymentStatus: true,
-              ncmPaymentStatusSyncedAt: true,
-              vendorReference: true,
-              originBranchName: true,
-              destinationBranchName: true,
-              pickedUpAt: true,
-              deliveredAt: true,
+              unitCode: true,
+              inventorySku: { select: { id: true, productId: true, size: true, color: true } },
             },
           },
         },
-        skip: pagination.skip,
-        take: pagination.limit,
-      }),
-      prisma.order.count({ where }),
-    ]);
+      },
+      deliveryOrder: {
+        select: {
+          id: true,
+          ncmOrderId: true,
+          codAmount: true,
+          state: true,
+          ncmStatus: true,
+          ncmPaymentStatus: true,
+          ncmPaymentStatusSyncedAt: true,
+          vendorReference: true,
+          originBranchName: true,
+          destinationBranchName: true,
+          pickedUpAt: true,
+          deliveredAt: true,
+        },
+      },
+    };
+    const { rawOrders, total } = await fetchAdminOrderPage({
+      where,
+      search: orderId ? "" : search,
+      pagination,
+      orderBy,
+      include,
+    });
     const orders = (await attachDistributorAssignmentHistory(rawOrders))
       .map((item) => buildOrderListItem(item));
     res.json(paginatedResponse("orders", orders, pagination, total));
@@ -1605,50 +1628,37 @@ const allAdminOrders = async (req, res) => {
     const status = String(req.query.status || "").trim();
     const orderId = String(req.query.orderId || "").trim();
     const search = String(req.query.search || "").trim();
-    const searchWhere = search
-      ? {
-          OR: [
-            { id: { contains: search } },
-            { orderReference: { contains: search } },
-            ...["firstName", "lastName", "phone", "city"].map((field) => ({
-              address: { path: [field], string_contains: search },
-            })),
-          ],
-        }
-      : {};
     const where = {
       orderType: "ADMIN_DIRECT",
       ...(orderId ? { id: orderId } : {}),
       ...(status && status !== "all" ? { status } : {}),
-      ...(!orderId ? searchWhere : {}),
     };
-    const [rawOrders, total] = await prisma.$transaction([
-      prisma.order.findMany({
-        where,
-        orderBy: [{ updatedAt: "desc" }, { date: "desc" }],
-        include: {
-          deliveryOrder: { select: { id: true, ncmOrderId: true, codAmount: true, state: true, ncmStatus: true, ncmPaymentStatus: true, ncmPaymentStatusSyncedAt: true, vendorReference: true, originBranchName: true, destinationBranchName: true, pickedUpAt: true, deliveredAt: true } },
-          serializedUnitSales: {
-            orderBy: { soldAt: "asc" },
+    const orderBy = [{ updatedAt: "desc" }, { date: "desc" }];
+    const include = {
+      deliveryOrder: { select: { id: true, ncmOrderId: true, codAmount: true, state: true, ncmStatus: true, ncmPaymentStatus: true, ncmPaymentStatusSyncedAt: true, vendorReference: true, originBranchName: true, destinationBranchName: true, pickedUpAt: true, deliveredAt: true } },
+      serializedUnitSales: {
+        orderBy: { soldAt: "asc" },
+        select: {
+          id: true,
+          soldAt: true,
+          exchangeRequestId: true,
+          inventoryUnit: {
             select: {
               id: true,
-              soldAt: true,
-              exchangeRequestId: true,
-              inventoryUnit: {
-                select: {
-                  id: true,
-                  unitCode: true,
-                  inventorySku: { select: { id: true, productId: true, size: true, color: true } },
-                },
-              },
+              unitCode: true,
+              inventorySku: { select: { id: true, productId: true, size: true, color: true } },
             },
           },
         },
-        skip: pagination.skip,
-        take: pagination.limit,
-      }),
-      prisma.order.count({ where }),
-    ]);
+      },
+    };
+    const { rawOrders, total } = await fetchAdminOrderPage({
+      where,
+      search: orderId ? "" : search,
+      pagination,
+      orderBy,
+      include,
+    });
     const orders = rawOrders.map((item) => buildOrderListItem(item));
     res.json(paginatedResponse("orders", orders, pagination, total));
   } catch (error) {
@@ -1706,7 +1716,17 @@ const userOrders = async (req, res) => {
         .filter(Boolean)
         .map(String)
     )))];
-    const [assignments, productsWithReturnPolicy, customerCollectionEvents] = await Promise.all([
+    const orderItemVariants = [...new Map(
+      rawOrders.flatMap((order) => (
+        parseOrderItemSnapshots(order.items).map((item) => {
+          const productId = String(item.productId || item._id || item.id || "");
+          const sizeKey = String(item.size || "Standard").trim().replace(/\s+/g, " ").toLowerCase();
+          const colorKey = String(item.color || "Standard").trim().replace(/\s+/g, " ").toLowerCase();
+          return [`${productId}|${sizeKey}|${colorKey}`, { productId, sizeKey, colorKey }];
+        })
+      )).filter(([, variant]) => variant.productId),
+    ).values()];
+    const [assignments, productsWithReturnPolicy, customerCollectionEvents, inventorySkus] = await Promise.all([
       rawOrders.length
         ? prisma.orderAssignment.findMany({
           where: { orderId: { in: rawOrders.map((item) => item.id) } },
@@ -1740,6 +1760,18 @@ const userOrders = async (req, res) => {
           select: { orderId: true, status: true },
         })
         : Promise.resolve([]),
+      orderItemVariants.length
+        ? prisma.inventorySku.findMany({
+          where: {
+            OR: orderItemVariants.map(({ productId, sizeKey, colorKey }) => ({
+              productId,
+              sizeKey,
+              colorKey,
+            })),
+          },
+          select: { productId: true, sizeKey: true, colorKey: true, skuCode: true },
+        })
+        : Promise.resolve([]),
     ]);
     const assignmentByOrderId = new Map(assignments.map((assignment) => [assignment.orderId, assignment]));
     const collectionStatusByOrderId = new Map();
@@ -1754,11 +1786,24 @@ const userOrders = async (req, res) => {
       product.id,
       product.returnExchangeWindowDays,
     ]));
+    const skuCodeByVariant = new Map(inventorySkus.map((sku) => [
+      `${sku.productId}|${sku.sizeKey}|${sku.colorKey}`,
+      sku.skuCode,
+    ]));
     const orders = rawOrders.map((item) => {
       const orderItems = enrichOrderItemsWithCurrentProductWindows(
         parseOrderItemSnapshots(item.items),
         returnWindowByProductId,
-      );
+      ).map((orderItem) => {
+        const productId = String(orderItem.productId || orderItem._id || orderItem.id || "");
+        const sizeKey = String(orderItem.size || "Standard").trim().replace(/\s+/g, " ").toLowerCase();
+        const colorKey = String(orderItem.color || "Standard").trim().replace(/\s+/g, " ").toLowerCase();
+        const productCode = skuCodeByVariant.get(`${productId}|${sizeKey}|${colorKey}`)
+          || orderItem.skuCode
+          || orderItem.productCode
+          || null;
+        return { ...orderItem, skuCode: productCode, productCode };
+      });
       const pricedOrderItems = resolveOrderLineFinancialValues({
         ...item,
         items: orderItems,

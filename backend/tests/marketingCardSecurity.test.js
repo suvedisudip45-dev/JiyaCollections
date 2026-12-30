@@ -24,7 +24,7 @@ import {
   isCustomerCardScanResumable,
   isCardOrderEligible,
 } from "../services/marketingCardCustomerService.js";
-import marketingCardRateLimit from "../middleware/marketingCardRateLimit.js";
+import { createMarketingCardRateLimiter } from "../middleware/marketingCardRateLimit.js";
 
 const responseDouble = () => {
   const response = {
@@ -74,7 +74,7 @@ test("QR reprinting returns the original token without changing its hash", async
   const token = marketingCardQrTokenForCard("card-1", secret);
   const card = {
     id: "card-1",
-    cardCode: "AAMA-TEST-1",
+    cardCode: "PKR-TEST-1",
     qrTokenHash: cardTokenHash(token),
   };
   const events = [];
@@ -409,7 +409,7 @@ test("Own Store quota counts exclude distributor-order cards and bypass quotas f
     client,
     customerId: "customer-1",
     campaignId: "campaign-1",
-    assignedOrganization: "Aama Own Store",
+    assignedOrganization: "Pokhara Threads Own Store",
     scanWeekIndex: 12,
     isDistributorOrderReward: true,
   }), null);
@@ -476,7 +476,7 @@ test("marketing card scan locations snapshot only bounded province and district 
 });
 
 test("customer card rate limit returns 429 after the operation quota", () => {
-  const limiter = marketingCardRateLimit("link");
+  const limiter = createMarketingCardRateLimiter({ isProduction: false })("link");
   const request = { userId: `security-test-${Date.now()}` };
   let nextCalls = 0;
   for (let attempt = 0; attempt < 10; attempt += 1) {
