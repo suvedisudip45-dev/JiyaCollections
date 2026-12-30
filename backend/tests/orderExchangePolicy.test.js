@@ -5,14 +5,15 @@ import { prisma } from "../config/db.js";
 import { isBeforeNcmHandoff } from "../services/orderCancellationService.js";
 import { calculateCustomerReturnRefundPolicy, createCustomerReturnRequest, decideCustomerReturnRequest, nextCustomerReturnNcmState, resolveCustomerReturnNcmState, returnItemsFromOrder } from "../services/customerReturnWorkflowService.js";
 import { getExchangeCustomerSettlementAmount } from "../services/exchangeCustomerSettlement.js";
-import { applyExchangeNcmStatus, buildExchangeConversionReturnItems, buildExchangeNcmReturnComment, calculateExchangeCancellationSettlement, calculateExchangeItemValues, createAdminExchangeRequest, decideCustomerExchangeRequest, dispatchExchangeOriginalItemToCustomer, isExchangeReturnReceiptConfirmed, listAdminExchangeRequests, listCustomerExchangeReplacementOptions, mapExchangeNcmStatus, normalizeNcmExchangeCodAmount, reconcileCustomerExchange, recordExchangeReplacementRecovery, registerNcmExchangeWaybills, requestHashFor, resolveCustomerExchangeException, snapshotReplacementItems, snapshotRequestedItems, submitApprovedExchange, submitDistributorApprovedExchange, toAdminExchangeRequestDto } from "../services/orderExchangeService.js";
+import { applyExchangeNcmStatus, buildExchangeConversionReturnItems, buildExchangeNcmReturnComment, calculateExchangeCancellationSettlement, calculateExchangeItemValues, createAdminExchangeRequest, createCustomerExchangeRequest, decideCustomerExchangeRequest, dispatchExchangeOriginalItemToCustomer, isExchangeReturnReceiptConfirmed, listAdminExchangeRequests, listCustomerExchangeReplacementOptions, mapExchangeNcmStatus, normalizeNcmExchangeCodAmount, reconcileCustomerExchange, recordExchangeReplacementRecovery, registerNcmExchangeWaybills, requestHashFor, resolveCustomerExchangeException, snapshotReplacementItems, snapshotRequestedItems, submitApprovedExchange, submitDistributorApprovedExchange, toAdminExchangeRequestDto } from "../services/orderExchangeService.js";
 import { assertCustomerReturnExchangeWindowOpen, snapshotReturnExchangeWindow } from "../services/productReturnExchangeWindow.js";
+import { redactCustomerReturnExchangeEvidence } from "../utils/customerReturnExchangeEvidence.js";
 import {
   getOriginalDeliveryDistributorId,
   isOrderDeliveredForReturnExchange,
   resolveReturnExchangeRoute,
 } from "../services/returnExchangeRouting.js";
-import { lockAndGetOrderReturnExchangeClaims } from "../services/returnExchangeClaims.js";
+import { ACTIVE_EXCHANGE_CLAIM_STATES, ACTIVE_RETURN_CLAIM_STATES, lockAndGetOrderReturnExchangeClaims } from "../services/returnExchangeClaims.js";
 import { canAutomaticallyCreateNcmExchange, compareNcmReplacementItems } from "../services/ncmExchangeReplacementVerification.js";
 import {
   createReturnExchangeSettlementPayable,
@@ -80,6 +81,87 @@ test("return and exchange routing follows the completed delivery channel", () =>
     assignment: { distributorId: null, deliveryType: "SELF_DELIVERY" },
     deliveryOrder: null,
   }), null);
+});
+
+test("customer return and exchange requests require server-created image evidence", async () => {
+  const request = {
+    orderId: "order-1",
+    customerId: "customer-1",
+    requestKey: "request-key",
+    items: [{ productId: "product-1", size: "M", color: "Blue", quantity: 1 }],
+  };
+  await assert.rejects(
+    createCustomerReturnRequest({ ...request, reason: "Damaged item", actorRole: "CUSTOMER" }),
+    { code: "EVIDENCE_IMAGE_REQUIRED" },
+  );
+  await assert.rejects(
+    createCustomerExchangeRequest({
+      ...request,
+      reasonCode: "DEFECTIVE",
+      replacementItems: [{ productId: "product-1", size: "M", color: "Blue", quantity: 1 }],
+      actorRole: "CUSTOMER",
+    }),
+    { code: "EVIDENCE_IMAGE_REQUIRED" },
+  );
+});
+
+test("fulfillment evidence projections omit private image references and hashes", () => {
+  const record = {
+    id: "return-1",
+    events: [{
+      eventType: "CUSTOMER_EVIDENCE_SUBMITTED",
+      metadata: {
+        reason: "Additional proof",
+        evidence: [{ publicId: "private/asset", format: "jpg", sha256: "a".repeat(64) }],
+        evidenceFingerprints: ["a".repeat(64)],
+      },
+    }],
+  };
+  const projected = redactCustomerReturnExchangeEvidence(record);
+  assert.deepEqual(projected.events[0].metadata, { reason: "Additional proof" });
+  assert.equal(JSON.stringify(projected).includes("private/asset"), false);
+  assert.equal(JSON.stringify(projected).includes("a".repeat(64)), false);
+});
+
+test("Admin evidence requests hold exchange claims until customer follow-up", async (t) => {
+  let current = { id: "exchange-1", orderId: "order-1", customerId: null, status: "REQUESTED" };
+  const events = [];
+  const tx = {
+    orderExchangeRequest: {
+      findUnique: async () => current,
+      updateMany: async ({ data }) => {
+        current = { ...current, ...data };
+        return { count: 1 };
+      },
+    },
+    orderExchangeEvent: {
+      create: async ({ data }) => {
+        events.push(data);
+        return data;
+      },
+    },
+  };
+  stubMethod(t, prisma, "$transaction", async (callback) => callback(tx));
+
+  const result = await decideCustomerExchangeRequest({
+    requestId: current.id,
+    adminId: "admin-1",
+    decision: "REQUEST_EVIDENCE",
+    reason: "Please include a photo of the damaged seam.",
+  });
+  assert.equal(result.request.status, "AWAITING_CUSTOMER_EVIDENCE");
+  assert.equal(events[0].eventType, "ADMIN_REQUESTED_EVIDENCE");
+  assert.ok(ACTIVE_EXCHANGE_CLAIM_STATES.includes("AWAITING_CUSTOMER_EVIDENCE"));
+  assert.ok(ACTIVE_RETURN_CLAIM_STATES.includes("AWAITING_CUSTOMER_EVIDENCE"));
+  await assert.rejects(
+    decideCustomerExchangeRequest({
+      requestId: current.id,
+      adminId: "admin-1",
+      decision: "REQUEST_EVIDENCE",
+      reason: "Please add one more image.",
+    }),
+    { code: "EXCHANGE_ALREADY_REVIEWED" },
+  );
 });
 
 test("return and exchange eligibility accepts a distributor-confirmed delivered assignment", () => {
@@ -325,6 +407,7 @@ test("customer return creation rejects an expired product window", async (t) => 
       requestKey: "expired-return-request",
       reason: "Changed my mind",
       items: [{ productId: "product-1", size: "M", color: "Blue", quantity: 1 }],
+      evidence: [{ publicId: "customer-evidence/proof", format: "jpg", sha256: "a".repeat(64) }],
       actorRole: "CUSTOMER",
     }),
     { code: "RETURN_EXCHANGE_WINDOW_EXPIRED", status: 409 },

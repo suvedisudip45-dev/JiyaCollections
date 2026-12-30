@@ -380,6 +380,7 @@ const ExchangeRequestsPanel = ({ token }) => {
         const registeredWaybillsEvent = request.events?.filter((event) => event.eventType === "NCM_EXCHANGE_WAYBILLS_REGISTERED").at(-1);
         const registeredReturnPickupMode = registeredWaybillsEvent?.metadata?.returnPickupMode;
         const requestEvent = request.events?.find((event) => event.eventType === "REQUESTED");
+        const evidenceImages = (request.events || []).flatMap((event) => event.metadata?.evidence || []);
         const marketingCardReward = requestEvent?.metadata?.marketingCardReward;
 
         return (
@@ -846,6 +847,19 @@ const ExchangeRequestsPanel = ({ token }) => {
                   className="px-3 py-2 rounded-md bg-emerald-700 text-white text-xs font-bold disabled:opacity-50"
                 >Approve</button>
                 <button disabled={busyId === request.id || decisionReason.trim().length < 3} onClick={() => postAction(request.id, "decision", { decision: "REJECT", reason: decisionReason }, "Exchange request rejected")} className="px-3 py-2 rounded-md bg-rose-700 text-white text-xs font-bold disabled:opacity-50">Reject</button>
+                <button disabled={busyId === request.id || decisionReason.trim().length < 3} onClick={() => postAction(request.id, "decision", { decision: "REQUEST_EVIDENCE", reason: decisionReason }, "More product images requested from the customer")} className="px-3 py-2 rounded-md border border-amber-300 bg-amber-50 text-amber-900 text-xs font-bold disabled:opacity-50">Request more images</button>
+                </div>
+              </div>
+            )}
+            {evidenceImages.length > 0 && (
+              <div className="rounded-lg border border-slate-200 bg-white p-3">
+                <p className="mb-2 text-[10px] font-bold uppercase tracking-wide text-slate-500">Customer product evidence ({evidenceImages.length})</p>
+                <div className="flex flex-wrap gap-2">
+                  {evidenceImages.map((image, index) => (
+                    <a key={`${request.id}-evidence-${index}`} href={image.url} target="_blank" rel="noreferrer" className="rounded-md border border-slate-200 p-1">
+                      <img src={image.url} alt={`Exchange evidence ${index + 1}`} className="h-20 w-20 rounded object-cover" />
+                    </a>
+                  ))}
                 </div>
               </div>
             )}

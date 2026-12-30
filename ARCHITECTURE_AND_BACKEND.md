@@ -96,10 +96,10 @@ It stores recipient account and workspace role, lists the newest ten records
 first with cursor pagination, and scopes read/count/update operations to both
 values from authenticated context. Order placement, assignment, fulfillment,
 and cancellation notify relevant customers, assigned workspaces or drivers, and
-Admins where appropriate. Customer return/exchange notifications are limited to
-the final approved or declined decision; request receipt, pickup, carrier
-receipt, inspection, progress, and refund-completion changes are not surfaced to
-customers. NCM order delivery is announced only after a `DELIVERED` status is
+Admins where appropriate. Customer return/exchange notifications include the
+final decision and an Admin request for additional customer evidence; request
+receipt, pickup, carrier receipt, inspection, progress, and refund-completion
+changes are not surfaced to customers. NCM order delivery is announced only after a `DELIVERED` status is
 applied through a webhook or reconciliation; intermediate carrier statuses are
 not customer notifications. Publishing a product stores one shared
 announcement; customer feed requests merge it with personal notifications, and
@@ -154,7 +154,7 @@ The backend mounts the following major route groups in `backend/server.js`:
 | `/api/order` | Orders, admin order lookup, customer order reads, admin create order |
 | `/api/order/admin/control/:orderId` | Permission-protected Admin order detail with bounded split-shipment, carrier, cash/accounting, and audit history; price adjustments are locked after any payment or handoff; `POST /:orderId/bank-payment` records an Admin-verified bank/QR installment for an online storefront order, capped at its outstanding balance; `POST /:orderId/cod-receipt` records receipt of the remaining COD into a selected Treasury account. Each receipt posts atomically as a customer advance. COD is reduced for self-delivery and NCM; a booked NCM waybill is updated and verified only before out-for-delivery, with uncertain outcomes requiring reconciliation. Routes require `order:control`, `finance:receivable_collect`, and `finance:treasury_read` |
 | `/api/order-assignment/admin/control` | Permission-protected Admin failed-order assignment override; reasoned and ledger-reserved |
-| `/api/returns` | Customer and Admin return/exchange creation and case workflows; Admin supplier-credit reconciliation, eligible later-bill lookup, and audited credit application |
+| `/api/returns` | Customer return/exchange requests with required image evidence, customer evidence follow-up, Admin evidence review and case workflows; Admin supplier-credit reconciliation, eligible later-bill lookup, and audited credit application |
 | `/api/shipping` | Shipping config and dynamic rate calculation; checkout quotes return the stock-eligible probable distributor and fail rather than invent a generic rate when no shipping origin can be resolved |
 | `/api/customer` | Customer-level operational features |
 | `/api/finance` | Finance domain endpoints |
@@ -1094,6 +1094,7 @@ This makes the backend the actual business service layer for the project rather 
 ## 9. Customer return and exchange lifecycle
 
 - Customer and admin requests are validated against a delivered order and purchased quantities. The backend records the cause and an idempotency key; customer input never calls NCM directly.
+- Customer-created return/exchange requests require 1–5 JPG/JPEG/PNG images, each at most 8 MB. Uploads require a matching filename extension and MIME type, valid decoded image content, and private authenticated Cloudinary storage. The request event history appends evidence rather than replacing it. Admin can request more proof while a request is pending; customers may append images only in `AWAITING_CUSTOMER_EVIDENCE`, which returns the case to Admin review. Rejected requests release their item claim and can be resubmitted as new cases. Customer/Admin list APIs return short-lived signed links; private asset IDs and content hashes are not returned.
 - Each product has an Admin-configured 0–365 whole-day customer return/exchange window (default 7; 0 disables customer requests). Order-item snapshots preserve the policy at purchase; for legacy items without a snapshot, customer order history uses the current product setting. The eligibility deadline starts at confirmed delivery. The backend enforces the deadline for both customer return and exchange APIs; Admin-created cases record the override and bypass both product and hub-sale return-window checks. Product edits do not rewrite existing order snapshots.
 - Return and exchange creation lock the same order row before reading claims, so concurrent cross-type requests cannot claim the same purchased units. Active requests and completed exchanges/refunds reduce each variant's remaining quantity; rejected or cancelled requests release it. Admin eligibility and the storefront form use the same per-item availability, while the transaction remains authoritative.
 - Admin return creation accepts either the internal order ID or public `orderReference`. `GET /api/returns/customer/admin/order/:orderIdentifier` requires `returns:admin_create`, verifies delivery and return routing, and returns purchased variants with quantities still eligible for return; the admin create handler must not scope the order lookup to the administrator's user ID.

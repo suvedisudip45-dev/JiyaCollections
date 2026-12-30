@@ -500,10 +500,14 @@ const Orders = () => {
   const [exchangeProductsLoading, setExchangeProductsLoading] = useState(false);
   const [replacementProducts, setReplacementProducts] = useState({});
   const [exchangeRequestKey, setExchangeRequestKey] = useState("");
+  const [exchangeEvidenceFiles, setExchangeEvidenceFiles] = useState([]);
   const [returnOrderTarget, setReturnOrderTarget] = useState(null);
   const [returnReason, setReturnReason] = useState("");
   const [returnQuantities, setReturnQuantities] = useState({});
   const [returnRequestKey, setReturnRequestKey] = useState("");
+  const [returnEvidenceFiles, setReturnEvidenceFiles] = useState([]);
+  const [followupEvidenceFiles, setFollowupEvidenceFiles] = useState({});
+  const [followupEvidenceKeys, setFollowupEvidenceKeys] = useState({});
   const exchangeViewSettlementAmount = exchangeViewRequest
     ? getExchangeCustomerSettlementCents(exchangeViewRequest) / 100
     : 0;
@@ -775,6 +779,7 @@ const Orders = () => {
       };
     });
     if (!items.length) return toast.warn("Select at least one product quantity to exchange.");
+    if (!exchangeEvidenceFiles.length) return toast.warn("Add at least one clear product image for Admin review.");
     if (replacementItems.some((item) => !item.productId)) return toast.warn("Choose an active replacement product for every selected item.");
     if (exchangeMode === "VARIANT_SWAP" && items.some((item) => {
       const key = getCheckoutVariantKey(item.sourceItem);
@@ -813,25 +818,24 @@ const Orders = () => {
         })
         .filter(Boolean);
       const isMultiHub = shipments.length > 1;
+      const formData = new FormData();
+      formData.append("orderId", isMultiHub ? exchangeOrderTarget.anchorOrderId : shipments[0].orderId);
+      formData.append("requestKey", exchangeRequestKey);
+      formData.append("reasonCode", exchangeReasonCode);
+      formData.append("reasonDetails", exchangeReasonDetails);
+      if (isMultiHub) {
+        formData.append("shipments", JSON.stringify(shipments));
+      } else {
+        formData.append("items", JSON.stringify(shipments[0].items));
+        formData.append("replacementItems", JSON.stringify(shipments[0].replacementItems));
+      }
+      exchangeEvidenceFiles.forEach((file) => formData.append("images", file));
       const response = await runLoggedApiRequest({
         operation: isMultiHub ? "exchange-request.submit-multi-hub" : "exchange-request.submit",
         method: "POST",
         request: () => isMultiHub
-          ? axios.post(`${backendUrl}/api/returns/exchange/customer/multi-hub`, {
-            orderId: exchangeOrderTarget.anchorOrderId,
-            requestKey: exchangeRequestKey,
-            reasonCode: exchangeReasonCode,
-            reasonDetails: exchangeReasonDetails,
-            shipments,
-          }, { headers: { token } })
-          : axios.post(`${backendUrl}/api/returns/exchange/customer`, {
-            orderId: shipments[0].orderId,
-            requestKey: exchangeRequestKey,
-            reasonCode: exchangeReasonCode,
-            reasonDetails: exchangeReasonDetails,
-            items: shipments[0].items,
-            replacementItems: shipments[0].replacementItems,
-          }, { headers: { token } }),
+          ? axios.post(`${backendUrl}/api/returns/exchange/customer/multi-hub`, formData, { headers: { token } })
+          : axios.post(`${backendUrl}/api/returns/exchange/customer`, formData, { headers: { token } }),
       });
       if (!response.data.success) throw new Error(response.data.message || "Exchange request failed");
       trackFrontendEvent("exchange-request.succeeded");
@@ -840,10 +844,12 @@ const Orders = () => {
         : "Exchange request submitted for admin review.");
       setExchangeOrderTarget(null);
       setExchangeReasonDetails("");
+      setExchangeEvidenceFiles([]);
       setExchangeQuantities({});
       setReplacementProducts({});
       setExchangeProductSearch("");
       setExchangeMode("VARIANT_SWAP");
+      setExchangeEvidenceFiles([]);
       setExchangeRequestKey("");
       setExchangeProductsByOrderId({});
       setExchangeVariantsByOrderId({});
@@ -944,6 +950,7 @@ const Orders = () => {
       .filter((item) => item.quantity > 0);
     if (!items.length) return toast.warn("Select at least one product quantity to return.");
     if (returnReason.trim().length < 5) return toast.warn("Please provide a return reason of at least five characters.");
+    if (!returnEvidenceFiles.length) return toast.warn("Add at least one clear product image for Admin review.");
 
     setActionLoading(true);
     try {
@@ -955,22 +962,19 @@ const Orders = () => {
         }))
         .filter((shipment) => shipment.items.length > 0);
       const isMultiHub = shipments.length > 1;
+      const formData = new FormData();
+      formData.append("orderId", isMultiHub ? returnOrderTarget.anchorOrderId : shipments[0].orderId);
+      formData.append("requestKey", returnRequestKey);
+      formData.append("reason", returnReason.trim());
+      if (isMultiHub) formData.append("shipments", JSON.stringify(shipments));
+      else formData.append("items", JSON.stringify(shipments[0].items));
+      returnEvidenceFiles.forEach((file) => formData.append("images", file));
       const response = await runLoggedApiRequest({
         operation: isMultiHub ? "return-request.submit-multi-hub" : "return-request.submit",
         method: "POST",
         request: () => isMultiHub
-          ? axios.post(`${backendUrl}/api/returns/customer/multi-hub`, {
-            orderId: returnOrderTarget.anchorOrderId,
-            requestKey: returnRequestKey,
-            reason: returnReason.trim(),
-            shipments,
-          }, { headers: { token } })
-          : axios.post(`${backendUrl}/api/returns/customer/request`, {
-            orderId: shipments[0].orderId,
-            requestKey: returnRequestKey,
-            reason: returnReason.trim(),
-            items: shipments[0].items,
-          }, { headers: { token } }),
+          ? axios.post(`${backendUrl}/api/returns/customer/multi-hub`, formData, { headers: { token } })
+          : axios.post(`${backendUrl}/api/returns/customer/request`, formData, { headers: { token } }),
       });
       if (!response.data.success) throw new Error(response.data.message || "Return request failed");
       trackFrontendEvent("return-request.succeeded");
@@ -979,14 +983,54 @@ const Orders = () => {
         : "Return request submitted for admin review.");
       setReturnOrderTarget(null);
       setReturnReason("");
+      setReturnEvidenceFiles([]);
       setReturnQuantities({});
       setReturnRequestKey("");
+      setReturnEvidenceFiles([]);
       await loadOrderData(true);
     } catch (error) {
       toast.error(error.response?.data?.message || error.message || "Unable to submit return request");
     } finally {
       setActionLoading(false);
     }
+  };
+
+  const submitAdditionalEvidence = async (type, request) => {
+    const key = `${type}:${request.id}`;
+    const files = followupEvidenceFiles[key] || [];
+    if (!files.length || actionLoading) return toast.warn("Choose at least one product image.");
+    setActionLoading(true);
+    try {
+      const formData = new FormData();
+      formData.append("requestKey", followupEvidenceKeys[key] || crypto.randomUUID());
+      files.forEach((file) => formData.append("images", file));
+      const endpoint = type === "RETURN"
+        ? `/api/returns/customer/requests/${encodeURIComponent(request.id)}/evidence`
+        : `/api/returns/exchange/customer/${encodeURIComponent(request.id)}/evidence`;
+      const response = await axios.post(`${backendUrl}${endpoint}`, formData, { headers: { token } });
+      if (!response.data.success) throw new Error(response.data.message || "Additional images could not be submitted.");
+      toast.success("Additional product images sent to Admin for review.");
+      setFollowupEvidenceFiles((current) => ({ ...current, [key]: [] }));
+      setFollowupEvidenceKeys((current) => ({ ...current, [key]: "" }));
+      if (type === "EXCHANGE") setExchangeViewRequest(null);
+      await loadOrderData(true);
+    } catch (error) {
+      toast.error(error.response?.data?.message || error.message || "Additional images could not be submitted.");
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleEvidenceFileSelection = (event, updateFiles, updateRequestKey) => {
+    const files = Array.from(event.target.files || []);
+    const validExtension = (file) => /\.(jpe?g|png)$/i.test(file.name);
+    if (files.length > 5 || files.some((file) => file.size > 8 * 1024 * 1024 || !validExtension(file))) {
+      toast.warn("Choose up to 5 JPG, JPEG, or PNG images, each no larger than 8 MB.");
+      event.target.value = "";
+      return;
+    }
+    updateFiles(files);
+    if (updateRequestKey) updateRequestKey(crypto.randomUUID());
   };
 
   const openReturnRequest = async (order) => {
@@ -1892,6 +1936,20 @@ const Orders = () => {
                 <textarea value={exchangeReasonDetails} onChange={(event) => setExchangeReasonDetails(event.target.value)} required={exchangeReasonCode === "OTHER"} maxLength={1000} rows={2} className="mt-1 w-full border border-slate-300 rounded-lg p-2.5 font-normal" placeholder="Add details for the admin" />
               </label>
             </div>
+            <label className="block rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs font-semibold text-blue-950">
+              Product photos for Admin review (required)
+              <input
+                type="file"
+                required
+                multiple
+                accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+                onChange={(event) => handleEvidenceFileSelection(event, setExchangeEvidenceFiles, setExchangeRequestKey)}
+                className="mt-2 block w-full text-xs file:mr-3 file:rounded-md file:border-0 file:bg-white file:px-3 file:py-2 file:text-xs file:font-semibold"
+              />
+              <span className="mt-1 block text-[10px] font-normal text-blue-800">
+                JPG, JPEG, or PNG only; up to 5 images, 8 MB each. {exchangeEvidenceFiles.length} selected.
+              </span>
+            </label>
             <div className="flex gap-2"><button type="button" disabled={actionLoading} onClick={() => setExchangeOrderTarget(null)} className="flex-1 py-2.5 border border-slate-300 rounded-lg text-xs font-bold">Back</button><button type="submit" disabled={actionLoading} className="flex-1 py-2.5 bg-slate-900 text-white rounded-lg text-xs font-bold disabled:opacity-50">{actionLoading ? "Submitting..." : "Submit across selected hubs"}</button></div>
           </form>
         </div>
@@ -1921,6 +1979,20 @@ const Orders = () => {
             </div>
             <label className="block text-xs font-semibold text-slate-700">Cause of return
               <textarea required minLength={5} maxLength={2000} value={returnReason} onChange={(event) => setReturnReason(event.target.value)} rows={3} className="mt-1 w-full border border-slate-300 rounded-lg p-3 font-normal" placeholder="Describe why you are returning these items" />
+            </label>
+            <label className="block rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-950">
+              Product photos for Admin review (required)
+              <input
+                type="file"
+                required
+                multiple
+                accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+                onChange={(event) => handleEvidenceFileSelection(event, setReturnEvidenceFiles, setReturnRequestKey)}
+                className="mt-2 block w-full text-xs file:mr-3 file:rounded-md file:border-0 file:bg-white file:px-3 file:py-2 file:text-xs file:font-semibold"
+              />
+              <span className="mt-1 block text-[10px] font-normal text-rose-800">
+                JPG, JPEG, or PNG only; up to 5 images, 8 MB each. {returnEvidenceFiles.length} selected.
+              </span>
             </label>
             <div className="flex gap-2"><button type="button" disabled={actionLoading} onClick={() => setReturnOrderTarget(null)} className="flex-1 py-2.5 border border-slate-300 rounded-lg text-xs font-bold">Back</button><button type="submit" disabled={actionLoading} className="flex-1 py-2.5 bg-rose-700 text-white rounded-lg text-xs font-bold disabled:opacity-50">{actionLoading ? "Submitting..." : "Submit across selected hubs"}</button></div>
           </form>
@@ -2299,10 +2371,46 @@ const Orders = () => {
                         <span className="absolute -left-[21px] top-1 h-2.5 w-2.5 rounded-full bg-slate-400" />
                         <p className="font-semibold text-slate-800">{String(event.toStatus || event.eventType || "Update").replace(/_/g, " ")}</p>
                         {event.reason && <p className="mt-0.5 text-slate-600">{event.reason}</p>}
+                        {event.metadata?.evidence?.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            {event.metadata.evidence.map((image, imageIndex) => (
+                              <a key={`${index}-${imageIndex}`} href={image.url} target="_blank" rel="noreferrer" className="block rounded-md border border-slate-200 bg-white p-1">
+                                <img src={image.url} alt={`Exchange product evidence ${imageIndex + 1}`} className="h-20 w-20 rounded object-cover" />
+                              </a>
+                            ))}
+                          </div>
+                        )}
                         <p className="mt-0.5 text-[10px] text-slate-400">{event.occurredAt ? new Date(event.occurredAt).toLocaleString() : ""}</p>
                       </li>
                     ))}
                   </ol>
+                </div>
+              )}
+              {exchangeViewRequest.status === "AWAITING_CUSTOMER_EVIDENCE" && (
+                <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3">
+                  <p className="font-bold text-amber-950">Admin requested more product images</p>
+                  <input
+                    type="file"
+                    multiple
+                    accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+                    onChange={(event) => {
+                      const key = `EXCHANGE:${exchangeViewRequest.id}`;
+                      handleEvidenceFileSelection(
+                        event,
+                        (files) => setFollowupEvidenceFiles((current) => ({ ...current, [key]: files })),
+                        (requestKey) => setFollowupEvidenceKeys((current) => ({ ...current, [key]: requestKey })),
+                      );
+                    }}
+                    className="block w-full text-xs text-slate-700 file:mr-3 file:rounded-md file:border-0 file:bg-white file:px-3 file:py-2 file:text-xs file:font-semibold"
+                  />
+                  <button
+                    type="button"
+                    disabled={actionLoading || !(followupEvidenceFiles[`EXCHANGE:${exchangeViewRequest.id}`] || []).length}
+                    onClick={() => submitAdditionalEvidence("EXCHANGE", exchangeViewRequest)}
+                    className="rounded-lg bg-amber-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+                  >
+                    {actionLoading ? "Uploading..." : "Send additional images"}
+                  </button>
                 </div>
               )}
             </div>
@@ -2628,6 +2736,55 @@ const Orders = () => {
                   </button>
                 ))}
               </div>
+              {invoiceReturns.map((request) => {
+                const evidenceImages = (request.events || []).flatMap((event) => event.metadata?.evidence || []);
+                const latestEvidenceRequest = [...(request.events || [])].reverse()
+                  .find((event) => event.eventType === "ADMIN_REQUESTED_EVIDENCE");
+                const uploadKey = `RETURN:${request.id}`;
+                return (
+                  <article key={request.id} className="mt-3 space-y-2 rounded-xl border border-rose-200 bg-white p-3">
+                    <p className="text-xs font-bold text-slate-900">
+                      Return request · {String(request.lifecycleStatus || "REQUESTED").replace(/_/g, " ")}
+                    </p>
+                    {latestEvidenceRequest?.reason && (
+                      <p className="text-xs text-amber-900">Admin note: {latestEvidenceRequest.reason}</p>
+                    )}
+                    {evidenceImages.length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {evidenceImages.map((image, index) => (
+                          <a key={`${request.id}-evidence-${index}`} href={image.url} target="_blank" rel="noreferrer" className="rounded-md border border-slate-200 p-1">
+                            <img src={image.url} alt={`Return product evidence ${index + 1}`} className="h-16 w-16 rounded object-cover" />
+                          </a>
+                        ))}
+                      </div>
+                    )}
+                    {request.lifecycleStatus === "AWAITING_CUSTOMER_EVIDENCE" && (
+                      <div className="space-y-2 rounded-lg bg-amber-50 p-2">
+                        <p className="text-[11px] font-semibold text-amber-950">Admin requested additional product images.</p>
+                        <input
+                          type="file"
+                          multiple
+                          accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+                          onChange={(event) => handleEvidenceFileSelection(
+                            event,
+                            (files) => setFollowupEvidenceFiles((current) => ({ ...current, [uploadKey]: files })),
+                            (requestKey) => setFollowupEvidenceKeys((current) => ({ ...current, [uploadKey]: requestKey })),
+                          )}
+                          className="block w-full text-xs file:mr-2 file:rounded-md file:border-0 file:bg-white file:px-2 file:py-1.5 file:text-[10px] file:font-semibold"
+                        />
+                        <button
+                          type="button"
+                          disabled={actionLoading || !(followupEvidenceFiles[uploadKey] || []).length}
+                          onClick={() => submitAdditionalEvidence("RETURN", request)}
+                          className="rounded-md bg-amber-800 px-3 py-2 text-[11px] font-bold text-white disabled:opacity-50"
+                        >
+                          {actionLoading ? "Uploading..." : "Send additional images"}
+                        </button>
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
               {invoiceSettlementSummaries.length > 0 && (
                 <div className="mt-3 space-y-2 rounded-xl border border-slate-200 p-3">
                   <h3 className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Return and exchange balances</h3>

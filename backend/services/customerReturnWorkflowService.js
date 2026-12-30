@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
+import { validateCustomerReturnExchangeEvidence } from "../utils/customerReturnExchangeEvidence.js";
 import {
   buildNcmCustomerPickupInstruction,
   createNcmVendorReference,
@@ -301,11 +302,12 @@ export const returnItemsFromOrder = (orderItems, requestedItems, previousReturns
   });
 };
 
-const hashRequest = ({ orderId, reason, items }) => createHash("sha256")
+const hashRequest = ({ orderId, reason, items, evidenceFingerprints = [] }) => createHash("sha256")
   .update(JSON.stringify({
     orderId,
     reason: String(reason || "").trim(),
     items: items.map((item) => ({ ...item, quantity: Number(item.quantity) })).sort((a, b) => itemKey(a).localeCompare(itemKey(b))),
+    evidenceFingerprints,
   }))
   .digest("hex");
 
@@ -451,14 +453,19 @@ export const createCustomerReturnRequest = async ({
   requestKey,
   reason,
   items,
+  evidence = [],
   client = prisma,
   checkoutRequestId = null,
 }) => {
   const normalizedReason = String(reason || "").trim();
   const key = String(requestKey || randomUUID()).trim();
-  if (!orderId || !normalizedReason || normalizedReason.length > 2000 || !Array.isArray(items) || items.length === 0 || items.length > 100 || key.length > 128) {
+  if (!orderId || !normalizedReason || normalizedReason.length > 2000 ||
+    /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(normalizedReason) ||
+    !Array.isArray(items) || items.length === 0 || items.length > 100 || key.length > 128) {
     throw fail("Order, return reason, and valid item selections are required.", "INVALID_RETURN_REQUEST");
   }
+  if (actorRole === "CUSTOMER") validateCustomerReturnExchangeEvidence(evidence);
+  else if (!Array.isArray(evidence)) throw fail("Evidence references are invalid.", "INVALID_RETURN_EVIDENCE");
 
   const order = await getOrderForRequest({ client, orderId: String(orderId).trim(), customerId });
   orderId = order.id;
@@ -467,7 +474,12 @@ export const createCustomerReturnRequest = async ({
     : null;
   const result = await runSerializable(client, async (tx) => {
     const existing = await tx.customerReturn.findUnique({ where: { requestKey: key } });
-    const requestHash = hashRequest({ orderId, reason: normalizedReason, items });
+    const requestHash = hashRequest({
+      orderId,
+      reason: normalizedReason,
+      items,
+      evidenceFingerprints: evidence.map((image) => image.sha256),
+    });
     if (existing) {
       if (existing.userId !== order.userId || existing.orderId !== orderId || existing.requestHash !== requestHash) {
         throw fail("This return request key was already used for different details.", "IDEMPOTENCY_KEY_CONFLICT", 409);
@@ -505,7 +517,7 @@ export const createCustomerReturnRequest = async ({
         order,
         reasonCode: normalizedReason,
         refundAmount: totalRefundAmount,
-        hasEvidence: items.some((item) => Boolean(item.evidenceUrl || item.evidence)),
+        hasEvidence: evidence.length > 0,
         client: tx,
       });
     }
@@ -558,6 +570,7 @@ export const createCustomerReturnRequest = async ({
         requestedByRole: actorRole,
         autoApproval,
         marketingCardReward,
+        ...(evidence.length ? { evidence } : {}),
       },
       idempotencyKey: `RETURN:${created.id}:REQUESTED`,
     });
@@ -602,6 +615,74 @@ export const createCustomerReturnRequest = async ({
   });
 
   return result;
+};
+
+export const addCustomerReturnEvidence = async ({
+  returnId,
+  customerId,
+  requestKey,
+  evidence,
+  note,
+}) => {
+  const key = String(requestKey || "").trim();
+  const normalizedNote = String(note || "").trim();
+  if (!returnId || !customerId || !key || key.length > 128) {
+    throw fail("A valid customer evidence submission is required.", "INVALID_RETURN_EVIDENCE");
+  }
+  validateCustomerReturnExchangeEvidence(evidence);
+  if (normalizedNote.length > 1000 || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(normalizedNote)) {
+    throw fail("Evidence notes must be plain text and no more than 1,000 characters.", "INVALID_RETURN_EVIDENCE_NOTE");
+  }
+  const idempotencyKey = `RETURN:${returnId}:CUSTOMER_EVIDENCE:${key}`;
+  const evidenceFingerprints = evidence.map((image) => image.sha256).sort();
+
+  return prisma.$transaction(async (tx) => {
+    const current = await tx.customerReturn.findFirst({ where: { id: returnId, userId: customerId } });
+    if (!current) throw fail("Return request not found.", "RETURN_NOT_FOUND", 404);
+    const existing = await tx.customerReturnEvent.findUnique({ where: { idempotencyKey } });
+    if (existing) {
+      if (JSON.stringify([...(existing.metadata?.evidenceFingerprints || [])].sort()) !== JSON.stringify(evidenceFingerprints)) {
+        throw fail("This evidence submission key was already used for different images.", "IDEMPOTENCY_KEY_CONFLICT", 409);
+      }
+      return {
+        returnRecord: current,
+        duplicate: true,
+      };
+    }
+
+    if (current.lifecycleStatus !== "AWAITING_CUSTOMER_EVIDENCE") {
+      throw fail("Additional images can only be submitted after Admin requests evidence.", "RETURN_EVIDENCE_NOT_REQUESTED", 409);
+    }
+    const updated = await tx.customerReturn.updateMany({
+      where: { id: returnId, userId: customerId, lifecycleStatus: "AWAITING_CUSTOMER_EVIDENCE" },
+      data: { lifecycleStatus: "PENDING_ADMIN_REVIEW" },
+    });
+    if (updated.count !== 1) throw fail("The return request changed while evidence was being submitted.", "RETURN_EVIDENCE_CONFLICT", 409);
+    await addReturnEvent(tx, {
+      returnId,
+      eventType: "CUSTOMER_EVIDENCE_SUBMITTED",
+      fromStatus: "AWAITING_CUSTOMER_EVIDENCE",
+      toStatus: "PENDING_ADMIN_REVIEW",
+      actorId: customerId,
+      actorRole: "CUSTOMER",
+      reason: normalizedNote || "Customer submitted additional product images.",
+      metadata: { evidence, evidenceFingerprints },
+      idempotencyKey,
+    });
+    await createAdminPortalNotifications(tx, {
+      category: "CUSTOMER_RETURN",
+      title: "Additional return evidence received",
+      message: `A customer submitted additional evidence for return request ${returnId}.`,
+      href: "/returns",
+      entityType: "CustomerReturn",
+      entityId: returnId,
+      dedupeKey: `CUSTOMER_RETURN_EVIDENCE:${idempotencyKey}`,
+    });
+    return {
+      returnRecord: await tx.customerReturn.findUnique({ where: { id: returnId } }),
+      duplicate: false,
+    };
+  }, { isolationLevel: "Serializable" });
 };
 
 export const listCustomerReturnRequests = ({ customerId }) => prisma.customerReturn.findMany({
@@ -1822,8 +1903,59 @@ export const decideCustomerReturnRequest = async ({
 }) => {
   const selected = String(decision || "").trim().toUpperCase();
   const decisionReason = String(reason || "").trim();
-  if (!returnId || !["APPROVE", "REJECT"].includes(selected) || decisionReason.length < 3) {
+  if (!returnId || !["APPROVE", "REJECT", "REQUEST_EVIDENCE"].includes(selected) || decisionReason.length < 3 || decisionReason.length > 2000 ||
+    /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(decisionReason)) {
     throw fail("Choose approve or reject and provide a decision reason.", "INVALID_RETURN_DECISION");
+  }
+  if (selected === "REQUEST_EVIDENCE") {
+    return prisma.$transaction(async (tx) => {
+      const current = await tx.customerReturn.findUnique({ where: { id: returnId } });
+      if (!current || current.lifecycleStatus !== "PENDING_ADMIN_REVIEW") {
+        throw fail("Only pending return requests can be sent back for more evidence.", "RETURN_ALREADY_REVIEWED", 409);
+      }
+      const updated = await tx.customerReturn.updateMany({
+        where: { id: returnId, lifecycleStatus: "PENDING_ADMIN_REVIEW" },
+        data: {
+          lifecycleStatus: "AWAITING_CUSTOMER_EVIDENCE",
+          adminReviewerId: adminId,
+          adminNotes: decisionReason,
+        },
+      });
+      if (updated.count !== 1) throw fail("This return request was reviewed by another admin.", "RETURN_ALREADY_REVIEWED", 409);
+      await addReturnEvent(tx, {
+        returnId,
+        eventType: "ADMIN_REQUESTED_EVIDENCE",
+        fromStatus: "PENDING_ADMIN_REVIEW",
+        toStatus: "AWAITING_CUSTOMER_EVIDENCE",
+        actorId: adminId,
+        actorRole: "ADMIN",
+        reason: decisionReason,
+        idempotencyKey: `RETURN:${returnId}:EVIDENCE_REQUESTED:${randomUUID()}`,
+      });
+      if (current.userId) {
+        await createCustomerOrderNotification(tx, {
+          customerProfileId: current.userId,
+          category: "CUSTOMER_RETURN",
+          title: "More return photos requested",
+          message: "Admin needs more product images before reviewing your return request.",
+          href: "/orders",
+          entityType: "CustomerReturn",
+          entityId: returnId,
+          dedupeKey: `CUSTOMER_RETURN_EVIDENCE_REQUESTED:${returnId}:${randomUUID()}`,
+        });
+      }
+      await recordSystemAudit(actorContext, {
+        action: "CUSTOMER_RETURN_EVIDENCE_REQUESTED",
+        entityType: "CustomerReturn",
+        entityId: returnId,
+        beforeState: { lifecycleStatus: current.lifecycleStatus },
+        afterState: { lifecycleStatus: "AWAITING_CUSTOMER_EVIDENCE" },
+      }, { client: tx });
+      return tx.customerReturn.findUnique({
+        where: { id: returnId },
+        include: { events: { orderBy: { occurredAt: "asc" } } },
+      });
+    }, { isolationLevel: "Serializable" });
   }
   if (selected === "APPROVE") {
     const approval = await prisma.$transaction(async (tx) => {

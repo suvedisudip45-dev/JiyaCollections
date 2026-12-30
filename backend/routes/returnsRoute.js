@@ -5,7 +5,10 @@ import {
   setFulfillmentContext,
 } from "../middleware/unifiedAuth.js";
 import express from "express";
-import { secureEvidenceUpload } from "../middleware/secureUpload.js";
+import {
+  secureCustomerReturnEvidenceUpload,
+  secureEvidenceUpload,
+} from "../middleware/secureUpload.js";
 import {
   adminCreateMultiHubExchange,
   adminCreateMultiHubReturn,
@@ -43,6 +46,7 @@ import {
   adminSettleDistributorRefundPayable,
   customerCreateReturnRequest,
   customerListReturnRequests,
+  customerSubmitReturnEvidence,
   distributorInspectNcmCustomerReturn,
   distributorRequestRefundAdjustment,
   distributorSubmitCustomerRefund,
@@ -65,6 +69,7 @@ import {
   adminCreateNcmExchangeWaybills,
   customerCreateExchangeRequest,
   customerListExchangeRequests,
+  customerSubmitExchangeEvidence,
   customerListExchangeReplacementOptions,
   distributorProcessExchangeRequest,
   distributorSubmitNcmExchange,
@@ -104,13 +109,14 @@ const requireAdminRole = (req, res, next) => {
   return next();
 };
 
-returnsRouter.post("/exchange/customer", authenticate, authorize("exchange:customer_request"), customerCreateExchangeRequest);
-returnsRouter.post("/exchange/customer/multi-hub", authenticate, authorize("exchange:customer_request"), customerCreateMultiHubExchange);
+returnsRouter.post("/exchange/customer", authenticate, authorize("exchange:customer_request"), secureCustomerReturnEvidenceUpload, customerCreateExchangeRequest);
+returnsRouter.post("/exchange/customer/multi-hub", authenticate, authorize("exchange:customer_request"), secureCustomerReturnEvidenceUpload, customerCreateMultiHubExchange);
+returnsRouter.post("/exchange/customer/:id/evidence", authenticate, authorize("exchange:customer_request"), secureCustomerReturnEvidenceUpload, customerSubmitExchangeEvidence);
 returnsRouter.post("/exchange/admin/multi-hub", authenticate, authorize("exchange:admin_create"), adminCreateMultiHubExchange);
 returnsRouter.get("/customer/admin/checkout-group/:orderId", authenticate, authorizeAny("returns:admin_read", "returns:admin_create", "exchange:admin_read", "exchange:admin_create"), adminGetCheckoutGroupOrders);
 returnsRouter.post("/customer/admin/multi-hub", authenticate, authorize("returns:admin_create"), adminCreateMultiHubReturn);
 returnsRouter.get("/customer/checkout-group/:orderId", authenticate, authorizeAny("returns:customer_read", "exchange:customer_read"), customerGetCheckoutGroupOrders);
-returnsRouter.post("/customer/multi-hub", authenticate, authorize("returns:customer_create"), customerCreateMultiHubReturn);
+returnsRouter.post("/customer/multi-hub", authenticate, authorize("returns:customer_create"), secureCustomerReturnEvidenceUpload, customerCreateMultiHubReturn);
 returnsRouter.get("/exchange/customer", authenticate, authorize("exchange:customer_read"), customerListExchangeRequests);
 returnsRouter.get("/exchange/customer/replacement-options", authenticate, authorize("exchange:customer_read"), customerListExchangeReplacementOptions);
 returnsRouter.get("/exchange/distributor", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorListExchangeRequests);
@@ -151,7 +157,8 @@ returnsRouter.post("/exchange/admin/:id/verify-replacement", authenticate, autho
 returnsRouter.post("/exchange/admin/:id/payment-review", authenticate, authorize("exchange:admin_review"), adminReviewExchangePaymentEvidence);
 
 // Customer Returns (RMA)
-returnsRouter.post("/customer/request", authenticate, authorize("returns:customer_create"), customerCreateReturnRequest);
+returnsRouter.post("/customer/request", authenticate, authorize("returns:customer_create"), secureCustomerReturnEvidenceUpload, customerCreateReturnRequest);
+returnsRouter.post("/customer/requests/:id/evidence", authenticate, authorize("returns:customer_create"), secureCustomerReturnEvidenceUpload, customerSubmitReturnEvidence);
 returnsRouter.get("/customer/requests", authenticate, authorize("returns:customer_read"), customerListReturnRequests);
 returnsRouter.get("/customer/manufacturer", authenticate, authorizeAny("distributor:delivery_return", "manufacturer:delivery_return", "returns:customer_read", "returns:admin_read"), setFulfillmentContext, manufacturerListReturnRequests);
 returnsRouter.post("/customer/distributor/:id/inspection", authenticate, authorize("distributor:delivery_return"), setFulfillmentContext, distributorInspectNcmCustomerReturn);

@@ -49,6 +49,7 @@ import {
 } from "./returnExchangeClaims.js";
 import { recordNcmStatusHistory } from "./ncmStatusHistoryService.js";
 import { getExchangeCustomerSettlementAmount } from "./exchangeCustomerSettlement.js";
+import { validateCustomerReturnExchangeEvidence } from "../utils/customerReturnExchangeEvidence.js";
 import {
   canAutomaticallyCreateNcmExchange,
   compareNcmReplacementItems,
@@ -505,7 +506,7 @@ const persistCreatedNcmExchangeWaybill = async ({ requestId, attemptId, leg, ncm
     return updated;
   }, { isolationLevel: "Serializable" });
 
-export const requestHashFor = ({ orderId, reasonCode, reasonDetails, items, replacementItems }) => createHash("sha256")
+export const requestHashFor = ({ orderId, reasonCode, reasonDetails, items, replacementItems, evidenceFingerprints = [] }) => createHash("sha256")
   .update(JSON.stringify({
     orderId,
     reasonCode,
@@ -526,6 +527,7 @@ export const requestHashFor = ({ orderId, reasonCode, reasonDetails, items, repl
         quantity: Number(item.quantity || 0),
       }))
       .sort((left, right) => itemKey(left).localeCompare(itemKey(right))),
+    evidenceFingerprints,
   }))
   .digest("hex");
 
@@ -746,6 +748,7 @@ export const createCustomerExchangeRequest = async ({
   reasonDetails,
   items,
   replacementItems,
+  evidence = [],
   actorRole = "CUSTOMER",
   actorId,
   customerName: customerNameSnapshot,
@@ -756,14 +759,24 @@ export const createCustomerExchangeRequest = async ({
   const code = String(reasonCode || "").trim().toUpperCase();
   const details = String(reasonDetails || "").trim();
   const key = String(requestKey || randomUUID()).trim();
-  const requestHash = requestHashFor({ orderId, reasonCode: code, reasonDetails: details, items, replacementItems });
+  const requestHash = requestHashFor({
+    orderId,
+    reasonCode: code,
+    reasonDetails: details,
+    items,
+    replacementItems,
+    evidenceFingerprints: evidence.map((image) => image.sha256),
+  });
   const isAdminRequest = String(actorRole || "").trim().toUpperCase() === "ADMIN";
   if ((!customerId && !isAdminRequest) || !orderId || key.length > 128 || !REASONS.has(code)) {
     throw fail("Order and a valid exchange reason are required.", "INVALID_EXCHANGE_REQUEST");
   }
-  if (details.length > 1000 || !Array.isArray(items) || items.length === 0 || items.length > 100) {
+  if (details.length > 1000 || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(details) ||
+    !Array.isArray(items) || items.length === 0 || items.length > 100) {
     throw fail("Exchange details or item selection is invalid.", "INVALID_EXCHANGE_REQUEST");
   }
+  if (actorRole === "CUSTOMER") validateCustomerReturnExchangeEvidence(evidence);
+  else if (!Array.isArray(evidence)) throw fail("Evidence references are invalid.", "INVALID_EXCHANGE_EVIDENCE");
   if (code === "OTHER" && details.length < 5) {
     throw fail("Please explain the reason when selecting Other.", "EXCHANGE_REASON_REQUIRED");
   }
@@ -959,6 +972,7 @@ export const createCustomerExchangeRequest = async ({
         deliveryRoute: delivery.route,
         distributorId: originalDistributorId,
         marketingCardReward,
+        ...(evidence.length ? { evidence } : {}),
       },
       idempotencyKey: `EXCHANGE:${created.id}:REQUESTED`,
     });
@@ -1001,6 +1015,76 @@ export const createCustomerExchangeRequest = async ({
   }
 
   return result;
+};
+
+export const addCustomerExchangeEvidence = async ({
+  exchangeRequestId,
+  customerId,
+  requestKey,
+  evidence,
+  note,
+}) => {
+  const key = String(requestKey || "").trim();
+  const normalizedNote = String(note || "").trim();
+  if (!exchangeRequestId || !customerId || !key || key.length > 128) {
+    throw fail("A valid customer evidence submission is required.", "INVALID_EXCHANGE_EVIDENCE");
+  }
+  validateCustomerReturnExchangeEvidence(evidence);
+  if (normalizedNote.length > 1000 || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(normalizedNote)) {
+    throw fail("Evidence notes must be plain text and no more than 1,000 characters.", "INVALID_EXCHANGE_EVIDENCE_NOTE");
+  }
+  const idempotencyKey = `EXCHANGE:${exchangeRequestId}:CUSTOMER_EVIDENCE:${key}`;
+  const evidenceFingerprints = evidence.map((image) => image.sha256).sort();
+
+  return prisma.$transaction(async (tx) => {
+    const current = await tx.orderExchangeRequest.findFirst({
+      where: { id: exchangeRequestId, customerId },
+    });
+    if (!current) throw fail("Exchange request not found.", "EXCHANGE_NOT_FOUND", 404);
+    const existing = await tx.orderExchangeEvent.findUnique({ where: { idempotencyKey } });
+    if (existing) {
+      if (JSON.stringify([...(existing.metadata?.evidenceFingerprints || [])].sort()) !== JSON.stringify(evidenceFingerprints)) {
+        throw fail("This evidence submission key was already used for different images.", "IDEMPOTENCY_KEY_CONFLICT", 409);
+      }
+      return {
+        request: current,
+        duplicate: true,
+      };
+    }
+
+    if (current.status !== "AWAITING_CUSTOMER_EVIDENCE") {
+      throw fail("Additional images can only be submitted after Admin requests evidence.", "EXCHANGE_EVIDENCE_NOT_REQUESTED", 409);
+    }
+    const updated = await tx.orderExchangeRequest.updateMany({
+      where: { id: exchangeRequestId, customerId, status: "AWAITING_CUSTOMER_EVIDENCE" },
+      data: { status: "REQUESTED" },
+    });
+    if (updated.count !== 1) throw fail("The exchange request changed while evidence was being submitted.", "EXCHANGE_EVIDENCE_CONFLICT", 409);
+    await addEvent(tx, {
+      exchangeRequestId,
+      eventType: "CUSTOMER_EVIDENCE_SUBMITTED",
+      fromStatus: "AWAITING_CUSTOMER_EVIDENCE",
+      toStatus: "REQUESTED",
+      actorId: customerId,
+      actorRole: "CUSTOMER",
+      reason: normalizedNote || "Customer submitted additional product images.",
+      metadata: { evidence, evidenceFingerprints },
+      idempotencyKey,
+    });
+    await createAdminPortalNotifications(tx, {
+      category: "CUSTOMER_EXCHANGE",
+      title: "Additional exchange evidence received",
+      message: `A customer submitted additional evidence for exchange request ${exchangeRequestId}.`,
+      href: "/returns",
+      entityType: "OrderExchangeRequest",
+      entityId: exchangeRequestId,
+      dedupeKey: `CUSTOMER_EXCHANGE_EVIDENCE:${idempotencyKey}`,
+    });
+    return {
+      request: await tx.orderExchangeRequest.findUnique({ where: { id: exchangeRequestId } }),
+      duplicate: false,
+    };
+  }, { isolationLevel: "Serializable" });
 };
 
 export const createAdminExchangeRequest = async ({ adminId, orderId, ...details }) => {
@@ -1461,7 +1545,9 @@ export const decideCustomerExchangeRequest = async ({
 }) => {
   const normalizedDecision = String(decision || "").trim().toUpperCase();
   const decisionReason = String(reason || "").trim();
-  if (!requestId || !["APPROVE", "REJECT"].includes(normalizedDecision) || decisionReason.length < 3) {
+  if (!requestId || !["APPROVE", "REJECT", "REQUEST_EVIDENCE"].includes(normalizedDecision) ||
+    decisionReason.length < 3 || decisionReason.length > 2000 ||
+    /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(decisionReason)) {
     throw fail("Choose approve or reject and provide a decision reason.", "INVALID_EXCHANGE_DECISION");
   }
 
@@ -1471,6 +1557,44 @@ export const decideCustomerExchangeRequest = async ({
       include: { order: { include: { deliveryOrder: true } } },
     });
     if (!current) throw fail("Exchange request not found.", "EXCHANGE_NOT_FOUND", 404);
+    if (normalizedDecision === "REQUEST_EVIDENCE") {
+      if (current.status !== "REQUESTED") {
+        throw fail("Only newly submitted exchanges can be sent back for more evidence.", "EXCHANGE_ALREADY_REVIEWED", 409);
+      }
+      const updated = await tx.orderExchangeRequest.updateMany({
+        where: { id: requestId, status: "REQUESTED" },
+        data: {
+          status: "AWAITING_CUSTOMER_EVIDENCE",
+          decisionActorId: adminId,
+          decisionReason,
+          decidedAt: new Date(),
+        },
+      });
+      if (updated.count !== 1) throw fail("This exchange request was reviewed by another admin.", "EXCHANGE_ALREADY_REVIEWED", 409);
+      await addEvent(tx, {
+        exchangeRequestId: requestId,
+        eventType: "ADMIN_REQUESTED_EVIDENCE",
+        fromStatus: "REQUESTED",
+        toStatus: "AWAITING_CUSTOMER_EVIDENCE",
+        actorId: adminId,
+        actorRole: "ADMIN",
+        reason: decisionReason,
+        idempotencyKey: `EXCHANGE:${requestId}:EVIDENCE_REQUESTED:${randomUUID()}`,
+      });
+      if (current.customerId) {
+        await createCustomerOrderNotification(tx, {
+          customerProfileId: current.customerId,
+          category: "CUSTOMER_EXCHANGE",
+          title: "More exchange photos requested",
+          message: "Admin needs more product images before reviewing your exchange request.",
+          href: "/orders",
+          entityType: "OrderExchangeRequest",
+          entityId: requestId,
+          dedupeKey: `CUSTOMER_EXCHANGE_EVIDENCE_REQUESTED:${requestId}:${randomUUID()}`,
+        });
+      }
+      return tx.orderExchangeRequest.findUnique({ where: { id: requestId } });
+    }
     const canRejectNcmRejection = normalizedDecision === "REJECT" && current.status === "NCM_REJECTED";
     if (current.status !== "REQUESTED" && !canRejectNcmRejection) throw fail("This exchange request has already been reviewed.", "EXCHANGE_ALREADY_REVIEWED", 409);
     const assignment = await tx.orderAssignment.findUnique({ where: { orderId: current.orderId } });

@@ -139,6 +139,14 @@ and PDF uploads are capped at 10 MB, delivery/payment evidence at 8 MB, and
 campaign media at 50 MB. The profile-image endpoint still authenticates first,
 allows only active Admin, Manufacturer, or Distributor workspaces, and always
 updates the account in `req.auth`; clients cannot select another account.
+Customer return/exchange product evidence is stricter: only JPG/JPEG/PNG
+extensions with matching MIME types and decoded image content are accepted,
+up to five files at 8 MB each. Assets use authenticated Cloudinary storage;
+only owner-scoped customer reads and permission-protected Admin reads receive
+five-minute signed image URLs. Evidence is append-only in request events, and
+the API never accepts a client-provided evidence URL. Text reasons/notes are
+length-bounded and reject control characters; Prisma parameterizes database
+values and React renders them as text rather than HTML.
 
 The `all:function` permission is a server-side authorization bypass and must remain excluded from ordinary Admin roles. Generic journal reversal is limited to reasoned, authenticated reversals of `MANUAL_JOURNAL` entries, with the reversal posting, original status update, and audit-outbox event in one transaction. Source-backed payment/accounting journals must be corrected by their originating business workflow so operational cash, Treasury, settlement, and subledger records are not left out of sync.
 
