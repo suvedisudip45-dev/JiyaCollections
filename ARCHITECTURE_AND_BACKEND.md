@@ -6,6 +6,17 @@ The backend reads exact browser origins from `CORS_ALLOWED_ORIGINS` and also acc
 
 Portal API authorization uses the existing session-aware JWT, workspace context, and RBAC middleware. Browser-shipped shared-secret request signing was removed because `VITE_` values are embedded in public bundles and cannot act as confidential credentials. Passwords submitted to the login endpoint use the server-public-key envelope; the matching private key remains backend-only in `PASSWORD_ENCRYPTION_PRIVATE_KEY` or its protected file path. Continue to require HTTPS and enforce authentication/authorization on protected routes.
 
+The initial application-level PII encryption work protects a bounded set of
+JSON address snapshots and audit/notification/provider payloads with
+AES-256-GCM when `PII_ENCRYPTION_ENABLED=true`; Prisma reads decrypt these
+values, and the staging backfill uses the same contexts. This does not cover
+scalar account/profile/contact fields, `User.addresses`, direct/raw SQL paths,
+or database/backup storage encryption. Production startup remains unchanged
+while this feature is disabled; partial encryption opt-in is rejected until
+those gaps are resolved and a verified rollout is approved.
+Encryption keys must be stable backend secret-manager values and must never be
+available to any Vite portal.
+
 ## 1. System Architecture
 
 The application is structured as a distributed e-commerce platform with a central API server and multiple portal clients:

@@ -28,7 +28,8 @@
     "db:sync": "node scripts/assertDatabaseToolTarget.js migration && prisma migrate dev",
     "db:seed": "node scripts/assertDatabaseToolTarget.js maintenance && prisma db seed",
     "db:reset": "node scripts/assertDatabaseToolTarget.js migration && prisma migrate reset --force",
-    "seed": "node prisma/seed.js"
+    "seed": "node prisma/seed.js",
+    "pii:backfill:json": "node scripts/backfillPiiJson.js"
   },
   "prisma": {
     "seed": "node prisma/seed.js"

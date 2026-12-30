@@ -4,6 +4,22 @@
 
 ## 1. High-level data flows
 
+### PII encryption rollout status
+
+Implementation status updated on 2026-12-30.
+
+The backend now has an opt-in AES-256-GCM Prisma path for a bounded set of
+JSON address snapshots and operational audit, notification, delivery, and
+provider payloads, plus a staging-only backfill/verification script. This
+implementation is incomplete: scalar customer and portal identity/contact
+columns, `User.addresses`, other historical PII copies, direct/raw SQL paths,
+and database/storage/backup encryption are not covered. Production rejects
+enabling this partial feature but continues its existing startup behavior when
+the feature is disabled. The backfill has not been run against any database.
+Do not report customer or portal data as encrypted or approve production
+rollout until the remaining fields and query paths are migrated and staging
+recovery/feature tests pass.
+
 ### Portal API configuration and authentication
 
 Portals use the public build-time `VITE_BACKEND_URL`; backend CORS permits only exact origins configured through `CORS_ALLOWED_ORIGINS` or configured portal URL fallbacks. No browser-shared request-signing secret is used. Protected APIs rely on session-aware JWT authentication, authenticated workspace context, and backend RBAC; CORS is not an authorization control. Vite variables are public and must never contain credentials or private keys. Portal login passwords use a purpose-bound envelope encrypted to the backend's public RSA key; the corresponding private key is backend-only. HTTPS remains mandatory outside local development.

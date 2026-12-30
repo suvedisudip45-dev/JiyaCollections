@@ -6,6 +6,42 @@ Portal API access uses session-aware JWT authentication, workspace context, and 
 
 Portal API origins are supplied through `VITE_BACKEND_URL`; Vite rejects URLs containing credentials, a path, query, or fragment, and production requires HTTPS. `CORS_ALLOWED_ORIGINS` is backend environment configuration. `Admin.phone` has no hardcoded default in the current schema or seed; the baseline migration remains unchanged for checksum compatibility, and the follow-up migration drops its prior database default.
 
+### Application-level PII encryption rollout status
+
+The backend contains a versioned AES-256-GCM primitive and a Prisma middleware
+for a deliberately bounded set of PII-bearing JSON snapshots and audit/notification
+payloads. `PII_ENCRYPTION_ENABLED=true` is required to exercise this path outside
+production. This is **not full PII encryption**: scalar identity/profile/contact
+columns, `User.addresses`, and several historical scalar snapshots remain
+plaintext, and database, storage, and backup encryption must be configured
+separately. The application blocks enabling this partial feature in production
+but preserves the existing production startup behavior when it is disabled.
+Production data remains unencrypted at the application layer until the full
+rollout is completed; do not claim otherwise.
+
+Encryption keys are backend-only secrets: set `PII_ENCRYPTION_KEYS` to a JSON
+key-ID-to-32-byte-key ring, `PII_ENCRYPTION_ACTIVE_KEY_ID` to an ID in that ring,
+and `PII_BLIND_INDEX_KEY` to an independent 32-byte key. Supply keys from the
+secret manager; never put them in source control, portal builds, or `.env.example`.
+Keep prior encryption keys available until all corresponding data and backups
+have been rotated or expired.
+
+The resumable JSON backfill script is currently a **staging-only validation
+tool**. It requires an explicit maintenance-database authorization, a separate
+independently verified staging database profile including MySQL server UUID, an
+explicit confirmation token, a maintenance window with customer writes paused,
+and matching `DATABASE_URL`. Use `node scripts/backfillPiiJson.js --verify`
+with `PII_JSON_BACKFILL_CONFIRM=VERIFY_STAGING_PII_JSON` for a read-only
+verification; the write mode requires
+`PII_JSON_BACKFILL_CONFIRM=ENCRYPT_STAGING_PII_JSON` and
+`PII_JSON_BACKFILL_MAINTENANCE_WINDOW=1`. Its target check compares the
+configured staging host, database, user, port, and server UUID before work.
+It has not been run against staging or production. Complete scalar
+encryption/blind-index query
+migrations, raw SQL/query-path updates, privacy review, isolated-staging
+read/write and recovery tests, and database/backup encryption verification
+before considering a production rollout.
+
 ## 1. Database Engine and ORM
 
 The project uses:
