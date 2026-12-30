@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import { resolveDistributorDirectSalePrice } from "./distributorDirectOrderPricingService.js";
 
+const SERIALIZED_UNIT_CODE_PATTERN = /^[A-HJ-NP-Z2-9]{8}$/i;
+
 export const fail = (message, code = "INVALID_WAREHOUSE_REQUEST", statusCode = 400) =>
   Object.assign(new Error(message), { code, statusCode });
 
@@ -164,11 +166,16 @@ export const resolveDistributorBarcode = async ({ tx, distributorId, code }) => 
   if (unit) {
     const sku = unit.inventorySku;
     const location = unit.currentLocation;
-    const isAvailable = unit.status === "IN_STOCK"
+    const unitStatus = String(unit.status || "").toUpperCase();
+    const locationKind = String(location?.kind || "").toUpperCase();
+    const isAvailable = unitStatus === "IN_STOCK"
       && location?.distributorId === distributorId
-      && location.kind === "DISTRIBUTOR"
+      && locationKind === "DISTRIBUTOR"
       && location.inventoryOwner === "PLATFORM"
       && location.isActive;
+    const unavailableReason = unitStatus === "DAMAGED" || locationKind === "DAMAGED"
+      ? "DAMAGED"
+      : null;
     let availableQuantity = 0;
     if (isAvailable) {
       const balances = await tx.inventoryBalance.findMany({
@@ -198,7 +205,15 @@ export const resolveDistributorBarcode = async ({ tx, distributorId, code }) => 
       size: sku.size,
       color: sku.color,
       availableQuantity,
+      unavailableReason,
     };
+  }
+  if (SERIALIZED_UNIT_CODE_PATTERN.test(scanCode)) {
+    throw fail(
+      "Serialized unit code does not match an inventory unit; it cannot be treated as a SKU.",
+      "UNIT_CODE_NOT_FOUND",
+      404,
+    );
   }
   const skuInclude = {
     product: { select: { id: true, name: true, image: true, price: true, discount: true } },

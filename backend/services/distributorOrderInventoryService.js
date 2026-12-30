@@ -69,6 +69,7 @@ export const consumeDistributorOrderInventory = async ({
     throw new Error("Distributor order must contain inventory items before fulfillment.");
   }
   const quantities = new Map();
+  const scannedUnitCodesById = new Map();
   for (const item of items || []) {
     const productId = String(item.productId || item._id || item.id || "");
     const quantity = Number(item.quantity ?? 1);
@@ -79,6 +80,14 @@ export const consumeDistributorOrderInventory = async ({
     const colorKey = normalizeSkuKey(item.color);
     const key = JSON.stringify([productId, sizeKey, colorKey]);
     const inventoryUnitIds = Array.isArray(item.inventoryUnitIds) ? item.inventoryUnitIds : [];
+    const inventoryUnitCodes = Array.isArray(item.inventoryUnitCodes) ? item.inventoryUnitCodes : [];
+    if (inventoryUnitCodes.length && inventoryUnitCodes.length !== inventoryUnitIds.length) {
+      throw new Error("Scanned unit codes must match the serialized unit IDs in the order line.");
+    }
+    inventoryUnitIds.forEach((unitId, index) => {
+      const unitCode = inventoryUnitCodes[index];
+      if (unitCode) scannedUnitCodesById.set(unitId, unitCode.trim().toUpperCase());
+    });
     const current = quantities.get(key);
     if (current) {
       current.quantity += quantity;
@@ -184,11 +193,20 @@ export const consumeDistributorOrderInventory = async ({
             currentLocationId: { in: balances.map((balance) => balance.locationId) },
             status: "IN_STOCK",
           },
-          select: { id: true, currentLocationId: true },
+          select: { id: true, unitCode: true, currentLocationId: true },
         })
       : [];
     if (selectedUnits.length !== inventoryUnitIds.length) {
       throw new Error("One or more scanned product units are no longer available in this distributor's stock.");
+    }
+    if (selectedUnits.some((unit) => (
+      scannedUnitCodesById.has(unit.id) &&
+      String(unit.unitCode || "").toUpperCase() !== scannedUnitCodesById.get(unit.id)
+    ))) {
+      throw Object.assign(
+        new Error("A scanned unit code no longer matches its serialized stock unit. Refresh stock and scan the label again."),
+        { statusCode: 409, code: "SCANNED_UNIT_CODE_MISMATCH" },
+      );
     }
     const selectedUnitIdsByLocation = new Map();
     for (const unit of selectedUnits) {

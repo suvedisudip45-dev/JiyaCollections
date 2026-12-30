@@ -159,4 +159,62 @@ test("distributor barcode resolves a short unit code in either letter case", asy
   assert.deepEqual(lookups, [unitCode.toLowerCase(), unitCode]);
   assert.equal(result.inventoryUnitId, "unit-1");
   assert.equal(result.availableQuantity, 2);
+  assert.equal(result.unavailableReason, null);
+});
+
+test("distributor barcode identifies a damaged serialized unit", async () => {
+  const result = await resolveDistributorBarcode({
+    distributorId: "distributor-1",
+    code: "FL4LD6KU",
+    tx: {
+      inventoryUnit: {
+        findUnique: async () => ({
+          id: "unit-damaged",
+          unitCode: "FL4LD6KU",
+          status: "DAMAGED",
+          inventorySku: {
+            id: "sku-1",
+            skuCode: "JACKET-XL-NAVY",
+            productId: "product-1",
+            size: "XL",
+            color: "Navy",
+            product: { id: "product-1", name: "Puffer Jacket", image: [], price: 100 },
+          },
+          currentLocation: {
+            distributorId: "distributor-1",
+            kind: "DAMAGED",
+            inventoryOwner: "PLATFORM",
+            isActive: true,
+          },
+        }),
+      },
+      inventoryBalance: {
+        findMany: async () => assert.fail("damaged units must not contribute saleable balance"),
+      },
+    },
+  });
+
+  assert.equal(result.inventoryUnitId, "unit-damaged");
+  assert.equal(result.availableQuantity, 0);
+  assert.equal(result.unavailableReason, "DAMAGED");
+});
+
+test("an unresolved serialized unit code cannot fall back to a SKU", async () => {
+  for (const code of ["FL4LD6KU", "ABCDEF29"]) {
+    await assert.rejects(
+      resolveDistributorBarcode({
+        distributorId: "distributor-1",
+        code,
+        tx: {
+          inventoryUnit: {
+            findUnique: async () => null,
+          },
+          inventorySku: {
+            findFirst: async () => assert.fail("serialized unit code must not be looked up as a SKU"),
+          },
+        },
+      }),
+      { code: "UNIT_CODE_NOT_FOUND", statusCode: 404 },
+    );
+  }
 });

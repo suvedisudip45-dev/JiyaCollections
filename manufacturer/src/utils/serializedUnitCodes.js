@@ -10,6 +10,11 @@ export const getSerializedUnitCodesByItems = (serializedUnitSales, items) => {
   }
 
   return orderItems.map((item) => {
+    if (Array.isArray(item.inventoryUnitCodes) && item.inventoryUnitCodes.length > 0) {
+      return [...new Set(item.inventoryUnitCodes
+        .filter((unitCode) => typeof unitCode === "string" && unitCode.trim())
+        .map((unitCode) => unitCode.trim()))];
+    }
     if (!Array.isArray(item.inventoryUnitIds)) return [];
     return [...new Set(item.inventoryUnitIds.map(String))]
       .map((unitId) => salesByUnitId.get(unitId))

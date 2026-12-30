@@ -1292,6 +1292,42 @@ test("verified distributor-paid customer refund creates balanced GL and distribu
     assert.equal(state.entries.length, 1);
   });
 
+  test("zero NCM COD allocates waived settlement across a downgrade and exchange charge", async () => {
+    const { client, state } = createComprehensiveHarness();
+    const exchangeRequest = {
+      id: "exchange-cod-downgrade-zero-001",
+      orderId: "order-exchange-cod-downgrade-zero-001",
+      deliveryRoute: "NCM",
+      priceDifference: new Prisma.Decimal("-50.00"),
+      customerExchangeCharge: new Prisma.Decimal("100.00"),
+      priceDifferenceSettlement: "NCM_COD_COLLECTION",
+      priceDifferenceCodAmount: new Prisma.Decimal("0.00"),
+      replacementStatus: "DELIVERED",
+      replacementDeliveredAt: new Date("2026-10-02T10:00:00.000Z"),
+      ncmReplacementOrderId: 98768,
+      items: [{ productId: "jacket", name: "Jacket", quantity: 1, unitPrice: 1500, unitCostPrice: 80 }],
+      replacementItems: [{ productId: "shirt", name: "Shirt", quantity: 1, unitPrice: 1450, unitCostPrice: 50 }],
+      originalTotalValue: new Prisma.Decimal("1500.00"),
+      replacementTotalValue: new Prisma.Decimal("1450.00"),
+    };
+    client.order.findUnique = async () => ({
+      id: exchangeRequest.orderId,
+      userId: "customer-1",
+      date: BigInt(new Date("2026-09-01").getTime()),
+    });
+    client.user = { findUnique: async () => ({ name: "Customer One" }) };
+    client.orderExchangeEvent = { findMany: async () => [] };
+    client.distributorCashEvent = { updateMany: async () => ({ count: 0 }) };
+    client.orderExchangeRequest = { update: async () => exchangeRequest };
+
+    const exchangeJournal = await postOrderExchangeAccounting({ exchangeRequest, client });
+
+    assert.equal(exchangeJournal.totalDebit.toFixed(2), exchangeJournal.totalCredit.toFixed(2));
+    assert.equal(exchangeJournal.lines.some((line) => line.account.accountCode === "1170"), false);
+    assert.equal(state.documents.length, 0);
+    assert.equal(state.entries.length, 1);
+  });
+
   test("NCM exchange downgrade creates a distributor refund payable", async () => {
     const { client, state } = createComprehensiveHarness();
     let exchangeUpdate;

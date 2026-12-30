@@ -909,6 +909,7 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
   const movements = [];
   const discrepancies = [];
   const createdLocations = [];
+  const stockSyncProductIds = [];
   const serviceCharges = [];
   const assignmentUpdates = [];
   const orderUpdates = [];
@@ -944,10 +945,15 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
     cb({
       inventoryLocation: {
         findFirst: async () => null,
+        findUnique: async () => null,
         create: async ({ data }) => {
           createdLocations.push(data);
           return {
-            id: data.kind === "DISTRIBUTOR" ? mockStockLoc.id : mockDamagedLoc.id,
+            id: data.kind === "DISTRIBUTOR"
+              ? mockStockLoc.id
+              : data.kind === "DAMAGED"
+                ? mockDamagedLoc.id
+                : "loc-return-hold",
             ...data,
           };
         },
@@ -961,24 +967,15 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
       },
       warehouseScanEvent: {
         findMany: async ({ where }) => [
-          { id: "return-scan-1", distributorId: "dist-1", inventorySkuId: "sku-1", operation: "RECEIVE", quantity: 1, matched: true, referenceType: "CUSTOMER_RETURN", referenceId: "return-1", details: { condition: "GOOD" } },
-          { id: "return-scan-2", distributorId: "dist-1", inventorySkuId: "sku-2", operation: "RECEIVE", quantity: 1, matched: true, referenceType: "CUSTOMER_RETURN", referenceId: "return-1", details: { condition: "DAMAGED" } },
-          { id: "return-scan-3", distributorId: "dist-1", inventorySkuId: "sku-2", operation: "RECEIVE", quantity: 1, matched: true, referenceType: "CUSTOMER_RETURN", referenceId: "return-1", details: { condition: "DAMAGED" } },
+          { id: "return-scan-1", distributorId: "dist-1", inventorySkuId: "sku-1", inventoryUnitId: "unit-1", operation: "RECEIVE", quantity: 1, matched: true, referenceType: "CUSTOMER_RETURN", referenceId: "return-1", details: { condition: "GOOD" } },
+          { id: "return-scan-2", distributorId: "dist-1", inventorySkuId: "sku-2", inventoryUnitId: "unit-2", operation: "RECEIVE", quantity: 1, matched: true, referenceType: "CUSTOMER_RETURN", referenceId: "return-1", details: { condition: "DAMAGED" } },
+          { id: "return-scan-3", distributorId: "dist-1", inventorySkuId: "sku-2", inventoryUnitId: "unit-3", operation: "RECEIVE", quantity: 1, matched: true, referenceType: "CUSTOMER_RETURN", referenceId: "return-1", details: { condition: "DAMAGED" } },
         ].filter((event) => (
           event.distributorId === where.distributorId &&
           event.referenceType === where.referenceType &&
           event.referenceId === where.referenceId &&
           where.operation.in.includes(event.operation)
         )),
-      },
-      inventoryBalance: {
-        upsert: async () => ({ id: "bal" }),
-      },
-      inventoryLedgerEntry: {
-        create: async ({ data }) => {
-          movements.push(data);
-          return { id: "ledger" };
-        },
       },
       inventoryDiscrepancy: {
         create: async ({ data }) => {
@@ -1047,6 +1044,11 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
     damageType: "STITCH_DAMAGE",
     damageNotes: "Torn collar seam on arrival",
     inspectionEvidenceUrl: "https://res.cloudinary.com/demo/return-photo.png",
+    applyReturnInventoryMovement: async (_tx, movement) => {
+      movements.push(movement);
+      return { replayed: false };
+    },
+    syncReturnProductStock: async (productId) => stockSyncProductIds.push(productId),
     accrueServiceCharge: async (charge) => serviceCharges.push(charge),
     postReturnInventoryAccounting: async ({ returnRecord }) => {
     inventoryAccountingRecord = returnRecord;
@@ -1079,12 +1081,22 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
   assert.equal(refundAccountingRecord.approvedRefundAmount, "3400.00");
   assert.equal(inventoryAccountingRecord.items.length, 2);
   assert.deepEqual(inventoryAccountingRecord.items.map(({ unitCostPrice }) => unitCostPrice), [50, 90]);
-  assert.equal(movements.length, 2);
-  assert.equal(movements.find((m) => m.movementType === "RETURN").destinationLocationId, "loc-stock");
-  assert.equal(movements.find((m) => m.movementType === "DAMAGE").destinationLocationId, "loc-damaged");
+  assert.equal(movements.length, 4);
+  assert.deepEqual(
+    movements.filter((movement) => movement.movementType === "RETURN").map((movement) => movement.inventoryUnitIds),
+    [["unit-1"], ["unit-2", "unit-3"]],
+  );
+  assert.equal(movements.find((movement) => movement.movementType === "TRANSFER_RECEIPT").destinationLocationId, "loc-stock");
+  assert.deepEqual(movements.find((movement) => movement.movementType === "TRANSFER_RECEIPT").inventoryUnitIds, ["unit-1"]);
+  assert.equal(movements.find((movement) => movement.movementType === "TRANSFER_RECEIPT").sourceLocationId, "loc-return-hold");
+  assert.equal(movements.find((movement) => movement.movementType === "TRANSFER_RECEIPT").idempotencyKey, "self-delivery-return:return-1:sku-1:restocked");
+  assert.equal(movements.find((movement) => movement.movementType === "DAMAGE").destinationLocationId, "loc-damaged");
+  assert.deepEqual(movements.find((movement) => movement.movementType === "DAMAGE").inventoryUnitIds, ["unit-2", "unit-3"]);
+  assert.equal(movements.find((movement) => movement.movementType === "DAMAGE").sourceLocationId, "loc-return-hold");
   assert.deepEqual(createdLocations.map(({ name }) => name), [
     "Distributor dist-1 stock",
     "Distributor dist-1 damaged stock",
+    "Distributor dist-1 return inspection",
   ]);
   assert.equal(discrepancies.length, 1);
   assert.equal(discrepancies[0].discrepancyType, "STITCH_DAMAGE");
@@ -1101,6 +1113,7 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
   assert.equal(serviceCharges[0].vatRate, 13);
   assert.equal(assignmentUpdates[0].status, "returned");
   assert.equal(orderUpdates[0].fulfillmentStatus, "returned");
+  assert.deepEqual(stockSyncProductIds, ["prod-1", "prod-2"]);
 
   delete updatedCustomerReturn.accountingJournalEntryId;
   delete updatedCustomerReturn.taxCreditNoteNumber;
@@ -1125,6 +1138,11 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
     damageType: "STITCH_DAMAGE",
     damageNotes: "Torn collar seam on arrival",
     inspectionEvidenceUrl: "https://res.cloudinary.com/demo/return-photo.png",
+    applyReturnInventoryMovement: async (_tx, movement) => {
+      movements.push(movement);
+      return { replayed: false };
+    },
+    syncReturnProductStock: async (productId) => stockSyncProductIds.push(productId),
     accrueServiceCharge: async () => {},
     postReturnInventoryAccounting: async () => ({ id: "return-inventory-journal-2" }),
     postAdminCustomerRefund: async () => assert.fail("Distributor-funded returns must not create an Admin customer refund payable."),
@@ -1155,6 +1173,11 @@ test("4. processSelfDeliveryReturn restocks good items and writes off damaged it
     reason: "Hub sale return",
     refundPayer: "DISTRIBUTOR",
     inspectionEvidenceUrl: "https://res.cloudinary.com/demo/hub-return.png",
+    applyReturnInventoryMovement: async (_tx, movement) => {
+      movements.push(movement);
+      return { replayed: false };
+    },
+    syncReturnProductStock: async (productId) => stockSyncProductIds.push(productId),
     postReturnInventoryAccounting: async () => null,
     postHubSaleReturnAccounting: async ({ returnRecord }) => {
       hubReturnAccountingRecord = returnRecord;

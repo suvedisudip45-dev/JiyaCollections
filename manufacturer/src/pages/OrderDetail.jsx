@@ -1145,13 +1145,8 @@ const OrderDetail = () => {
                         <span>Qty {item.quantity || 1}</span>
                       </div>
                       <p className="mt-1 break-all font-mono text-[10px] text-slate-500">
-                        Product code: {item.productCode || item.skuCode || item.productId || item._id || item.id || "Unavailable"}
+                        SKU code(s): {(serializedUnitCodesByItem[idx] || []).join(", ") || item.skuCode || "Unavailable"}
                       </p>
-                      {(serializedUnitCodesByItem[idx] || []).length > 0 && (
-                        <p className="mt-1 break-all font-mono text-[10px] text-slate-600">
-                          Unit code(s): {(serializedUnitCodesByItem[idx] || []).join(", ")}
-                        </p>
-                      )}
                     </div>
                   </div>
                   <div className="shrink-0 text-right">

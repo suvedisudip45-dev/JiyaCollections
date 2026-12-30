@@ -221,6 +221,7 @@ const normalizeOrderLines = (items) => {
     const color = normalizeSkuOption(item?.color);
     const quantity = Number(item?.quantity);
     const inventoryUnitIds = item?.inventoryUnitIds === undefined ? [] : item.inventoryUnitIds;
+    const inventoryUnitCodes = item?.inventoryUnitCodes === undefined ? [] : item.inventoryUnitCodes;
     const applyProductDiscount = item?.applyProductDiscount ?? false;
     if (!productId || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 2147483647) {
       throw Object.assign(new Error("Each order line needs a valid product and positive whole-number quantity."), { statusCode: 400 });
@@ -242,6 +243,18 @@ const normalizeOrderLines = (items) => {
         code: "INVALID_SERIALIZED_UNIT_IDS",
       });
     }
+    if (
+      !Array.isArray(inventoryUnitCodes) ||
+      inventoryUnitCodes.length > quantity ||
+      inventoryUnitCodes.some((code) => typeof code !== "string" || !code.trim() || code.length > 191) ||
+      new Set(inventoryUnitCodes.map((code) => code.trim().toUpperCase())).size !== inventoryUnitCodes.length ||
+      (inventoryUnitIds.length > 0 && inventoryUnitCodes.length !== inventoryUnitIds.length)
+    ) {
+      throw Object.assign(new Error("Scanned unit codes must match the serialized unit IDs in the order line."), {
+        statusCode: 400,
+        code: "INVALID_SERIALIZED_UNIT_CODES",
+      });
+    }
     return {
       productId,
       size: size.label,
@@ -251,6 +264,7 @@ const normalizeOrderLines = (items) => {
       quantity,
       applyProductDiscount,
       inventoryUnitIds: inventoryUnitIds.map((id) => id.trim()),
+      inventoryUnitCodes: inventoryUnitCodes.map((code) => code.trim()),
     };
   });
   const allUnitIds = lines.flatMap((line) => line.inventoryUnitIds);
@@ -454,7 +468,14 @@ export const createDistributorDirectOrder = async (req, res) => {
     });
 
     let subtotal = decimalFromStoredFloat("0");
-    const frozenItems = resolvedLines.map(({ product, sku, quantity, inventoryUnitIds, applyProductDiscount }) => {
+    const frozenItems = resolvedLines.map(({
+      product,
+      sku,
+      quantity,
+      inventoryUnitIds,
+      inventoryUnitCodes,
+      applyProductDiscount,
+    }) => {
       let images = [];
       if (Array.isArray(product.image)) images = product.image;
       else if (typeof product.image === "string") {
@@ -489,6 +510,7 @@ export const createDistributorDirectOrder = async (req, res) => {
         color: sku.color,
         quantity,
         ...(inventoryUnitIds.length ? { inventoryUnitIds } : {}),
+        ...(inventoryUnitCodes.length ? { inventoryUnitCodes } : {}),
         price: unitPrice,
         purchasedUnitPrice: unitPrice,
         originalUnitPrice: catalogUnitPrice,
