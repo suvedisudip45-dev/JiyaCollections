@@ -1,5 +1,5 @@
 /* eslint-disable no-unused-vars */
-import React, { useContext, useEffect, useState, useMemo } from "react";
+import React, { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { ShopContext } from "../context/ShopContext";
 import { getStorefrontName } from "../constants/storefrontContent";
@@ -514,7 +514,7 @@ const Orders = () => {
     ? getOrderFinancialSummary(invoiceOrder)
     : null;
 
-  const loadOrderData = async (isManualRefresh = false) => {
+  const loadOrderData = useCallback(async (isManualRefresh = false) => {
     if (!token) {
       setLoading(false);
       navigate("/login", { replace: true });
@@ -608,7 +608,7 @@ const Orders = () => {
       setLoading(false);
       if (isManualRefresh) setRefreshing(false);
     }
-  };
+  }, [backendUrl, navigate, page, setToken, token]);
 
   useEffect(() => {
     if (!token) {
@@ -618,7 +618,7 @@ const Orders = () => {
     loadOrderData();
     const interval = setInterval(() => loadOrderData(), 20000);
     return () => clearInterval(interval);
-  }, [token, backendUrl, page]);
+  }, [loadOrderData, navigate, token]);
 
   useEffect(() => {
     if (!exchangeOrderTarget) {
