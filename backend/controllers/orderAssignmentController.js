@@ -2286,14 +2286,45 @@ const getAssignmentById = async (req, res) => {
       : [];
 
     const enrichedItems = order ? parseJSON(order.items, []) : [];
+    const itemVariants = [...new Map(enrichedItems.map((item) => {
+      const productId = String(item.productId || item._id || item.id || "");
+      const sizeKey = String(item.size || "Standard").trim().replace(/\s+/g, " ").toLowerCase();
+      const colorKey = String(item.color || "Standard").trim().replace(/\s+/g, " ").toLowerCase();
+      return [`${productId}|${sizeKey}|${colorKey}`, { productId, sizeKey, colorKey }];
+    }).filter(([, variant]) => variant.productId)).values()];
+    const inventorySkus = itemVariants.length
+      ? await prisma.inventorySku.findMany({
+          where: {
+            OR: itemVariants.map(({ productId, sizeKey, colorKey }) => ({
+              productId,
+              sizeKey,
+              colorKey,
+            })),
+          },
+          select: { productId: true, sizeKey: true, colorKey: true, skuCode: true },
+        })
+      : [];
+    const skuCodeByVariant = new Map(inventorySkus.map((sku) => [
+      `${sku.productId}|${sku.sizeKey}|${sku.colorKey}`,
+      sku.skuCode,
+    ]));
+    const itemsWithProductCodes = enrichedItems.map((item) => {
+      const productId = String(item.productId || item._id || item.id || "");
+      const sizeKey = String(item.size || "Standard").trim().replace(/\s+/g, " ").toLowerCase();
+      const colorKey = String(item.color || "Standard").trim().replace(/\s+/g, " ").toLowerCase();
+      return {
+        ...item,
+        productCode: item.productCode || item.skuCode || skuCodeByVariant.get(`${productId}|${sizeKey}|${colorKey}`) || productId,
+      };
+    });
     const { serializedUnitSales, ...orderWithoutSerializedUnitSales } = order || {};
     const enrichedOrder = order
       ? {
           ...orderWithoutSerializedUnitSales,
-          items: enrichedItems,
+          items: itemsWithProductCodes,
           address: parseJSON(order.address, {}),
           date: Number(order.date),
-          fulfillmentBenefits: buildFulfillmentBenefits(order, enrichedItems),
+          fulfillmentBenefits: buildFulfillmentBenefits(order, itemsWithProductCodes),
           ...(req.distributorId ? { serializedUnitSales } : {}),
         }
       : null;

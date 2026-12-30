@@ -132,6 +132,8 @@ const getScanContext = async ({ tx, distributorId, contextType, contextId, forMu
       replacementItems: true,
       inspectedAt: true,
       manufacturerReceivedAt: true,
+      replacementStatus: true,
+      replacementDeliveredAt: true,
       replacementStockConsumedAt: true,
       ncmReplacementOrderId: true,
     },
@@ -141,7 +143,10 @@ const getScanContext = async ({ tx, distributorId, contextType, contextId, forMu
   if (type === "EXCHANGE_RETURN") {
     const canScan = request.deliveryRoute === "NCM"
       ? request.status === "RETURN_RECEIVED" && Boolean(request.manufacturerReceivedAt) && !request.inspectedAt
-      : request.status === "APPROVED_FOR_DISTRIBUTOR" && !request.inspectedAt;
+      : request.status === "IN_PROGRESS" &&
+        request.replacementStatus === "DELIVERED" &&
+        Boolean(request.replacementDeliveredAt) &&
+        !request.inspectedAt;
     const canRead = canScan || Boolean(request.inspectedAt);
     if (!canRead || (forMutation && !canScan)) {
       throw fail("Exchange return scanning is available only after the approved parcel reaches the hub and before inspection is submitted.", "EXCHANGE_RETURN_SCAN_STAGE_INVALID");
@@ -160,7 +165,10 @@ const getScanContext = async ({ tx, distributorId, contextType, contextId, forMu
 
   const canScan = request.deliveryRoute === "NCM"
     ? ["APPROVED", "NCM_REJECTED"].includes(request.status) && !request.ncmReplacementOrderId
-    : request.status === "IN_PROGRESS" && Boolean(request.inspectedAt) && !request.replacementStockConsumedAt;
+    : (
+        request.status === "APPROVED_FOR_DISTRIBUTOR" ||
+        (request.status === "IN_PROGRESS" && Boolean(request.inspectedAt))
+      ) && !request.replacementStockConsumedAt;
   const canRead = canScan ||
     Boolean(request.ncmReplacementOrderId || request.replacementStockConsumedAt) ||
     (request.deliveryRoute === "NCM" && [

@@ -1,5 +1,5 @@
 /* eslint-disable no-unused-vars */
-import React, { useContext, useEffect, useState, useMemo } from "react";
+import React, { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { ShopContext } from "../context/ShopContext";
 import { getStorefrontName } from "../constants/storefrontContent";
@@ -48,15 +48,169 @@ const parseOrderItems = (items) => {
     : [];
 };
 
+const parseObject = (value) => {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  if (typeof value !== "string") return {};
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
+const formatCurrencyAmount = (currency, cents) => (
+  `${currency}${(cents / 100).toLocaleString("en-US", { maximumFractionDigits: 2 })}`
+);
+
+const getReturnCustomerPayableCents = (request) => {
+  const exchangeSettlement = parseObject(request.refundPolicySnapshot).exchangeSettlement;
+  if (exchangeSettlement?.customerPayableAmount !== undefined) {
+    return toCurrencyCents(exchangeSettlement.customerPayableAmount);
+  }
+  return toCurrencyCents(request.approvedRefundAmount ?? request.totalRefundAmount ?? 0);
+};
+
+const getExchangeCustomerSettlementCents = (request) => (
+  request.customerSettlementAmountOverride !== null &&
+  request.customerSettlementAmountOverride !== undefined
+    ? toCurrencyCents(request.customerSettlementAmountOverride)
+    : toCurrencyCents(request.priceDifference || 0) + toCurrencyCents(request.customerExchangeCharge || 0)
+);
+
+const getCompletedReturnQuantityMap = (order, returnRequests) => {
+  const orderId = String(order.id || order._id || "");
+  const quantities = new Map();
+  for (const request of returnRequests) {
+    if (
+      String(request.orderId || "") !== orderId ||
+      String(request.refundStatus || "").toUpperCase() !== "COMPLETED"
+    ) continue;
+    for (const item of parseOrderItems(request.items)) {
+      const key = getRequestClaimKey(item);
+      quantities.set(key, (quantities.get(key) || 0) + Math.max(0, Number(item.quantity || 0)));
+    }
+  }
+  return quantities;
+};
+
+const getCustomerSettlementSummaries = (orderId, returnRequests, exchangeRequests, currency) => {
+  const summaries = [];
+  for (const request of returnRequests) {
+    if (String(request.orderId || "") !== String(orderId || "")) continue;
+    const lifecycleStatus = String(request.lifecycleStatus || "").toUpperCase();
+    if (["REJECTED_BY_ADMIN", "INSPECTED_FAILED", "CANCELLED", "CLOSED_UNFULFILLED"].includes(lifecycleStatus)) continue;
+
+    const policy = parseObject(request.refundPolicySnapshot);
+    const exchangeSettlement = parseObject(policy.exchangeSettlement);
+    const isExchangeConversion = Object.keys(exchangeSettlement).length > 0;
+    const customerPayableCents = getReturnCustomerPayableCents(request);
+    const customerReceivableCents = toCurrencyCents(exchangeSettlement.customerReceivableAmount || 0);
+    const isCompleted = String(request.refundStatus || "").toUpperCase() === "COMPLETED" ||
+      lifecycleStatus === "REFUNDED";
+    let amountLabel = "Return amount pending approval";
+    if (customerReceivableCents > 0) {
+      amountLabel = `You owe ${formatCurrencyAmount(currency, customerReceivableCents)}`;
+    } else if (customerPayableCents > 0) {
+      amountLabel = `${isCompleted ? "Refund paid to you" : "Refund due to you"} ${formatCurrencyAmount(currency, customerPayableCents)}`;
+    } else if (request.approvedRefundAmount !== null && request.approvedRefundAmount !== undefined) {
+      amountLabel = "No customer balance";
+    }
+
+    const details = [String(request.lifecycleStatus || "REQUESTED").replace(/_/g, " ")];
+    const returnChargeCents = toCurrencyCents(policy.customerReturnCharge || 0);
+    if (returnChargeCents > 0) details.push(`Return charge ${formatCurrencyAmount(currency, returnChargeCents)}`);
+    const deliveryFeeCents = toCurrencyCents(policy.originalDeliveryFee || 0);
+    const refundedDeliveryFeeCents = toCurrencyCents(policy.originalDeliveryFeeRefunded || 0);
+    if (deliveryFeeCents > refundedDeliveryFeeCents) {
+      details.push(`Original delivery fee not refunded: ${formatCurrencyAmount(currency, deliveryFeeCents - refundedDeliveryFeeCents)}`);
+    }
+    if (request.refundPayer) details.push(`Refund payer: ${String(request.refundPayer).toLowerCase()}`);
+    if (isExchangeConversion) details.push("Converted from exchange");
+
+    summaries.push({
+      id: `return-${request.id}`,
+      title: "Return",
+      amountLabel,
+      details: details.join(" · ") || String(request.lifecycleStatus || "REQUESTED").replace(/_/g, " "),
+      settled: isCompleted,
+    });
+  }
+
+  for (const request of exchangeRequests) {
+    if (String(request.orderId || "") !== String(orderId || "")) continue;
+    const status = String(request.status || "REQUESTED").toUpperCase();
+    if (["REJECTED", "CANCELLED", "CLOSED_UNFULFILLED", "CONVERTED_TO_RETURN"].includes(status)) continue;
+    if (status === "REQUESTED") {
+      summaries.push({
+        id: `exchange-${request.id}`,
+        title: "Exchange",
+        amountLabel: "Amount pending approval",
+        details: "Exchange request is awaiting review",
+        settled: false,
+      });
+      continue;
+    }
+
+    const settlementCents = getExchangeCustomerSettlementCents(request);
+    const isSettled = Boolean(request.replacementDeliveredAt) || status === "COMPLETED";
+    const amountLabel = settlementCents > 0
+      ? `${isSettled ? "Collected from you" : "You owe"} ${formatCurrencyAmount(currency, settlementCents)}`
+      : settlementCents < 0
+        ? `${isSettled ? "Refund paid to you" : "Refund due to you"} ${formatCurrencyAmount(currency, Math.abs(settlementCents))}`
+        : "No customer balance";
+    const details = [
+      `Product difference ${formatCurrencyAmount(currency, toCurrencyCents(request.priceDifference || 0))}`,
+      `Exchange charge ${formatCurrencyAmount(currency, toCurrencyCents(request.customerExchangeCharge || 0))}`,
+      status.replace(/_/g, " "),
+    ];
+    summaries.push({
+      id: `exchange-${request.id}`,
+      title: "Exchange",
+      amountLabel,
+      details: details.join(" · "),
+      settled: isSettled,
+    });
+  }
+  return summaries;
+};
+
 const getCustomerPaymentDisplay = (order, currency, hasDeliveryOccurred, returnRequests = []) => {
-  const hasCompletedRefund = returnRequests.some((request) =>
-    String(request.orderId || "") === String(order.id || order._id || "") &&
-    String(request.refundStatus || "").toUpperCase() === "COMPLETED"
-  );
-  if (hasCompletedRefund) {
+  const completedReturnQuantities = getCompletedReturnQuantityMap(order, returnRequests);
+  const orderItems = parseOrderItems(order.items);
+  const orderedQuantities = new Map();
+  for (const item of orderItems) {
+    const key = getRequestClaimKey(item);
+    orderedQuantities.set(key, (orderedQuantities.get(key) || 0) + Math.max(0, Number(item.quantity || 0)));
+  }
+  const hasCompletedFullReturn = orderedQuantities.size > 0 && [...orderedQuantities].every(([key, quantity]) => (
+    (completedReturnQuantities.get(key) || 0) >= quantity
+  ));
+  const completedRefundCents = returnRequests
+    .filter((request) =>
+      String(request.orderId || "") === String(order.id || order._id || "") &&
+      String(request.refundStatus || "").toUpperCase() === "COMPLETED"
+    )
+    .reduce((total, request) => total + getReturnCustomerPayableCents(request), 0);
+  if (hasCompletedFullReturn) {
     return {
-      label: "Refunded",
-      detail: "Return refund completed",
+      label: completedRefundCents > 0 ? "Refunded" : "Returned",
+      detail: completedRefundCents > 0
+        ? `Return refund paid: ${formatCurrencyAmount(currency, completedRefundCents)}`
+        : "Return completed; no refund payable",
+      paid: false,
+      refunded: completedRefundCents > 0,
+    };
+  }
+  const partialReturnDetail = completedReturnQuantities.size > 0
+    ? completedRefundCents > 0
+      ? `Partial return refund paid: ${formatCurrencyAmount(currency, completedRefundCents)}`
+      : "Some items returned"
+    : null;
+  if (partialReturnDetail && completedRefundCents > 0) {
+    return {
+      label: "Partially refunded",
+      detail: partialReturnDetail,
       paid: false,
       refunded: true,
     };
@@ -79,24 +233,27 @@ const getCustomerPaymentDisplay = (order, currency, hasDeliveryOccurred, returnR
   if (paymentConfirmed) {
     return {
       label: isCod ? "COD paid" : "Paid",
-      detail: ncmCollectionConfirmed
-        ? "Collected by NCM"
-        : isCod && String(order.distributorCollectionStatus || "").toUpperCase() === "POSTED"
-          ? "Collected by the distributor"
-          : "Payment received",
+      detail: [
+        ncmCollectionConfirmed
+          ? "Collected by NCM"
+          : isCod && String(order.distributorCollectionStatus || "").toUpperCase() === "POSTED"
+            ? "Collected by the distributor"
+            : "Payment received",
+        partialReturnDetail,
+      ].filter(Boolean).join(" · "),
       paid: true,
     };
   }
   if (isCod && hasDeliveryOccurred) {
     return {
       label: "Collection not verified",
-      detail: `${amountDue} still due`,
+      detail: [partialReturnDetail, `${amountDue} still due`].filter(Boolean).join(" · "),
       paid: false,
     };
   }
   return {
     label: `Amount due: ${amountDue}`,
-    detail: isCod ? "Pay on delivery" : String(order.paymentMethod || "Payment pending").replaceAll("_", " "),
+    detail: [partialReturnDetail, isCod ? "Pay on delivery" : String(order.paymentMethod || "Payment pending").replaceAll("_", " ")].filter(Boolean).join(" · "),
     paid: false,
   };
 };
@@ -348,15 +505,16 @@ const Orders = () => {
   const [returnQuantities, setReturnQuantities] = useState({});
   const [returnRequestKey, setReturnRequestKey] = useState("");
   const exchangeViewSettlementAmount = exchangeViewRequest
-    ? (Math.round(Number(exchangeViewRequest.priceDifference || 0) * 100) +
-      Math.round(Number(exchangeViewRequest.customerExchangeCharge || 0) * 100)) / 100
+    ? getExchangeCustomerSettlementCents(exchangeViewRequest) / 100
     : 0;
+  const exchangeViewSettlementIsSettled = Boolean(exchangeViewRequest?.replacementDeliveredAt) ||
+    String(exchangeViewRequest?.status || "").toUpperCase() === "COMPLETED";
   const [actionLoading, setActionLoading] = useState(false);
   const invoiceFinancialSummary = invoiceOrder
     ? getOrderFinancialSummary(invoiceOrder)
     : null;
 
-  const loadOrderData = async (isManualRefresh = false) => {
+  const loadOrderData = useCallback(async (isManualRefresh = false) => {
     if (!token) {
       setLoading(false);
       navigate("/login", { replace: true });
@@ -450,7 +608,7 @@ const Orders = () => {
       setLoading(false);
       if (isManualRefresh) setRefreshing(false);
     }
-  };
+  }, [backendUrl, navigate, page, setToken, token]);
 
   useEffect(() => {
     if (!token) {
@@ -460,7 +618,7 @@ const Orders = () => {
     loadOrderData();
     const interval = setInterval(() => loadOrderData(), 20000);
     return () => clearInterval(interval);
-  }, [token, backendUrl, page]);
+  }, [loadOrderData, navigate, token]);
 
   useEffect(() => {
     if (!exchangeOrderTarget) {
@@ -1108,6 +1266,9 @@ const Orders = () => {
   const invoiceReturns = invoiceOrder
     ? returnRequests.filter((request) => request.orderId === invoiceOrder.id)
     : [];
+  const invoiceSettlementSummaries = invoiceOrder
+    ? getCustomerSettlementSummaries(invoiceOrder.id, invoiceReturns, invoiceExchanges, currency)
+    : [];
   const exchangePriceSummary = useMemo(() => {
     if (!exchangeOrderTarget) return { orders: [], complete: false };
     const selectedItems = (exchangeOrderTarget.items || [])
@@ -1350,7 +1511,7 @@ const Orders = () => {
               <table className="w-full min-w-[1050px] border-collapse text-left">
                 <thead className="bg-slate-50 text-[10px] uppercase tracking-wider text-slate-500">
                   <tr>
-                    <th className="px-4 py-3">Order Reference</th><th className="px-4 py-3">Created At</th><th className="px-4 py-3">Product</th><th className="px-4 py-3">Order Status</th><th className="px-4 py-3 text-right">Total Amount</th><th className="px-4 py-3">Payment Status</th><th className="px-4 py-3">Delivered Date</th><th className="px-4 py-3">Actions</th>
+                    <th className="px-4 py-3">Order Reference</th><th className="px-4 py-3">Created At</th><th className="px-4 py-3">Product</th><th className="px-4 py-3">Order Status</th><th className="px-4 py-3 text-right">Total Amount</th><th className="px-4 py-3">Payment Status</th><th className="px-4 py-3">Return / Exchange Balance</th><th className="px-4 py-3">Delivered Date</th><th className="px-4 py-3">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
@@ -1363,6 +1524,7 @@ const Orders = () => {
                       String(order.status || "").toLowerCase() === "delivered" ||
                       String(order.distributorDelivery?.status || "").toLowerCase() === "delivered";
                     const paymentDisplay = getCustomerPaymentDisplay(order, currency, hasDeliveryOccurred, returnRequests);
+                    const settlementSummaries = getCustomerSettlementSummaries(order.id, returnRequests, exchangeRequests, currency);
 
                     return (
                       <tr key={order.id} className="align-top hover:bg-slate-50/70">
@@ -1372,6 +1534,20 @@ const Orders = () => {
                         <td className="whitespace-nowrap px-4 py-4"><span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-bold ${statusBadge.bg}`}><span className={`h-1.5 w-1.5 rounded-full ${statusBadge.dot}`} />{statusBadge.label}</span></td>
                         <td className="whitespace-nowrap px-4 py-4 text-right font-bold text-slate-900">{currency}{Number(order.amount || 0).toLocaleString()}</td>
                         <td className="whitespace-nowrap px-4 py-4"><span className={`font-semibold ${paymentDisplay.refunded ? "text-purple-700" : paymentDisplay.paid ? "text-emerald-700" : "text-amber-700"}`}>{paymentDisplay.label}</span><span className="mt-0.5 block text-[10px] text-slate-500">{paymentDisplay.detail}</span></td>
+                        <td className="min-w-56 px-4 py-4">
+                          {settlementSummaries.length ? (
+                            <div className="space-y-2">
+                              {settlementSummaries.map((summary) => (
+                                <div key={summary.id}>
+                                  <p className={`font-semibold ${summary.amountLabel.startsWith("You owe") ? "text-rose-700" : summary.settled ? "text-emerald-700" : "text-indigo-700"}`}>
+                                    {summary.title}: {summary.amountLabel}
+                                  </p>
+                                  <p className="mt-0.5 text-[10px] text-slate-500">{summary.details}</p>
+                                </div>
+                              ))}
+                            </div>
+                          ) : <span className="text-slate-400">—</span>}
+                        </td>
                         <td className="whitespace-nowrap px-4 py-4 text-slate-600">{deliveredAt ? new Date(deliveredAt).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }) : "—"}</td>
                         <td className="px-4 py-4">
                           <button type="button" onClick={() => setInvoiceOrder(order)} className="rounded-lg bg-slate-900 px-3 py-1.5 text-[10px] font-bold text-white hover:bg-slate-700">View</button>
@@ -1391,6 +1567,7 @@ const Orders = () => {
                   String(order.status || "").toLowerCase() === "delivered" ||
                   String(order.distributorDelivery?.status || "").toLowerCase() === "delivered";
                 const paymentDisplay = getCustomerPaymentDisplay(order, currency, hasDeliveryOccurred, returnRequests);
+                const settlementSummaries = getCustomerSettlementSummaries(order.id, returnRequests, exchangeRequests, currency);
 
                 return (
                   <article key={order.id} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
@@ -1443,6 +1620,20 @@ const Orders = () => {
                         </div>
                       )}
                     </div>
+
+                    {settlementSummaries.length > 0 && (
+                      <div className="mt-3 space-y-2 border-t border-slate-100 pt-3">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Return / exchange balance</p>
+                        {settlementSummaries.map((summary) => (
+                          <div key={summary.id} className="rounded-lg bg-slate-50 p-2.5">
+                            <p className={`text-xs font-semibold ${summary.amountLabel.startsWith("You owe") ? "text-rose-700" : summary.settled ? "text-emerald-700" : "text-indigo-700"}`}>
+                              {summary.title}: {summary.amountLabel}
+                            </p>
+                            <p className="mt-0.5 text-[10px] text-slate-500">{summary.details}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
 
                     <button
                       type="button"
@@ -2054,10 +2245,12 @@ const Orders = () => {
                     <div className="rounded-xl border border-slate-200 p-3">
                       <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Net amount</p>
                       <p className="mt-1 font-semibold text-slate-800">
-                        {exchangeViewSettlementAmount > 0
-                          ? `Due ${currency}${exchangeViewSettlementAmount.toLocaleString()}`
+                        {String(exchangeViewRequest.status || "").toUpperCase() === "CONVERTED_TO_RETURN"
+                          ? "Converted to a return; see the return balance"
+                          : exchangeViewSettlementAmount > 0
+                          ? `${exchangeViewSettlementIsSettled ? "Collected from you" : "You owe"} ${formatCurrencyAmount(currency, toCurrencyCents(exchangeViewSettlementAmount))}`
                           : exchangeViewSettlementAmount < 0
-                            ? `Refund ${currency}${Math.abs(exchangeViewSettlementAmount).toLocaleString()}`
+                            ? `${exchangeViewSettlementIsSettled ? "Refund paid to you" : "Refund due to you"} ${formatCurrencyAmount(currency, Math.abs(toCurrencyCents(exchangeViewSettlementAmount)))}`
                             : "No collection/refund"}
                       </p>
                     </div>
@@ -2441,12 +2634,16 @@ const Orders = () => {
                   </button>
                 ))}
               </div>
-              {invoiceReturns.length > 0 && (
-                <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-600">
-                  {invoiceReturns.map((request) => (
-                    <span key={request.id}>
-                      Return request: <strong>{String(request.lifecycleStatus || request.status || "REQUESTED").replace(/_/g, " ")}</strong>
-                    </span>
+              {invoiceSettlementSummaries.length > 0 && (
+                <div className="mt-3 space-y-2 rounded-xl border border-slate-200 p-3">
+                  <h3 className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Return and exchange balances</h3>
+                  {invoiceSettlementSummaries.map((summary) => (
+                    <div key={summary.id}>
+                      <p className={`text-xs font-semibold ${summary.amountLabel.startsWith("You owe") ? "text-rose-700" : summary.settled ? "text-emerald-700" : "text-indigo-700"}`}>
+                        {summary.title}: {summary.amountLabel}
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-slate-500">{summary.details}</p>
+                    </div>
                   ))}
                 </div>
               )}

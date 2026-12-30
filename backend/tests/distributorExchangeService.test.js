@@ -171,7 +171,7 @@ test("distributor cannot process an exchange owned by another hub", async (t) =>
   );
 });
 
-test("replacement cannot be dispatched before the distributor receives and inspects the return", async (t) => {
+test("replacement dispatch requires an admin-approved stock reservation", async (t) => {
   stubMethod(t, prisma, "$transaction", (callback) => callback({
     orderExchangeRequest: {
       findFirst: async () => ({
@@ -193,18 +193,18 @@ test("replacement cannot be dispatched before the distributor receives and inspe
       actorId: "account-1",
       action: "DISPATCH",
     }),
-    (error) => error.code === "EXCHANGE_RETURN_NOT_INSPECTED" && error.status === 409,
+    (error) => error.code === "EXCHANGE_RESERVATION_MISSING" && error.status === 409,
   );
 });
 
-test("distributor receives and records a good exchange return before replacement dispatch", async (t) => {
+test("distributor delivers the replacement before receiving and restocking the original exchange item", async (t) => {
   let updatedRequest;
   const inventory = createCustodyInventoryMocks();
   const inventoryTx = inventory.tx;
   const { stockSyncLocationKinds, seedWarehouseScans } = inventory;
   seedWarehouseScans("EXCHANGE_RETURN", "exchange-1", [
     { inventorySkuId: "sku-1", condition: "GOOD" },
-    { inventorySkuId: "sku-1", condition: "GOOD" },
+    { inventorySkuId: "sku-1", condition: "DAMAGED" },
   ]);
   const ledgerEntries = [];
   let transferData;
@@ -221,6 +221,18 @@ test("distributor receives and records a good exchange return before replacement
     ledgerEntries.push(data);
     return baseInventoryEntryCreate({ data });
   };
+  let request = {
+    id: "exchange-1",
+    orderId: "order-1",
+    distributorId: "dist-1",
+    deliveryRoute: "DISTRIBUTOR",
+    status: "APPROVED_FOR_DISTRIBUTOR",
+    items: [{ productId: "product-1", size: "S", color: "Red", quantity: 2 }],
+    inspectedAt: null,
+    replacementStatus: "READY_FOR_DISPATCH",
+    replacementDeliveredAt: null,
+    cardId: null,
+  };
   const tx = {
     taxRegistrationVersion: {
       findFirst: async () => ({ taxStatus: "VAT_REGISTERED", vatNumber: "123456789" }),
@@ -229,17 +241,11 @@ test("distributor receives and records a good exchange return before replacement
       findFirst: async () => ({ vatRate: "13.00" }),
     },
     orderExchangeRequest: {
-      findFirst: async () => ({
-        id: "exchange-1",
-        distributorId: "dist-1",
-        deliveryRoute: "DISTRIBUTOR",
-        status: "APPROVED_FOR_DISTRIBUTOR",
-        items: [{ productId: "product-1", size: "S", color: "Red", quantity: 2 }],
-        inspectedAt: null,
-      }),
+      findFirst: async () => request,
       update: async ({ data }) => {
         updatedRequest = data;
-        return { id: "exchange-1", ...data };
+        request = { ...request, ...data };
+        return request;
       },
     },
     orderExchangeEvent: { create: async () => ({}) },
@@ -247,6 +253,25 @@ test("distributor receives and records a good exchange return before replacement
   };
   stubMethod(t, prisma, "$transaction", (callback) => callback(tx));
 
+  await assert.rejects(processDistributorExchange({
+    requestId: "exchange-1",
+    distributorId: "dist-1",
+    actorId: "account-1",
+    action: "RECEIVE_AND_INSPECT",
+    inspectedItems: [
+      { productId: "product-1", size: "S", color: "Red", quantity: 1, condition: "GOOD" },
+      { productId: "product-1", size: "S", color: "Red", quantity: 1, condition: "DAMAGED" },
+    ],
+    notes: "One returned unit has a damaged seam.",
+  }), { code: "EXCHANGE_REPLACEMENT_NOT_DELIVERED" });
+  assert.equal(transferData, undefined);
+
+  request = {
+    ...request,
+    status: "IN_PROGRESS",
+    replacementStatus: "DELIVERED",
+    replacementDeliveredAt: new Date(),
+  };
   const result = await processDistributorExchange({
     requestId: "exchange-1",
     distributorId: "dist-1",
@@ -254,21 +279,26 @@ test("distributor receives and records a good exchange return before replacement
     action: "RECEIVE_AND_INSPECT",
     inspectedItems: [
       { productId: "product-1", size: "S", color: "Red", quantity: 1, condition: "GOOD" },
-      { productId: "product-1", size: "S", color: "Red", quantity: 1, condition: "GOOD" },
+      { productId: "product-1", size: "S", color: "Red", quantity: 1, condition: "DAMAGED" },
     ],
+    notes: "One returned unit has a damaged seam.",
+    postExchangeAccounting: async () => null,
   });
 
-  assert.equal(result.status, "IN_PROGRESS");
+  assert.equal(result.status, "COMPLETED");
   assert.equal(updatedRequest.returnPickupStatus, "PICKUP_COMPLETE");
   assert.ok(updatedRequest.inspectedAt instanceof Date);
-  assert.equal(updatedRequest.inspectionResult, "RESTOCKABLE");
-  assert.equal(ledgerEntries.length, 2);
-  assert.deepEqual(ledgerEntries.map((entry) => entry.movementType), ["RETURN", "TRANSFER_RECEIPT"]);
-  assert.equal(ledgerEntries[0].quantity, 2);
+  assert.equal(updatedRequest.inspectionResult, "DAMAGED");
+  assert.equal(ledgerEntries.filter((entry) => entry.movementType === "DAMAGE").length, 1);
+  assert.equal(ledgerEntries.some((entry) =>
+    entry.referenceType === "EXCHANGE_CUSTODY_DISPOSITION" && entry.movementType === "TRANSFER_RECEIPT"
+  ), true);
+  assert.equal(ledgerEntries[0].quantity, 1);
   assert.equal(transferData.transferKind, "EXCHANGE_RETURN_INBOUND");
   assert.equal(transferData.destinationLocationId, "location-2");
   assert.ok(updatedRequest.returnItemHoldAt instanceof Date);
-  assert.deepEqual(stockSyncLocationKinds, ["DISTRIBUTOR"]);
+  assert.ok(updatedRequest.completedAt instanceof Date);
+  assert.deepEqual(stockSyncLocationKinds, ["DISTRIBUTOR", "DISTRIBUTOR"]);
 });
 
 test("distributor inspects and restocks NCM exchange returns after Admin reconciliation", async (t) => {
@@ -600,7 +630,7 @@ test("dispatch consumes reserved stock without issuing another bill", async (t) 
   assert.equal(ledgerEntries[0].referenceType, "EXCHANGE");
 });
 
-test("completed distributor exchange accrues its configured settlement into distributor earnings", async (t) => {
+test("replacement delivery remains in progress until the original exchange item is received", async (t) => {
   const exchange = {
     id: "exchange-1",
     orderId: "order-1",
@@ -614,6 +644,7 @@ test("completed distributor exchange accrues its configured settlement into dist
     replacementStockConsumedAt: new Date(),
   };
   const serviceCharges = [];
+  let accountingPosted = false;
   const tx = {
     orderExchangeRequest: {
       findFirst: async () => exchange,
@@ -639,17 +670,19 @@ test("completed distributor exchange accrues its configured settlement into dist
     distributorId: "dist-1",
     actorId: "account-1",
     action: "DELIVER",
-    postExchangeAccounting: async () => ({ id: "exchange-journal-1" }),
+    postExchangeAccounting: async () => {
+      accountingPosted = true;
+      return { id: "exchange-journal-1" };
+    },
     accrueServiceCharge: async (charge) => serviceCharges.push(charge),
     verifyDeliveryOtp: async () => ({ verified: true }),
   });
 
-  assert.equal(result.status, "COMPLETED");
-  assert.equal(serviceCharges.length, 1);
-  assert.equal(serviceCharges[0].serviceType, "EXCHANGE");
-  assert.equal(serviceCharges[0].chargeAmount, 50);
-  assert.equal(serviceCharges[0].sourceId, "exchange-1");
-  assert.equal(serviceCharges[0].assignmentId, "assignment-1");
+  assert.equal(result.status, "IN_PROGRESS");
+  assert.equal(result.replacementStatus, "DELIVERED");
+  assert.ok(result.replacementDeliveredAt instanceof Date);
+  assert.equal(serviceCharges.length, 0);
+  assert.equal(accountingPosted, false);
 });
 
 test("self-delivery exchange cannot complete without a customer handoff code", async (t) => {

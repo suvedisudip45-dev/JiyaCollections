@@ -687,6 +687,7 @@ const OrderDetail = () => {
   const delivery = assignment.delivery || null;
   const benefits = order?.fulfillmentBenefits || {};
   const assignmentStatus = String(assignment.status || "").toLowerCase();
+  const showSelfDeliveryTracking = isDistributor && String(assignment.deliveryType || "").toUpperCase() === "SELF_DELIVERY";
   const deliveryState = String(delivery?.state || "").toUpperCase();
   const isDispatchLocked = [
     "on_hold",
@@ -1143,6 +1144,9 @@ const OrderDetail = () => {
                         <span>Size {item.size || "Standard"}</span>
                         <span>Qty {item.quantity || 1}</span>
                       </div>
+                      <p className="mt-1 break-all font-mono text-[10px] text-slate-500">
+                        Product code: {item.productCode || item.skuCode || item.productId || item._id || item.id || "Unavailable"}
+                      </p>
                       {(serializedUnitCodesByItem[idx] || []).length > 0 && (
                         <p className="mt-1 break-all font-mono text-[10px] text-slate-600">
                           Unit code(s): {(serializedUnitCodesByItem[idx] || []).join(", ")}
@@ -1197,6 +1201,36 @@ const OrderDetail = () => {
               </div>
             )}
           </div>
+
+          {showSelfDeliveryTracking && (
+            <section className="rounded-2xl border border-emerald-200 bg-white p-4 shadow-xs sm:p-5">
+              <div className="mb-3 flex items-center gap-2">
+                <Truck className="h-4 w-4 text-emerald-700" />
+                <h2 className="text-sm font-bold text-slate-900">Self-delivery tracking</h2>
+              </div>
+              <ol className="space-y-2">
+                {[
+                  ["Assigned", assignment.assignedAt || assignment.createdAt],
+                  ["Accepted by hub", assignment.acceptedAt],
+                  ["Ready for pickup", assignment.readyAt],
+                  ["Dispatched", assignment.dispatchedAt],
+                  ["On the way", assignment.onTheWayAt],
+                  ["Delivered", assignment.deliveredAt],
+                  ["Returned to hub", assignment.returnedAt],
+                ].map(([label, timestamp]) => (
+                  <li key={label} className="flex items-center justify-between gap-3 rounded-lg bg-slate-50 px-3 py-2 text-xs">
+                    <span className={`font-semibold ${timestamp ? "text-slate-800" : "text-slate-400"}`}>{label}</span>
+                    <time className="text-right text-[11px] text-slate-500">
+                      {timestamp ? new Date(timestamp).toLocaleString() : "Pending"}
+                    </time>
+                  </li>
+                ))}
+              </ol>
+              <p className="mt-3 text-[10px] text-slate-500">
+                Current status: <span className="font-semibold capitalize text-slate-700">{String(assignment.status || "unknown").replaceAll("_", " ")}</span>
+              </p>
+            </section>
+          )}
 
           {/* Pre-Dispatch Packaging Verification Checklist Card */}
           <div className="hidden">
