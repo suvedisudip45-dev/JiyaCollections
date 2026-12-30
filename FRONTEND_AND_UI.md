@@ -205,14 +205,15 @@ payment-provider callback is part of this release.
 
 In Admin order control, NCM COD is shown as paid by the customer only after a
 recognized NCM payment status has been synchronized; delivery status alone is
-not payment evidence. Customer order history and tracking use the same
-collection evidence, while NCM remittance remains a separate finance
-confirmation. Distributor self-delivery COD collections that were declared
-but not independently verified show **Collection pending
-verification**, not an amount still due; they become **Paid** after verification.
-Completed customer returns show **Refunded** in the payment status. Otherwise
-customer history shows the exact amount due and when it is due. Partial payments
-are not currently supported.
+not payment evidence for internal accounting. In customer order history and
+tracking, a successfully delivered COD order is displayed as **COD paid**;
+this customer-facing display does not post or verify the distributor/NCM
+collection, which remains separately reconciled by Finance. Distributor
+self-delivery COD collections that were declared but not independently
+verified remain pending in distributor finance. Completed customer returns
+show **Refunded** in the payment status. Otherwise customer history shows the
+exact amount due and when it is due. Partial payments are not currently
+supported.
 
 The nearest-NPR-5 behavior is the existing commercial checkout convention, not the internal accounting NPR two-decimal HALF_EVEN policy. The backend keeps exact Decimal calculation values in a version-3 pricing snapshot under the order's existing `locationPricingSnapshot` JSON field and keeps legacy numeric order fields for portal/API compatibility. Order-level loyalty, marketing-card, and admin discounts are allocated to eligible merchandise lines in that snapshot, alongside each line's returnable net value and share of commercial rounding. Returns and exchanges use the accepted net value for the claimed quantity rather than the pre-voucher unit price; repeated partial claims allocate cents deterministically so the full line value is not over- or under-refunded. Sales invoice line snapshots retain these allocations for reconciliation. Historical snapshots remain unchanged and use their saved discount/reward data when a line allocation must be derived.
 

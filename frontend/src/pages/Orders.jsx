@@ -246,9 +246,9 @@ const getCustomerPaymentDisplay = (order, currency, hasDeliveryOccurred, returnR
   }
   if (isCod && hasDeliveryOccurred) {
     return {
-      label: "Collection not verified",
-      detail: [partialReturnDetail, `${amountDue} still due`].filter(Boolean).join(" · "),
-      paid: false,
+      label: "COD paid",
+      detail: ["Paid on successful delivery", partialReturnDetail].filter(Boolean).join(" · "),
+      paid: true,
     };
   }
   return {
