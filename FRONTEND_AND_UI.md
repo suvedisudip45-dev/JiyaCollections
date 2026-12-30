@@ -60,7 +60,13 @@ screens retain the sortable-width table. The order-details receipt is a
 scroll-contained mobile sheet with readable item cards and touch-sized actions;
 desktop keeps the itemized table and receipt layout. Receipt discounts are
 reconciled against the accepted order total, and any other charges or commercial
-rounding are shown separately so the displayed calculation balances. Orders-page
+rounding are shown separately so the displayed calculation balances. The order
+dashboard also shows return/exchange settlement per request: approved customer
+refunds net of the snapshotted return charge, exchange price difference plus
+customer exchange charge (including approved settlement overrides), and whether
+the customer owes or is owed money. Return charges and the original non-refundable
+delivery fee are itemized when present. Partial returns are distinguished from a
+fully refunded order. Orders-page
 API calls emit structured browser-console completion, rejection, and failure
 events with the operation, method, status, and duration; tracked customer actions
 use stable event names, without logging tokens, request bodies, or response data.
