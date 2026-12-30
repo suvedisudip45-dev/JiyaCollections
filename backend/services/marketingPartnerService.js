@@ -4,6 +4,7 @@ import {
   expireCampaignCards,
   getActivePartnerCardRejection,
   isMarketingCardRejected,
+  normalizeMarketingBenefitValue,
 } from "./marketingCardService.js";
 import { postMarketingCpaRedemptionAccounting } from "./accountingPostingEngine.js";
 import { getPagination, paginatedResponse } from "../utils/pagination.js";
@@ -578,6 +579,7 @@ export const redeemPartnerBenefit = async (
       throw new Error("This card does not carry any claimable benefit. Better luck next time!");
     }
     const benefit = card.benefit;
+    normalizeMarketingBenefitValue(benefit.benefitType, benefit.value);
     if (!isMarketingBenefitClaimable(benefit)) {
       throw new Error("Benefit is not currently valid.");
     }

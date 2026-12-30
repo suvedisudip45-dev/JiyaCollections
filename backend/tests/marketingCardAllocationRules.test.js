@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   allocateBenefitsForBatch,
   assertCampaignAcceptingCardDistribution,
+  normalizeMarketingBenefitValue,
   normalizeBenefitAllocation,
   validateBenefitAllocationTotal,
 } from "../services/marketingCardService.js";
@@ -26,6 +27,16 @@ test("campaign benefit allocation values are bounded and unambiguous", () => {
     () => validateBenefitAllocationTotal([{ percentage: 60 }, { percentage: 41 }]),
     /cannot exceed 100%/,
   );
+});
+
+test("marketing reward values reject unusable vouchers and discounts over 100 percent", () => {
+  assert.equal(normalizeMarketingBenefitValue("DISCOUNT", 25), 25);
+  assert.equal(normalizeMarketingBenefitValue("VOUCHER", 100), 100);
+  assert.equal(normalizeMarketingBenefitValue("CUSTOM", 0), 0);
+  assert.throws(() => normalizeMarketingBenefitValue("DISCOUNT", 0), /greater than zero/);
+  assert.throws(() => normalizeMarketingBenefitValue("DISCOUNT", 101), /at most 100 percent/);
+  assert.throws(() => normalizeMarketingBenefitValue("VOUCHER", 0), /greater than zero/);
+  assert.throws(() => normalizeMarketingBenefitValue("GIFT", -1), /non-negative number/);
 });
 
 test("percentage allocations are cumulative across batches rather than rounded per batch", () => {

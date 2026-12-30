@@ -103,6 +103,9 @@ const sharedRateLimitStore = {
   },
 };
 
+export const consumeSharedRateLimit = (bucket, key, limit, windowMs) =>
+  sharedRateLimitStore.consume(bucket, key, limit, windowMs);
+
 const getLoginIdentifier = (body = {}) => {
   const rawIdentifier = body.identifier || body.email || body.phone || body.username;
   if (!rawIdentifier) return "";

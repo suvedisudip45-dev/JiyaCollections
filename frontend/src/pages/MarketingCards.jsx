@@ -25,7 +25,7 @@ const notifyRequestError = (error, fallback) => {
 
 const MarketingCards = () => {
   const { backendUrl, token, navigate, platformFeatures } = useContext(ShopContext);
-  const marketingCardsEnabled = platformFeatures?.marketingCardsEnabled !== false;
+  const marketingCardsEnabled = platformFeatures?.marketingCardsEnabled === true;
   const loyaltyEnabled = platformFeatures?.loyaltyEnabled === true;
   const [cards, setCards] = useState([]);
   const [loyalty, setLoyalty] = useState(null);

@@ -24,7 +24,7 @@ import {
   isCustomerCardScanResumable,
   isCardOrderEligible,
 } from "../services/marketingCardCustomerService.js";
-import marketingCardRateLimit from "../middleware/marketingCardRateLimit.js";
+import { createMarketingCardRateLimiter } from "../middleware/marketingCardRateLimit.js";
 
 const responseDouble = () => {
   const response = {
@@ -476,7 +476,7 @@ test("marketing card scan locations snapshot only bounded province and district 
 });
 
 test("customer card rate limit returns 429 after the operation quota", () => {
-  const limiter = marketingCardRateLimit("link");
+  const limiter = createMarketingCardRateLimiter({ isProduction: false })("link");
   const request = { userId: `security-test-${Date.now()}` };
   let nextCalls = 0;
   for (let attempt = 0; attempt < 10; attempt += 1) {
