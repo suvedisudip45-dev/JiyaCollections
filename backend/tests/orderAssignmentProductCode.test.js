@@ -11,10 +11,18 @@ const stubMethod = (t, target, name, implementation) => {
   });
 };
 
-test("distributor order details resolve the attached variant SKU product code", async (t) => {
+test("distributor order details show variant SKU and linked unit QR codes", async (t) => {
   const order = {
     id: "order-1",
-    items: [{ productId: "product-1", name: "Jacket", size: "XL", color: "Black", quantity: 1 }],
+    items: [{
+      productId: "product-1",
+      productCode: "product-1",
+      inventoryUnitIds: ["unit-1"],
+      name: "Jacket",
+      size: "XL",
+      color: "Black",
+      quantity: 1,
+    }],
     address: {},
     date: 1760000000000n,
     assignedGiftId: null,
@@ -51,6 +59,10 @@ test("distributor order details resolve the attached variant SKU product code", 
       skuCode: "JACKET-XL-BLK",
     }];
   });
+  stubMethod(t, prisma.inventoryUnit, "findMany", async ({ where }) => {
+    assert.deepEqual(where, { id: { in: ["unit-1"] } });
+    return [{ id: "unit-1", unitCode: "FL4LD6KU" }];
+  });
   stubMethod(t, prisma, "$transaction", async (callback) => callback({
     order: { findUnique: async () => order },
   }));
@@ -61,5 +73,7 @@ test("distributor order details resolve the attached variant SKU product code", 
   );
 
   assert.equal(responseBody.success, true);
+  assert.equal(responseBody.assignment.order.items[0].skuCode, "JACKET-XL-BLK");
   assert.equal(responseBody.assignment.order.items[0].productCode, "JACKET-XL-BLK");
+  assert.deepEqual(responseBody.assignment.order.items[0].inventoryUnitCodes, ["FL4LD6KU"]);
 });

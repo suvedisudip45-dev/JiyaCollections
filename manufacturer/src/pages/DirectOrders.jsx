@@ -37,6 +37,8 @@ const getBillIssueLabel = (invoice) => {
   return "Not issued";
 };
 
+const UNIT_CODE_PATTERN = /^[A-HJ-NP-Z2-9]{8}$/i;
+
 const getKathmanduDateKey = () => {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Kathmandu",
@@ -168,13 +170,25 @@ const DirectOrders = () => {
       );
       const sku = response.data.sku;
       const available = Number(sku.availableQuantity || 0);
+      const inventoryUnitId = sku.inventoryUnitId || null;
+      const scannedCode = code.toUpperCase();
+      if (
+        (UNIT_CODE_PATTERN.test(code) && !inventoryUnitId) ||
+        (inventoryUnitId && String(sku.unitCode || "").toUpperCase() !== scannedCode)
+      ) {
+        toast.error("The scanned unit code did not resolve to that exact stock unit. Refresh stock and scan the label again.");
+        return false;
+      }
       if (available < 1) {
-        toast.warning(`${sku.productName} (${sku.size} / ${sku.color}) is not available in hub stock.`);
+        if (sku.unavailableReason === "DAMAGED") {
+          toast.error(`${sku.productName} (${sku.size} / ${sku.color}) is marked damaged and cannot be added to a sale.`);
+        } else {
+          toast.warning(`${sku.productName} (${sku.size} / ${sku.color}) is not available in hub stock.`);
+        }
         return false;
       }
       const current = cartItemsRef.current;
       const existingIndex = current.findIndex((item) => item.inventorySkuId === sku.inventorySkuId);
-      const inventoryUnitId = sku.inventoryUnitId || null;
       if (qrScanTargetSkuId && sku.inventorySkuId !== qrScanTargetSkuId) {
         toast.warning("Scan or enter a code for the selected product variant to increase its quantity.");
         return false;
@@ -207,7 +221,10 @@ const DirectOrders = () => {
           ...next[existingIndex],
           quantity: nextQuantity,
           ...(inventoryUnitId
-            ? { inventoryUnitIds: [...(next[existingIndex].inventoryUnitIds || []), inventoryUnitId] }
+            ? {
+              inventoryUnitIds: [...(next[existingIndex].inventoryUnitIds || []), inventoryUnitId],
+              inventoryUnitCodes: [...(next[existingIndex].inventoryUnitCodes || []), sku.unitCode],
+            }
             : {}),
           lineTotal: nextQuantity * getCartUnitPrice(next[existingIndex]),
           maxAvailable: available,
@@ -226,7 +243,9 @@ const DirectOrders = () => {
           productDiscountedPrice: Number(sku.productDiscountedPrice ?? sku.price ?? 0),
           applyProductDiscount: false,
           quantity: 1,
-          ...(inventoryUnitId ? { inventoryUnitIds: [inventoryUnitId] } : {}),
+          ...(inventoryUnitId
+            ? { inventoryUnitIds: [inventoryUnitId], inventoryUnitCodes: [sku.unitCode] }
+            : {}),
           lineTotal: Number(sku.price || 0),
           maxAvailable: available,
         }]);
@@ -271,7 +290,10 @@ const DirectOrders = () => {
       ...item,
       quantity,
       ...(adjustment < 0 && item.inventoryUnitIds?.length > quantity
-        ? { inventoryUnitIds: item.inventoryUnitIds.slice(0, quantity) }
+        ? {
+          inventoryUnitIds: item.inventoryUnitIds.slice(0, quantity),
+          inventoryUnitCodes: (item.inventoryUnitCodes || []).slice(0, quantity),
+        }
         : {}),
       lineTotal: quantity * getCartUnitPrice(item),
     };
@@ -343,6 +365,7 @@ const DirectOrders = () => {
           applyProductDiscount: orderType === "HUB_VISIT" && c.applyProductDiscount === true,
           price: c.price,
           ...(c.inventoryUnitIds?.length ? { inventoryUnitIds: c.inventoryUnitIds } : {}),
+          ...(c.inventoryUnitCodes?.length ? { inventoryUnitCodes: c.inventoryUnitCodes } : {}),
         })),
       };
 

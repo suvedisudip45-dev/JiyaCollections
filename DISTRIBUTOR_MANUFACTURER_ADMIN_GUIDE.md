@@ -163,10 +163,11 @@ The distributor's Direct Hub Orders page records only platform-owned SKU sales;
 unrelated merchandise sold by the partner shop remains outside this system.
 The product and variant pickers are removed: the camera QR scanner is the
 primary way to add items, and a QR/barcode/SKU code can also be entered
-manually. Printed eight-character SKU ID suffixes are also accepted when they
-uniquely identify one active SKU. Each successful camera scan adds one unit
-and closes the scanner so the distributor can review or adjust the bill
-before scanning again. Cart
+manually. Eight-character codes in the serialized-unit alphabet must resolve
+to an exact unit; other SKU ID suffixes are accepted only when they uniquely
+identify one active SKU. Each successful camera scan adds one unit and closes
+the scanner so the distributor can review or adjust the bill before scanning
+again. Cart
 quantities can be decreased directly; increasing a serialized line requires
 scanning or entering another unique unit code, while legacy SKU-level lines can
 be increased directly within available hub stock. Lines can be removed.
@@ -174,11 +175,15 @@ New production and Admin Goods receipts print a distinct QR per physical item.
 The QR carries an eight-character unique unit code, not purchaser information;
 the code is printed prominently and can be entered manually in either letter
 case during a distributor sale.
-Direct sales record the scanned unit against its order; return and exchange
-scans verify that the exact unit was sold on the original order and show the
-authorized distributor the purchaser's contact details. Repeated scans of one
-unit are rejected. Stock already on hand before serialized tracking remains
-SKU-level and can continue using its existing SKU barcode.
+Direct sales verify that the scanned code matches the exact serialized unit
+before recording that unit against its order; a mismatch is rejected before
+stock changes. Inspected-good returned or exchanged units return to saleable
+hub stock with their original unit code and can be resold; damaged units remain
+blocked from sale and the scanner identifies them as damaged. Return and
+exchange scans verify that the exact unit was sold on the original order and
+show the authorized distributor the purchaser's contact details. Repeated
+scans of one unit are rejected. Stock already on hand before serialized
+tracking remains SKU-level and can continue using its existing SKU barcode.
 Walk-in sales require a full cash, QR, or card tender at the counter; a QR/card
 transaction reference may be recorded but is not required. The tender is
 recorded as a distributor-reported `HUB_SALE_CUSTOMER_TENDER` event and appears

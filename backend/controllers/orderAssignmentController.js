@@ -2286,6 +2286,18 @@ const getAssignmentById = async (req, res) => {
       : [];
 
     const enrichedItems = order ? parseJSON(order.items, []) : [];
+    const linkedInventoryUnitIds = req.distributorId
+      ? [...new Set(enrichedItems.flatMap((item) => (
+        Array.isArray(item.inventoryUnitIds) ? item.inventoryUnitIds.map(String) : []
+      )))]
+      : [];
+    const linkedInventoryUnits = linkedInventoryUnitIds.length
+      ? await prisma.inventoryUnit.findMany({
+          where: { id: { in: linkedInventoryUnitIds } },
+          select: { id: true, unitCode: true },
+        })
+      : [];
+    const unitCodeById = new Map(linkedInventoryUnits.map((unit) => [String(unit.id), unit.unitCode]));
     const itemVariants = [...new Map(enrichedItems.map((item) => {
       const productId = String(item.productId || item._id || item.id || "");
       const sizeKey = String(item.size || "Standard").trim().replace(/\s+/g, " ").toLowerCase();
@@ -2312,9 +2324,17 @@ const getAssignmentById = async (req, res) => {
       const productId = String(item.productId || item._id || item.id || "");
       const sizeKey = String(item.size || "Standard").trim().replace(/\s+/g, " ").toLowerCase();
       const colorKey = String(item.color || "Standard").trim().replace(/\s+/g, " ").toLowerCase();
+      const skuCode = skuCodeByVariant.get(`${productId}|${sizeKey}|${colorKey}`)
+        || item.skuCode
+        || null;
+      const inventoryUnitCodes = req.distributorId && Array.isArray(item.inventoryUnitIds)
+        ? item.inventoryUnitIds.map((unitId) => unitCodeById.get(String(unitId))).filter(Boolean)
+        : [];
       return {
         ...item,
-        productCode: item.productCode || item.skuCode || skuCodeByVariant.get(`${productId}|${sizeKey}|${colorKey}`) || productId,
+        skuCode,
+        productCode: skuCode,
+        ...(req.distributorId && inventoryUnitCodes.length ? { inventoryUnitCodes } : {}),
       };
     });
     const { serializedUnitSales, ...orderWithoutSerializedUnitSales } = order || {};
