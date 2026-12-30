@@ -45,6 +45,7 @@ import {
 } from "./portalNotificationService.js";
 import {
   ACTIVE_EXCHANGE_CLAIM_STATES,
+  getDeliveredExchangeReplacementItems,
   lockAndGetOrderReturnExchangeClaims,
 } from "./returnExchangeClaims.js";
 import { recordNcmStatusHistory } from "./ncmStatusHistoryService.js";
@@ -324,6 +325,7 @@ const normalizeNcmExchangeWaybills = async ({
 
 const normalized = (value) => String(value || "").trim().toLowerCase();
 const itemKey = (item) => [item.productId, normalized(item.size), normalized(item.color)].join("|");
+const claimItemKey = (item) => `${itemKey(item)}|${String(item.sourceExchangeRequestId || "")}`;
 const fail = (message, code, status = 400) => Object.assign(new Error(message), { code, status });
 
 export const buildExchangeConversionReturnItems = ({
@@ -517,8 +519,9 @@ export const requestHashFor = ({ orderId, reasonCode, reasonDetails, items, repl
         size: String(item.size || "").trim(),
         color: String(item.color || "").trim(),
         quantity: Number(item.quantity || 0),
+        sourceExchangeRequestId: String(item.sourceExchangeRequestId || ""),
       }))
-      .sort((left, right) => itemKey(left).localeCompare(itemKey(right))),
+      .sort((left, right) => claimItemKey(left).localeCompare(claimItemKey(right))),
     replacementItems: (Array.isArray(replacementItems) ? replacementItems : [])
       .map((item) => ({
         productId: String(item.productId || ""),
@@ -577,8 +580,10 @@ export const snapshotRequestedItems = (orderItems, requestedItems, priorExchange
       ...(item.returnExchangeWindowDays === undefined
         ? {}
         : { returnExchangeWindowDays: item.returnExchangeWindowDays }),
+      ...(item.sourceExchangeRequestId ? { sourceExchangeRequestId: item.sourceExchangeRequestId } : {}),
+      ...(item.returnExchangeDeliveredAt ? { returnExchangeDeliveredAt: item.returnExchangeDeliveredAt } : {}),
     };
-    const key = itemKey(snapshot);
+    const key = claimItemKey(snapshot);
     const current = purchased.get(key);
     if (current) {
       current.quantity += snapshot.quantity;
@@ -590,7 +595,7 @@ export const snapshotRequestedItems = (orderItems, requestedItems, priorExchange
   const alreadyRequested = new Map();
   for (const exchange of priorExchanges) {
     for (const item of parseArray(exchange.items)) {
-      const key = itemKey(item);
+      const key = claimItemKey(item);
       alreadyRequested.set(key, (alreadyRequested.get(key) || 0) + Number(item.quantity || 0));
     }
   }
@@ -598,7 +603,12 @@ export const snapshotRequestedItems = (orderItems, requestedItems, priorExchange
   const requested = new Map();
   for (const item of requestedItems) {
     const productId = String(item.productId || "");
-    const key = itemKey({ productId, size: item.size, color: item.color });
+    const key = claimItemKey({
+      productId,
+      size: item.size,
+      color: item.color,
+      sourceExchangeRequestId: item.sourceExchangeRequestId,
+    });
     const quantity = Number(item.quantity);
     if (!productId || !Number.isInteger(quantity) || quantity <= 0) {
       throw fail("Choose a product and a positive whole-number quantity for each exchange item.", "INVALID_EXCHANGE_ITEMS");
@@ -653,6 +663,9 @@ export const snapshotReplacementItems = ({ orderItems, requestedItems, replaceme
       quantity,
       unitPrice: Number(catalogProduct?.price ?? purchased?.purchasedUnitPrice ?? purchased?.price ?? 0),
       unitCostPrice: catalogProduct?.costPrice ?? purchased?.unitCostPrice ?? purchased?.agreedUnitCogsVatInclusiveAtAcceptance ?? purchased?.costPrice ?? null,
+      returnExchangeWindowDays: Number(
+        catalogProduct?.returnExchangeWindowDays ?? purchased?.returnExchangeWindowDays ?? 7,
+      ),
     };
   });
   const replacementQuantity = snapshots.reduce((sum, item) => sum + item.quantity, 0);
@@ -825,8 +838,12 @@ export const createCustomerExchangeRequest = async ({
     }
 
     const previousClaims = await lockAndGetOrderReturnExchangeClaims(tx, orderId);
+    const purchasedItems = [
+      ...resolveOrderLineFinancialValues(order),
+      ...getDeliveredExchangeReplacementItems(previousClaims),
+    ];
     let requestedItems = snapshotRequestedItems(
-      resolveOrderLineFinancialValues(order),
+      purchasedItems,
       items || [],
       previousClaims,
     );
@@ -866,7 +883,7 @@ export const createCustomerExchangeRequest = async ({
         deletedAt: null,
         collaborationLink: null,
       },
-      select: { id: true, name: true, price: true, costPrice: true },
+      select: { id: true, name: true, price: true, costPrice: true, returnExchangeWindowDays: true },
     });
     if (activeProducts.length !== replacementProductIds.length) {
       throw fail("Choose active catalog products for all replacement items.", "INVALID_EXCHANGE_REPLACEMENT");
@@ -1237,7 +1254,8 @@ export const listCustomerExchangeReplacementOptions = async ({
   };
 };
 
-export const listCustomerExchangeRequests = ({ customerId, orderId }) => prisma.orderExchangeRequest.findMany({
+export const listCustomerExchangeRequests = async ({ customerId, orderId }) => {
+  const requests = await prisma.orderExchangeRequest.findMany({
   where: { customerId, ...(orderId ? { orderId } : {}) },
   select: {
     id: true,
@@ -1290,7 +1308,32 @@ export const listCustomerExchangeRequests = ({ customerId, orderId }) => prisma.
     ncmStatusHistory: { select: { id: true, ncmOrderId: true, leg: true, source: true, status: true, event: true, occurredAt: true, rawJson: true, createdAt: true }, orderBy: [{ occurredAt: "asc" }, { createdAt: "asc" }] },
   },
   orderBy: { createdAt: "desc" },
-});
+  });
+  const replacementProductIds = [...new Set(requests.flatMap((request) =>
+    parseArray(request.replacementItems).map((item) => String(item.productId || "")).filter(Boolean)
+  ))];
+  const products = replacementProductIds.length
+    ? await prisma.product.findMany({
+      where: { id: { in: replacementProductIds } },
+      select: { id: true, returnExchangeWindowDays: true },
+    })
+    : [];
+  const returnWindowsByProductId = new Map(products.map((product) => [
+    product.id,
+    product.returnExchangeWindowDays,
+  ]));
+  return requests.map((request) => ({
+    ...request,
+    replacementItems: parseArray(request.replacementItems).map((item) => ({
+      ...item,
+      returnExchangeWindowDays: Number(
+        item.returnExchangeWindowDays ??
+        returnWindowsByProductId.get(String(item.productId || "")) ??
+        7,
+      ),
+    })),
+  }));
+};
 
 export const toAdminExchangeRequestDto = (request, lifetimeReturnedUnits = 0) => ({
   ...request,

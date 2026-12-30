@@ -33,6 +33,40 @@ export const ACTIVE_EXCHANGE_CLAIM_STATES = [
   "IN_PROGRESS",
 ];
 
+const parseArray = (value) => {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== "string") return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+export const getDeliveredExchangeReplacementItems = (exchangeRequests) =>
+  exchangeRequests.flatMap((request) => {
+    if (!request.replacementDeliveredAt || !request.id) return [];
+    const deliveredAt = new Date(request.replacementDeliveredAt);
+    if (Number.isNaN(deliveredAt.getTime())) return [];
+    return parseArray(request.replacementItems)
+      .filter((item) => String(item.productId || "") && Number.isInteger(Number(item.quantity)) && Number(item.quantity) > 0)
+      .map((item) => {
+        const unitPrice = Number(item.unitPrice ?? item.purchasedUnitPrice ?? item.price ?? 0);
+        const quantity = Number(item.quantity);
+        return {
+          ...item,
+          unitPrice,
+          purchasedUnitPrice: unitPrice,
+          price: unitPrice,
+          quantity,
+          returnableNetLineTotal: (Math.round(unitPrice * 100) * quantity / 100).toFixed(2),
+          sourceExchangeRequestId: request.id,
+          returnExchangeDeliveredAt: deliveredAt.toISOString(),
+        };
+      });
+  });
+
 export const lockAndGetOrderReturnExchangeClaims = async (tx, orderId) => {
   const lockedOrders = await tx.$queryRaw`
     SELECT id
@@ -64,7 +98,12 @@ export const lockAndGetOrderReturnExchangeClaims = async (tx, orderId) => {
         orderId,
         status: { in: ACTIVE_EXCHANGE_CLAIM_STATES },
       },
-      select: { items: true },
+      select: {
+        items: true,
+        replacementItems: true,
+        replacementDeliveredAt: true,
+        id: true,
+      },
     }),
   ]);
 

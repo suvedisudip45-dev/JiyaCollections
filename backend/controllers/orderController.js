@@ -1716,7 +1716,17 @@ const userOrders = async (req, res) => {
         .filter(Boolean)
         .map(String)
     )))];
-    const [assignments, productsWithReturnPolicy, customerCollectionEvents] = await Promise.all([
+    const orderItemVariants = [...new Map(
+      rawOrders.flatMap((order) => (
+        parseOrderItemSnapshots(order.items).map((item) => {
+          const productId = String(item.productId || item._id || item.id || "");
+          const sizeKey = String(item.size || "Standard").trim().replace(/\s+/g, " ").toLowerCase();
+          const colorKey = String(item.color || "Standard").trim().replace(/\s+/g, " ").toLowerCase();
+          return [`${productId}|${sizeKey}|${colorKey}`, { productId, sizeKey, colorKey }];
+        })
+      )).filter(([, variant]) => variant.productId),
+    ).values()];
+    const [assignments, productsWithReturnPolicy, customerCollectionEvents, inventorySkus] = await Promise.all([
       rawOrders.length
         ? prisma.orderAssignment.findMany({
           where: { orderId: { in: rawOrders.map((item) => item.id) } },
@@ -1750,6 +1760,18 @@ const userOrders = async (req, res) => {
           select: { orderId: true, status: true },
         })
         : Promise.resolve([]),
+      orderItemVariants.length
+        ? prisma.inventorySku.findMany({
+          where: {
+            OR: orderItemVariants.map(({ productId, sizeKey, colorKey }) => ({
+              productId,
+              sizeKey,
+              colorKey,
+            })),
+          },
+          select: { productId: true, sizeKey: true, colorKey: true, skuCode: true },
+        })
+        : Promise.resolve([]),
     ]);
     const assignmentByOrderId = new Map(assignments.map((assignment) => [assignment.orderId, assignment]));
     const collectionStatusByOrderId = new Map();
@@ -1764,11 +1786,24 @@ const userOrders = async (req, res) => {
       product.id,
       product.returnExchangeWindowDays,
     ]));
+    const skuCodeByVariant = new Map(inventorySkus.map((sku) => [
+      `${sku.productId}|${sku.sizeKey}|${sku.colorKey}`,
+      sku.skuCode,
+    ]));
     const orders = rawOrders.map((item) => {
       const orderItems = enrichOrderItemsWithCurrentProductWindows(
         parseOrderItemSnapshots(item.items),
         returnWindowByProductId,
-      );
+      ).map((orderItem) => {
+        const productId = String(orderItem.productId || orderItem._id || orderItem.id || "");
+        const sizeKey = String(orderItem.size || "Standard").trim().replace(/\s+/g, " ").toLowerCase();
+        const colorKey = String(orderItem.color || "Standard").trim().replace(/\s+/g, " ").toLowerCase();
+        const productCode = skuCodeByVariant.get(`${productId}|${sizeKey}|${colorKey}`)
+          || orderItem.skuCode
+          || orderItem.productCode
+          || null;
+        return { ...orderItem, skuCode: productCode, productCode };
+      });
       const pricedOrderItems = resolveOrderLineFinancialValues({
         ...item,
         items: orderItems,

@@ -13,7 +13,7 @@ import {
   isOrderDeliveredForReturnExchange,
   resolveReturnExchangeRoute,
 } from "../services/returnExchangeRouting.js";
-import { ACTIVE_EXCHANGE_CLAIM_STATES, ACTIVE_RETURN_CLAIM_STATES, lockAndGetOrderReturnExchangeClaims } from "../services/returnExchangeClaims.js";
+import { ACTIVE_EXCHANGE_CLAIM_STATES, ACTIVE_RETURN_CLAIM_STATES, getDeliveredExchangeReplacementItems, lockAndGetOrderReturnExchangeClaims } from "../services/returnExchangeClaims.js";
 import { canAutomaticallyCreateNcmExchange, compareNcmReplacementItems } from "../services/ncmExchangeReplacementVerification.js";
 import {
   createReturnExchangeSettlementPayable,
@@ -2363,6 +2363,41 @@ test("return and exchange requests share item claims while allowing remaining qu
     () => snapshotRequestedItems(orderItems, [{ ...item, quantity: 2 }], returnClaim),
     { code: "EXCHANGE_QUANTITY_EXCEEDED" },
   );
+});
+
+test("delivered exchange replacements become requestable without unlocking the returned original item", () => {
+  const originalItem = { productId: "p1", name: "Top", size: "M", color: "Black", quantity: 1, price: 100 };
+  const exchangeClaim = {
+    id: "exchange-1",
+    items: [{ ...originalItem }],
+    replacementItems: [{
+      productId: "p1",
+      name: "Top",
+      size: "L",
+      color: "Black",
+      quantity: 1,
+      unitPrice: 120,
+      returnExchangeWindowDays: 14,
+    }],
+    replacementDeliveredAt: new Date("2026-12-01T10:00:00.000Z"),
+  };
+  const replacementItem = getDeliveredExchangeReplacementItems([exchangeClaim])[0];
+  const availableItems = [originalItem, replacementItem];
+
+  assert.throws(
+    () => snapshotRequestedItems(availableItems, [{ ...originalItem }], [exchangeClaim]),
+    { code: "EXCHANGE_QUANTITY_EXCEEDED" },
+  );
+  assert.equal(snapshotRequestedItems(
+    availableItems,
+    [{ productId: "p1", size: "L", color: "Black", quantity: 1, sourceExchangeRequestId: "exchange-1" }],
+    [exchangeClaim],
+  )[0].returnExchangeDeliveredAt, "2026-12-01T10:00:00.000Z");
+  assert.equal(returnItemsFromOrder(
+    availableItems,
+    [{ productId: "p1", size: "L", color: "Black", quantity: 1, sourceExchangeRequestId: "exchange-1" }],
+    [exchangeClaim],
+  )[0].refundAmount, 120);
 });
 
 test("return and exchange claim reads serialize on the order row", async () => {

@@ -67,6 +67,7 @@ import {
 import {
   ACTIVE_EXCHANGE_CLAIM_STATES,
   ACTIVE_RETURN_CLAIM_STATES,
+  getDeliveredExchangeReplacementItems,
   lockAndGetOrderReturnExchangeClaims,
 } from "./returnExchangeClaims.js";
 import { recordNcmStatusHistory } from "./ncmStatusHistoryService.js";
@@ -107,6 +108,7 @@ const parseObject = (value) => {
 
 const normalize = (value) => String(value || "").trim().toLowerCase();
 const itemKey = (item) => [String(item.productId || ""), normalize(item.size), normalize(item.color)].join("|");
+const claimItemKey = (item) => `${itemKey(item)}|${String(item.sourceExchangeRequestId || "")}`;
 const fail = (message, code, status = 400) => Object.assign(new Error(message), { code, status });
 const NCM_RETURN_HANDOFF_METHODS = new Set(["DOORSTEP_PICKUP", "BRANCH_DROPOFF"]);
 const runSerializable = (client, callback) => (
@@ -250,8 +252,10 @@ export const returnItemsFromOrder = (orderItems, requestedItems, previousReturns
       ...(item.returnExchangeWindowDays === undefined
         ? {}
         : { returnExchangeWindowDays: item.returnExchangeWindowDays }),
+      ...(item.sourceExchangeRequestId ? { sourceExchangeRequestId: item.sourceExchangeRequestId } : {}),
+      ...(item.returnExchangeDeliveredAt ? { returnExchangeDeliveredAt: item.returnExchangeDeliveredAt } : {}),
     };
-    const key = itemKey(snapshot);
+    const key = claimItemKey(snapshot);
     const existing = purchased.get(key);
     if (existing) {
       existing.quantity += snapshot.quantity;
@@ -263,7 +267,7 @@ export const returnItemsFromOrder = (orderItems, requestedItems, previousReturns
   const alreadyRequested = new Map();
   for (const returnRecord of previousReturns) {
     for (const item of parseArray(returnRecord.items)) {
-      const key = itemKey(item);
+      const key = claimItemKey(item);
       alreadyRequested.set(key, (alreadyRequested.get(key) || 0) + Number(item.quantity || 0));
     }
   }
@@ -272,7 +276,12 @@ export const returnItemsFromOrder = (orderItems, requestedItems, previousReturns
   for (const item of requestedItems) {
     const productId = String(item.productId || item._id || item.id || "");
     const quantity = Number(item.quantity);
-    const key = itemKey({ productId, size: item.size, color: item.color });
+    const key = claimItemKey({
+      productId,
+      size: item.size,
+      color: item.color,
+      sourceExchangeRequestId: item.sourceExchangeRequestId,
+    });
     if (!productId || !Number.isInteger(quantity) || quantity <= 0) {
       throw fail("Choose a product and a positive whole-number quantity for every return item.", "INVALID_RETURN_ITEMS");
     }
@@ -306,7 +315,7 @@ const hashRequest = ({ orderId, reason, items, evidenceFingerprints = [] }) => c
   .update(JSON.stringify({
     orderId,
     reason: String(reason || "").trim(),
-    items: items.map((item) => ({ ...item, quantity: Number(item.quantity) })).sort((a, b) => itemKey(a).localeCompare(itemKey(b))),
+    items: items.map((item) => ({ ...item, quantity: Number(item.quantity) })).sort((a, b) => claimItemKey(a).localeCompare(claimItemKey(b))),
     evidenceFingerprints,
   }))
   .digest("hex");
@@ -379,12 +388,21 @@ export const getAdminCustomerReturnOrderDetails = async (orderIdentifier, { clie
         orderId: order.id,
         status: { in: ACTIVE_EXCHANGE_CLAIM_STATES },
       },
-      select: { items: true },
+      select: {
+        id: true,
+        items: true,
+        replacementItems: true,
+        replacementDeliveredAt: true,
+      },
     }),
   ]);
 
   const purchased = new Map();
-  for (const item of resolveOrderLineFinancialValues(order)) {
+  const purchasedItems = [
+    ...resolveOrderLineFinancialValues(order),
+    ...getDeliveredExchangeReplacementItems(previousExchanges),
+  ];
+  for (const item of purchasedItems) {
     const productId = String(item.productId || item._id || item.id || "");
     if (!productId) continue;
     const snapshot = {
@@ -398,8 +416,10 @@ export const getAdminCustomerReturnOrderDetails = async (orderIdentifier, { clie
       ...(item.returnExchangeWindowDays === undefined
         ? {}
         : { returnExchangeWindowDays: item.returnExchangeWindowDays }),
+      ...(item.sourceExchangeRequestId ? { sourceExchangeRequestId: item.sourceExchangeRequestId } : {}),
+      ...(item.returnExchangeDeliveredAt ? { returnExchangeDeliveredAt: item.returnExchangeDeliveredAt } : {}),
     };
-    const key = itemKey(snapshot);
+    const key = claimItemKey(snapshot);
     const existing = purchased.get(key);
     if (existing) {
       existing.quantity += snapshot.quantity;
@@ -411,7 +431,7 @@ export const getAdminCustomerReturnOrderDetails = async (orderIdentifier, { clie
   const returned = new Map();
   for (const claim of [...previousReturns, ...previousExchanges]) {
     for (const item of parseArray(claim.items)) {
-      const key = itemKey(item);
+      const key = claimItemKey(item);
       returned.set(key, (returned.get(key) || 0) + Number(item.quantity || 0));
     }
   }
@@ -491,10 +511,14 @@ export const createCustomerReturnRequest = async ({
     }
 
     const previousClaims = await lockAndGetOrderReturnExchangeClaims(tx, orderId);
+    const purchasedItems = [
+      ...resolveOrderLineFinancialValues(order),
+      ...getDeliveredExchangeReplacementItems(previousClaims),
+    ];
     let processedItems = await snapshotReturnExchangeWindow({
       client: tx,
       order,
-      items: returnItemsFromOrder(resolveOrderLineFinancialValues(order), items, previousClaims),
+      items: returnItemsFromOrder(purchasedItems, items, previousClaims),
     });
     if (actorRole === "ADMIN") {
       processedItems = recordAdminReturnExchangeWindowOverride(processedItems);
