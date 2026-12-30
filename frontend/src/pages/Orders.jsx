@@ -1511,7 +1511,7 @@ const Orders = () => {
               <table className="w-full min-w-[1050px] border-collapse text-left">
                 <thead className="bg-slate-50 text-[10px] uppercase tracking-wider text-slate-500">
                   <tr>
-                    <th className="px-4 py-3">Order Reference</th><th className="px-4 py-3">Created At</th><th className="px-4 py-3">Product</th><th className="px-4 py-3">Order Status</th><th className="px-4 py-3 text-right">Total Amount</th><th className="px-4 py-3">Payment Status</th><th className="px-4 py-3">Return / Exchange Balance</th><th className="px-4 py-3">Delivered Date</th><th className="px-4 py-3">Actions</th>
+                    <th className="px-4 py-3">Order Reference</th><th className="px-4 py-3">Product</th><th className="px-4 py-3">Order Status</th><th className="px-4 py-3 text-right">Total Amount</th><th className="px-4 py-3">Payment Status</th><th className="px-4 py-3">Return / Exchange Balance</th><th className="px-4 py-3">Delivered Date</th><th className="px-4 py-3">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
@@ -1529,7 +1529,6 @@ const Orders = () => {
                     return (
                       <tr key={order.id} className="align-top hover:bg-slate-50/70">
                         <td className="whitespace-nowrap px-4 py-4 font-mono font-bold text-slate-900">#{order.orderReference}</td>
-                        <td className="whitespace-nowrap px-4 py-4 text-slate-600">{new Date(order.dateNum).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}</td>
                         <td className="max-w-56 px-4 py-4"><p className="line-clamp-2 font-semibold text-slate-800">{productNames[0] || "Order items"}</p>{productNames.length > 1 && <p className="mt-1 text-[10px] text-slate-500">+{productNames.length - 1} more product{productNames.length === 2 ? "" : "s"}</p>}{order.assignedGift && <p className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700"><Gift className="h-3 w-3" /> Gift included: {order.assignedGift.name}</p>}</td>
                         <td className="whitespace-nowrap px-4 py-4"><span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-bold ${statusBadge.bg}`}><span className={`h-1.5 w-1.5 rounded-full ${statusBadge.dot}`} />{statusBadge.label}</span></td>
                         <td className="whitespace-nowrap px-4 py-4 text-right font-bold text-slate-900">{currency}{Number(order.amount || 0).toLocaleString()}</td>
@@ -1542,7 +1541,6 @@ const Orders = () => {
                                   <p className={`font-semibold ${summary.amountLabel.startsWith("You owe") ? "text-rose-700" : summary.settled ? "text-emerald-700" : "text-indigo-700"}`}>
                                     {summary.title}: {summary.amountLabel}
                                   </p>
-                                  <p className="mt-0.5 text-[10px] text-slate-500">{summary.details}</p>
                                 </div>
                               ))}
                             </div>
@@ -1575,9 +1573,6 @@ const Orders = () => {
                       <div className="min-w-0">
                         <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Order reference</p>
                         <p className="mt-0.5 break-all font-mono text-sm font-bold text-slate-900">#{order.orderReference}</p>
-                        <p className="mt-1 text-[11px] text-slate-500">
-                          {new Date(order.dateNum).toLocaleDateString("en-US", { dateStyle: "medium" })}
-                        </p>
                       </div>
                       <span className={`inline-flex max-w-[45%] shrink-0 items-center gap-1.5 whitespace-normal rounded-full border px-2 py-1 text-right text-[10px] font-bold leading-tight ${statusBadge.bg}`}>
                         <span className={`h-1.5 w-1.5 rounded-full ${statusBadge.dot}`} />
@@ -1629,7 +1624,6 @@ const Orders = () => {
                             <p className={`text-xs font-semibold ${summary.amountLabel.startsWith("You owe") ? "text-rose-700" : summary.settled ? "text-emerald-700" : "text-indigo-700"}`}>
                               {summary.title}: {summary.amountLabel}
                             </p>
-                            <p className="mt-0.5 text-[10px] text-slate-500">{summary.details}</p>
                           </div>
                         ))}
                       </div>
