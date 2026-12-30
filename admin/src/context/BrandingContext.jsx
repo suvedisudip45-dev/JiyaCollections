@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useState } from "rea
 import axios from "axios";
 
 const backendUrl = String(import.meta.env.VITE_BACKEND_URL || "").replace(/\/+$/, "");
-const DEFAULT_BRANDING = { storeName: "Haven", logoImage: "" };
+const DEFAULT_BRANDING = { storeName: "Pokhara Threads", logoImage: "" };
 const BrandingContext = createContext(null);
 
 export const BrandingProvider = ({ children }) => {

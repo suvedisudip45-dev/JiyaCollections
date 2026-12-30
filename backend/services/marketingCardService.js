@@ -179,7 +179,7 @@ export const campaignMeetsMinimumOrderValue = (campaign, order) => (
   ) >= 0
 );
 
-const normalizeCode = (value, fallback = "AAMA") => {
+const normalizeCode = (value, fallback = "PKR") => {
   const code = String(value || fallback).toUpperCase().replace(/[^A-Z0-9]/g, "");
   return code.slice(0, 16) || fallback;
 };
@@ -719,7 +719,7 @@ export const generateBatch = async ({ campaignId, quantity, actorId }) => {
     const cards = [];
     for (let index = 1; index <= count; index += 1) {
       const serial = String(campaign.generatedQuantity + index).padStart(5, "0");
-      const cardCode = `AAMA-${geographyCode(campaign)}-${normalizeCode(partnerCode).slice(0, 3)}-${batchSegment}B${serial}`;
+      const cardCode = `PKR-${geographyCode(campaign)}-${normalizeCode(partnerCode).slice(0, 3)}-${batchSegment}B${serial}`;
       const assignedBenefitId = benefitAssignments[index - 1] || null;
       const cardId = crypto.randomUUID();
       const token = marketingCardQrTokenForCard(cardId);

@@ -113,6 +113,7 @@ async function runTest() {
   });
 
   const cardObj = cards[0];
+  assert.match(cardObj.cardCode, /^PKR-/);
 
   await prisma.marketingCardOrder.create({
     data: {

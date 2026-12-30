@@ -129,8 +129,8 @@ const StorefrontCollections = () => {
     return (
       <div className="storefront-section space-y-8 py-8 sm:py-12">
         <SeoHead
-          title="Collections | Aashrit Corner"
-          description="Explore collaboration drops, handmade clothing, and curated edits at Aashrit Corner."
+          title="Collections | Pokhara Threads"
+          description="Explore collaboration drops, handmade clothing, and curated edits at Pokhara Threads."
           path="/collections"
         />
         <header className="max-w-2xl">
@@ -157,8 +157,8 @@ const StorefrontCollections = () => {
   return (
     <div className="storefront-section space-y-8 py-6 sm:py-10">
       <SeoHead
-        title={`${collection?.name || "Collection"} | Aashrit Corner`}
-        description={collection?.description || `Shop ${collection?.name || "this collection"} at Aashrit Corner.`}
+        title={`${collection?.name || "Collection"} | Pokhara Threads`}
+        description={collection?.description || `Shop ${collection?.name || "this collection"} at Pokhara Threads.`}
         path={`/collections/${slug}`}
         image={collection?.bannerImage || collection?.cardImage || ""}
       />

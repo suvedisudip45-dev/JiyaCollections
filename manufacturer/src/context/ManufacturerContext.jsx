@@ -20,7 +20,7 @@ const ManufacturerContext = createContext();
 
 export const backendUrl = import.meta.env.VITE_BACKEND_URL;
 export const currency = "Rs ";
-const DEFAULT_STOREFRONT_BRANDING = { storeName: "Haven", logoImage: "" };
+const DEFAULT_STOREFRONT_BRANDING = { storeName: "Pokhara Threads", logoImage: "" };
 
 export const ManufacturerProvider = ({ children }) => {
   const [token, setToken] = useState(() => getAccessToken());

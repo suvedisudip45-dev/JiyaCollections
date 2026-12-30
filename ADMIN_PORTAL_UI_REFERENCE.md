@@ -280,7 +280,7 @@ The following is a handoff brief for generating an improved admin UI. It combine
 
 ### Product and audience
 
-Design a polished, dependable back-office console for Haven, a Nepal-based clothing e-commerce business. Primary users are administrators handling orders, fulfillment, catalog, distributors/manufacturers, inventory, finance, customer care, marketing, and role-based access. Prioritize rapid scanning, low-error operational actions, dense but readable data, and traceable status. This is an operational tool, not a customer storefront or marketing landing page.
+Design a polished, dependable back-office console for Pokhara Threads, a Nepal-based clothing e-commerce business. Primary users are administrators handling orders, fulfillment, catalog, distributors/manufacturers, inventory, finance, customer care, marketing, and role-based access. Prioritize rapid scanning, low-error operational actions, dense but readable data, and traceable status. This is an operational tool, not a customer storefront or marketing landing page.
 
 ### Design outcomes
 

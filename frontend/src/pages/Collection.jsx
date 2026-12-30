@@ -256,22 +256,22 @@ const Collection = () => {
   const canonicalQuery = canonicalParams.toString();
   const canonicalPath = `/shop${canonicalQuery ? `?${canonicalQuery}` : ""}`;
   const collectionTitle = subCategory[0] || category[0]
-    ? `${seoCategoryName}${subCategory[0] ? "" : " Clothing"} in Nepal | Aashrit Corner`
+    ? `${seoCategoryName}${subCategory[0] ? "" : " Clothing"} in Nepal | Pokhara Threads`
     : featuredFilter === "new"
-      ? "New Clothing Arrivals in Nepal | Aashrit Corner"
+      ? "New Clothing Arrivals in Nepal | Pokhara Threads"
       : featuredFilter === "bestseller"
-        ? "Best-Selling Clothing in Nepal | Aashrit Corner"
-        : "Shop Contemporary Clothing in Nepal | Aashrit Corner";
+        ? "Best-Selling Clothing in Nepal | Pokhara Threads"
+        : "Shop Contemporary Clothing in Nepal | Pokhara Threads";
   const collectionDescription = cleanSeoText(
     subCategory[0]
-      ? `Shop ${seoCategoryName.toLowerCase()} at Aashrit Corner. Explore contemporary clothing and everyday essentials online in Nepal.`
+      ? `Shop ${seoCategoryName.toLowerCase()} at Pokhara Threads. Explore contemporary clothing and everyday essentials online in Nepal.`
       : category[0]
-        ? `Explore ${seoCategoryName.toLowerCase()} clothing at Aashrit Corner. Shop contemporary styles and everyday essentials online in Nepal.`
+        ? `Explore ${seoCategoryName.toLowerCase()} clothing at Pokhara Threads. Shop contemporary styles and everyday essentials online in Nepal.`
       : featuredFilter === "new"
-        ? "Discover the latest clothing arrivals at Aashrit Corner. Explore contemporary everyday styles for men and women in Nepal."
+        ? "Discover the latest clothing arrivals at Pokhara Threads. Explore contemporary everyday styles for men and women in Nepal."
         : featuredFilter === "bestseller"
-          ? "Shop popular clothing and everyday essentials at Aashrit Corner, a contemporary clothing store serving Nepal."
-          : "Shop contemporary clothing, everyday essentials and streetwear-inspired styles for men and women at Aashrit Corner in Nepal."
+          ? "Shop popular clothing and everyday essentials at Pokhara Threads, a contemporary clothing store serving Nepal."
+          : "Shop contemporary clothing, everyday essentials and streetwear-inspired styles for men and women at Pokhara Threads in Nepal."
   );
   const collectionStructuredData = displayedProducts.length
     ? {

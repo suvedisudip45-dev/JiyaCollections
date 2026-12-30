@@ -22,6 +22,16 @@ test("storefront content uses defaults when no configuration exists", async () =
   assert.equal(termsVersion, getTermsAndConditionsVersion(DEFAULT_STOREFRONT_CONTENT.termsAndConditions));
 });
 
+test("legacy default storefront names resolve to Pokhara Threads", async () => {
+  const content = await getStorefrontContent({
+    storefrontContentConfig: {
+      findUnique: async () => ({ storeName: "Haven" }),
+    },
+  });
+
+  assert.equal(content.storeName, "Pokhara Threads");
+});
+
 test("legacy placeholder contact details are not exposed as storefront contact information", async () => {
   const content = await getStorefrontContent({
     storefrontContentConfig: {
@@ -90,7 +100,7 @@ test("storefront content saves editable Privacy Policy text", async () => {
   const client = {
     storefrontContentConfig: {
       findUnique: async () => ({
-        storeName: "Haven",
+        storeName: "Pokhara Threads",
         privacyPolicy: DEFAULT_STOREFRONT_CONTENT.privacyPolicy,
       }),
       upsert: async ({ create }) => create,

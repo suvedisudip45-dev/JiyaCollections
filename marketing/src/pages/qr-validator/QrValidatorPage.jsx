@@ -283,7 +283,7 @@ const QrValidatorPage = () => {
                   type="text"
                   value={manualCode}
                   onChange={(e) => setManualCode(e.target.value.toUpperCase())}
-                  placeholder="e.g. AAMA-0KTM-PAR-AB12B00001"
+                  placeholder="e.g. PKR-0KTM-PAR-AB12B00001"
                   className="w-full px-4 py-3 rounded-xl border border-[var(--mp-line)] text-sm font-mono uppercase focus:outline-none focus:ring-2 focus:ring-brand-500 transition-all"
                 />
               </div>

@@ -5,7 +5,7 @@ import { clearAuthTokens, getAccessToken, revokeAuthSession, storeAuthTokens } f
 
 const AuthContext = createContext(null);
 
-const DEFAULT_STOREFRONT_BRANDING = { storeName: "Haven", logoImage: "" };
+const DEFAULT_STOREFRONT_BRANDING = { storeName: "Pokhara Threads", logoImage: "" };
 
 export const AuthProvider = ({ children }) => {
   const [partner,         setPartner]         = useState(null);

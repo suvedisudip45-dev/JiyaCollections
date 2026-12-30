@@ -93,7 +93,7 @@ test("self-delivery raw SQL decrypts customer and distributor names and searches
       createdAt: "2026-10-15T00:00:00.000Z",
       address,
       customerName: encryptPii("Ada Lovelace", { context: "User.name", env }),
-      distributorName: encryptPii("Haven Hub", { context: "Distributor.name", env }),
+      distributorName: encryptPii("Pokhara Threads Hub", { context: "Distributor.name", env }),
     }],
   };
 
@@ -101,7 +101,7 @@ test("self-delivery raw SQL decrypts customer and distributor names and searches
 
   assert.equal(result.deliveries.length, 1);
   assert.equal(result.deliveries[0].customerName, "Ada Lovelace");
-  assert.equal(result.deliveries[0].distributorName, "Haven Hub");
+  assert.equal(result.deliveries[0].distributorName, "Pokhara Threads Hub");
   assert.equal(result.deliveries[0].deliveryLocation, "Kathmandu, Bagmati");
 });
 

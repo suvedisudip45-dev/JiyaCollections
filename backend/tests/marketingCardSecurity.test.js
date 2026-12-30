@@ -74,7 +74,7 @@ test("QR reprinting returns the original token without changing its hash", async
   const token = marketingCardQrTokenForCard("card-1", secret);
   const card = {
     id: "card-1",
-    cardCode: "AAMA-TEST-1",
+    cardCode: "PKR-TEST-1",
     qrTokenHash: cardTokenHash(token),
   };
   const events = [];
@@ -409,7 +409,7 @@ test("Own Store quota counts exclude distributor-order cards and bypass quotas f
     client,
     customerId: "customer-1",
     campaignId: "campaign-1",
-    assignedOrganization: "Aama Own Store",
+    assignedOrganization: "Pokhara Threads Own Store",
     scanWeekIndex: 12,
     isDistributorOrderReward: true,
   }), null);

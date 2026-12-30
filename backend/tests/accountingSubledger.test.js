@@ -98,7 +98,7 @@ const createSubledgerHarness = () => {
 
 test("createAccountingDocument creates open document with positive Decimal amounts", async () => {
   const { client, parties } = createSubledgerHarness();
-  parties.set("party-1", { id: "party-1", displayName: "Aama Fashions", partyType: "MANUFACTURER" });
+  parties.set("party-1", { id: "party-1", displayName: "Pokhara Threads Fashions", partyType: "MANUFACTURER" });
 
   const doc = await createAccountingDocument({
     documentType: "BILL",
@@ -121,7 +121,7 @@ test("createAccountingDocument creates open document with positive Decimal amoun
 
 test("manufacturer payable bill preserves the supplier's PAN/VAT identity snapshot", async () => {
   const { client, parties } = createSubledgerHarness();
-  parties.set("party-1", { id: "party-1", displayName: "Aama Fashions", partyType: "MANUFACTURER" });
+  parties.set("party-1", { id: "party-1", displayName: "Pokhara Threads Fashions", partyType: "MANUFACTURER" });
 
   const doc = await createAccountingDocument({
     documentType: "BILL",
@@ -170,7 +170,7 @@ test("createAccountingDocument idempotency prevents duplicate distributor COD in
 
 test("allocatePaymentToDocuments correctly applies partial payment and updates remaining balance", async () => {
   const { client, parties } = createSubledgerHarness();
-  parties.set("party-1", { id: "party-1", displayName: "Aama Fashions", partyType: "MANUFACTURER" });
+  parties.set("party-1", { id: "party-1", displayName: "Pokhara Threads Fashions", partyType: "MANUFACTURER" });
 
   const doc = await createAccountingDocument({
     documentType: "BILL",

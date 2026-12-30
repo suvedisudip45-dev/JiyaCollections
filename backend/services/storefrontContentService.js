@@ -52,7 +52,7 @@ const LEGACY_DEFAULT_EXPLORE_SLIDES = [
 ];
 
 export const DEFAULT_STOREFRONT_CONTENT = Object.freeze({
-  storeName: "Haven",
+  storeName: "Pokhara Threads",
   announcementPrimary: "Free shipping on orders over Rs 3,000",
   announcementSecondary: "Made for everyday movement",
   announcements: ["Free shipping on orders over Rs 3,000", "Made for everyday movement"],
@@ -152,7 +152,7 @@ export const DEFAULT_STOREFRONT_CONTENT = Object.freeze({
   ],
 });
 
-const LEGACY_STOREFRONT_NAMES = ["Aashrit Corner", "Aama Clothings Inc."];
+const LEGACY_STOREFRONT_NAMES = ["Haven", "Aashrit Corner", "Aama Clothings Inc."];
 
 const normalizeHeroCarousel = (slides) => {
   if (
@@ -212,8 +212,11 @@ const normalizeAnnouncementMessages = (config) => {
 const normalizeContent = (config) => {
   const announcements = normalizeAnnouncementMessages(config);
   const legacyLogo = config?.logoImage ?? DEFAULT_STOREFRONT_CONTENT.logoImage;
+  const configuredStoreName = config?.storeName;
   return {
-    storeName: config?.storeName ?? DEFAULT_STOREFRONT_CONTENT.storeName,
+    storeName: LEGACY_STOREFRONT_NAMES.includes(configuredStoreName)
+      ? DEFAULT_STOREFRONT_CONTENT.storeName
+      : configuredStoreName ?? DEFAULT_STOREFRONT_CONTENT.storeName,
     announcementPrimary: announcements[0] ?? "",
     announcementSecondary: announcements[1] ?? "",
     announcements,
@@ -337,7 +340,9 @@ export const recordCustomerTermsAcceptance = async ({
     where: { id: "default" },
     select: { storeName: true, termsAndConditions: true },
   });
-  const storeName = config?.storeName ?? DEFAULT_STOREFRONT_CONTENT.storeName;
+  const storeName = LEGACY_STOREFRONT_NAMES.includes(config?.storeName)
+    ? DEFAULT_STOREFRONT_CONTENT.storeName
+    : config?.storeName ?? DEFAULT_STOREFRONT_CONTENT.storeName;
   const termsSnapshot = replaceTermsStoreName(
     normalizeTermsAndConditions(
       config?.termsAndConditions ?? DEFAULT_STOREFRONT_CONTENT.termsAndConditions
@@ -412,8 +417,11 @@ export const updateStorefrontContent = async (content, client = prisma) => {
     where: { id: "default" },
     select: { storeName: true, privacyPolicy: true },
   });
+  const requestedStoreName = content.storeName ?? existing?.storeName ?? DEFAULT_STOREFRONT_CONTENT.storeName;
   const storeName = requireText(
-    content.storeName ?? existing?.storeName ?? DEFAULT_STOREFRONT_CONTENT.storeName,
+    LEGACY_STOREFRONT_NAMES.includes(requestedStoreName)
+      ? DEFAULT_STOREFRONT_CONTENT.storeName
+      : requestedStoreName,
     "Store name",
     120,
     false,

@@ -280,7 +280,7 @@ test("refresh attaches the next serial card and returns the previous card to ava
     card: {
       id: "card-001",
       physicalStatus: "ATTACHED",
-      cardCode: "AAMA-NATW-OWN-0001B00001",
+      cardCode: "PKR-NATW-OWN-0001B00001",
       campaignId: campaign.id,
       serialNumber: 1,
       campaign: { ...campaign },
@@ -288,7 +288,7 @@ test("refresh attaches the next serial card and returns the previous card to ava
   };
   const nextCard = {
     id: "card-002",
-    cardCode: "AAMA-NATW-OWN-0001B00002",
+    cardCode: "PKR-NATW-OWN-0001B00002",
     campaignId: campaign.id,
     serialNumber: 2,
     campaign: { ...campaign },
@@ -296,7 +296,7 @@ test("refresh attaches the next serial card and returns the previous card to ava
   const laterCard = {
     ...nextCard,
     id: "card-003",
-    cardCode: "AAMA-NATW-OWN-0001B00003",
+    cardCode: "PKR-NATW-OWN-0001B00003",
     serialNumber: 3,
   };
   const harness = createHarness(t, [laterCard, nextCard], {
