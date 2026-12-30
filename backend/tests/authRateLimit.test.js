@@ -38,6 +38,23 @@ const invoke = (middleware, req) => {
   return { ...response.result, nextValue, response };
 };
 
+const invokeAsync = (middleware, req) => new Promise((resolve) => {
+  const result = { headers: {}, statusCode: 200, body: null };
+  const response = {
+    set: (name, value) => { result.headers[name] = value; },
+    status(code) {
+      result.statusCode = code;
+      return this;
+    },
+    json(body) {
+      result.body = body;
+      resolve(result);
+      return body;
+    },
+  };
+  middleware(req, response, (nextValue) => resolve({ ...result, nextValue }));
+});
+
 const request = ({ email = "", ip = "203.0.113.10", headers = {} } = {}) => ({
   body: email ? { email } : {},
   ip,
@@ -107,6 +124,49 @@ test("high-cardinality login keys cannot grow each process-local bucket beyond i
   assert.equal(invoke(limiter.login, request({ email: "first@example.test", ip: "ip-one" })).nextValue, undefined);
   assert.equal(invoke(limiter.login, request({ email: "second@example.test", ip: "ip-two" })).nextValue, undefined);
   assert.equal(invoke(limiter.login, request({ email: "first@example.test", ip: "ip-three" })).nextValue, undefined);
+});
+
+test("shared rate-limit storage enforces username limits across limiter instances", async () => {
+  const buckets = new Map();
+  const sharedStore = {
+    async consume(bucket, key, limit, windowMs) {
+      const storeKey = `${bucket}:${key}`;
+      const now = Date.now();
+      let entry = buckets.get(storeKey);
+      if (!entry || entry.resetAt <= now) {
+        entry = { count: 0, resetAt: now + windowMs };
+        buckets.set(storeKey, entry);
+      }
+      if (entry.count >= limit) return Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+      entry.count += 1;
+      return 0;
+    },
+    async clear(bucket, key) {
+      buckets.delete(`${bucket}:${key}`);
+    },
+  };
+  const limiterOptions = {
+    windowMs: 60_000,
+    loginUsernameBucketSize: 1,
+    loginIpBucketSize: 10,
+    sharedStore,
+    auditRecorder: async () => {},
+  };
+  const firstLimiter = createAuthRateLimiters(limiterOptions);
+  const secondLimiter = createAuthRateLimiters(limiterOptions);
+
+  const firstAttempt = await invokeAsync(
+    firstLimiter.login,
+    request({ email: "same@example.test", ip: "ip-one" }),
+  );
+  const secondAttempt = await invokeAsync(
+    secondLimiter.login,
+    request({ email: "same@example.test", ip: "ip-two" }),
+  );
+
+  assert.equal(firstAttempt.nextValue, undefined);
+  assert.equal(secondAttempt.statusCode, 429);
+  assert.equal(secondAttempt.body.code, "LOGIN_RATE_LIMITED");
 });
 
 test("rate-limit denials enqueue a deduplicated security event without recording login identifiers", () => {

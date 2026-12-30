@@ -5,6 +5,7 @@ import {
   clearAuthTokens,
   getAccessToken,
   getActiveWorkspace,
+  getRefreshTokenExpiresAt,
   revokeAuthSession,
   storeAuthTokens,
   storeActiveWorkspace,
@@ -103,12 +104,18 @@ export const ManufacturerProvider = ({ children }) => {
     const updateToken = (event) => {
       if (event.detail?.accessToken) setToken(event.detail.accessToken);
     };
-    const clearToken = () => setToken("");
+    const clearToken = () => {
+      setToken("");
+      setLoading(false);
+    };
+    const finishSessionRestore = () => setLoading(false);
     window.addEventListener("auth:tokens-updated", updateToken);
     window.addEventListener("auth:tokens-cleared", clearToken);
+    window.addEventListener("auth:session-restore-failed", finishSessionRestore);
     return () => {
       window.removeEventListener("auth:tokens-updated", updateToken);
       window.removeEventListener("auth:tokens-cleared", clearToken);
+      window.removeEventListener("auth:session-restore-failed", finishSessionRestore);
     };
   }, []);
 
@@ -286,8 +293,8 @@ export const ManufacturerProvider = ({ children }) => {
       storeAuthTokens({ accessToken: token });
       fetchProfile();
     } else {
-      clearAuthTokens();
       setAccount(null);
+      if (getRefreshTokenExpiresAt() > Date.now()) return;
       setLoading(false);
     }
   }, [token, fetchProfile]);

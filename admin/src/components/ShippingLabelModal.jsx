@@ -3,6 +3,7 @@ import { useLocationLookups } from "../utils/locationLookups";
 import axios from "axios";
 import { backendUrl } from "../App";
 import { useBranding } from "../context/BrandingContext";
+import { getAccessToken } from "../auth/tokenStorage";
 
 const ShippingLabelModal = ({ order, orders = [], currency, onClose }) => {
   const { lookups: locationLookups, lookupError } = useLocationLookups(backendUrl);
@@ -44,7 +45,7 @@ const ShippingLabelModal = ({ order, orders = [], currency, onClose }) => {
   useEffect(() => {
     const fetchLoyalty = async () => {
       try {
-        const token = localStorage.getItem("token") || "";
+        const token = getAccessToken();
         if (!token) return;
         const res = await axios.get(`${backendUrl}/api/customer/list`, {
           headers: { token },

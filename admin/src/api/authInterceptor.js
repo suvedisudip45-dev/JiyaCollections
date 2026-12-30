@@ -4,7 +4,6 @@ import {
   clearAuthTokens,
   getAccessToken,
   getRefreshTokenExpiresAt,
-  ACCESS_TOKEN_KEY,
   REFRESH_EXPIRY_KEY,
   storeAuthTokens,
 } from "../auth/tokenStorage";
@@ -12,6 +11,7 @@ import {
 const backendUrl = String(import.meta.env.VITE_BACKEND_URL || "").replace(/\/+$/, "");
 let installed = false;
 let refreshPromise = null;
+let sessionRestorePromise = null;
 let expiryTimer = null;
 let redirecting = false;
 let loginPath = "/";
@@ -65,6 +65,31 @@ const refreshAccessToken = (staleAccessToken = getAccessToken()) => {
   return refreshPromise;
 };
 
+const ensureSessionRestored = () => {
+  const currentAccessToken = getAccessToken();
+  if (currentAccessToken) return Promise.resolve(currentAccessToken);
+
+  const refreshExpiresAt = getRefreshTokenExpiresAt();
+  if (!refreshExpiresAt) return Promise.resolve("");
+  if (refreshExpiresAt <= Date.now()) {
+    clearAuthTokens();
+    return Promise.resolve("");
+  }
+
+  if (!sessionRestorePromise) {
+    sessionRestorePromise = refreshAccessToken()
+      .catch((error) => {
+        if ([400, 401, 403].includes(error.response?.status)) clearAuthTokens();
+        window.dispatchEvent(new Event("auth:session-restore-failed"));
+        return "";
+      })
+      .finally(() => {
+        sessionRestorePromise = null;
+      });
+  }
+  return sessionRestorePromise;
+};
+
 const getAccessTokenExpiresAt = (token) => {
   try {
     const parts = String(token || "").split(".");
@@ -81,10 +106,13 @@ const getAccessTokenExpiresAt = (token) => {
 const scheduleSessionExpiry = () => {
   window.clearTimeout(expiryTimer);
   const accessToken = getAccessToken();
-  if (!accessToken) return;
-
   const now = Date.now();
   const refreshExpiresAt = getRefreshTokenExpiresAt();
+  if (!accessToken) {
+    if (refreshExpiresAt > now) void ensureSessionRestored();
+    else if (refreshExpiresAt) clearAuthTokens();
+    return;
+  }
   if (refreshExpiresAt > 0 && refreshExpiresAt <= now) {
     redirectToLogin();
     return;
@@ -116,6 +144,12 @@ export const installAuthInterceptor = (redirectPath = "/") => {
 
   axios.interceptors.request.use(async (config) => {
     config.withCredentials = true;
+    const requestUrl = config.url || "";
+    if (!/\/api\/auth\/(login|refresh)/.test(requestUrl) &&
+      !getAccessToken() &&
+      getRefreshTokenExpiresAt() > Date.now()) {
+      await ensureSessionRestored();
+    }
     const accessToken = getAccessToken();
     if (accessToken) {
       config.headers = config.headers || {};
@@ -167,14 +201,12 @@ export const installAuthInterceptor = (redirectPath = "/") => {
     window.clearTimeout(expiryTimer);
   });
   window.addEventListener("storage", (event) => {
-    if (event.key === ACCESS_TOKEN_KEY) {
-      if (event.newValue) {
-        window.dispatchEvent(new CustomEvent("auth:tokens-updated", { detail: { accessToken: event.newValue } }));
-      } else if (event.oldValue) {
+    if (event.key === REFRESH_EXPIRY_KEY) {
+      if (!event.newValue && event.oldValue) {
         redirectToLogin();
+        return;
       }
-    } else if (event.key === REFRESH_EXPIRY_KEY) {
-      scheduleSessionExpiry();
+      if (getAccessToken()) scheduleSessionExpiry();
     }
   });
   window.addEventListener("focus", scheduleSessionExpiry);
