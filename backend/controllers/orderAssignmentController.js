@@ -2294,9 +2294,41 @@ const getAssignmentById = async (req, res) => {
     const linkedInventoryUnits = linkedInventoryUnitIds.length
       ? await prisma.inventoryUnit.findMany({
           where: { id: { in: linkedInventoryUnitIds } },
-          select: { id: true, unitCode: true },
+          select: {
+            id: true,
+            unitCode: true,
+            inventorySku: { select: { id: true, productId: true, sizeKey: true, colorKey: true } },
+          },
         })
       : [];
+    const linkedUnitById = new Map(linkedInventoryUnits.map((unit) => [String(unit.id), unit]));
+    if (req.distributorId) {
+      for (const item of enrichedItems) {
+        const productId = String(item.productId || item._id || item.id || "");
+        for (const unitId of Array.isArray(item.inventoryUnitIds) ? item.inventoryUnitIds : []) {
+          const unit = linkedUnitById.get(String(unitId));
+          if (!unit) {
+            return res.status(409).json({
+              success: false,
+              message: "A QR unit linked to this order could not be found. Verify the order's scanned items before continuing.",
+              code: "ORDER_UNIT_NOT_FOUND",
+            });
+          }
+          if (
+            (item.inventorySkuId && unit.inventorySku?.id !== item.inventorySkuId) ||
+            unit.inventorySku?.productId !== productId ||
+            normalizeSkuKey(unit.inventorySku?.sizeKey) !== normalizeSkuKey(item.size) ||
+            normalizeSkuKey(unit.inventorySku?.colorKey) !== normalizeSkuKey(item.color)
+          ) {
+            return res.status(409).json({
+              success: false,
+              message: "A scanned QR unit does not match this order item's product, size, and color. Verify the order's scanned items before continuing.",
+              code: "ORDER_UNIT_SKU_MISMATCH",
+            });
+          }
+        }
+      }
+    }
     const unitCodeById = new Map(linkedInventoryUnits.map((unit) => [String(unit.id), unit.unitCode]));
     const itemVariants = [...new Map(enrichedItems.map((item) => {
       const productId = String(item.productId || item._id || item.id || "");
