@@ -148,7 +148,7 @@ const Navbar = () => {
           ? <img src={logoImage} className="w-20 min-[320px]:w-28 sm:w-36" alt={storeName} />
           : <span className="max-w-[38vw] truncate font-display text-base font-bold tracking-tight text-[var(--ink)] sm:max-w-none sm:text-xl">{storeName}</span>}
         <span className="hidden border-l border-[var(--line)] pl-3 text-[10px] font-semibold uppercase tracking-[0.18em] text-[var(--muted)] sm:block">
-          Kathmandu / Nepal
+          Nepal
         </span>
       </Link>
 
@@ -230,7 +230,6 @@ const Navbar = () => {
                     {platformFeatures?.marketingCardsEnabled ? "Card Scan" : "My Rewards"}
                   </Link>
                 )}
-                <Link to="/about#journal" className="px-4 py-2.5 transition-colors hover:bg-[var(--stone)] hover:text-[var(--ink)]">The Journal</Link>
                 <Link to="/about#about-us" className="px-4 py-2.5 transition-colors hover:bg-[var(--stone)] hover:text-[var(--ink)]">About Us</Link>
                 <Link to="/contact" className="px-4 py-2.5 transition-colors hover:bg-[var(--stone)] hover:text-[var(--ink)]">Contact</Link>
                 <button
@@ -286,7 +285,6 @@ const Navbar = () => {
                 {platformFeatures?.marketingCardsEnabled ? "Card Scan" : "My Rewards"}
               </Link>
             )}
-            <Link onClick={() => setMobileAccountMenuOpen(false)} to="/about#journal" className="block px-4 py-3 hover:bg-[var(--stone)] hover:text-[var(--ink)]">The Journal</Link>
             <Link onClick={() => setMobileAccountMenuOpen(false)} to="/about#about-us" className="block px-4 py-3 hover:bg-[var(--stone)] hover:text-[var(--ink)]">About Us</Link>
             <Link onClick={() => setMobileAccountMenuOpen(false)} to="/contact" className="block px-4 py-3 hover:bg-[var(--stone)] hover:text-[var(--ink)]">Contact</Link>
             <button
