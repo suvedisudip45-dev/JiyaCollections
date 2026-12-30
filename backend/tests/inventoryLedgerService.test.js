@@ -43,10 +43,16 @@ const createInventoryTransaction = ({ quantityOnHand = 0, reservedQuantity = 0 }
     },
     inventoryLocation: {
       findMany: async ({ where }) => where.id.in
-        .filter((id) => ["factory-1", "transit-1", "return-hold-1"].includes(id))
+        .filter((id) => ["factory-1", "transit-1", "return-hold-1", "distributor-1"].includes(id))
         .map((id) => ({
           id,
-          kind: id === "factory-1" ? "FACTORY" : id === "transit-1" ? "IN_TRANSIT" : "RETURN_HOLD",
+          kind: id === "factory-1"
+            ? "FACTORY"
+            : id === "transit-1"
+              ? "IN_TRANSIT"
+              : id === "distributor-1"
+                ? "DISTRIBUTOR"
+                : "RETURN_HOLD",
         })),
     },
     inventoryBalance: {
@@ -402,6 +408,70 @@ test("serialized units follow transfer, sale, and return ledger movements", asyn
   await applyInventoryMovement(tx, {
     inventorySkuId: "sku-1",
     sourceLocationId: "return-hold-1",
+    destinationLocationId: "transit-1",
+    quantity: 1,
+    movementType: "TRANSFER_DISPATCH",
+    referenceType: "CUSTOMER_RETURN",
+    referenceId: "return-1",
+    inventoryUnitIds: ["unit-1"],
+    idempotencyKey: "unit-restock-dispatch",
+    actorId: "account-1",
+    actorRole: "DISTRIBUTOR",
+    reason: "Dispatch inspected good return to hub stock.",
+  });
+  await applyInventoryMovement(tx, {
+    inventorySkuId: "sku-1",
+    sourceLocationId: "transit-1",
+    destinationLocationId: "distributor-1",
+    quantity: 1,
+    movementType: "TRANSFER_RECEIPT",
+    referenceType: "CUSTOMER_RETURN",
+    referenceId: "return-1",
+    inventoryUnitIds: ["unit-1"],
+    idempotencyKey: "unit-restock-receipt",
+    actorId: "account-1",
+    actorRole: "DISTRIBUTOR",
+    reason: "Restock inspected good return.",
+  });
+  assert.equal(units.get("unit-1").currentLocationId, "distributor-1");
+  assert.equal(units.get("unit-1").status, "IN_STOCK");
+
+  await applyInventoryMovement(tx, {
+    inventorySkuId: "sku-1",
+    sourceLocationId: "distributor-1",
+    quantity: 1,
+    movementType: "FULFILLMENT",
+    referenceType: "DIRECT_DISTRIBUTOR_ORDER",
+    referenceId: "order-2",
+    inventoryUnitIds: ["unit-1"],
+    idempotencyKey: "unit-resale",
+    actorId: "account-1",
+    actorRole: "DISTRIBUTOR",
+    reason: "Resell the restocked serialized unit.",
+  });
+  assert.equal(units.get("unit-1").unitCode, "UNIT:product-1:unit-1");
+  assert.equal(units.get("unit-1").status, "SOLD");
+  assert.equal(unitSales.length, 2);
+  assert.equal(unitSales[1].inventoryUnitId, "unit-1");
+  assert.equal(unitSales[1].orderId, "order-2");
+
+  await applyInventoryMovement(tx, {
+    inventorySkuId: "sku-1",
+    destinationLocationId: "return-hold-1",
+    quantity: 1,
+    movementType: "RETURN",
+    referenceType: "CUSTOMER_RETURN",
+    referenceId: "return-2",
+    inventoryUnitIds: ["unit-1"],
+    idempotencyKey: "unit-return-again",
+    actorId: "account-1",
+    actorRole: "DISTRIBUTOR",
+    reason: "Receive the resold unit for supplier return.",
+  });
+
+  await applyInventoryMovement(tx, {
+    inventorySkuId: "sku-1",
+    sourceLocationId: "return-hold-1",
     quantity: 1,
     movementType: "SUPPLIER_RETURN",
     referenceType: "SUPPLIER_RETURN",
@@ -414,7 +484,7 @@ test("serialized units follow transfer, sale, and return ledger movements", asyn
   });
   assert.equal(units.get("unit-1").currentLocationId, null);
   assert.equal(units.get("unit-1").status, "RETURNED_TO_SUPPLIER");
-  assert.equal(unitMovements.length, 4);
+  assert.equal(unitMovements.length, 8);
 });
 
 test("mocked transaction boundary reports rollback without partial balance or ledger state", async () => {

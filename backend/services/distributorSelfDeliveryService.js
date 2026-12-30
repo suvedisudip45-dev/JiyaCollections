@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { recordSystemAudit } from "./auditService.js";
@@ -35,9 +34,15 @@ import {
 import { createCustomerOrderNotification } from "./portalNotificationService.js";
 import {
   assertDistributorOrderScansComplete,
+  includeScannedUnitIds,
   includeScannedOrderPickUnitIds,
 } from "./distributorOrderScanService.js";
 import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
+import { syncProductStock } from "./stockSyncService.js";
+import {
+  applyInventoryMovement,
+  ensureInventoryLocation,
+} from "./inventoryLedgerService.js";
 import { resolvePurchaseRewardOutcomesForOrder } from "./purchaseRewardService.js";
 import {
   isDistributorDeliveryOtpEnabled,
@@ -1001,6 +1006,8 @@ export const processSelfDeliveryReturn = async ({
   postAdminCustomerRefund = postAdminCustomerRefundAccounting,
   createLogisticsPayable = createReturnExchangeSettlementPayable,
   postLogisticsAccounting = postReturnExchangeSettlementAccounting,
+  applyReturnInventoryMovement = applyInventoryMovement,
+  syncReturnProductStock = syncProductStock,
 } = {}) => {
   if (!distributorId) throw fail("Distributor ID is required.", 400);
   if (!assignmentIdOrOrderId) throw fail("Order or Assignment ID is required.", 400);
@@ -1086,13 +1093,14 @@ export const processSelfDeliveryReturn = async ({
   const customerPhone = customerAddress.phone || "";
 
   const result = await client.$transaction(async (tx) => {
-    await assertDistributorOrderScansComplete({
+    const scanProgress = await assertDistributorOrderScansComplete({
       tx,
       distributorId,
       contextType: "CUSTOMER_RETURN",
       contextId: approvedReturn.id,
       inspectedItems: items,
     });
+    const inspectedItemsWithUnits = includeScannedUnitIds(scanProgress, items);
     const claimedReturn = await tx.customerReturn.updateMany({
       where: {
         id: approvedReturn.id,
@@ -1147,9 +1155,9 @@ export const processSelfDeliveryReturn = async ({
       approvedItems,
     ]);
 
-    // 1. Ensure Distributor Stock & Damaged Locations exist
+    // 1. Ensure return, stock, and damaged locations exist
     let stockLocation = await tx.inventoryLocation.findFirst({
-      where: { distributorId, kind: "DISTRIBUTOR", isActive: true },
+      where: { distributorId, kind: "DISTRIBUTOR", inventoryOwner: "PLATFORM", isActive: true },
     });
     if (!stockLocation) {
       stockLocation = await tx.inventoryLocation.create({
@@ -1165,7 +1173,7 @@ export const processSelfDeliveryReturn = async ({
     }
 
     let damagedLocation = await tx.inventoryLocation.findFirst({
-      where: { distributorId, kind: "DAMAGED", isActive: true },
+      where: { distributorId, kind: "DAMAGED", inventoryOwner: "PLATFORM", isActive: true },
     });
     if (!damagedLocation) {
       damagedLocation = await tx.inventoryLocation.create({
@@ -1179,12 +1187,18 @@ export const processSelfDeliveryReturn = async ({
         },
       });
     }
+    const returnHoldLocation = await ensureInventoryLocation(tx, {
+      kind: "RETURN_HOLD",
+      distributorId,
+      name: `Distributor ${distributorId} return inspection`,
+    });
 
     let totalRefundAmount = 0;
     const processedItems = [];
+    const inventoryBySku = new Map();
     let hasDamagedItems = false;
 
-    for (const returnItem of items) {
+    for (const returnItem of inspectedItemsWithUnits) {
       const productId = returnItem.productId || returnItem._id || returnItem.id;
       const size = String(returnItem.size || "Standard");
       const color = String(returnItem.color || "Standard");
@@ -1230,105 +1244,38 @@ export const processSelfDeliveryReturn = async ({
         unitCostPrice,
         refundAmount: lineRefund,
         condition: normalizedCondition,
+        inventoryUnitIds: returnItem.inventoryUnitIds || [],
       });
 
       // Find SKU
       const sku = await tx.inventorySku.findFirst({
         where: { productId, sizeKey: normalizeSkuKey(size), colorKey: normalizeSkuKey(color), isActive: true },
       });
-
-      if (sku) {
-        if (!isDamaged) {
-          // RESTOCK to Distributor stock location
-          const balance = await tx.inventoryBalance.upsert({
-            where: {
-              locationId_inventorySkuId: {
-                locationId: stockLocation.id,
-                inventorySkuId: sku.id,
-              },
-            },
-            create: {
-              locationId: stockLocation.id,
-              inventorySkuId: sku.id,
-              quantityOnHand: quantity,
-              reservedQuantity: 0,
-            },
-            update: {
-              quantityOnHand: { increment: quantity },
-            },
-          });
-
-          await tx.inventoryLedgerEntry.create({
-            data: {
-              inventorySkuId: sku.id,
-              sourceLocationId: null,
-              destinationLocationId: stockLocation.id,
-              quantity,
-              movementType: "RETURN",
-              inventoryOwner: "PLATFORM",
-              referenceType: "RETURN",
-              referenceId: order.id,
-              idempotencyKey: `dist-return-restock-${order.id}-${sku.id}-${crypto.randomBytes(4).toString("hex")}`,
-              actorId: actorContext.actorId || distributorId,
-              actorRole: "DISTRIBUTOR",
-              reason: `Distributor return restock for order ${order.id}: ${reason}`,
-            },
-          });
-        } else {
-          // Move to DAMAGED location & create InventoryDiscrepancy
-          await tx.inventoryBalance.upsert({
-            where: {
-              locationId_inventorySkuId: {
-                locationId: damagedLocation.id,
-                inventorySkuId: sku.id,
-              },
-            },
-            create: {
-              locationId: damagedLocation.id,
-              inventorySkuId: sku.id,
-              quantityOnHand: quantity,
-              reservedQuantity: 0,
-            },
-            update: {
-              quantityOnHand: { increment: quantity },
-            },
-          });
-
-          await tx.inventoryLedgerEntry.create({
-            data: {
-              inventorySkuId: sku.id,
-              sourceLocationId: null,
-              destinationLocationId: damagedLocation.id,
-              quantity,
-              movementType: "DAMAGE",
-              inventoryOwner: "PLATFORM",
-              referenceType: "RETURN_DAMAGE",
-              referenceId: order.id,
-              idempotencyKey: `dist-return-damage-${order.id}-${sku.id}-${crypto.randomBytes(4).toString("hex")}`,
-              actorId: actorContext.actorId || distributorId,
-              actorRole: "DISTRIBUTOR",
-              reason: `Distributor return damaged write-off for order ${order.id}: ${reason} - ${damageNotes || ""}`,
-            },
-          });
-
-          await tx.inventoryDiscrepancy.create({
-            data: {
-              distributorId,
-              inventoryLocationId: damagedLocation.id,
-              inventorySkuId: sku.id,
-              discrepancyType: damageType || "DELIVERY_DAMAGE",
-              custodyStage: "DISTRIBUTOR_RETURN",
-              quantity,
-              details: `Self-delivery customer return damage: ${reason}. Notes: ${damageNotes || notes || "No additional notes"}`,
-              reportedBy: actorContext.actorId || null,
-              reportedByRole: "DISTRIBUTOR",
-              evidence: [inspectionEvidenceUrl],
-              status: "OPEN",
-              idempotencyKey: `DISTRIBUTOR_RETURN_DAMAGE:${approvedReturn.id}:${sku.id}`,
-            },
-          });
-        }
+      if (!sku) {
+        throw fail(
+          `No active inventory SKU matches returned item ${size}/${color} for product ${productId}.`,
+          409,
+          "RETURN_INVENTORY_SKU_NOT_FOUND",
+        );
       }
+      const inventoryRecord = inventoryBySku.get(sku.id) || {
+        productId,
+        sku,
+        quantity: 0,
+        goodQuantity: 0,
+        damagedQuantity: 0,
+        goodUnitIds: [],
+        damagedUnitIds: [],
+      };
+      inventoryRecord.quantity += quantity;
+      if (isDamaged) {
+        inventoryRecord.damagedQuantity += quantity;
+        inventoryRecord.damagedUnitIds.push(...(returnItem.inventoryUnitIds || []));
+      } else {
+        inventoryRecord.goodQuantity += quantity;
+        inventoryRecord.goodUnitIds.push(...(returnItem.inventoryUnitIds || []));
+      }
+      inventoryBySku.set(sku.id, inventoryRecord);
     }
 
     if (!approvedReturn.approvedRefundAmount || !approvedReturn.refundPolicySnapshot) {
@@ -1336,6 +1283,75 @@ export const processSelfDeliveryReturn = async ({
     }
     if (Number(approvedReturn.totalRefundAmount).toFixed(2) !== Number(totalRefundAmount).toFixed(2)) {
       throw fail("Returned product value differs from the Admin-approved return request.", 409, "RETURN_VALUE_MISMATCH");
+    }
+
+    const affectedProductIds = new Set();
+    for (const [inventorySkuId, inventory] of inventoryBySku) {
+      const actorId = actorContext.actorId || distributorId;
+      const movementBase = {
+        inventorySkuId,
+        actorId,
+        actorRole: "DISTRIBUTOR",
+      };
+      await applyReturnInventoryMovement(tx, {
+        ...movementBase,
+        destinationLocationId: returnHoldLocation.id,
+        quantity: inventory.quantity,
+        movementType: "RETURN",
+        referenceType: "CUSTOMER_RETURN",
+        referenceId: approvedReturn.id,
+        inventoryUnitIds: [...inventory.goodUnitIds, ...inventory.damagedUnitIds],
+        idempotencyKey: `self-delivery-return:${approvedReturn.id}:${inventorySkuId}:received`,
+        reason: `Distributor received customer return for order ${order.id}: ${reason}`,
+      });
+      if (inventory.goodQuantity > 0) {
+        await applyReturnInventoryMovement(tx, {
+          ...movementBase,
+          sourceLocationId: returnHoldLocation.id,
+          destinationLocationId: stockLocation.id,
+          quantity: inventory.goodQuantity,
+          movementType: "TRANSFER_RECEIPT",
+          referenceType: "CUSTOMER_RETURN",
+          referenceId: approvedReturn.id,
+          inventoryUnitIds: inventory.goodUnitIds,
+          idempotencyKey: `self-delivery-return:${approvedReturn.id}:${inventorySkuId}:restocked`,
+          reason: `Inspected-good customer return restocked for order ${order.id}.`,
+        });
+      }
+      if (inventory.damagedQuantity > 0) {
+        await applyReturnInventoryMovement(tx, {
+          ...movementBase,
+          sourceLocationId: returnHoldLocation.id,
+          destinationLocationId: damagedLocation.id,
+          quantity: inventory.damagedQuantity,
+          movementType: "DAMAGE",
+          referenceType: "CUSTOMER_RETURN",
+          referenceId: approvedReturn.id,
+          inventoryUnitIds: inventory.damagedUnitIds,
+          idempotencyKey: `self-delivery-return:${approvedReturn.id}:${inventorySkuId}:damaged`,
+          reason: `Distributor inspected customer return as damaged: ${reason} - ${damageNotes || ""}`,
+        });
+        await tx.inventoryDiscrepancy.create({
+          data: {
+            distributorId,
+            inventoryLocationId: damagedLocation.id,
+            inventorySkuId,
+            discrepancyType: damageType || "DELIVERY_DAMAGE",
+            custodyStage: "DISTRIBUTOR_RETURN",
+            quantity: inventory.damagedQuantity,
+            details: `Self-delivery customer return damage: ${reason}. Notes: ${damageNotes || notes || "No additional notes"}`,
+            reportedBy: actorContext.actorId || null,
+            reportedByRole: "DISTRIBUTOR",
+            evidence: [inspectionEvidenceUrl],
+            status: "OPEN",
+            idempotencyKey: `DISTRIBUTOR_RETURN_DAMAGE:${approvedReturn.id}:${inventorySkuId}`,
+          },
+        });
+      }
+      affectedProductIds.add(inventory.productId);
+    }
+    for (const productId of affectedProductIds) {
+      await syncReturnProductStock(productId, { client: tx, throwOnError: true });
     }
 
     // 2. Create CustomerReturn record

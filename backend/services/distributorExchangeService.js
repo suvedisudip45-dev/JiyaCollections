@@ -36,6 +36,15 @@ const parseArray = (value) => {
 };
 
 const normalized = (value) => String(value || "Standard").trim().replace(/\s+/g, " ").toLowerCase();
+const getNcmExchangeCodAmount = (request) => {
+  const settlementAmount = getExchangeCustomerSettlementAmount(request);
+  const fallbackAmount = settlementAmount.greaterThan(0) ? settlementAmount : new Prisma.Decimal(0);
+  const amount = new Prisma.Decimal(String(request.priceDifferenceCodAmount ?? fallbackAmount));
+  if (!amount.isFinite() || amount.isNegative()) {
+    throw fail("The approved NCM exchange COD amount is invalid. Contact Admin.", "NCM_EXCHANGE_COD_AMOUNT_INVALID", 409);
+  }
+  return amount.toDecimalPlaces(2);
+};
 const itemKey = (item) => JSON.stringify([
   String(item.productId || ""),
   normalized(item.size),
@@ -139,6 +148,9 @@ export const processDistributorExchange = async ({
     });
     if (!request) {
       throw fail("Only a completed NCM exchange with a delivered replacement waybill can refresh payment status.", "NCM_EXCHANGE_PAYMENT_STATUS_NOT_REFRESHABLE", 409);
+    }
+    if (!getNcmExchangeCodAmount(request).greaterThan(0)) {
+      throw fail("No NCM COD payment is required for this exchange.", "NCM_EXCHANGE_PAYMENT_NOT_REQUIRED", 409);
     }
     const replacementDetail = await fetchOrder(request.ncmReplacementOrderId);
     const paymentStatus = replacementDetail ? extractNcmPaymentStatus(replacementDetail.data) : null;
@@ -448,9 +460,13 @@ export const processDistributorExchange = async ({
       const replacementDetail = replacementDetailResult.status === "fulfilled" ? replacementDetailResult.value : null;
       const returnCharge = returnDetail ? extractCharge(returnDetail.data) : null;
       const replacementCharge = replacementDetail ? extractCharge(replacementDetail.data) : null;
-      const replacementPaymentStatus = replacementDetail ? extractNcmPaymentStatus(replacementDetail.data) : null;
+      const codAmount = getNcmExchangeCodAmount(request);
+      let replacementPaymentStatus = "NOT_REQUIRED";
+      if (codAmount.greaterThan(0)) {
+        replacementPaymentStatus = replacementDetail ? extractNcmPaymentStatus(replacementDetail.data) : null;
+      }
       const paymentStatusSyncedAt = new Date();
-      if (replacementPaymentStatus !== "COMPLETED") {
+      if (codAmount.greaterThan(0) && replacementPaymentStatus !== "COMPLETED") {
         throw fail(
           "NCM has not confirmed COD payment for the replacement waybill. Reconcile the NCM payment status before completing the exchange.",
           "NCM_EXCHANGE_COD_PAYMENT_NOT_CONFIRMED",
@@ -501,11 +517,13 @@ export const processDistributorExchange = async ({
           ncmPaymentStatusSyncedAt: paymentStatusSyncedAt,
         },
       });
-      await postExchangeCod({
-        exchangeRequest: updated,
-        transactionDate: now,
-        client: tx,
-      });
+      if (codAmount.greaterThan(0)) {
+        await postExchangeCod({
+          exchangeRequest: updated,
+          transactionDate: now,
+          client: tx,
+        });
+      }
       await postExchangeAccounting({ exchangeRequest: updated, client: tx });
       const logisticsPayable = await createLogisticsPayable(tx, settlementRecord, "EXCHANGE");
       if (logisticsPayable) {

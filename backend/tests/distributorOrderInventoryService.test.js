@@ -34,6 +34,7 @@ test("distributor fulfillment preserves cost layers and bounds delivery-attempt 
   const createdMovements = [];
   const units = new Map([["unit-1", {
     id: "unit-1",
+    unitCode: "FL4LD6KU",
     inventorySkuId,
     currentLocationId: locationId,
     status: "IN_STOCK",
@@ -109,7 +110,11 @@ test("distributor fulfillment preserves cost layers and bounds delivery-attempt 
             : !where.status.in || where.status.in.includes(unit.status)))
         ));
         if (typeof take === "number") selected = selected.slice(0, take);
-        return selected.map((unit) => ({ id: unit.id, currentLocationId: unit.currentLocationId }));
+        return selected.map((unit) => ({
+          id: unit.id,
+          unitCode: unit.unitCode,
+          currentLocationId: unit.currentLocationId,
+        }));
       },
       updateMany: async ({ where, data }) => {
         for (const id of where.id.in) Object.assign(units.get(id), data);
@@ -138,6 +143,29 @@ test("distributor fulfillment preserves cost layers and bounds delivery-attempt 
     },
   };
 
+  await assert.rejects(
+    consumeDistributorOrderInventory({
+      tx,
+      orderId: "direct-order-1",
+      distributorId: "distributor-1",
+      assignmentId: "assignment-1",
+      actorId: "account-1",
+      directSale: true,
+      items: [{
+        productId: "product-1",
+        inventorySkuId,
+        size: "M",
+        color: "Blue",
+        quantity: 2,
+        inventoryUnitIds: ["unit-1"],
+        inventoryUnitCodes: ["UPS9NKTD"],
+      }],
+    }),
+    /scanned unit code no longer matches its serialized stock unit/i,
+  );
+  assert.equal(balance.quantityOnHand, 5);
+  assert.equal(units.get("unit-1").status, "IN_STOCK");
+
   const result = await consumeDistributorOrderInventory({
     tx,
     orderId: "direct-order-1",
@@ -152,6 +180,7 @@ test("distributor fulfillment preserves cost layers and bounds delivery-attempt 
       color: "Blue",
       quantity: 2,
       inventoryUnitIds: ["unit-1"],
+      inventoryUnitCodes: ["FL4LD6KU"],
     }],
   });
 
@@ -164,6 +193,8 @@ test("distributor fulfillment preserves cost layers and bounds delivery-attempt 
   assert.equal(units.get("unit-1").status, "SOLD");
   assert.equal(unitSales.length, 1);
   assert.equal(unitSales[0].orderId, "direct-order-1");
+  assert.equal(units.get(unitSales[0].inventoryUnitId).unitCode, "FL4LD6KU");
+  assert.deepEqual(result.accountingItems[0].inventoryUnitCodes, ["FL4LD6KU"]);
   assert.equal(unitMovements.length, 1);
   assert.deepEqual(result.accountingItems[0].productionCostAllocations, [{
     quantity: 2,

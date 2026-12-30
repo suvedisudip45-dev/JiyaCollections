@@ -66,3 +66,17 @@ test("does not fall back to another unit when a line has an explicit empty unit 
     [[]],
   );
 });
+
+test("uses the exact unit codes linked to an assigned order item", () => {
+  assert.deepEqual(
+    getSerializedUnitCodesByItems([makeSale("unit-1", "UNIT-OLD")], [{
+      productId: "product-1",
+      size: "M",
+      color: "Navy",
+      quantity: 1,
+      inventoryUnitIds: ["unit-1"],
+      inventoryUnitCodes: ["FL4LD6KU"],
+    }]),
+    [["FL4LD6KU"]],
+  );
+});

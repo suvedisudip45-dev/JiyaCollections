@@ -11,10 +11,19 @@ const stubMethod = (t, target, name, implementation) => {
   });
 };
 
-test("distributor order details resolve the attached variant SKU product code", async (t) => {
+test("distributor order details show variant SKU and linked unit QR codes", async (t) => {
   const order = {
     id: "order-1",
-    items: [{ productId: "product-1", name: "Jacket", size: "XL", color: "Black", quantity: 1 }],
+    items: [{
+      productId: "product-1",
+      inventorySkuId: "sku-1",
+      productCode: "product-1",
+      inventoryUnitIds: ["unit-1"],
+      name: "Jacket",
+      size: "XL",
+      color: "Black",
+      quantity: 1,
+    }],
     address: {},
     date: 1760000000000n,
     assignedGiftId: null,
@@ -27,6 +36,8 @@ test("distributor order details resolve the attached variant SKU product code", 
     serializedUnitSales: [],
   };
   let responseBody;
+  let responseStatus = 200;
+  let linkedUnitSku = { id: "sku-1", productId: "product-1", sizeKey: "xl", colorKey: "black" };
   const assignment = {
     id: "assignment-1",
     orderId: order.id,
@@ -45,11 +56,16 @@ test("distributor order details resolve the attached variant SKU product code", 
       colorKey: "black",
     }]);
     return [{
+      id: "sku-1",
       productId: "product-1",
       sizeKey: "xl",
       colorKey: "black",
       skuCode: "JACKET-XL-BLK",
     }];
+  });
+  stubMethod(t, prisma.inventoryUnit, "findMany", async ({ where }) => {
+    assert.deepEqual(where, { id: { in: ["unit-1"] } });
+    return [{ id: "unit-1", unitCode: "FL4LD6KU", inventorySku: linkedUnitSku }];
   });
   stubMethod(t, prisma, "$transaction", async (callback) => callback({
     order: { findUnique: async () => order },
@@ -57,9 +73,34 @@ test("distributor order details resolve the attached variant SKU product code", 
 
   await getAssignmentById(
     { params: { id: "assignment-1" }, manufacturerId: null, distributorId: "distributor-1" },
-    { json: (body) => { responseBody = body; } },
+    {
+      status(status) {
+        responseStatus = status;
+        return this;
+      },
+      json: (body) => { responseBody = body; },
+    },
   );
 
+  assert.equal(responseStatus, 200);
   assert.equal(responseBody.success, true);
+  assert.equal(responseBody.assignment.order.items[0].skuCode, "JACKET-XL-BLK");
   assert.equal(responseBody.assignment.order.items[0].productCode, "JACKET-XL-BLK");
+  assert.deepEqual(responseBody.assignment.order.items[0].inventoryUnitCodes, ["FL4LD6KU"]);
+
+  linkedUnitSku = { productId: "another-product", sizeKey: "xl", colorKey: "black" };
+  responseStatus = 200;
+  await getAssignmentById(
+    { params: { id: "assignment-1" }, manufacturerId: null, distributorId: "distributor-1" },
+    {
+      status(status) {
+        responseStatus = status;
+        return this;
+      },
+      json: (body) => { responseBody = body; },
+    },
+  );
+
+  assert.equal(responseStatus, 409);
+  assert.equal(responseBody.code, "ORDER_UNIT_SKU_MISMATCH");
 });

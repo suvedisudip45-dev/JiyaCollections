@@ -62,7 +62,9 @@ waybill payment status from the exchange dashboard. NCM exchange COD settlement
 requires the latest reported status to be `COMPLETED` and synced within 24
 hours; stale, missing, or future-dated sync records are not eligible. The
 refresh records the provider status and an exchange audit event without
-changing the exchange amount or posting accounting entries.
+changing the exchange amount or posting accounting entries. Exchanges with
+zero approved replacement COD are marked `NOT_REQUIRED` and do not wait for an
+NCM payment-status refresh.
 
 ## Driver-to-distributor COD cash handover
 
@@ -163,10 +165,11 @@ The distributor's Direct Hub Orders page records only platform-owned SKU sales;
 unrelated merchandise sold by the partner shop remains outside this system.
 The product and variant pickers are removed: the camera QR scanner is the
 primary way to add items, and a QR/barcode/SKU code can also be entered
-manually. Printed eight-character SKU ID suffixes are also accepted when they
-uniquely identify one active SKU. Each successful camera scan adds one unit
-and closes the scanner so the distributor can review or adjust the bill
-before scanning again. Cart
+manually. Eight-character codes in the serialized-unit alphabet must resolve
+to an exact unit; other SKU ID suffixes are accepted only when they uniquely
+identify one active SKU. Each successful camera scan adds one unit and closes
+the scanner so the distributor can review or adjust the bill before scanning
+again. Cart
 quantities can be decreased directly; increasing a serialized line requires
 scanning or entering another unique unit code, while legacy SKU-level lines can
 be increased directly within available hub stock. Lines can be removed.
@@ -174,11 +177,15 @@ New production and Admin Goods receipts print a distinct QR per physical item.
 The QR carries an eight-character unique unit code, not purchaser information;
 the code is printed prominently and can be entered manually in either letter
 case during a distributor sale.
-Direct sales record the scanned unit against its order; return and exchange
-scans verify that the exact unit was sold on the original order and show the
-authorized distributor the purchaser's contact details. Repeated scans of one
-unit are rejected. Stock already on hand before serialized tracking remains
-SKU-level and can continue using its existing SKU barcode.
+Direct sales verify that the scanned code matches the exact serialized unit
+before recording that unit against its order; a mismatch is rejected before
+stock changes. Inspected-good returned or exchanged units return to saleable
+hub stock with their original unit code and can be resold; damaged units remain
+blocked from sale and the scanner identifies them as damaged. Return and
+exchange scans verify that the exact unit was sold on the original order and
+show the authorized distributor the purchaser's contact details. Repeated
+scans of one unit are rejected. Stock already on hand before serialized
+tracking remains SKU-level and can continue using its existing SKU barcode.
 Walk-in sales require a full cash, QR, or card tender at the counter; a QR/card
 transaction reference may be recorded but is not required. The tender is
 recorded as a distributor-reported `HUB_SALE_CUSTOMER_TENDER` event and appears
@@ -197,8 +204,13 @@ credit-note adjustments. Electronic bills remain pending until an IRD provider
 acknowledgement is recorded. Existing ledger-backed
 returns restock good units in sellable hub inventory, where they can serve
 later online allocations or counter sales, and keep damaged units quarantined
-with discrepancy records. Online order pick/pack requires scans of the exact
-order variants and quantities before the final packing checklist. Approved
+with discrepancy records. Self-delivery return processing moves each scanned
+unit through a return-inspection hold before moving inspected-good units back
+to sellable stock; damaged units move from that hold to the damaged location.
+The movements retain stable return-specific idempotency keys and update the
+storefront stock projection in the same transaction. Online order pick/pack
+requires scans of the exact order variants and quantities before the final
+packing checklist. Approved
 customer returns, NCM returns after confirmed warehouse receipt, and exchange
 returns are scanned against their approved request; the good/damaged choice
 for each scan must match the submitted inspection quantities. Each workflow
