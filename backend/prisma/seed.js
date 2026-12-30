@@ -2,11 +2,17 @@ import "../utils/requireMaintenanceDatabaseSafety.js";
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import "dotenv/config";
+import {
+  assertPiiEncryptionRuntimePolicy,
+  piiPrismaMiddleware,
+} from "../utils/piiPrismaMiddleware.js";
 import { synchronizeSeededAccountRoles } from "../services/rbacSeedService.js";
 import { ensureStandardChartOfAccounts } from "../services/accountingPostingEngine.js";
 import { STANDARD_ACCOUNTING_PERIOD_CLOSE_CHECKLIST } from "../services/accountingPeriodCloseService.js";
 
+assertPiiEncryptionRuntimePolicy();
 const prisma = new PrismaClient();
+prisma.$use(piiPrismaMiddleware);
 
 const roleDefinitions = [
   { code: "ADMIN", name: "Administrator", description: "Administrative access to the platform.", portalScope: "ADMIN" },

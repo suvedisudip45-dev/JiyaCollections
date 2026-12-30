@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../config/db.js";
 import { recordSystemAudit } from "./auditService.js";
+import { decryptPiiJsonForBackfill } from "../utils/piiPrismaMiddleware.js";
+import { matchesAdminSelfDeliverySearch } from "../utils/orderAdminSearch.js";
 
 const KATHMANDU_OFFSET_MS = 345 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -842,7 +844,7 @@ export const recordAdminNcmDeliveryPricing = async ({
       : execute(client);
 };
 
-const buildSelfDeliveryWhere = ({ distributorId, range, statuses, search }) => {
+const buildSelfDeliveryWhere = ({ distributorId, range, statuses }) => {
   const conditions = [
     Prisma.sql`a.\`deliveryType\` = ${"SELF_DELIVERY"}`,
     Prisma.sql`a.\`distributorId\` IS NOT NULL`,
@@ -854,15 +856,6 @@ const buildSelfDeliveryWhere = ({ distributorId, range, statuses, search }) => {
     conditions.push(Prisma.sql`o.\`date\` >= ${BigInt(range.start.getTime())}`);
     conditions.push(Prisma.sql`o.\`date\` < ${BigInt(range.endExclusive.getTime())}`);
   }
-  if (search) {
-    const like = `%${search}%`;
-    conditions.push(Prisma.sql`(
-      o.\`id\` LIKE ${like}
-      OR d.\`name\` LIKE ${like}
-      OR u.\`name\` LIKE ${like}
-      OR CAST(o.\`address\` AS CHAR) LIKE ${like}
-    )`);
-  }
   return Prisma.join(conditions, " AND ");
 };
 
@@ -872,14 +865,16 @@ export const listAdminSelfDeliveries = async (query = {}, client = prisma) => {
   const distributorId = String(query.distributorId || "").trim();
   if (distributorId.length > 64) throw serviceError("distributorId is invalid.");
   const statuses = getSelfDeliveryStatusValues(query.status);
+  const search = normalizeSearchText(query.search);
   const where = buildSelfDeliveryWhere({
     distributorId,
     range,
     statuses,
-    search: normalizeSearchText(query.search),
   });
-  const [records, countRows] = await Promise.all([
-    client.$queryRaw(Prisma.sql`
+  const paginationSql = search
+    ? Prisma.empty
+    : Prisma.sql`LIMIT ${limit} OFFSET ${(page - 1) * limit}`;
+  const recordsQuery = client.$queryRaw(Prisma.sql`
       SELECT
         a.\`id\` AS assignmentId,
         a.\`orderId\` AS orderId,
@@ -906,18 +901,34 @@ export const listAdminSelfDeliveries = async (query = {}, client = prisma) => {
       LEFT JOIN \`DistributorReview\` review ON review.\`orderId\` = o.\`id\`
       WHERE ${where}
       ORDER BY o.\`date\` DESC, a.\`assignedAt\` DESC
-      LIMIT ${limit} OFFSET ${(page - 1) * limit}
-    `),
-    client.$queryRaw(Prisma.sql`
-      SELECT COUNT(*) AS total
-      FROM \`OrderAssignment\` a
-      INNER JOIN \`Order\` o ON o.\`id\` = a.\`orderId\`
-      INNER JOIN \`Distributor\` d ON d.\`id\` = a.\`distributorId\`
-      LEFT JOIN \`User\` u ON u.\`id\` = o.\`userId\`
-      WHERE ${where}
-    `),
-  ]);
-  const total = Number(countRows[0]?.total || 0);
+      ${paginationSql}
+    `);
+  const recordsAndCount = search
+    ? recordsQuery.then((records) => [records, null])
+    : Promise.all([
+        recordsQuery,
+        client.$queryRaw(Prisma.sql`
+          SELECT COUNT(*) AS total
+          FROM \`OrderAssignment\` a
+          INNER JOIN \`Order\` o ON o.\`id\` = a.\`orderId\`
+          INNER JOIN \`Distributor\` d ON d.\`id\` = a.\`distributorId\`
+          LEFT JOIN \`User\` u ON u.\`id\` = o.\`userId\`
+          WHERE ${where}
+        `),
+      ]);
+  const [candidateRecords, countRows] = await recordsAndCount;
+  const searchedRecords = search
+    ? candidateRecords.filter((record) => {
+        const address = decryptPiiJsonForBackfill("Order", { address: record.address }).address;
+        return matchesAdminSelfDeliverySearch({ ...record, address }, search);
+      })
+    : candidateRecords;
+  const records = search
+    ? searchedRecords.slice((page - 1) * limit, page * limit)
+    : searchedRecords;
+  const total = search
+    ? searchedRecords.length
+    : Number(countRows[0]?.total || 0);
   return {
     success: true,
     deliveries: records.map(({ address, ...record }) => ({
