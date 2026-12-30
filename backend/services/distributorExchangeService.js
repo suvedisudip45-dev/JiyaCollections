@@ -197,10 +197,12 @@ export const processDistributorExchange = async ({
       if (isNcmReturn && (request.status !== "RETURN_RECEIVED" || !request.manufacturerReceivedAt)) {
         throw fail("Wait for Admin's NCM reconciliation to confirm the returned parcel reached your hub.", "EXCHANGE_RETURN_NOT_RECEIVED", 409);
       }
-      if (request.status !== "APPROVED_FOR_DISTRIBUTOR") {
-        if (!isNcmReturn) {
-          throw fail("Only an admin-approved exchange can be received by the distributor.", "EXCHANGE_NOT_APPROVED", 409);
-        }
+      if (!isNcmReturn && (
+        request.status !== "IN_PROGRESS" ||
+        request.replacementStatus !== "DELIVERED" ||
+        !request.replacementDeliveredAt
+      )) {
+        throw fail("Deliver the scanned replacement to the customer before receiving the original exchange item.", "EXCHANGE_REPLACEMENT_NOT_DELIVERED", 409);
       }
       const items = validateInspectionItems(parseArray(request.items), inspectedItems);
       const scanProgress = await assertDistributorOrderScansComplete({
@@ -265,22 +267,32 @@ export const processDistributorExchange = async ({
         });
         return updated;
       }
-      if (request.status !== "APPROVED_FOR_DISTRIBUTOR") {
-        throw fail("Only an admin-approved exchange can be received by the distributor.", "EXCHANGE_NOT_APPROVED", 409);
-      }
       const updated = await tx.orderExchangeRequest.update({
         where: { id: request.id },
         data: {
-          status: "IN_PROGRESS",
+          status: "COMPLETED",
           items: inspectedItemsWithUnits,
           returnPickupStatus: "PICKUP_COMPLETE",
           returnPickupCompletedAt: now,
           inspectedAt: now,
           inspectionResult: damagedItems.length ? "DAMAGED" : "RESTOCKABLE",
           inspectionNotes: String(notes || "").trim() || null,
-          replacementStatus: "READY_FOR_DISPATCH",
           returnItemHoldAt: now,
+          completedAt: now,
         },
+      });
+      const requestWithInspection = {
+        ...request,
+        ...updated,
+        inspectionNotes: String(notes || "").trim() || null,
+      };
+      await restockExchangeItemsFromHold({
+        tx,
+        request: requestWithInspection,
+        items: inspectedItemsWithUnits,
+        actorId,
+        actorRole: "DISTRIBUTOR",
+        purpose: "EXCHANGE_COMPLETED",
       });
       await addEvent(tx, {
         requestId: request.id,
@@ -295,6 +307,51 @@ export const processDistributorExchange = async ({
           holdLocationId: custody.transfer.destinationLocationId,
         },
       });
+      await releaseMarketingCardExchangeLock({
+        client: tx,
+        cardId: request.cardId,
+        exchangeRequestId: request.id,
+        reason: "EXCHANGE_COMPLETED",
+      });
+      await postExchangeAccounting({ exchangeRequest: updated, client: tx });
+      if (updated.deliveryRoute === "DISTRIBUTOR" && Number(updated.logisticsSettlementAmount || 0) > 0) {
+        const assignment = await tx.orderAssignment.findFirst({
+          where: { orderId: updated.orderId, distributorId },
+          select: { id: true },
+        });
+        if (!assignment) {
+          throw fail("The distributor order assignment is missing for this completed exchange.", "EXCHANGE_ASSIGNMENT_MISSING", 409);
+        }
+        const distributor = await tx.distributor.findUnique({
+          where: { id: distributorId },
+          select: { id: true, name: true },
+        });
+        if (!distributor) throw fail("Distributor profile not found while recording the exchange service charge.", "DISTRIBUTOR_NOT_FOUND", 404);
+        await accrueServiceCharge({
+          distributorId,
+          distributorName: distributor.name,
+          assignmentId: assignment.id,
+          orderId: updated.orderId,
+          sourceId: updated.id,
+          serviceType: "EXCHANGE",
+          chargeAmount: updated.logisticsSettlementAmount,
+          effectiveAt: now,
+          client: tx,
+        });
+      }
+      await addEvent(tx, {
+        requestId: request.id,
+        type: "DISTRIBUTOR_EXCHANGE_COMPLETED",
+        fromStatus: request.status,
+        toStatus: updated.status,
+        actorId,
+        reason: "The original item was received and inspected after the replacement was delivered.",
+        metadata: {
+          inspectedItems: inspectedItemsWithUnits,
+          inspectionResult: updated.inspectionResult,
+          replacementDeliveredAt: request.replacementDeliveredAt,
+        },
+      });
       return updated;
     }
 
@@ -303,8 +360,11 @@ export const processDistributorExchange = async ({
         throw fail("NCM replacement transport is handled by the carrier; the distributor confirms delivery after carrier handoff.", "NCM_EXCHANGE_ADMIN_CONTROLLED", 403);
       }
       if (request.replacementStatus === "DISPATCHED" || request.replacementStockConsumedAt) return request;
-      if (!request.inspectedAt || request.status !== "IN_PROGRESS") {
-        throw fail("Receive and inspect the returned items before dispatching the replacement.", "EXCHANGE_RETURN_NOT_INSPECTED", 409);
+      if (
+        (!request.inspectedAt && request.status !== "APPROVED_FOR_DISTRIBUTOR") ||
+        (request.inspectedAt && request.status !== "IN_PROGRESS")
+      ) {
+        throw fail("Only an admin-approved exchange can dispatch its reserved replacement.", "EXCHANGE_NOT_APPROVED", 409);
       }
       if (!request.replacementStockReservedAt) {
         throw fail("Replacement stock was not reserved during admin approval.", "EXCHANGE_RESERVATION_MISSING", 409);
@@ -476,6 +536,7 @@ export const processDistributorExchange = async ({
       });
       return updated;
     }
+    if (request.replacementDeliveredAt) return request;
     if (request.replacementStatus !== "DISPATCHED" || !request.replacementStockConsumedAt) {
       throw fail("Dispatch the replacement before marking it delivered.", "EXCHANGE_REPLACEMENT_NOT_DISPATCHED", 409);
     }
@@ -509,15 +570,31 @@ export const processDistributorExchange = async ({
     });
     if (handoffVerification.error) throw handoffVerification.error;
     const now = new Date();
+    const isDistributorExchange = request.deliveryRoute === "DISTRIBUTOR";
     const updated = await tx.orderExchangeRequest.update({
       where: { id: request.id },
       data: {
-        status: "COMPLETED",
+        status: isDistributorExchange ? "IN_PROGRESS" : "COMPLETED",
         replacementStatus: "DELIVERED",
         replacementDeliveredAt: now,
-        completedAt: now,
+        ...(!isDistributorExchange ? { completedAt: now } : {}),
       },
     });
+    if (isDistributorExchange) {
+      await addEvent(tx, {
+        requestId: request.id,
+        type: "DISTRIBUTOR_REPLACEMENT_DELIVERED",
+        fromStatus: request.status,
+        toStatus: updated.status,
+        actorId,
+        reason: "Replacement delivered to the customer by the distributor; original-item return is pending.",
+        metadata: {
+          replacementItems: parseArray(request.replacementItems),
+          customerHandoffOtpVerified: true,
+        },
+      });
+      return updated;
+    }
     if (request.returnItemHoldAt) {
       const inspection = await tx.orderExchangeEvent.findFirst({
         where: { exchangeRequestId: request.id, eventType: "DISTRIBUTOR_RETURN_INSPECTED" },

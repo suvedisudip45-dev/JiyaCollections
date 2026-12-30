@@ -909,6 +909,13 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
               />
             </div>
           )}
+          {!isNcmExchange && request.inspectedAt && (
+            <p className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-[10px] font-semibold text-emerald-900">
+              Original item received after replacement delivery · {returnInspectionItems.map((item) =>
+                `${item.quantity} ${item.name || item.productId} ${item.size || "Standard"}/${item.color || "Standard"}: ${item.condition === "DAMAGED" ? "damaged" : "restockable"}${item.conditionNotes ? ` (${item.conditionNotes})` : ""}`
+              ).join("; ") || request.inspectionResult}. Restockable units return to distributor stock; damaged units are held with an open discrepancy.
+            </p>
+          )}
 
           <button
             onClick={loadOrders}
@@ -1319,31 +1326,31 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
                         : `Record evidence for exactly NPR ${Math.abs(settlementAmount).toFixed(2)}.`,
                 },
                 {
-                  title: "Receive and inspect the returned item",
-                  complete: Boolean(request.inspectedAt),
-                  detail: request.inspectedAt
-                    ? "The returned item has been inspected."
-                    : "Receive the original item and scan/classify each unit.",
-                },
-                {
                   title: "Scan and dispatch the replacement",
                   complete: replacementDispatched,
                   detail: replacementDispatched
                     ? "The approved replacement has been dispatched."
-                    : !request.inspectedAt
-                      ? "Available after the returned item is inspected."
-                      : replacementScanProgress?.complete
-                        ? "All approved replacement variants are scanned; ready to dispatch."
-                        : "Scan each approved replacement product, variant, and quantity before dispatch.",
+                    : replacementScanProgress?.complete
+                      ? "All approved replacement variants are scanned; ready to dispatch."
+                      : "Scan each approved replacement product, variant, and quantity before dispatch.",
                 },
                 {
                   title: "Confirm customer handoff",
                   complete: replacementDelivered,
                   detail: replacementDelivered
-                    ? "Customer delivery is confirmed."
+                    ? "Replacement delivery is confirmed; collect the original item next."
                     : replacementDispatched
                       ? "Request the customer handoff code and confirm receipt."
                       : "Available after the replacement is dispatched.",
+                },
+                {
+                  title: "Receive and inspect the original item",
+                  complete: Boolean(request.inspectedAt),
+                  detail: request.inspectedAt
+                    ? "The original item was classified for restock or damage."
+                    : replacementDelivered
+                      ? "Scan the returned original and choose restockable or damaged for each unit."
+                      : "Available only after the customer receives the replacement.",
                 },
               ];
               const isNcmUpgradeCod = request.deliveryRoute === "NCM" && settlementAmount > 0;
@@ -1365,7 +1372,7 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
               );
               const savedPackageDetails = latestNcmAttempt?.requestJson?.distributorPackageDetails;
               const returnInspectionEvent = [...(request.events || [])].reverse().find((event) =>
-                event.eventType === "DISTRIBUTOR_NCM_RETURN_INSPECTED",
+                ["DISTRIBUTOR_NCM_RETURN_INSPECTED", "DISTRIBUTOR_RETURN_INSPECTED"].includes(event.eventType),
               );
               const returnInspectionItems = returnInspectionEvent?.metadata?.inspectedItems || [];
               const ncmPackageForm = ncmExchangePackageForms[request.id] || {
@@ -1378,7 +1385,7 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
               };
               const canInspectReturn = request.deliveryRoute === "NCM"
                 ? Boolean(request.manufacturerReceivedAt && !request.inspectedAt)
-                : !isNcmExchange && !request.inspectedAt;
+                : !isNcmExchange && replacementDelivered && !request.inspectedAt;
               if (expandedExchangeId !== request.id) return null;
               return (
               <article key={request.id} className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3">
@@ -1591,7 +1598,7 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
                     ).join("; ") || request.inspectionResult}. Good units are restocked to your hub; damaged units are held in the damaged location with an open discrepancy. Admin reconciles NCM carrier status.
                   </p>
                 )}
-                {!isNcmExchange && request.inspectedAt && !request.replacementStockConsumedAt && (
+                {!isNcmExchange && !request.replacementStockConsumedAt && (
                   <>
                     <OrderBoundScanPanel
                       key={`EXCHANGE_REPLACEMENT:${request.id}`}
@@ -2174,8 +2181,8 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <form onSubmit={submitExchangeInspection} className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl space-y-4">
             <div>
-              <h2 className="text-base font-bold text-[#171717]">Receive and inspect exchange return</h2>
-              <p className="mt-1 text-xs text-[#575757]">Classify every approved return item. Replacement stock is already reserved and can be dispatched after inspection.</p>
+              <h2 className="text-base font-bold text-[#171717]">Receive and inspect original exchange item</h2>
+              <p className="mt-1 text-xs text-[#575757]">The scanned replacement has been delivered. Scan each original item returned by the customer and classify it as restockable or damaged.</p>
             </div>
             <OrderBoundScanPanel
               key={`EXCHANGE_RETURN:${exchangeToInspect.id}`}
@@ -2188,7 +2195,7 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
               {exchangeInspectionItems.map((item) => (
                 <div key={`${item.productId}-${item.size}-${item.color}`} className="flex items-center justify-between gap-3 rounded-xl border border-[#dedbd3] p-3 text-xs">
                   <span className="font-semibold text-[#171717]">{item.quantity} × {item.name} ({item.size}/{item.color})</span>
-                  <span className={`font-bold ${item.condition === "GOOD" ? "text-emerald-700" : "text-rose-700"}`}>{item.condition === "GOOD" ? "Good · restock" : "Damaged · record discrepancy"}</span>
+                  <span className={`font-bold ${item.condition === "GOOD" ? "text-emerald-700" : "text-rose-700"}`}>{item.condition === "GOOD" ? "Restockable · return to stock" : "Damaged · record discrepancy"}</span>
                 </div>
               ))}
             </div>
