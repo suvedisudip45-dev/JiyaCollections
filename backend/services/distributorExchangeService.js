@@ -22,6 +22,7 @@ import {
   assertDistributorOrderScansComplete,
   includeScannedUnitIds,
 } from "./distributorOrderScanService.js";
+import { reconcileReturnedUnitsForOrder } from "./serializedUnitReturnReconciliationService.js";
 import { verifyDistributorExchangeDeliveryOtp } from "./distributorDeliveryOtpService.js";
 
 const parseArray = (value) => {
@@ -225,6 +226,12 @@ export const processDistributorExchange = async ({
         inspectedItems: items,
       });
       const inspectedItemsWithUnits = includeScannedUnitIds(scanProgress, items);
+      await reconcileReturnedUnitsForOrder({
+        tx,
+        orderId: request.orderId,
+        distributorId,
+        items: inspectedItemsWithUnits,
+      });
       const reason = String(notes || "").trim();
       const damagedItems = inspectedItemsWithUnits.filter((item) => String(item.condition).toUpperCase() === "DAMAGED");
       if (damagedItems.length && reason.length < 3) {

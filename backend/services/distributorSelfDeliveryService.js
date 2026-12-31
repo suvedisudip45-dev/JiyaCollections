@@ -37,6 +37,7 @@ import {
   includeScannedUnitIds,
   includeScannedOrderPickUnitIds,
 } from "./distributorOrderScanService.js";
+import { reconcileReturnedUnitsForOrder } from "./serializedUnitReturnReconciliationService.js";
 import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
 import { syncProductStock } from "./stockSyncService.js";
 import {
@@ -1102,6 +1103,12 @@ export const processSelfDeliveryReturn = async ({
       inspectedItems: items,
     });
     const inspectedItemsWithUnits = includeScannedUnitIds(scanProgress, items);
+    await reconcileReturnedUnitsForOrder({
+      tx,
+      orderId: order.id,
+      distributorId,
+      items: inspectedItemsWithUnits,
+    });
     const claimedReturn = await tx.customerReturn.updateMany({
       where: {
         id: approvedReturn.id,

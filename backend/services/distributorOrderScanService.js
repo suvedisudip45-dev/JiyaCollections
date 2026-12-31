@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { resolveDistributorBarcode } from "./distributorWarehouseService.js";
+import { findOrderUnitPickOrLink } from "./serializedUnitReturnReconciliationService.js";
 
 const fail = (message, code = "DISTRIBUTOR_ORDER_SCAN_ERROR", statusCode = 409) =>
   Object.assign(new Error(message), { code, statusCode });
@@ -450,11 +451,23 @@ export const recordDistributorOrderScan = async ({
     }
     let purchaser = null;
     if (context.conditionRequired && sku.inventoryUnitId) {
+      let matchedOrderUnit = false;
       const sale = await tx.inventoryUnitSale.findFirst({
         where: { inventoryUnitId: sku.inventoryUnitId, orderId: context.orderId },
         select: { id: true },
       });
-      if (!sale) {
+      if (sale) {
+        matchedOrderUnit = true;
+      } else {
+        const link = await findOrderUnitPickOrLink({
+          tx,
+          orderId: context.orderId,
+          inventoryUnitId: sku.inventoryUnitId,
+          inventorySkuId: sku.inventorySkuId,
+        });
+        matchedOrderUnit = link.matched;
+      }
+      if (!matchedOrderUnit) {
         throw fail("This product unit is not recorded as sold in the original order.", "RETURN_UNIT_ORDER_MISMATCH", 409);
       }
       purchaser = await getPurchaserForOrder(tx, context.orderId);
