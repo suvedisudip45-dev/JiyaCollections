@@ -56,6 +56,10 @@ import {
   getOrdersOutstandingAmounts,
   getOrderPrepaidAmount,
 } from "./orderPaymentBalanceService.js";
+import {
+  allocateLineValueForQuantity,
+  resolveOrderLineFinancialValues,
+} from "./orderLinePricingService.js";
 import { resolveReturnItemUnitCost } from "./returnUnitCostService.js";
 import { runSerializableTransaction } from "../utils/serializableTransaction.js";
 
@@ -1149,7 +1153,46 @@ export const processSelfDeliveryReturn = async ({
       name: `Distributor ${distributorId} return inspection`,
     });
 
-    let totalRefundAmount = 0;
+    const resolvedOrderItems = resolveOrderLineFinancialValues(order);
+    const activeOrderItems = resolvedOrderItems.length ? resolvedOrderItems : orderItems;
+    const orderNetValueBySku = new Map();
+    for (const oItem of activeOrderItems) {
+      const oProductId = oItem.productId || oItem._id || oItem.id;
+      if (!oProductId) continue;
+      const key = `${oProductId}|${normalizeSkuKey(oItem.size)}|${normalizeSkuKey(oItem.color)}`;
+      const lineQty = Math.max(1, Number(oItem.quantity || 1));
+      const lineNet = oItem.returnableNetLineTotal !== undefined && oItem.returnableNetLineTotal !== null
+        ? new Prisma.Decimal(String(oItem.returnableNetLineTotal))
+        : new Prisma.Decimal(String(oItem.purchasedUnitPrice ?? oItem.price ?? 0)).mul(lineQty);
+      const current = orderNetValueBySku.get(key) || { quantity: 0, netTotal: new Prisma.Decimal(0) };
+      current.quantity += lineQty;
+      current.netTotal = current.netTotal.plus(lineNet);
+      orderNetValueBySku.set(key, current);
+    }
+    const approvedValueBySku = new Map();
+    for (const aItem of approvedItems) {
+      const aProductId = aItem.productId || aItem._id || aItem.id;
+      if (!aProductId) continue;
+      const key = `${aProductId}|${normalizeSkuKey(aItem.size)}|${normalizeSkuKey(aItem.color)}`;
+      const aQty = Math.max(1, Number(aItem.quantity || 1));
+      const rawLineAmount = aItem.returnableNetAmount ?? aItem.refundAmount;
+      const hasExplicitAmount = rawLineAmount !== undefined && rawLineAmount !== null && String(rawLineAmount).trim() !== "";
+      const current = approvedValueBySku.get(key) || {
+        quantity: 0,
+        hasExplicitNetAmount: true,
+        netTotal: new Prisma.Decimal(0),
+      };
+      current.quantity += aQty;
+      if (hasExplicitAmount) {
+        current.netTotal = current.netTotal.plus(new Prisma.Decimal(String(rawLineAmount)));
+      } else {
+        current.hasExplicitNetAmount = false;
+      }
+      approvedValueBySku.set(key, current);
+    }
+
+    let totalRefundDecimal = new Prisma.Decimal(0);
+    const returnedOffsetBySku = new Map();
     const processedItems = [];
     const inventoryBySku = new Map();
     let hasDamagedItems = false;
@@ -1159,19 +1202,20 @@ export const processSelfDeliveryReturn = async ({
       const size = String(returnItem.size || "Standard");
       const color = String(returnItem.color || "Standard");
       const quantity = Math.max(1, Number(returnItem.quantity || 1));
+      const skuKey = `${productId}|${normalizeSkuKey(size)}|${normalizeSkuKey(color)}`;
       const normalizedCondition = normalizeReturnedItemCondition(returnItem.condition);
       const isDamaged = normalizedCondition === "DAMAGED";
       if (isDamaged) hasDamagedItems = true;
 
       // Find matching order line item
-      const matchingOrderLine = orderItems.find(
+      const matchingOrderLine = activeOrderItems.find(
         (oItem) =>
           (oItem.productId === productId || oItem._id === productId || oItem.id === productId) &&
           normalizeSkuKey(oItem.size) === normalizeSkuKey(size) &&
           normalizeSkuKey(oItem.color) === normalizeSkuKey(color)
-      ) || orderItems.find(
+      ) || activeOrderItems.find(
         (oItem) => oItem.productId === productId || oItem._id === productId || oItem.id === productId
-      ) || orderItems[0] || {};
+      ) || activeOrderItems[0] || {};
       const approvedReturnLine = approvedItems.find(
         (aItem) =>
           (aItem.productId === productId || aItem._id === productId || aItem.id === productId) &&
@@ -1181,7 +1225,9 @@ export const processSelfDeliveryReturn = async ({
         (aItem) => aItem.productId === productId || aItem._id === productId || aItem.id === productId
       ) || null;
 
-      const unitPrice = Number(matchingOrderLine.purchasedUnitPrice ?? matchingOrderLine.price ?? 0);
+      const unitPrice = Number(
+        approvedReturnLine?.unitPrice ?? matchingOrderLine.purchasedUnitPrice ?? matchingOrderLine.price ?? 0,
+      );
       const rawUnitCostPrice = await resolveReturnItemUnitCost({
         tx,
         orderId: order.id,
@@ -1206,17 +1252,48 @@ export const processSelfDeliveryReturn = async ({
           "RETURN_COST_INVALID",
         );
       }
-      const lineRefund = unitPrice * quantity;
-      totalRefundAmount += lineRefund;
+
+      const offsetQuantity = returnedOffsetBySku.get(skuKey) || 0;
+      const approvedMeta = approvedValueBySku.get(skuKey);
+      const orderLineMeta = orderNetValueBySku.get(skuKey);
+      let lineRefundDecimal;
+      if (approvedMeta?.hasExplicitNetAmount && approvedMeta.quantity >= offsetQuantity + quantity) {
+        lineRefundDecimal = allocateLineValueForQuantity({
+          lineTotal: approvedMeta.netTotal.toString(),
+          lineQuantity: approvedMeta.quantity,
+          offsetQuantity,
+          quantity,
+        });
+      } else if (orderLineMeta && orderLineMeta.quantity >= offsetQuantity + quantity) {
+        lineRefundDecimal = allocateLineValueForQuantity({
+          lineTotal: orderLineMeta.netTotal.toString(),
+          lineQuantity: orderLineMeta.quantity,
+          offsetQuantity,
+          quantity,
+        });
+      } else {
+        lineRefundDecimal = new Prisma.Decimal(String(unitPrice))
+          .mul(quantity)
+          .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      }
+      returnedOffsetBySku.set(skuKey, offsetQuantity + quantity);
+      const lineRefund = Number(lineRefundDecimal.toString());
+      totalRefundDecimal = totalRefundDecimal.plus(lineRefundDecimal);
 
       processedItems.push({
         productId,
-        name: matchingOrderLine.name || "Returned Product",
+        name: approvedReturnLine?.name || matchingOrderLine.name || "Returned Product",
         size,
         color,
         quantity,
         unitPrice,
         unitCostPrice,
+        ...(approvedReturnLine?.returnableNetLineTotal !== undefined
+          ? { returnableNetLineTotal: String(approvedReturnLine.returnableNetLineTotal) }
+          : matchingOrderLine.returnableNetLineTotal !== undefined
+            ? { returnableNetLineTotal: String(matchingOrderLine.returnableNetLineTotal) }
+            : {}),
+        returnableNetAmount: lineRefundDecimal.toFixed(2),
         refundAmount: lineRefund,
         condition: normalizedCondition,
         inventoryUnitIds: returnItem.inventoryUnitIds || [],
@@ -1253,10 +1330,16 @@ export const processSelfDeliveryReturn = async ({
       inventoryBySku.set(sku.id, inventoryRecord);
     }
 
+    const totalRefundAmount = Number(
+      totalRefundDecimal.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toString(),
+    );
     if (!approvedReturn.approvedRefundAmount || !approvedReturn.refundPolicySnapshot) {
       throw fail("This return has no approved refund-policy snapshot. Contact Admin before processing.", 409, "RETURN_REFUND_POLICY_MISSING");
     }
-    if (Number(approvedReturn.totalRefundAmount).toFixed(2) !== Number(totalRefundAmount).toFixed(2)) {
+    const expectedApprovedTotal = new Prisma.Decimal(String(approvedReturn.totalRefundAmount ?? 0))
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const computedRefundTotal = totalRefundDecimal.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    if (!expectedApprovedTotal.equals(computedRefundTotal)) {
       throw fail("Returned product value differs from the Admin-approved return request.", 409, "RETURN_VALUE_MISMATCH");
     }
 
