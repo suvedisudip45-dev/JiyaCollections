@@ -272,6 +272,7 @@ const getEvents = (tx, context, distributorId) => tx.warehouseScanEvent.findMany
     matched: true,
     details: true,
     createdAt: true,
+    inventoryUnit: { select: { unitCode: true } },
   },
 });
 
@@ -286,6 +287,7 @@ const buildProgress = ({ context, expectedItems, events }) => {
       id: event.id,
       inventorySkuId: event.inventorySkuId,
       inventoryUnitId: event.inventoryUnitId || null,
+      unitCode: event.inventoryUnit?.unitCode || (event.inventoryUnitId ? event.scanCode : null),
       scanCode: event.scanCode,
       condition: parseObject(event.details).condition || null,
       purchaser: parseObject(event.details).purchaser || null,
@@ -418,6 +420,34 @@ export const recordDistributorOrderScan = async ({
     const idempotency = String(idempotencyKey || randomUUID()).trim();
     if (idempotency.length > 191) throw fail("Scan idempotency key cannot exceed 191 characters.", "INVALID_ORDER_SCAN_KEY", 400);
     const sku = await resolveDistributorBarcode({ tx, distributorId, code });
+    if (context.operation === "PICK" || context.operation === "PACK") {
+      if (sku.inventoryUnitId) {
+        if (
+          sku.unavailableReason === "DAMAGED" ||
+          (sku.unitStatus && sku.unitStatus !== "IN_STOCK") ||
+          sku.unitAtDistributorLocation === false
+        ) {
+          throw fail("This unit QR is not available in this distributor hub's stock.", "ORDER_SCAN_UNIT_UNAVAILABLE", 409);
+        }
+      } else if (typeof tx.inventoryUnit?.findFirst === "function") {
+        const serializedUnitInStock = await tx.inventoryUnit.findFirst({
+          where: {
+            inventorySkuId: sku.inventorySkuId,
+            status: "IN_STOCK",
+            currentLocation: {
+              kind: "DISTRIBUTOR",
+              inventoryOwner: "PLATFORM",
+              distributorId,
+              isActive: true,
+            },
+          },
+          select: { id: true },
+        });
+        if (serializedUnitInStock) {
+          throw fail("Scan the unique unit QR code for this item, not the SKU code.", "ORDER_SCAN_UNIT_QR_REQUIRED", 409);
+        }
+      }
+    }
     let purchaser = null;
     if (context.conditionRequired && sku.inventoryUnitId) {
       const sale = await tx.inventoryUnitSale.findFirst({

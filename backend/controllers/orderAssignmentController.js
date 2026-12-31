@@ -20,7 +20,12 @@ import { isDistributorLocalDeliveryEligible } from "../services/deliveryLocation
 import { resolveLocationEntry } from "../utils/nepalLocationData.js";
 import { resolveSellerTaxTreatment } from "../services/sellerTaxProfileService.js";
 import { validatePaperBillChoice } from "../services/paperBillService.js";
-import { assertDistributorOrderScansComplete } from "../services/distributorOrderScanService.js";
+import {
+  assertDistributorOrderScansComplete,
+  getDistributorOrderScanProgress,
+  includeScannedOrderPickUnitIds,
+  includeScannedUnitIds,
+} from "../services/distributorOrderScanService.js";
 import {
   createCustomerOrderNotification,
   createPortalNotificationForProfile,
@@ -1747,7 +1752,7 @@ const updateAssignmentStatus = async (req, res) => {
     await prisma.$transaction(async (tx) => {
       const orderBefore = await tx.order.findUnique({
         where: { id: assignment.orderId },
-        select: { fulfillmentStatus: true, date: true, userId: true, orderReference: true },
+        select: { fulfillmentStatus: true, date: true, userId: true, orderReference: true, orderType: true, items: true },
       });
       if ((adminControlReason || distributorOwnsAssignment) && !orderBefore) {
         throw Object.assign(new Error("Order not found for the fulfillment update."), {
@@ -1771,6 +1776,7 @@ const updateAssignmentStatus = async (req, res) => {
           throw error;
         }
       }
+      let nextOrderItems = null;
       if (distributorOwnsAssignment) {
         const currentAssignment = await tx.orderAssignment.findUnique({
           where: { id: assignmentId },
@@ -1795,6 +1801,24 @@ const updateAssignmentStatus = async (req, res) => {
             contextType: "ORDER_PICK",
             contextId: assignment.id,
           });
+          if (orderBefore.orderType !== "DIRECT_DISTRIBUTOR") {
+            nextOrderItems = await includeScannedOrderPickUnitIds({
+              tx,
+              distributorId: assignment.distributorId,
+              assignmentId: assignment.id,
+              items: parseJSON(orderBefore.items, []),
+            });
+          }
+        } else if (["assigned", "accepted", "preparing", "quality_check", "letter_ready"].includes(normalizedStatus)) {
+          const currentItems = parseJSON(orderBefore.items, []);
+          if (currentItems.some((item) => Array.isArray(item?.inventoryUnitIds) || Array.isArray(item?.inventoryUnitCodes))) {
+            nextOrderItems = currentItems.map((item) => {
+              const cleaned = { ...item };
+              delete cleaned.inventoryUnitIds;
+              delete cleaned.inventoryUnitCodes;
+              return cleaned;
+            });
+          }
         }
         if (["packed", "package_details_complete"].includes(normalizedStatus) &&
             currentAssignment.paperBillStatus === "NOT_SELECTED") {
@@ -1934,7 +1958,10 @@ const updateAssignmentStatus = async (req, res) => {
         }
         const orderUpdate = await tx.order.updateMany({
           where: { id: assignment.orderId, fulfillmentStatus: orderBefore?.fulfillmentStatus },
-          data: { fulfillmentStatus: normalizedStatus },
+          data: {
+            fulfillmentStatus: normalizedStatus,
+            ...(nextOrderItems ? { items: nextOrderItems } : {}),
+          },
         });
         if (orderUpdate.count !== 1) {
           throw Object.assign(new Error("Order changed during the Admin fulfillment update. Refresh and retry."), {
@@ -1946,7 +1973,10 @@ const updateAssignmentStatus = async (req, res) => {
         await tx.orderAssignment.update({ where: { id: assignmentId }, data: updateData });
         await tx.order.update({
           where: { id: assignment.orderId },
-          data: { fulfillmentStatus: normalizedStatus },
+          data: {
+            fulfillmentStatus: normalizedStatus,
+            ...(nextOrderItems ? { items: nextOrderItems } : {}),
+          },
         });
       }
       if (orderBefore?.userId && normalizedStatus !== "letter_ready") {
@@ -2285,7 +2315,38 @@ const getAssignmentById = async (req, res) => {
       ? await prisma.deliveryComment.findMany({ orderBy: { createdAt: "desc" }, where: { deliveryOrderId: delivery.id }, take: 100 })
       : [];
 
-    const enrichedItems = order ? parseJSON(order.items, []) : [];
+    const rawItems = order ? parseJSON(order.items, []) : [];
+    const hasLinkedUnitsOnItems = rawItems.some((item) => Array.isArray(item.inventoryUnitIds) && item.inventoryUnitIds.length > 0);
+    const scanBackedStatus = [
+      "letter_ready",
+      "checklist_complete",
+      "packed",
+      "package_details_complete",
+      "on_hold",
+      "ready_for_pickup",
+      "picked_up",
+      "dispatched",
+      "on_the_way",
+      "out_for_delivery",
+      "customer_not_found",
+      "undelivered",
+      "in_transit",
+      "arrived_at_destination",
+    ].includes(String(assignment.status || "").toLowerCase());
+    const enrichedItems = (
+      req.distributorId &&
+      order?.orderType !== "DIRECT_DISTRIBUTOR" &&
+      !hasLinkedUnitsOnItems &&
+      scanBackedStatus &&
+      typeof prisma.warehouseScanEvent?.findMany === "function"
+    )
+      ? await includeScannedOrderPickUnitIds({
+          tx: prisma,
+          distributorId: assignment.distributorId,
+          assignmentId: assignment.id,
+          items: rawItems,
+        })
+      : rawItems;
     const linkedInventoryUnitIds = req.distributorId
       ? [...new Set(enrichedItems.flatMap((item) => (
         Array.isArray(item.inventoryUnitIds) ? item.inventoryUnitIds.map(String) : []

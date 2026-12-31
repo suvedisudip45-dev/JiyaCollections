@@ -31,7 +31,7 @@ import { useManufacturer } from "../context/ManufacturerContext";
 import StatusBadge from "../components/StatusBadge";
 import FulfillmentProgressStepper from "../components/FulfillmentProgressStepper";
 import FulfillmentChecklistModal from "../components/FulfillmentChecklistModal";
-import { getSerializedUnitCodesByItems } from "../utils/serializedUnitCodes";
+import { resolveOrderItemQrCodes } from "../utils/serializedUnitCodes";
 
 const QRCodeScannerModal = React.lazy(() => import("../components/QRCodeScannerModal"));
 
@@ -668,7 +668,7 @@ const OrderDetail = () => {
 
   const order = assignment.order;
   const items = order?.items || [];
-  const serializedUnitCodesByItem = getSerializedUnitCodesByItems(order?.serializedUnitSales, items);
+  const serializedUnitCodesByItem = resolveOrderItemQrCodes(order?.serializedUnitSales, items, orderScanProgress);
   const savedAssignmentNotes = (() => {
     if (!assignment.notes) return {};
     if (typeof assignment.notes === "object") return assignment.notes;
@@ -925,7 +925,7 @@ const OrderDetail = () => {
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <h2 className="text-sm font-black text-emerald-950">Scan online order items while picking</h2>
-                <p className="mt-1 text-[11px] text-emerald-900">Only this order&apos;s SKU variants and remaining quantities are accepted. Scanning records pick progress; it does not change stock or order status.</p>
+                <p className="mt-1 text-[11px] text-emerald-900">Only unit QR codes matching this order&apos;s variants and remaining quantities are attached. Scanning records pick progress; it does not change stock or order status.</p>
               </div>
               <strong className="rounded-full bg-white px-3 py-1 text-xs text-emerald-900">
                 {orderScanProgress?.scannedQuantity || 0}/{orderScanProgress?.expectedQuantity || 0} units
@@ -951,7 +951,7 @@ const OrderDetail = () => {
                     value={orderScanCode}
                     onChange={(event) => setOrderScanCode(event.target.value)}
                     disabled={orderScanBusy || orderScanProgress.complete}
-                    placeholder="Scan QR or type/paste a SKU code"
+                    placeholder="Scan or enter unit QR code"
                     className="min-w-0 flex-1 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs disabled:opacity-60"
                   />
                   <button type="submit" disabled={orderScanBusy || orderScanProgress.complete || !orderScanCode.trim()} className="rounded-lg bg-emerald-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
@@ -965,9 +965,10 @@ const OrderDetail = () => {
                   <div className="flex flex-wrap gap-1.5">
                     {orderScanProgress.scans.map((scan) => {
                       const line = orderScanProgress.lines.find((item) => item.inventorySkuId === scan.inventorySkuId);
+                      const scannedCodeLabel = scan.unitCode || scan.scanCode;
                       return (
                         <button key={scan.id} type="button" onClick={() => handleUndoOrderPickScan(scan.id)} disabled={orderScanBusy} className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-1 text-[10px] text-slate-700 disabled:opacity-50" title="Remove accidental scan">
-                          {line?.size}/{line?.color} <Trash2 className="h-3 w-3 text-rose-600" />
+                          {line?.size}/{line?.color}{scannedCodeLabel ? ` · ${scannedCodeLabel}` : ""} <Trash2 className="h-3 w-3 text-rose-600" />
                         </button>
                       );
                     })}
@@ -1145,7 +1146,7 @@ const OrderDetail = () => {
                         <span>Qty {item.quantity || 1}</span>
                       </div>
                       <p className="mt-1 break-all font-mono text-[10px] text-slate-500">
-                        SKU code(s): {(serializedUnitCodesByItem[idx] || []).join(", ") || item.skuCode || "Unavailable"}
+                        QR code(s): {(serializedUnitCodesByItem[idx] || []).join(", ") || "Not scanned yet"}
                       </p>
                     </div>
                   </div>

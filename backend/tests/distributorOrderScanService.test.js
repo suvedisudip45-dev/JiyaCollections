@@ -329,3 +329,63 @@ test("serialized return scans require the sold unit QR, prevent duplicate units,
     { code: "ORDER_SCAN_UNIT_ALREADY_SCANNED" },
   );
 });
+
+test("order pick requires unit QR when serialized units exist in distributor stock and rejects unavailable units", async () => {
+  const tx = makeTransaction({ quantity: 1 });
+  tx.units.push(
+    {
+      id: "unit-in-stock",
+      unitCode: "QR-UNIT-001",
+      inventorySkuId: "sku-small-red",
+      status: "IN_STOCK",
+      currentLocation: {
+        id: "loc-dist-1",
+        distributorId: "distributor-1",
+        kind: "DISTRIBUTOR",
+        inventoryOwner: "PLATFORM",
+        isActive: true,
+      },
+      inventorySku: {
+        id: "sku-small-red",
+        skuCode: "SHIRT-S-RED",
+        productId: "product-shirt",
+        size: "S",
+        color: "Red",
+        product: { id: "product-shirt", name: "Shirt", image: [], price: 100 },
+      },
+    },
+    {
+      id: "unit-sold",
+      unitCode: "QR-UNIT-SOLD",
+      inventorySkuId: "sku-small-red",
+      status: "SOLD",
+      currentLocation: null,
+      inventorySku: {
+        id: "sku-small-red",
+        skuCode: "SHIRT-S-RED",
+        productId: "product-shirt",
+        size: "S",
+        color: "Red",
+        product: { id: "product-shirt", name: "Shirt", image: [], price: 100 },
+      },
+    },
+  );
+  tx.inventoryBalance = {
+    findMany: async () => [{ quantityOnHand: 5, reservedQuantity: 0 }],
+  };
+  tx.inventoryUnit.findFirst = async ({ where }) =>
+    tx.units.find((unit) => unit.inventorySkuId === where.inventorySkuId && unit.status === "IN_STOCK") || null;
+
+  await assert.rejects(
+    recordScan(tx, "pick-sku-only", "SHIRT-S-RED", "ORDER_PICK"),
+    { code: "ORDER_SCAN_UNIT_QR_REQUIRED" },
+  );
+  await assert.rejects(
+    recordScan(tx, "pick-sold-unit", "QR-UNIT-SOLD", "ORDER_PICK"),
+    { code: "ORDER_SCAN_UNIT_UNAVAILABLE" },
+  );
+  const progress = await recordScan(tx, "pick-qr-unit", "QR-UNIT-001", "ORDER_PICK");
+  assert.equal(progress.complete, true);
+  assert.equal(progress.scans[0].inventoryUnitId, "unit-in-stock");
+  assert.equal(progress.scans[0].unitCode, "QR-UNIT-001");
+});
