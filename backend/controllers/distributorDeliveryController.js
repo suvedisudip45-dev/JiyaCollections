@@ -240,10 +240,29 @@ export const updateSelfDeliveryOrderStatus = async (req, res) => {
     return res.status(200).json(result);
   } catch (error) {
     console.error("updateSelfDeliveryOrderStatus error:", error);
-    return res.status(error.statusCode || 500).json({
+    const prismaCode = error?.code;
+    const mappedStatusCode = error?.statusCode
+      || (prismaCode === "P2034"
+        ? 409
+        : ["P1001", "P1017", "P2024", "P2028"].includes(prismaCode)
+          ? 503
+          : 500);
+    const mappedCode = error?.code && !String(error.code).startsWith("P")
+      ? error.code
+      : prismaCode === "P2034"
+        ? "DELIVERY_STATUS_CONFLICT"
+        : mappedStatusCode === 503
+          ? "DELIVERY_SERVICE_TEMPORARILY_UNAVAILABLE"
+          : "DELIVERY_STATUS_ERROR";
+    const mappedMessage = prismaCode === "P2034"
+      ? "Order delivery status conflicted with a concurrent update. Please retry."
+      : mappedStatusCode === 503 && String(prismaCode || "").startsWith("P")
+        ? "The delivery service is temporarily busy. Please retry in a moment."
+        : error.message || "Failed to update order delivery status.";
+    return res.status(mappedStatusCode).json({
       success: false,
-      message: error.message || "Failed to update order delivery status.",
-      code: error.code || "DELIVERY_STATUS_ERROR",
+      message: mappedMessage,
+      code: mappedCode,
     });
   }
 };

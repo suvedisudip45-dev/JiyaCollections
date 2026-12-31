@@ -5,10 +5,18 @@ export const getSerializedUnitCodesByItems = (serializedUnitSales, items) => {
   const originalSales = (Array.isArray(serializedUnitSales) ? serializedUnitSales : [])
     .filter((sale) => !sale.exchangeRequestId && sale.inventoryUnit?.unitCode);
   const salesByUnitId = new Map();
+  const salesByVariant = new Map();
 
   for (const sale of originalSales) {
     const unit = sale.inventoryUnit;
     if (unit.id) salesByUnitId.set(String(unit.id), unit.unitCode);
+    const sku = unit.inventorySku;
+    if (sku?.productId) {
+      const variantKey = `${String(sku.productId)}|${normalize(sku.size)}|${normalize(sku.color)}`;
+      const list = salesByVariant.get(variantKey) || [];
+      if (!list.includes(unit.unitCode)) list.push(unit.unitCode);
+      salesByVariant.set(variantKey, list);
+    }
   }
 
   return orderItems.map((item) => {
@@ -17,10 +25,18 @@ export const getSerializedUnitCodesByItems = (serializedUnitSales, items) => {
         .filter((unitCode) => typeof unitCode === "string" && unitCode.trim())
         .map((unitCode) => unitCode.trim()))];
     }
-    if (!Array.isArray(item.inventoryUnitIds)) return [];
-    return [...new Set(item.inventoryUnitIds.map(String))]
-      .map((unitId) => salesByUnitId.get(unitId))
-      .filter(Boolean);
+    if (Array.isArray(item.inventoryUnitIds) && item.inventoryUnitIds.length > 0) {
+      const matched = [...new Set(item.inventoryUnitIds.map(String))]
+        .map((unitId) => salesByUnitId.get(unitId))
+        .filter(Boolean);
+      if (matched.length > 0) return matched;
+    }
+    const productId = String(item?.productId || item?._id || item?.id || "").trim();
+    if (!productId || !salesByVariant.size) return [];
+    const variantKey = `${productId}|${normalize(item?.size)}|${normalize(item?.color)}`;
+    const available = salesByVariant.get(variantKey) || [];
+    const qty = Math.max(1, Number(item?.quantity || 1));
+    return available.splice(0, qty);
   });
 };
 

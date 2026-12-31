@@ -595,10 +595,11 @@ export const assertDistributorOrderScansComplete = async ({
   return progress;
 };
 
-export const includeScannedUnitIds = (progress, items) => {
+export const includeScannedUnitIds = (progress, items, { excludeUnitIds = [] } = {}) => {
+  const excluded = new Set((Array.isArray(excludeUnitIds) ? excludeUnitIds : []).map(String));
   const scannedUnitIdsByKey = new Map();
   for (const scan of progress.scans) {
-    if (!scan.inventoryUnitId) continue;
+    if (!scan.inventoryUnitId || excluded.has(String(scan.inventoryUnitId))) continue;
     const key = `${scan.inventorySkuId}:${String(scan.condition || "").toUpperCase()}`;
     const unitIds = scannedUnitIdsByKey.get(key) || [];
     unitIds.push(scan.inventoryUnitId);
@@ -626,7 +627,7 @@ export const includeScannedUnitIds = (progress, items) => {
   });
 };
 
-export const includeScannedOrderPickUnitIds = async ({ tx, distributorId, assignmentId, items }) => {
+export const includeScannedOrderPickUnitIds = async ({ tx, distributorId, assignmentId, items, excludeUnitIds = [] }) => {
   const context = {
     contextType: "ORDER_PICK",
     contextId: assignmentId,
@@ -637,5 +638,5 @@ export const includeScannedOrderPickUnitIds = async ({ tx, distributorId, assign
   const events = await getEvents(tx, context, distributorId);
   const expectedItems = await resolveExpectedItems(tx, items);
   const progress = buildProgress({ context, expectedItems, events });
-  return includeScannedUnitIds(progress, items);
+  return includeScannedUnitIds(progress, items, { excludeUnitIds });
 };

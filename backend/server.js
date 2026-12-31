@@ -96,21 +96,12 @@ let stockSyncPromise = null;
 
 const startServer = async () => {
   validateJwtConfig();
-  await connectAuthRateLimitStore();
-  const connected = await connectDB();
+  const [, connected] = await Promise.all([
+    connectAuthRateLimitStore(),
+    connectDB(),
+  ]);
   if (!connected) throw new Error("Database connection is required before startup.");
   await connectCloudinary();
-  await connectStorefrontRedisCache();
-  await invalidateAllCustomerCartCaches();
-  await invalidateCustomerStatusCaches();
-  await invalidatePortalNotificationCaches();
-  await invalidateStorefrontRedisCache().catch((error) => {
-    logger.error("Unable to invalidate storefront Redis cache during startup.", {
-      error: error.message,
-    });
-  });
-  startSystemAuditOutboxWorker();
-  startDeliveryAccountingOutboxWorker();
 
   markApplicationInitialized();
   setStockProjectionStatus("syncing");
@@ -118,6 +109,23 @@ const startServer = async () => {
     logger.info("Server started", { port });
   });
   stopRuntimeTelemetry = startRuntimeTelemetry({ database: prisma });
+
+  void (async () => {
+    await connectStorefrontRedisCache();
+    await Promise.allSettled([
+      invalidateAllCustomerCartCaches(),
+      invalidateCustomerStatusCaches(),
+      invalidatePortalNotificationCaches(),
+      invalidateStorefrontRedisCache(),
+    ]);
+    startSystemAuditOutboxWorker();
+    startDeliveryAccountingOutboxWorker();
+  })().catch((error) => {
+    logger.error("Deferred server initialization failed.", {
+      error: error.message,
+      name: error.name,
+    });
+  });
 
   stockSyncPromise = syncAllProductsStock()
     .then((syncedCount) => {
@@ -222,7 +230,13 @@ app.use((req, res, next) => {
     let notificationInvalidation;
     const invalidateNotificationCache = () => {
       if (!notificationInvalidation) {
-        notificationInvalidation = invalidatePortalNotificationCaches();
+        notificationInvalidation = invalidatePortalNotificationCaches().catch((error) => {
+          logger.error("Unable to invalidate portal notification Redis cache after mutation.", {
+            method: req.method,
+            path: req.path,
+            error: error.message,
+          });
+        });
       }
       return notificationInvalidation;
     };

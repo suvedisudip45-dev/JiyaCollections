@@ -4,6 +4,7 @@ import { prisma } from "../config/db.js";
 import { recordSystemAudit } from "./auditService.js";
 import { enqueueDeliveredSaleAccounting } from "./accountingOutboxService.js";
 import { consumeDistributorOrderInventory } from "./distributorOrderInventoryService.js";
+import { includeScannedOrderPickUnitIds } from "./distributorOrderScanService.js";
 import { createCustomerOrderNotification } from "./portalNotificationService.js";
 import { invalidateCustomerStatusCaches } from "./storefrontRedisCache.js";
 import { resolvePurchaseRewardOutcomesForOrder } from "./purchaseRewardService.js";
@@ -26,6 +27,7 @@ import {
   getOrderOutstandingAmount,
   getOrderPrepaidAmount,
 } from "./orderPaymentBalanceService.js";
+import { runSerializableTransaction } from "../utils/serializableTransaction.js";
 
 const fail = (message, statusCode = 400, code = "DELIVERY_ATTEMPT_ERROR") =>
   Object.assign(new Error(message), { statusCode, code });
@@ -201,11 +203,36 @@ export const recordDistributorDeliveryAttempt = async ({
     }
 
     const quantityBySku = new Map(normalizedItems.map((item) => [toSkuKey(item), item.quantity]));
-    const inventoryItems = parseItems(order.items).flatMap((item) => {
+    const parsedOrderItems = parseItems(order.items);
+    const inventoryItems = parsedOrderItems.flatMap((item) => {
       const quantity = quantityBySku.get(toSkuKey(item)) || 0;
       return quantity ? [{ ...item, quantity }] : [];
     });
     if (!inventoryItems.length) throw fail("No accepted order items match the delivered quantities.", 400, "DELIVERY_ITEMS_NOT_IN_ORDER");
+
+    const priorSoldUnitIds = new Set([
+      ...attempts.flatMap((entry) => parseItems(entry.accountingItems).flatMap((item) => (
+        Array.isArray(item.inventoryUnitIds) ? item.inventoryUnitIds.map(String) : []
+      ))),
+      ...(typeof tx.inventoryUnitSale?.findMany === "function"
+        ? (await tx.inventoryUnitSale.findMany({
+            where: { orderId: order.id },
+            select: { inventoryUnitId: true },
+          })).map((sale) => String(sale.inventoryUnitId))
+        : []),
+    ]);
+    const itemsForConsumption = (
+      typeof tx.warehouseScanEvent?.findMany === "function" &&
+      typeof tx.inventorySku?.findMany === "function"
+    )
+      ? await includeScannedOrderPickUnitIds({
+          tx,
+          distributorId,
+          assignmentId: assignment.id,
+          items: inventoryItems,
+          excludeUnitIds: [...priorSoldUnitIds],
+        })
+      : inventoryItems;
 
     const inventoryConsumption = await consumeInventory({
       tx,
@@ -213,7 +240,7 @@ export const recordDistributorDeliveryAttempt = async ({
       distributorId,
       assignmentId: assignment.id,
       fulfillmentAttemptId: attemptId,
-      items: inventoryItems,
+      items: itemsForConsumption,
       actorId: actorContext.actorId || distributorId,
     });
     const accountingItems = inventoryConsumption.accountingItems;
@@ -306,9 +333,28 @@ export const recordDistributorDeliveryAttempt = async ({
       throw fail("Delivery status changed concurrently. Refresh and retry.", 409, "DELIVERY_STATUS_CONFLICT");
     }
 
+    const newlyConsumedUnitIdsBySku = new Map();
+    for (const item of accountingItems) {
+      if (!Array.isArray(item.inventoryUnitIds) || !item.inventoryUnitIds.length) continue;
+      const key = toSkuKey(item);
+      const list = newlyConsumedUnitIdsBySku.get(key) || [];
+      list.push(...item.inventoryUnitIds.map(String));
+      newlyConsumedUnitIdsBySku.set(key, list);
+    }
     const orderUpdateData = {
       fulfillmentStatus: quote.complete ? "DELIVERED" : "PARTIALLY_DELIVERED",
       status: orderStatus,
+      ...(newlyConsumedUnitIdsBySku.size > 0
+        ? {
+            items: parsedOrderItems.map((item) => {
+              const key = toSkuKey(item);
+              const addedIds = newlyConsumedUnitIdsBySku.get(key) || [];
+              if (!addedIds.length) return item;
+              const existingIds = Array.isArray(item.inventoryUnitIds) ? item.inventoryUnitIds.map(String) : [];
+              return { ...item, inventoryUnitIds: [...new Set([...existingIds, ...addedIds])] };
+            }),
+          }
+        : {}),
     };
     if (isCod && collectionVerified) {
       const collected = await tx.distributorCashEvent.aggregate({
@@ -378,7 +424,7 @@ export const recordDistributorDeliveryAttempt = async ({
     };
   };
   try {
-    const result = await client.$transaction(execute, { isolationLevel: "Serializable" });
+    const result = await runSerializableTransaction(client, execute);
     if (result?.deliveryOtpError) throw result.deliveryOtpError;
     if (result?.order?.status === "Delivered") await invalidateCustomerStatusCaches();
     return result;

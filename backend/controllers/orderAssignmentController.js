@@ -2330,23 +2330,32 @@ const getAssignmentById = async (req, res) => {
       "out_for_delivery",
       "customer_not_found",
       "undelivered",
+      "partially_delivered",
+      "delivered",
+      "return_requested",
+      "returned",
       "in_transit",
       "arrived_at_destination",
     ].includes(String(assignment.status || "").toLowerCase());
-    const enrichedItems = (
+    let enrichedItems = rawItems;
+    if (
       req.distributorId &&
       order?.orderType !== "DIRECT_DISTRIBUTOR" &&
       !hasLinkedUnitsOnItems &&
       scanBackedStatus &&
       typeof prisma.warehouseScanEvent?.findMany === "function"
-    )
-      ? await includeScannedOrderPickUnitIds({
+    ) {
+      try {
+        enrichedItems = await includeScannedOrderPickUnitIds({
           tx: prisma,
           distributorId: assignment.distributorId,
           assignmentId: assignment.id,
           items: rawItems,
-        })
-      : rawItems;
+        });
+      } catch {
+        enrichedItems = rawItems;
+      }
+    }
     const linkedInventoryUnitIds = req.distributorId
       ? [...new Set(enrichedItems.flatMap((item) => (
         Array.isArray(item.inventoryUnitIds) ? item.inventoryUnitIds.map(String) : []
