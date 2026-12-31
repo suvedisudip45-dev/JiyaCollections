@@ -59,6 +59,7 @@ import {
   assertDistributorOrderScansComplete,
   includeScannedUnitIds,
 } from "./distributorOrderScanService.js";
+import { reconcileReturnedUnitsForOrder } from "./serializedUnitReturnReconciliationService.js";
 import {
   createAdminPortalNotifications,
   createCustomerOrderNotification,
@@ -1110,6 +1111,12 @@ export const inspectDistributorNcmCustomerReturn = async ({
       inspectedItems: inspectedResult,
     });
     const inspectedItemsWithUnits = includeScannedUnitIds(scanProgress, inspectedResult);
+    await reconcileReturnedUnitsForOrder({
+      tx,
+      orderId: locked.orderId,
+      distributorId,
+      items: inspectedItemsWithUnits,
+    });
     await recordCustomerReturnStockTransferReceipt(tx, {
       returnRecord: locked,
       inspection,
