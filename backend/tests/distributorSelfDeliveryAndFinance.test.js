@@ -2361,3 +2361,166 @@ test("processSelfDeliveryReturn resolves cost from product catalog / delivery at
   assert.equal(res.success, true);
   assert.equal(accountingReturnRecord.items[0].unitCostPrice, 1850);
 });
+
+test("processSelfDeliveryReturn honors net returnable line value when order has discounts and odd-cent splits", async (t) => {
+  const updatedCustomerReturn = {
+    id: "return-discounted-1",
+    approvedRefundAmount: "3179.01",
+    customerName: "Discount Customer",
+  };
+  stubMethod(t, prisma.orderAssignment, "findFirst", async () => ({
+    id: "assign-disc-1",
+    orderId: "order-disc-1",
+    distributorId: "dist-1",
+    deliveryType: "SELF_DELIVERY",
+    status: "delivered",
+  }));
+  stubMethod(t, prisma.deliveryOrder, "findUnique", async () => null);
+  stubMethod(t, prisma.customerReturn, "findFirst", async () => ({
+    id: "return-discounted-1",
+    orderId: "order-disc-1",
+    distributorId: "dist-1",
+    deliveryRoute: "DISTRIBUTOR",
+    lifecycleStatus: "DISTRIBUTOR_RETURN_PENDING",
+    totalRefundAmount: 3179.01,
+    approvedRefundAmount: "3179.01",
+    refundPolicySnapshot: { version: 1, ratePercent: "0.00" },
+    refundPayer: "ADMIN",
+    vatRefunded: 365.73,
+    items: JSON.stringify([
+      {
+        productId: "prod-jacket",
+        name: "Jacket",
+        size: "M",
+        color: "Brown",
+        quantity: 2,
+        unitPrice: 1739.5,
+        returnableNetLineTotal: "3179.01",
+        returnableNetAmount: "3179.01",
+        refundAmount: 3179.01,
+      },
+    ]),
+  }));
+  stubMethod(t, prisma.order, "findUnique", async () => ({
+    id: "order-disc-1",
+    userId: "cust-1",
+    orderType: "ONLINE_STORE",
+    directOrderType: null,
+    loyaltyDiscount: 300,
+    date: BigInt(Date.now()),
+    items: JSON.stringify([
+      {
+        productId: "prod-jacket",
+        name: "Jacket",
+        size: "M",
+        color: "Brown",
+        quantity: 2,
+        purchasedUnitPrice: 1739.5,
+        costPrice: 1000,
+      },
+    ]),
+    address: JSON.stringify({ firstName: "Discount", lastName: "Customer", phone: "9800000000" }),
+  }));
+
+  stubMethod(t, prisma, "$transaction", async (cb) =>
+    cb({
+      inventoryLocation: {
+        findFirst: async ({ where }) => ({ id: `loc-${where.kind.toLowerCase()}`, ...where }),
+        findUnique: async ({ where }) => ({
+          id: "loc-return-hold",
+          locationKey: where.locationKey,
+          kind: "RETURN_HOLD",
+          manufacturerId: null,
+          distributorId: "dist-1",
+          inventoryOwner: "PLATFORM",
+        }),
+      },
+      inventorySku: {
+        findFirst: async () => ({ id: "sku-jacket", productId: "prod-jacket", sizeKey: "m", colorKey: "brown", isActive: true }),
+        findMany: async () => [{ id: "sku-jacket", productId: "prod-jacket", size: "M", color: "Brown", sizeKey: "m", colorKey: "brown", product: { name: "Jacket" } }],
+      },
+      warehouseScanEvent: {
+        findMany: async () => [
+          {
+            id: "scan-d-1",
+            distributorId: "dist-1",
+            inventorySkuId: "sku-jacket",
+            inventoryUnitId: null,
+            operation: "RECEIVE",
+            quantity: 1,
+            matched: true,
+            referenceType: "CUSTOMER_RETURN",
+            referenceId: "return-discounted-1",
+            details: { condition: "GOOD" },
+          },
+          {
+            id: "scan-d-2",
+            distributorId: "dist-1",
+            inventorySkuId: "sku-jacket",
+            inventoryUnitId: null,
+            operation: "RECEIVE",
+            quantity: 1,
+            matched: true,
+            referenceType: "CUSTOMER_RETURN",
+            referenceId: "return-discounted-1",
+            details: { condition: "DAMAGED" },
+          },
+        ],
+      },
+      inventoryDiscrepancy: { create: async () => ({ id: "disc-1" }) },
+      customerReturn: {
+        findFirst: async () => ({
+          id: "return-discounted-1",
+          orderId: "order-disc-1",
+          distributorId: "dist-1",
+          deliveryRoute: "DISTRIBUTOR",
+          lifecycleStatus: "DISTRIBUTOR_RETURN_PENDING",
+          inspectedAt: null,
+          items: [{ productId: "prod-jacket", name: "Jacket", size: "M", color: "Brown", quantity: 2 }],
+        }),
+        updateMany: async () => ({ count: 1 }),
+        findMany: async () => [],
+        update: async ({ data }) => Object.assign(updatedCustomerReturn, data),
+      },
+      marketingCardOrder: { findUnique: async () => null },
+      distributor: { findUnique: async () => ({ id: "dist-1", name: "Distributor One" }) },
+      distributorDeliveryChargeNegotiation: { findFirst: async () => ({ id: "rate-1", deliveryCharge: 100, returnCharge: 50, vatRate: 13, vatInclusive: false }) },
+      customerReturnEvent: { create: async () => ({ id: "event-1" }) },
+      orderAssignment: {
+        findFirst: async () => ({ id: "assign-disc-1" }),
+        update: async () => ({ id: "assign-disc-1" }),
+      },
+      order: { update: async () => ({ id: "order-disc-1" }) },
+      systemAuditOutbox: { create: async () => ({ id: "audit-1" }) },
+    })
+  );
+
+  const res = await processSelfDeliveryReturn({
+    distributorId: "dist-1",
+    assignmentIdOrOrderId: "assign-disc-1",
+    returnRequestId: "return-discounted-1",
+    items: [
+      { productId: "prod-jacket", size: "M", color: "Brown", quantity: 1, condition: "GOOD" },
+      { productId: "prod-jacket", size: "M", color: "Brown", quantity: 1, condition: "DAMAGED" },
+    ],
+    reason: "return",
+    damageType: "DELIVERY_DAMAGE",
+    damageNotes: "Damaged zip",
+    inspectionEvidenceUrl: "https://res.cloudinary.com/demo/jacket.jpg",
+    applyReturnInventoryMovement: async () => ({ replayed: false }),
+    syncReturnProductStock: async () => {},
+    accrueServiceCharge: async () => {},
+    postReturnInventoryAccounting: async () => ({ id: "je-inv-disc" }),
+    postAdminCustomerRefund: async () => ({
+      payable: { id: "pay-disc" },
+      journalEntry: { id: "je-ref-disc", journalNumber: "JE-REF-DISC" },
+    }),
+    createLogisticsPayable: async () => null,
+  });
+
+  assert.equal(res.success, true);
+  assert.equal(res.totalRefundAmount, 3179.01);
+  assert.equal(res.customerReturn.items.length, 2);
+  assert.equal(res.customerReturn.items[0].refundAmount, 1589.51);
+  assert.equal(res.customerReturn.items[1].refundAmount, 1589.5);
+});
