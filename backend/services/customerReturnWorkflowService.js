@@ -51,6 +51,7 @@ import {
   resolveReturnExchangeSettlementRate,
 } from "./returnExchangeSettlementService.js";
 import { resolveCustomerReturnVatRatePercent } from "./customerReturnVatService.js";
+import { resolveOrderLineUnitCost, resolveReturnItemUnitCost } from "./returnUnitCostService.js";
 import {
   allocateLineValueForQuantity,
   resolveOrderLineFinancialValues,
@@ -245,7 +246,10 @@ export const returnItemsFromOrder = (orderItems, requestedItems, previousReturns
       color: String(item.color || ""),
       quantity: Math.max(0, Number(item.quantity || 0)),
       unitPrice: Number(item.purchasedUnitPrice ?? item.price ?? 0),
-      unitCostPrice: Number(item.agreedUnitCogsVatInclusiveAtAcceptance ?? item.costPrice ?? 0),
+      unitCostPrice: (() => {
+        const resolved = resolveOrderLineUnitCost(item);
+        return resolved.valid ? resolved.value : Number(item.agreedUnitCogsVatInclusiveAtAcceptance ?? item.costPrice ?? 0);
+      })(),
       returnableNetLineTotal: new Prisma.Decimal(String(
         item.returnableNetLineTotal ??
           (Number(item.purchasedUnitPrice ?? item.price ?? 0) * Math.max(0, Number(item.quantity || 0))),
@@ -521,6 +525,31 @@ export const createCustomerReturnRequest = async ({
       order,
       items: returnItemsFromOrder(purchasedItems, items, previousClaims),
     });
+    for (const item of processedItems) {
+      const matchingOrderLine = purchasedItems.find(
+        (oItem) =>
+          (String(oItem.productId || oItem._id || oItem.id || "") === String(item.productId)) &&
+          normalize(oItem.size || "Standard") === normalize(item.size || "Standard") &&
+          normalize(oItem.color || "Standard") === normalize(item.color || "Standard")
+      ) || purchasedItems.find(
+        (oItem) => String(oItem.productId || oItem._id || oItem.id || "") === String(item.productId)
+      ) || null;
+      const syncCost = resolveOrderLineUnitCost(matchingOrderLine);
+      if (!syncCost.valid) {
+        const resolvedCost = await resolveReturnItemUnitCost({
+          tx,
+          orderId,
+          orderLine: matchingOrderLine,
+          returnItem: item,
+          productId: item.productId,
+          size: item.size || "Standard",
+          color: item.color || "Standard",
+        });
+        if (resolvedCost !== undefined) {
+          item.unitCostPrice = resolvedCost;
+        }
+      }
+    }
     if (actorRole === "ADMIN") {
       processedItems = recordAdminReturnExchangeWindowOverride(processedItems);
     }
@@ -1139,6 +1168,10 @@ export const inspectDistributorNcmCustomerReturn = async ({
       ]),
       [...(item.inventoryUnitIds || [])],
     ]));
+    const originalOrder = typeof tx.order?.findUnique === "function"
+      ? await tx.order.findUnique({ where: { id: locked.orderId }, select: { items: true } })
+      : null;
+    const originalOrderItems = parseArray(originalOrder?.items);
     const savedItems = originalItems.flatMap((item) => {
       const key = JSON.stringify([
         String(item.productId || ""),
@@ -1171,6 +1204,30 @@ export const inspectDistributorNcmCustomerReturn = async ({
       }
       return splitItems;
     });
+    for (const savedItem of savedItems) {
+      if (Number(savedItem.unitCostPrice || 0) > 0) continue;
+      const matchingOrderLine = originalOrderItems.find(
+        (oItem) =>
+          (String(oItem.productId || oItem._id || oItem.id || "") === String(savedItem.productId)) &&
+          normalize(oItem.size || "Standard") === normalize(savedItem.size || "Standard") &&
+          normalize(oItem.color || "Standard") === normalize(savedItem.color || "Standard")
+      ) || originalOrderItems.find(
+        (oItem) => String(oItem.productId || oItem._id || oItem.id || "") === String(savedItem.productId)
+      ) || null;
+      const resolvedCost = await resolveReturnItemUnitCost({
+        tx,
+        orderId: locked.orderId,
+        orderLine: matchingOrderLine,
+        returnItem: savedItem,
+        approvedReturnLine: savedItem,
+        productId: savedItem.productId,
+        size: savedItem.size || "Standard",
+        color: savedItem.color || "Standard",
+      });
+      if (resolvedCost !== undefined) {
+        savedItem.unitCostPrice = resolvedCost;
+      }
+    }
     const now = new Date();
     const updated = await tx.customerReturn.update({
       where: { id: returnId },

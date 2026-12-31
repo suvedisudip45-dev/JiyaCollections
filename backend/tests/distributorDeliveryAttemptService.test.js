@@ -274,3 +274,25 @@ test("delivery attempt attaches scanned ORDER_PICK unit IDs to inventory consump
   assert.deepEqual(harness.calls.inventory[0].items[0].inventoryUnitIds, ["unit-scanned-1"]);
   assert.deepEqual(harness.calls.orderUpdate.items[0].inventoryUnitIds, ["unit-scanned-1"]);
 });
+
+test("delivery attempt persists productionCostAllocations onto order items", async () => {
+  const harness = createHarness();
+  harness.input.deliveredItems = [{ productId: "shirt", size: "M", color: "Blue", quantity: 2 }];
+  harness.input.consumeInventory = async (input) => {
+    harness.calls.inventory.push(input);
+    return {
+      accountingItems: input.items.map((item) => ({
+        ...item,
+        productionCostAllocations: [{ quantity: 2, costLayerId: "layer-1", unitCogs: "420.00" }],
+        legacyCostQuantity: 0,
+      })),
+    };
+  };
+
+  await recordDistributorDeliveryAttempt(harness.input);
+
+  assert.deepEqual(harness.calls.orderUpdate.items[0].productionCostAllocations, [
+    { quantity: 2, costLayerId: "layer-1", unitCogs: "420.00" },
+  ]);
+  assert.equal(harness.calls.orderUpdate.items[0].legacyCostQuantity, 0);
+});
