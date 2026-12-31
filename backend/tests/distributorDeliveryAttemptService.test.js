@@ -226,3 +226,51 @@ test("failed OTP attempts commit their retry counter without consuming stock", a
     else process.env.OTP_SERVER_SECRET = previousSecret;
   }
 });
+
+test("delivery attempt attaches scanned ORDER_PICK unit IDs to inventory consumption and order items", async () => {
+  const harness = createHarness();
+  harness.tx.inventorySku = {
+    findMany: async () => [{
+      id: "sku-shirt-m-blue",
+      productId: "shirt",
+      size: "M",
+      color: "Blue",
+      sizeKey: "m",
+      colorKey: "blue",
+      product: { name: "Shirt" },
+    }],
+  };
+  harness.tx.warehouseScanEvent = {
+    findMany: async () => [
+      {
+        id: "scan-1",
+        inventorySkuId: "sku-shirt-m-blue",
+        inventoryUnitId: "unit-scanned-1",
+        scanCode: "QR-SHIRT-001",
+        operation: "PICK",
+        quantity: 1,
+        matched: true,
+        details: {},
+        createdAt: new Date(),
+        inventoryUnit: { unitCode: "QR-SHIRT-001" },
+      },
+      {
+        id: "scan-2",
+        inventorySkuId: "sku-shirt-m-blue",
+        inventoryUnitId: "unit-scanned-2",
+        scanCode: "QR-SHIRT-002",
+        operation: "PICK",
+        quantity: 1,
+        matched: true,
+        details: {},
+        createdAt: new Date(),
+        inventoryUnit: { unitCode: "QR-SHIRT-002" },
+      },
+    ],
+  };
+
+  await recordDistributorDeliveryAttempt(harness.input);
+
+  assert.deepEqual(harness.calls.inventory[0].items[0].inventoryUnitIds, ["unit-scanned-1"]);
+  assert.deepEqual(harness.calls.orderUpdate.items[0].inventoryUnitIds, ["unit-scanned-1"]);
+});

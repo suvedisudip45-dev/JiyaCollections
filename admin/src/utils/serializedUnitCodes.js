@@ -16,15 +16,24 @@ export const getSerializedUnitCodesForItem = (serializedUnitSales, item, exchang
         normalize(sku.color) === normalize(item?.color);
     });
 
-  if (Array.isArray(item?.inventoryUnitIds)) {
+  if (Array.isArray(item?.inventoryUnitIds) && item.inventoryUnitIds.length > 0) {
     const salesByUnitId = new Map(matchingSales.map((sale) => [
       String(sale.inventoryUnit?.id || ""),
       sale.inventoryUnit?.unitCode,
     ]));
-    return [...new Set(item.inventoryUnitIds.map(String))]
+    const matched = [...new Set(item.inventoryUnitIds.map(String))]
       .map((unitId) => salesByUnitId.get(unitId))
       .filter(Boolean);
+    if (matched.length > 0) return matched;
   }
 
-  return [];
+  if (Array.isArray(item?.inventoryUnitCodes) && item.inventoryUnitCodes.length > 0) {
+    return [...new Set(item.inventoryUnitCodes.map((code) => String(code || "").trim()).filter(Boolean))];
+  }
+
+  const quantity = Math.max(1, Number(item?.quantity || 1));
+  return matchingSales
+    .map((sale) => sale.inventoryUnit?.unitCode)
+    .filter(Boolean)
+    .slice(0, quantity);
 };
