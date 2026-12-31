@@ -285,12 +285,20 @@ const DistributorSelfDelivery = ({ view = "deliveries" }) => {
 
   const handleStatusUpdate = async (orderRef, nextStatus, deliveryPayment = {}) => {
     setUpdatingId(orderRef.assignmentId);
+    const sendRequest = () => axios.patch(
+      `${backendUrl}/api/distributor/orders/${orderRef.assignmentId}/status`,
+      { status: nextStatus, ...deliveryPayment },
+      { headers: { token } }
+    );
     try {
-      const response = await axios.patch(
-        `${backendUrl}/api/distributor/orders/${orderRef.assignmentId}/status`,
-        { status: nextStatus, ...deliveryPayment },
-        { headers: { token } }
-      );
+      let response;
+      try {
+        response = await sendRequest();
+      } catch (firstError) {
+        if (firstError.response?.status !== 503) throw firstError;
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        response = await sendRequest();
+      }
       toast.success(response.data.message || `Status updated to ${nextStatus}.`);
       if (nextStatus === "Delivered") {
         setDeliveryOtpOrder(null);

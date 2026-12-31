@@ -26,6 +26,7 @@ import {
   getOrderOutstandingAmount,
   getOrderPrepaidAmount,
 } from "./orderPaymentBalanceService.js";
+import { runSerializableTransaction } from "../utils/serializableTransaction.js";
 
 const fail = (message, statusCode = 400, code = "DELIVERY_ATTEMPT_ERROR") =>
   Object.assign(new Error(message), { statusCode, code });
@@ -378,7 +379,7 @@ export const recordDistributorDeliveryAttempt = async ({
     };
   };
   try {
-    const result = await client.$transaction(execute, { isolationLevel: "Serializable" });
+    const result = await runSerializableTransaction(client, execute);
     if (result?.deliveryOtpError) throw result.deliveryOtpError;
     if (result?.order?.status === "Delivered") await invalidateCustomerStatusCaches();
     return result;

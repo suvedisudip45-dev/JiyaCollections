@@ -55,6 +55,7 @@ import {
   getOrdersOutstandingAmounts,
   getOrderPrepaidAmount,
 } from "./orderPaymentBalanceService.js";
+import { runSerializableTransaction } from "../utils/serializableTransaction.js";
 
 const parseJSON = (val, fallback = []) => {
   if (!val) return fallback;
@@ -914,7 +915,7 @@ export const updateSelfDeliveryStatus = async ({
   };
   const result = executeInTransaction
     ? await execute(client)
-    : await client.$transaction(execute, { isolationLevel: "Serializable" });
+    : await runSerializableTransaction(client, execute);
   if (result?.deliveryOtpError) throw result.deliveryOtpError;
   if (!executeInTransaction && internalStatus === "delivered") {
     await invalidateCustomerStatusCaches();
