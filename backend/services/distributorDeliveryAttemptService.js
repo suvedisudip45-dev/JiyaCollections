@@ -334,24 +334,49 @@ export const recordDistributorDeliveryAttempt = async ({
     }
 
     const newlyConsumedUnitIdsBySku = new Map();
+    const newAllocationsBySku = new Map();
     for (const item of accountingItems) {
-      if (!Array.isArray(item.inventoryUnitIds) || !item.inventoryUnitIds.length) continue;
       const key = toSkuKey(item);
-      const list = newlyConsumedUnitIdsBySku.get(key) || [];
-      list.push(...item.inventoryUnitIds.map(String));
-      newlyConsumedUnitIdsBySku.set(key, list);
+      if (Array.isArray(item.inventoryUnitIds) && item.inventoryUnitIds.length) {
+        const list = newlyConsumedUnitIdsBySku.get(key) || [];
+        list.push(...item.inventoryUnitIds.map(String));
+        newlyConsumedUnitIdsBySku.set(key, list);
+      }
+      if (Array.isArray(item.productionCostAllocations) && item.productionCostAllocations.length) {
+        const list = newAllocationsBySku.get(key) || [];
+        list.push(...item.productionCostAllocations);
+        newAllocationsBySku.set(key, list);
+      }
     }
     const orderUpdateData = {
       fulfillmentStatus: quote.complete ? "DELIVERED" : "PARTIALLY_DELIVERED",
       status: orderStatus,
-      ...(newlyConsumedUnitIdsBySku.size > 0
+      ...(newlyConsumedUnitIdsBySku.size > 0 || newAllocationsBySku.size > 0
         ? {
             items: parsedOrderItems.map((item) => {
               const key = toSkuKey(item);
               const addedIds = newlyConsumedUnitIdsBySku.get(key) || [];
-              if (!addedIds.length) return item;
+              const addedAllocations = newAllocationsBySku.get(key) || [];
+              if (!addedIds.length && !addedAllocations.length) return item;
               const existingIds = Array.isArray(item.inventoryUnitIds) ? item.inventoryUnitIds.map(String) : [];
-              return { ...item, inventoryUnitIds: [...new Set([...existingIds, ...addedIds])] };
+              const existingAllocations = Array.isArray(item.productionCostAllocations) ? item.productionCostAllocations : [];
+              const mergedAllocations = addedAllocations.length
+                ? [...existingAllocations, ...addedAllocations]
+                : item.productionCostAllocations;
+              const lineQty = Number(item.quantity ?? 1);
+              const allocatedQty = Array.isArray(mergedAllocations)
+                ? mergedAllocations.reduce((sum, entry) => sum + Number(entry?.quantity || 0), 0)
+                : 0;
+              return {
+                ...item,
+                ...(addedIds.length ? { inventoryUnitIds: [...new Set([...existingIds, ...addedIds])] } : {}),
+                ...(addedAllocations.length
+                  ? {
+                      productionCostAllocations: mergedAllocations,
+                      ...(quote.complete ? { legacyCostQuantity: Math.max(0, lineQty - allocatedQty) } : {}),
+                    }
+                  : {}),
+              };
             }),
           }
         : {}),

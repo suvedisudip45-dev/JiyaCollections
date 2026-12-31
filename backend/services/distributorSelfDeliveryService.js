@@ -56,6 +56,7 @@ import {
   getOrdersOutstandingAmounts,
   getOrderPrepaidAmount,
 } from "./orderPaymentBalanceService.js";
+import { resolveReturnItemUnitCost } from "./returnUnitCostService.js";
 import { runSerializableTransaction } from "../utils/serializableTransaction.js";
 
 const parseJSON = (val, fallback = []) => {
@@ -106,59 +107,6 @@ export const hasFullyReturnedAllOrderItems = (orderItems, returnItemSets = []) =
     [...purchased].every(([key, quantity]) => returned.get(key) === quantity);
 };
 
-const resolveReturnUnitCost = (orderLine) => {
-  const savedUnitCost = orderLine.agreedUnitCogsVatInclusiveAtAcceptance ?? orderLine.costPrice;
-  if (savedUnitCost !== undefined && savedUnitCost !== null && String(savedUnitCost).trim() !== "") {
-    return Number(savedUnitCost);
-  }
-
-  const allocations = Array.isArray(orderLine.productionCostAllocations)
-    ? orderLine.productionCostAllocations
-    : [];
-  if (!allocations.length) return savedUnitCost;
-
-  const lineQuantity = Number(orderLine.quantity ?? 1);
-  if (!Number.isSafeInteger(lineQuantity) || lineQuantity <= 0) return undefined;
-
-  let allocatedQuantity = 0;
-  let totalCost = 0;
-  for (const allocation of allocations) {
-    const quantity = Number(allocation.quantity);
-    const unitCogs = Number(allocation.unitCogs);
-    if (!Number.isSafeInteger(quantity) || quantity <= 0 || !Number.isFinite(unitCogs) || unitCogs < 0) {
-      return undefined;
-    }
-    allocatedQuantity += quantity;
-    totalCost += quantity * unitCogs;
-  }
-
-  const legacyQuantity = Number(
-    orderLine.legacyCostQuantity ?? Math.max(0, lineQuantity - allocatedQuantity),
-  );
-  if (!Number.isSafeInteger(legacyQuantity) || legacyQuantity < 0) return undefined;
-  if (legacyQuantity > 0) {
-    const legacyUnitCost = orderLine.legacyUnitCogsVatInclusiveAtAcceptance
-      ?? orderLine.agreedUnitCogsVatInclusiveAtAcceptance
-      ?? orderLine.costPrice;
-    const numericLegacyUnitCost = Number(legacyUnitCost);
-    if (
-      legacyUnitCost === undefined ||
-      legacyUnitCost === null ||
-      String(legacyUnitCost).trim() === "" ||
-      !Number.isFinite(numericLegacyUnitCost) ||
-      numericLegacyUnitCost < 0
-    ) {
-      return undefined;
-    }
-    totalCost += legacyQuantity * numericLegacyUnitCost;
-  }
-
-  const totalQuantity = allocatedQuantity + legacyQuantity;
-  if (totalQuantity !== lineQuantity) return undefined;
-
-  // unitCogs is the inventory cost; recoverable VAT is recorded separately.
-  return totalCost / totalQuantity;
-};
 const serializeOrder = (order) => ({
   ...order,
   date: order.date == null ? order.date : Number(order.date),
@@ -1221,10 +1169,29 @@ export const processSelfDeliveryReturn = async ({
           (oItem.productId === productId || oItem._id === productId || oItem.id === productId) &&
           normalizeSkuKey(oItem.size) === normalizeSkuKey(size) &&
           normalizeSkuKey(oItem.color) === normalizeSkuKey(color)
+      ) || orderItems.find(
+        (oItem) => oItem.productId === productId || oItem._id === productId || oItem.id === productId
       ) || orderItems[0] || {};
+      const approvedReturnLine = approvedItems.find(
+        (aItem) =>
+          (aItem.productId === productId || aItem._id === productId || aItem.id === productId) &&
+          normalizeSkuKey(aItem.size) === normalizeSkuKey(size) &&
+          normalizeSkuKey(aItem.color) === normalizeSkuKey(color)
+      ) || approvedItems.find(
+        (aItem) => aItem.productId === productId || aItem._id === productId || aItem.id === productId
+      ) || null;
 
       const unitPrice = Number(matchingOrderLine.purchasedUnitPrice ?? matchingOrderLine.price ?? 0);
-      const rawUnitCostPrice = resolveReturnUnitCost(matchingOrderLine);
+      const rawUnitCostPrice = await resolveReturnItemUnitCost({
+        tx,
+        orderId: order.id,
+        orderLine: matchingOrderLine,
+        returnItem,
+        approvedReturnLine,
+        productId,
+        size,
+        color,
+      });
       const unitCostPrice = Number(rawUnitCostPrice);
       if (
         rawUnitCostPrice === undefined ||

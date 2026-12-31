@@ -2223,3 +2223,141 @@ test("8. executeAdminDistributorSettlement records partial and final payout agai
   assert.equal(paymentAccountingKeys.length, 2);
   assert.notEqual(paymentAccountingKeys[0], paymentAccountingKeys[1]);
 });
+
+test("processSelfDeliveryReturn resolves cost from product catalog / delivery attempt when order line has uncosted legacy allocation", async (t) => {
+  const updatedCustomerReturn = {
+    id: "return-uncosted-1",
+    approvedRefundAmount: "3479.00",
+    customerName: "Customer One",
+  };
+  stubMethod(t, prisma.orderAssignment, "findFirst", async () => ({
+    id: "assign-uncosted-1",
+    orderId: "order-uncosted-1",
+    distributorId: "dist-1",
+    deliveryType: "SELF_DELIVERY",
+    status: "delivered",
+  }));
+  stubMethod(t, prisma.deliveryOrder, "findUnique", async () => null);
+  stubMethod(t, prisma.customerReturn, "findFirst", async () => ({
+    id: "return-uncosted-1",
+    orderId: "order-uncosted-1",
+    distributorId: "dist-1",
+    deliveryRoute: "DISTRIBUTOR",
+    lifecycleStatus: "DISTRIBUTOR_RETURN_PENDING",
+    totalRefundAmount: 3479,
+    approvedRefundAmount: "3479.00",
+    refundPolicySnapshot: { version: 1, ratePercent: "0.00" },
+    refundPayer: "ADMIN",
+    vatRefunded: 400.24,
+    items: JSON.stringify([
+      { productId: "prod-jacket", name: "Jacket", size: "M", color: "Brown", quantity: 1, unitCostPrice: 0 },
+    ]),
+  }));
+  stubMethod(t, prisma.order, "findUnique", async () => ({
+    id: "order-uncosted-1",
+    userId: "cust-1",
+    orderType: "ONLINE_STORE",
+    directOrderType: null,
+    date: BigInt(Date.now()),
+    items: JSON.stringify([
+      {
+        productId: "prod-jacket",
+        name: "Jacket",
+        size: "M",
+        color: "Brown",
+        quantity: 1,
+        purchasedUnitPrice: 3479,
+        productionCostAllocations: [],
+        legacyCostQuantity: 1,
+      },
+    ]),
+    address: JSON.stringify({ firstName: "Customer", lastName: "One", phone: "9800000000" }),
+  }));
+
+  let accountingReturnRecord = null;
+  stubMethod(t, prisma, "$transaction", async (cb) =>
+    cb({
+      inventoryLocation: {
+        findFirst: async ({ where }) => ({ id: `loc-${where.kind.toLowerCase()}`, ...where }),
+        findUnique: async ({ where }) => ({
+          id: "loc-return-hold",
+          locationKey: where.locationKey,
+          kind: "RETURN_HOLD",
+          manufacturerId: null,
+          distributorId: "dist-1",
+          inventoryOwner: "PLATFORM",
+        }),
+      },
+      inventorySku: {
+        findFirst: async () => ({ id: "sku-jacket", productId: "prod-jacket", sizeKey: "m", colorKey: "brown", isActive: true }),
+        findMany: async () => [{ id: "sku-jacket", productId: "prod-jacket", size: "M", color: "Brown", sizeKey: "m", colorKey: "brown", product: { name: "Jacket" } }],
+      },
+      warehouseScanEvent: {
+        findMany: async () => [{
+          id: "scan-r-1",
+          distributorId: "dist-1",
+          inventorySkuId: "sku-jacket",
+          inventoryUnitId: null,
+          operation: "RECEIVE",
+          quantity: 1,
+          matched: true,
+          referenceType: "CUSTOMER_RETURN",
+          referenceId: "return-uncosted-1",
+          details: { condition: "GOOD" },
+        }],
+      },
+      product: {
+        findUnique: async () => ({ costPrice: 1850 }),
+      },
+      customerReturn: {
+        findFirst: async () => ({
+          id: "return-uncosted-1",
+          orderId: "order-uncosted-1",
+          distributorId: "dist-1",
+          deliveryRoute: "DISTRIBUTOR",
+          lifecycleStatus: "DISTRIBUTOR_RETURN_PENDING",
+          inspectedAt: null,
+          items: [{ productId: "prod-jacket", name: "Jacket", size: "M", color: "Brown", quantity: 1 }],
+        }),
+        updateMany: async () => ({ count: 1 }),
+        findMany: async () => [],
+        update: async ({ data }) => Object.assign(updatedCustomerReturn, data),
+      },
+      marketingCardOrder: { findUnique: async () => null },
+      distributor: { findUnique: async () => ({ id: "dist-1", name: "Distributor One" }) },
+      distributorDeliveryChargeNegotiation: { findFirst: async () => ({ id: "rate-1", deliveryCharge: 100, returnCharge: 50, vatRate: 13, vatInclusive: false }) },
+      customerReturnEvent: { create: async () => ({ id: "event-1" }) },
+      orderAssignment: {
+        findFirst: async () => ({ id: "assign-uncosted-1" }),
+        update: async () => ({ id: "assign-uncosted-1" }),
+      },
+      order: { update: async () => ({ id: "order-uncosted-1" }) },
+      systemAuditOutbox: { create: async () => ({ id: "audit-1" }) },
+    })
+  );
+
+  const res = await processSelfDeliveryReturn({
+    distributorId: "dist-1",
+    assignmentIdOrOrderId: "assign-uncosted-1",
+    returnRequestId: "return-uncosted-1",
+    items: [{ productId: "prod-jacket", size: "M", color: "Brown", quantity: 1, condition: "GOOD" }],
+    reason: "return",
+    damageType: "DELIVERY_DAMAGE",
+    inspectionEvidenceUrl: "https://res.cloudinary.com/demo/hoodie.jpg",
+    applyReturnInventoryMovement: async () => ({ replayed: false }),
+    syncReturnProductStock: async () => {},
+    accrueServiceCharge: async () => {},
+    postReturnInventoryAccounting: async ({ returnRecord }) => {
+      accountingReturnRecord = returnRecord;
+      return { id: "je-inv-1" };
+    },
+    postAdminCustomerRefund: async () => ({
+      payable: { id: "pay-1" },
+      journalEntry: { id: "je-ref-1", journalNumber: "JE-REF-1" },
+    }),
+    createLogisticsPayable: async () => null,
+  });
+
+  assert.equal(res.success, true);
+  assert.equal(accountingReturnRecord.items[0].unitCostPrice, 1850);
+});
