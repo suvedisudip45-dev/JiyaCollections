@@ -194,6 +194,15 @@ export const resolveDistributorBarcode = async ({ tx, distributorId, code }) => 
     return {
       inventoryUnitId: unit.id,
       unitCode: unit.unitCode,
+      unitStatus,
+      unitAtDistributorLocation: location
+        ? (
+          location.distributorId === distributorId &&
+          locationKind === "DISTRIBUTOR" &&
+          location.inventoryOwner === "PLATFORM" &&
+          location.isActive
+        )
+        : null,
       inventorySkuId: sku.id,
       skuCode: sku.skuCode,
       productId: sku.productId,
