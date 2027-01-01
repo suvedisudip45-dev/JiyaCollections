@@ -9,7 +9,7 @@ services are separate and are not deployed by these commands.
 
 | Portal | Directory | Worker | Production hostname |
 | --- | --- | --- | --- |
-| Storefront | `frontend/` | `koyain-storefront` | `https://koyain.com` |
+| Storefront | `frontend/` | `koyianfrontend` | `https://koyain.com` |
 | Admin | `admin/` | `koyain-admin` | `https://admin.koyain.com` |
 | Marketing | `marketing/` | `koyain-marketing` | `https://marketing.koyain.com` |
 | Manufacturer | `manufacturer/` | `koyain-manufacturer` | `https://manufacturer.koyain.com` |

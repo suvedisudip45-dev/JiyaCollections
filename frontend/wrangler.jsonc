@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "koyain-storefront",
+  "name": "koyianfrontend",
   "compatibility_date": "2026-12-31",
   "workers_dev": false,
   "routes": [
