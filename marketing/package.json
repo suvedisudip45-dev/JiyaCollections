@@ -7,7 +7,8 @@
     "dev": "vite --port 5176",
     "build": "vite build",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "deploy:cloudflare": "npm run build && npx --yes wrangler@4 deploy"
   },
   "dependencies": {
     "axios": "^1.7.7",
