@@ -16,13 +16,14 @@ backend-Redis-backed catalog responses out of its completed browser cache, but
 still coalesces concurrent duplicate catalog GETs. Storefront catalog effects
 abort obsolete requests when filters change or components unmount.
 
-The four portals can be deployed as Cloudflare Workers static assets with their
-configured production origins: `https://koyain.com`,
+The four portals are currently hosted as separate Netlify sites, with Cloudflare
+providing authoritative DNS for `https://koyain.com`,
 `https://admin.koyain.com`, `https://marketing.koyain.com`, and
-`https://manufacturer.koyain.com`. Each build still needs its public
+`https://manufacturer.koyain.com`. Each site's build needs its public
 `VITE_BACKEND_URL`, and the backend must allow all four exact origins in
-`CORS_ALLOWED_ORIGINS`. See [the Cloudflare deployment guide](./CLOUDFLARE_DEPLOYMENT.md)
-for deployment and DNS setup.
+`CORS_ALLOWED_ORIGINS`. See [the Netlify and Cloudflare DNS deployment guide](./CLOUDFLARE_DEPLOYMENT.md)
+for site, environment, domain, and DNS setup. Wrangler configs remain available
+but are not part of the current hosting path.
 
 Admins can create multiple festival/special-offer campaigns; every campaign whose schedule is active appears as its own storefront banner with only its selected, published products. Each campaign uses two admin-selected six-digit hex colors with a fade between them and contrasting text for readability. Campaign banners remain visible even if no selected products are currently published. The storefront refreshes active campaigns every 60 seconds and when it regains focus, so campaign edits appear without requiring a full page reload.
 

@@ -41,13 +41,13 @@ Marketing partner ───┘                       └── separate notifica
 
 ---
 
-## Cloudflare Workers deployment
+## Netlify deployment with Cloudflare DNS
 
-Each of the four Vite portals has a Wrangler configuration, SPA deep-link
-fallback, security headers, and an `npm run deploy:cloudflare` command. Set the
-portal build environment and follow [the Cloudflare deployment guide](CLOUDFLARE_DEPLOYMENT.md)
-to publish the storefront at `koyain.com` and the other portals on their
-subdomains. The Express backend remains a separately hosted service.
+Host each of the four Vite portals as a separate Netlify site and use Cloudflare
+only for DNS. Each portal has a `netlify.toml` with its build, SPA fallback, and
+security headers. Follow the [Netlify and Cloudflare DNS deployment guide](CLOUDFLARE_DEPLOYMENT.md)
+to configure the portal base directories, environment variables, custom
+domains, and backend CORS. The Express backend remains separately hosted.
 
 ---
 
