@@ -8,7 +8,8 @@
     "build": "vite build",
     "lint": "oxlint",
     "test:offline": "node --test src/offline/driverOfflineStore.test.js",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "deploy:cloudflare": "npm run build && npx --yes wrangler@4 deploy"
   },
   "dependencies": {
     "@zxing/browser": "^0.2.1",

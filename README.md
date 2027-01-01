@@ -41,6 +41,16 @@ Marketing partner ───┘                       └── separate notifica
 
 ---
 
+## Cloudflare Workers deployment
+
+Each of the four Vite portals has a Wrangler configuration, SPA deep-link
+fallback, security headers, and an `npm run deploy:cloudflare` command. Set the
+portal build environment and follow [the Cloudflare deployment guide](CLOUDFLARE_DEPLOYMENT.md)
+to publish the storefront at `koyain.com` and the other portals on their
+subdomains. The Express backend remains a separately hosted service.
+
+---
+
 ## ⚡ Current Source-Backed Overview
 
 - Customer checkout and order fulfillment use distributor workspaces; manufacturer production is a distinct workflow and production stock is not storefront stock.
