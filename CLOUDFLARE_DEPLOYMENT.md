@@ -134,6 +134,9 @@ available over HTTPS.
 
 ## Troubleshooting
 
+- **Workers Builds cannot auto-configure Vite:** use Vite 6 or later and a
+  compatible `@vitejs/plugin-react` version in each portal; verify the resolved
+  versions in that portal's lockfile.
 - **Custom domain deployment fails:** verify the Cloudflare zone is Active and
   that the hostname is not already attached to another Worker or conflicting
   DNS record. Inspect existing DNS usage before removing anything.
